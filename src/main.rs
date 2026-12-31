@@ -6,6 +6,7 @@ mod terminal;
 mod text;
 mod thumbs;
 mod ui;
+mod video;
 use commands::*;
 use files::*;
 use gpui::{
@@ -128,6 +129,7 @@ struct CachedDirectory {
     options: (bool, Sort, bool, String),
 }
 struct Browser {
+    player: video::Player,
     text: text::Preview,
     motion: motion::Motion,
     dock: terminal::Dock,
@@ -321,6 +323,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            player: Default::default(),
             text: Default::default(),
             motion: Default::default(),
             dock: Default::default(),

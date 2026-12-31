@@ -199,3 +199,32 @@ from PIL import Image
 im=Image.open("wider.png").convert("RGB")
 assert im.getpixel((600,500))==(52,55,56), "inspector resize failed"
 PY
+click_at 620 17
+ffmpeg -v error -f lavfi -i "testsrc2=s=480x270:r=24:d=6" -threads 1 "$HOME/Documents/movie.mp4"
+sleep .6
+wtype -k Shift_L -s 120 -k Home -s 100 -k Down -s 120 -k space -s 500
+grim movie-start.png
+click_at 950 370
+sleep .45
+grim movie1.png
+sleep .45
+grim movie2.png
+click_at 950 370
+sleep .35
+grim paused1.png
+sleep .4
+grim paused2.png
+click_at 1130 813
+sleep .45
+grim seek.png
+cat "$tmp/log2"
+python - <<'PY'
+from PIL import Image, ImageChops
+def area(name):
+    return Image.open(name+".png").convert("RGB").crop((620,250,1300,585))
+def changed(a,b):
+    return ImageChops.difference(area(a),area(b)).getbbox() is not None
+assert changed("movie1","movie2"),"playback did not advance"
+assert not changed("paused1","paused2"),"pause failed"
+assert changed("paused2","seek"),"seek failed"
+PY

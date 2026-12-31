@@ -1117,6 +1117,8 @@ impl Render for Browser {
         } else {
             None
         };
+        let video_width = self.inspect_width(w);
+        self.player.sync(entry, video_width, cx);
         self.text.request(entry, cx);
         let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
         if self.folder_preview.as_ref().map(|t| &t.path) != folder.as_ref() {
@@ -1845,6 +1847,9 @@ impl Browser {
                             .child(small(e.bytes())),
                     );
             }
+            if thumbs::video(&e.ext) {
+                return self.video_panel(panel, e, cx);
+            }
             let visual = if let Some(t) = self.preview.get(e).or_else(|| self.thumbs.get(e)) {
                 img(t)
                     .size_full()
@@ -2198,6 +2203,110 @@ impl Browser {
                                     )
                                 })
                         }),
+                    ),
+            )
+    }
+}
+impl Browser {
+    fn video_panel(&self, panel: Div, e: &Entry, cx: &Context<Self>) -> Div {
+        use video::Control;
+        let p = &self.player;
+        let path = e.path.clone();
+        let playing = p.path.is_some() && !p.paused;
+        let frame = p
+            .frame
+            .clone()
+            .or_else(|| self.preview.get(e))
+            .or_else(|| self.thumbs.get(e));
+        let visual = frame
+            .map(|f| {
+                img(f)
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            })
+            .unwrap_or_else(|| self.file_icon(e, 72.));
+        let time = |secs: f64| format!("{}:{:02}", secs as usize / 60, secs as usize % 60);
+        let progress = if p.duration > 0. {
+            (p.time / p.duration).clamp(0., 1.) as f32
+        } else {
+            0.
+        };
+        let toggle = |cmd| {
+            let path = e.path.clone();
+            cx.listener(move |s, _: &MouseDownEvent, _, cx| s.player.control(path.clone(), cmd, cx))
+        };
+        let video = row()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .justify_center()
+            .overflow_hidden()
+            .bg(rgb(0x0b0c0d))
+            .cursor_pointer()
+            .child(visual)
+            .when(!playing, |d| {
+                d.child(
+                    row()
+                        .absolute()
+                        .size(px(48.))
+                        .rounded_full()
+                        .bg(rgba(0x090a0cce))
+                        .justify_center()
+                        .child(icon("play", 30., TEXT)),
+                )
+            })
+            .on_mouse_down(MouseButton::Left, toggle(Control::Play));
+        panel
+            .child(video)
+            .when_some(p.error.clone(), |d, err| d.child(small(err).px_2().py_1()))
+            .child(
+                row()
+                    .h(px(14.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(4.))
+                            .bg(rgb(LINE))
+                            .child(div().h_full().w(relative(progress)).bg(rgb(self.accent()))),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                            let pos = (1.
+                                - f32::from(w.viewport_size().width - ev.position.x)
+                                    / s.inspect_width(w))
+                            .clamp(0., 1.);
+                            if s.player.duration > 0. {
+                                s.player.control(
+                                    path.clone(),
+                                    Control::Seek(pos as f64 * s.player.duration),
+                                    cx,
+                                )
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                footer()
+                    .px_2()
+                    .gap_2()
+                    .child(
+                        button("play")
+                            .child(icon(if playing { "pause" } else { "play" }, 17., TEXT))
+                            .on_mouse_down(MouseButton::Left, toggle(Control::Play)),
+                    )
+                    .child(small(format!("{} / {}", time(p.time), time(p.duration))).flex_1())
+                    .child(small(e.bytes()))
+                    .child(
+                        button("mute")
+                            .child(icon(
+                                if p.muted { "volume-off" } else { "volume-high" },
+                                16.,
+                                TEXT,
+                            ))
+                            .on_mouse_down(MouseButton::Left, toggle(Control::Mute)),
                     ),
             )
     }
