@@ -1,0 +1,31 @@
+# No real files, home or mounts are traversed. The isolated /tmp home may be tmpfs.
+(
+export HOME="$tmp/catalog-home" XDG_CONFIG_HOME="$tmp/catalog-config"
+mkdir -p "$HOME/Projects/a folder" "$HOME/Downloads" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+echo 'test' > "$HOME/Projects/a folder/MagicFiber.txt"
+dd if=/dev/zero of="$HOME/Downloads/big.mp4" bs=1024 count=105 2>/dev/null
+"$app" "$HOME" >"$tmp/catalog-log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+index_keys(){ wtype -k Shift_L -s 100 "$@" -s 330; }
+index_keys -M ctrl -M shift -k f -m shift -m ctrl
+grim catalog-start.png
+if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 121; sleep .3; fi
+index_keys -d 20 "mgfb ext:txt"
+grim catalog-find.png
+index_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"
+index_keys -k Return
+grim catalog-result.png
+index_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"
+index_keys -M alt -k Left -m alt
+index_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
+grim catalog-usage.png
+click_at 1240 89
+grim catalog-largest.png
+index_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/Downloads/big.mp4"
+)

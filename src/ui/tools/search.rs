@@ -1,0 +1,599 @@
+use super::*;
+use crate::catalog::{self, Catalog, Query, Results, Sort as Order};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Default)]
+pub(super) struct Report {
+    root: PathBuf,
+    index: Option<Arc<Catalog>>,
+    data: Results,
+    q: Query,
+    ticket: Arc<()>,
+    query: Arc<()>,
+    progress: Option<Arc<AtomicUsize>>,
+    warning: bool,
+    status: String,
+    elapsed: Duration,
+    pending: bool,
+}
+fn items(n: usize) -> String {
+    if n == 1 {
+        "1 item".into()
+    } else {
+        format!("{n} items")
+    }
+}
+impl Browser {
+    pub(super) fn scan_index(
+        &mut self,
+        k: Kind,
+        root: PathBuf,
+        allow_slow: bool,
+        refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self
+            .tools
+            .pages
+            .values()
+            .find_map(|p| p.report.index.as_ref().filter(|c| c.root == root).cloned())
+            .filter(|_| !refresh);
+        let p = self.tools.pages.get_mut(&k).unwrap();
+        let r = &mut p.report;
+        if r.root != root {
+            *r = Report {
+                root: root.clone(),
+                q: Query {
+                    sort: if k == Usage {
+                        Order::Largest
+                    } else {
+                        Order::Relevance
+                    },
+                    disk: k == Usage,
+                    recursive: k == Search,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        }
+        r.warning = false;
+        r.ticket = Arc::new(());
+        r.progress = None;
+        r.status.clear();
+        if let Some(catalog) = existing {
+            r.q.parent = 0;
+            r.data = Default::default();
+            r.index = Some(catalog);
+            r.status = "Shared index".into();
+            self.query_index(k, cx);
+            return;
+        }
+        let progress = Arc::new(AtomicUsize::default());
+        r.progress = Some(progress.clone());
+        let ticket = Arc::downgrade(&r.ticket);
+        let live = ticket.clone();
+        let save = self.settings.index_home && root == home();
+        let job = cx.background_executor().spawn(async move {
+            let start = Instant::now();
+            let local = prefetch::local_volume(&root);
+            if !local && !allow_slow {
+                return Ok::<_, anyhow::Error>(None);
+            }
+            if save
+                && local
+                && !refresh
+                && let Some(age) = catalog::age()
+                && age.as_secs() < 6 * 3600
+                && let Ok(c) = Catalog::load()
+            {
+                return Ok(Some((
+                    Arc::new(c),
+                    format!("Cached · {} min old", age.as_secs() / 60),
+                )));
+            }
+            let index = Catalog::scan(&root, &progress, || live.strong_count() > 0)?;
+            let mut status = format!("Scanned in {:.2} s", start.elapsed().as_secs_f32());
+            if save
+                && local
+                && let Err(e) = index.save()
+            {
+                status = format!("Cache unavailable · {e}")
+            }
+            Ok(Some((Arc::new(index), status)))
+        });
+        let poll = ticket.clone();
+        cx.spawn(async move |this, cx| {
+            while poll.strong_count() > 0 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                if !this
+                    .update(cx, |s, cx| {
+                        if poll.strong_count() == 0
+                            || s.tools
+                                .pages
+                                .get(&k)
+                                .is_none_or(|p| p.report.progress.is_none())
+                        {
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                if ticket.strong_count() == 0 {
+                    return;
+                }
+                let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
+                r.progress = None;
+                match result {
+                    Ok(Some((c, status))) => {
+                        r.index = Some(c);
+                        r.status = status;
+                        r.q.parent = 0;
+                        r.data = Default::default();
+                        s.query_index(k, cx);
+                    }
+                    Ok(None) => {
+                        r.warning = true;
+                    }
+                    Err(e) => r.status = format!("{e:#}"),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    pub(super) fn query_index(&mut self, k: Kind, cx: &mut Context<Self>) {
+        let Some(p) = self.tools.pages.get_mut(&k) else {
+            return;
+        };
+        let r = &mut p.report;
+        r.q.text = p.text.clone();
+        r.query = Arc::new(());
+        let Some(index) = r.index.clone() else { return };
+        let mut q = r.q.clone();
+        if k == Search && q.text.trim().is_empty() {
+            q.recursive = false
+        }
+        r.pending = true;
+        let ticket = Arc::downgrade(&r.query);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let live = ticket.clone();
+            let (data, time) = cx
+                .background_executor()
+                .spawn(async move {
+                    let start = Instant::now();
+                    (index.query(&q, || live.strong_count() > 0), start.elapsed())
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if ticket.strong_count() == 0 {
+                    return;
+                }
+                let p = s.tools.pages.get_mut(&k).unwrap();
+                p.report.data = data;
+                p.report.pending = false;
+                p.report.elapsed = time;
+                p.selected = 0;
+                p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn open_result(
+        &mut self,
+        k: Kind,
+        id: usize,
+        reveal: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.tools.pages.get_mut(&k) else {
+            return;
+        };
+        let r = &mut p.report;
+        let Some(index) = &r.index else { return };
+        if id >= index.rows.len() {
+            return;
+        }
+        let dir = index.rows[id].dir();
+        if k == Usage && dir && !reveal {
+            r.q.parent = id;
+            r.data = Default::default();
+            p.input.update(cx, |i, cx| i.set_value("", w, cx));
+            p.text.clear();
+            self.query_index(k, cx);
+            self.tools.focus(k, w, cx);
+        } else {
+            let path = index.path(id);
+            self.reveal_path(path, dir && !reveal, w, cx);
+        }
+    }
+    pub(super) fn index_key(
+        &mut self,
+        k: Kind,
+        key: &str,
+        m: Modifiers,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let p = self.tools.pages.get_mut(&k).unwrap();
+        let r = &mut p.report;
+        let n = r.data.ids.len();
+        match key {
+            "up" | "down" | "pageup" | "pagedown" if n > 0 => {
+                p.selected = match key {
+                    "up" => p.selected.saturating_sub(1),
+                    "pageup" => p.selected.saturating_sub(15),
+                    "pagedown" => (p.selected + 15).min(n - 1),
+                    _ => (p.selected + 1).min(n - 1),
+                };
+                p.scroll.scroll_to_item(p.selected, ScrollStrategy::Nearest);
+                cx.notify()
+            }
+            "enter" if !r.pending && n > 0 => {
+                let id = r.data.ids[p.selected.min(n - 1)];
+                self.open_result(k, id, m.control, w, cx)
+            }
+            "escape" | "backspace" if p.text.is_empty() && r.q.parent > 0 => {
+                let id = r.index.as_ref().unwrap().parent(r.q.parent);
+                self.open_result(k, id, false, w, cx)
+            }
+            "escape" => self.layout_close(Item::Tool(k), w, cx),
+            "f5" => {
+                let root = r.root.clone();
+                self.scan_index(k, root, false, true, cx)
+            }
+            "c" if m.control && m.shift && n > 0 => {
+                let path = r
+                    .index
+                    .as_ref()
+                    .unwrap()
+                    .path(r.data.ids[p.selected.min(n - 1)]);
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()))
+            }
+            _ => return false,
+        }
+        true
+    }
+    pub fn toggle_index(&mut self, cx: &mut Context<Self>) {
+        self.settings.index_home = !self.settings.index_home;
+        self.persist(cx);
+        if !self.settings.index_home {
+            cx.background_executor()
+                .spawn(async { catalog::forget() })
+                .detach();
+        } else if self.tools.pages.contains_key(&Search) {
+            self.scan_index(Search, home(), false, true, cx)
+        }
+    }
+    pub(super) fn index_panel(&self, k: Kind, width: f32, cx: &Context<Self>) -> Div {
+        let page = &self.tools.pages[&k];
+        let r = &page.report;
+        let palette = palette();
+        let scope = r
+            .index
+            .as_ref()
+            .map_or_else(|| r.root.clone(), |c| c.path(r.q.parent));
+        let progress = r.progress.is_some();
+        let mut header = bar().child(panel_input(&page.input));
+        if width > 425. {
+            for (i, (title, path)) in [
+                ("Home", home()),
+                ("Current", self.tab().path.clone()),
+                ("Root", PathBuf::from("/")),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if i == 1 && (path == home() || path == std::path::Path::new("/")) {
+                    continue;
+                }
+                header = header.child(
+                    action(("scope", i), title, r.root == path && r.q.parent == 0).on_click(
+                        cx.listener(move |s, _, w, cx| {
+                            s.scan_index(k, path.clone(), false, false, cx);
+                            s.tools.focus(k, w, cx)
+                        }),
+                    ),
+                );
+            }
+        }
+        let root = r.root.clone();
+        header = header.child(
+            glyph(
+                "refresh-index",
+                if progress { "x" } else { "refresh-cw" },
+                if progress {
+                    "Stop scan"
+                } else {
+                    "Scan again    F5"
+                },
+            )
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.tools.focus(k, w, cx);
+                if progress {
+                    let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
+                    r.ticket = Arc::new(());
+                    r.progress = None;
+                    r.status = "Stopped".into();
+                    cx.notify();
+                } else {
+                    s.scan_index(k, root.clone(), false, true, cx)
+                }
+            })),
+        );
+        let mut opts = bar();
+        if k == Usage
+            && r.q.parent != 0
+            && let Some(index) = &r.index
+        {
+            let parent = index.parent(r.q.parent);
+            opts =
+                opts.child(glyph("up-dir", "arrow-up", "Parent folder").on_click(
+                    cx.listener(move |s, _, w, cx| s.open_result(k, parent, false, w, cx)),
+                ));
+        }
+        opts = opts.child(
+            small(scope.display().to_string())
+                .flex_1()
+                .text_ellipsis_start(),
+        );
+        if k == Usage {
+            for (i, name) in ["Folders & files", "Largest files", "On disk"]
+                .into_iter()
+                .enumerate()
+            {
+                let on = match i {
+                    0 => !r.q.files_only,
+                    1 => r.q.files_only,
+                    _ => r.q.disk,
+                };
+                opts = opts.child(action(("usage-options", i), name, on).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        s.tools.focus(k, w, cx);
+                        let q = &mut s.tools.pages.get_mut(&k).unwrap().report.q;
+                        if i == 2 {
+                            q.disk = !on
+                        } else {
+                            q.files_only = i == 1;
+                            q.recursive = i == 1;
+                        }
+                        s.query_index(k, cx)
+                    },
+                )));
+            }
+        } else {
+            let enabled = self.settings.index_home;
+            let label = match (enabled, self.prewarm.enabled) {
+                (false, _) => "Keep Home index",
+                (true, true) => "Home index · Background",
+                (true, false) => "Home index · On demand",
+            };
+            opts=opts.child(action("cache",label,enabled).tooltip(move |w,cx|gpui::component::tooltip::Tooltip::new(if enabled{"Remove the saved Home index and stop scheduled scans"}else{"Save a private Home index on local SSDs. The background service refreshes it every six hours when enabled."}).build(w,cx)).on_click(cx.listener(|s,_,_,cx|s.toggle_index(cx))));
+        }
+        let mut main = col().child(header).child(opts);
+        if r.warning {
+            let root = r.root.clone();
+            main = main.child(
+                bar()
+                    .child(icon("alert", 16., 0xe9ad51))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child("This may be a slow, remote or removable drive. Scan once?"),
+                    )
+                    .child(
+                        action("allow-scan", "Scan once", true).on_click(cx.listener(
+                            move |s, _, w, cx| {
+                                s.scan_index(k, root.clone(), true, true, cx);
+                                s.tools.focus(k, w, cx)
+                            },
+                        )),
+                    ),
+            );
+        }
+        let mut status = r.status.clone();
+        if let Some(count) = &r.progress {
+            status = format!("Scanning · {} items", count.load(Ordering::Relaxed))
+        }
+        if let Some(c) = &r.index {
+            let total = c.rows[r.q.parent].bytes(r.q.disk);
+            let sort = r.q.sort;
+            let mut titles = bar().child(action("names", "Name", sort == Order::Name).on_click(
+                cx.listener(move |s, _, w, cx| {
+                    s.tools.focus(k, w, cx);
+                    s.tools.pages.get_mut(&k).unwrap().report.q.sort = Order::Name;
+                    s.query_index(k, cx)
+                }),
+            ));
+            if k == Search {
+                titles = titles.child(
+                    action("rank", "Best match", sort == Order::Relevance).on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            s.tools.focus(k, w, cx);
+                            s.tools.pages.get_mut(&k).unwrap().report.q.sort = Order::Relevance;
+                            s.query_index(k, cx)
+                        },
+                    )),
+                );
+            }
+            titles = titles
+                .child(div().flex_1())
+                .child(small(items(r.data.total)));
+            if k == Usage {
+                titles = titles.child(small(bytes(total)).ml_2())
+            }
+            main = main.child(
+                titles.child(
+                    action(
+                        "size-order",
+                        match sort {
+                            Order::Largest => "Size ↓",
+                            Order::Smallest => "Size ↑",
+                            _ => "Size",
+                        },
+                        matches!(sort, Order::Largest | Order::Smallest),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.tools.focus(k, w, cx);
+                        s.tools.pages.get_mut(&k).unwrap().report.q.sort = if sort == Order::Largest
+                        {
+                            Order::Smallest
+                        } else {
+                            Order::Largest
+                        };
+                        s.query_index(k, cx)
+                    })),
+                ),
+            );
+            if r.data.total > r.data.ids.len() {
+                status.push_str(&format!(" · Best {}", r.data.ids.len()))
+            }
+            if c.skipped > 0 {
+                status.push_str(&format!(" · {} skipped", c.skipped))
+            }
+            if c.truncated {
+                status.push_str(" · Partial index (memory limit)")
+            }
+            let c = c.clone();
+            let disk = r.q.disk;
+            let list = self.tool_list(k, r.data.ids.len(), cx, move |s, i, _, cx| {
+                let p = &s.tools.pages[&k];
+                let Some(&id) = p.report.data.ids.get(i) else {
+                    return div().into_any_element();
+                };
+                let Some(rec) = c.rows.get(id) else {
+                    return div().into_any_element();
+                };
+                let dir = rec.dir();
+                let size = rec.bytes(disk);
+                let path = c.path(id);
+                let fraction = (size as f64 / total.max(1) as f64) as f32;
+                let copy = path.clone();
+                let mut d = row()
+                    .id(("index-hit", i))
+                    .w(dp(width))
+                    .h(dp(29.))
+                    .px_2()
+                    .pr_3()
+                    .gap_2()
+                    .cursor_pointer()
+                    .when(i == p.selected, |d| d.bg(s.tint()))
+                    .hover(|d| d.bg(rgb(palette.hover)))
+                    .child(icon(
+                        if dir { "folder" } else { "file" },
+                        16.,
+                        if dir { 0xe2b357 } else { palette.soft },
+                    ))
+                    .child(
+                        div()
+                            .truncate()
+                            .flex_1()
+                            .child(c.name(id).to_string_lossy().into_owned()),
+                    );
+                if width > 515. {
+                    if k == Usage && !p.report.q.files_only {
+                        d = d.child(
+                            small(if dir {
+                                items(rec.count(id))
+                            } else {
+                                String::new()
+                            })
+                            .w(dp(91.))
+                            .text_right(),
+                        )
+                    } else {
+                        d = d.child(
+                            small(path.parent().unwrap_or(&path).display().to_string())
+                                .flex_1()
+                                .text_ellipsis_start(),
+                        );
+                    }
+                }
+                if k == Usage && width > 350. {
+                    d = d
+                        .child(div().w(dp(92.)).child(meter(fraction, s.accent(), 6.)))
+                        .child(
+                            small(format!("{:.1}%", fraction * 100.))
+                                .w(dp(48.))
+                                .text_right(),
+                        );
+                }
+                d.child(div().text_right().w(dp(85.)).child(bytes(size)))
+                    .child(glyph(("copy", i), "copy", "Copy path").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy.display().to_string(),
+                            ))
+                        }),
+                    ))
+                    .child(
+                        glyph(("show", i), "folder-open", "Show in containing folder")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.open_result(k, id, true, w, cx)
+                                }),
+                            ),
+                    )
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(path.display().to_string())
+                            .build(w, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                            s.tools.pages.get_mut(&k).unwrap().selected = i;
+                            s.tools.focus(k, w, cx);
+                            if (k == Usage && dir) || ev.click_count == 2 {
+                                s.open_result(k, id, false, w, cx)
+                            }
+                            cx.notify()
+                        }),
+                    )
+                    .into_any_element()
+            });
+            if r.data.ids.is_empty() && !r.pending {
+                main = main.child(small("No matching items").m_3())
+            }
+            main = main.child(list);
+        } else {
+            main = main.child(div().flex_1())
+        }
+        main.child(
+            bar()
+                .child(small(status).flex_1())
+                .when_some(r.index.as_ref(), |d, c| {
+                    d.child(small(format!(
+                        "{} indexed · {} · {:.1} ms",
+                        c.rows.len() - 1,
+                        bytes(c.memory() as u64),
+                        r.elapsed.as_secs_f64() * 1000.
+                    )))
+                }),
+        )
+    }
+}

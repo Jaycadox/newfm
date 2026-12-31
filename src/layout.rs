@@ -8,6 +8,7 @@ pub enum Item {
     Shell(usize),
     Preview,
     Places,
+    Tool(crate::ui::tools::Kind),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Side {

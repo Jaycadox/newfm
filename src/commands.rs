@@ -54,6 +54,8 @@ commands! {
 
  Home,"Home folder","house","alt-home";
  Pin,"Toggle bookmark","bookmark","ctrl-d";
+ SystemSearch,"System search","search","ctrl-shift-f";
+ DiskUsage,"Disk usage","hard-drive","";
  Storage,"Storage","hard-drive","ctrl-shift-d";
 
  OpenTab,"Open in new tab","plus","";
@@ -155,8 +157,8 @@ impl Browser {
                 &[Open, OpenTab, OpenPane, OpenWindow, ClearTrash]
             }
             Some(menu) if menu.folder.is_some() => &[
-                Open, OpenTab, OpenPane, OpenWindow, Other, ShellHere, Pin, CopyPath, Paste,
-                Properties,
+                Open, OpenTab, OpenPane, OpenWindow, Other, ShellHere, DiskUsage, Pin, CopyPath,
+                Paste, Properties,
             ],
             Some(_) => &[
                 Open,
@@ -176,6 +178,7 @@ impl Browser {
                 Compress,
                 Properties,
                 ShellHere,
+                DiskUsage,
                 Terminal,
                 Pin,
                 Folder,
@@ -767,6 +770,14 @@ impl Browser {
             return;
         }
         match a {
+            SystemSearch => self.open_tool(ui::tools::Kind::Search, Side::Tab, None, w, cx),
+            DiskUsage => self.open_tool(
+                ui::tools::Kind::Usage,
+                Side::Tab,
+                explicit.or_else(|| self.action_folder().cloned()),
+                w,
+                cx,
+            ),
             ShowTrash => self.go(recycle::place().to_owned(), true, cx),
             RestoreTrash if in_trash => self.operate(Operation::Restore(self.selected()), cx),
             RestoreTrash => return,
@@ -1204,6 +1215,9 @@ impl Browser {
         if self.code_keys(e, w, cx) {
             return;
         }
+        if self.tool_keys(e, w, cx) {
+            return;
+        }
         self.route_window_keys(w, cx);
         let fullscreen = self.workspace.full_window == Some(w.window_handle().window_id());
         if self.dialog.is_none() && m.control && key == "l" && m.shift {
@@ -1612,6 +1626,11 @@ impl Browser {
 impl Cmd {
     pub fn details(self) -> (&'static str, &'static str) {
         match self {
+            SystemSearch => (
+                "Tools",
+                "Search across a local filesystem by name, size, extension or path.",
+            ),
+            DiskUsage => ("Tools", "Inspect folder totals and find large files."),
             OpenArchive => (
                 "Archive",
                 "Browse the contents here without launching the file.",

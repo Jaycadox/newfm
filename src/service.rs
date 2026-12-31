@@ -517,11 +517,13 @@ fn supervise() -> Result<()> {
     let mut generation = 0u64;
     let mut retry = 0;
     let mut loaded = None;
+    let mut catalog = crate::catalog::Maintenance::default();
     loop {
         if expire()? {
             break;
         }
         let Some(plan) = load()? else { break };
+        catalog.tick();
         // An atomic package upgrade can happen during standby. Release only
         // the parked renderer, even if the old binary is already unlinked.
         let current = revision(&plan.exe).ok();

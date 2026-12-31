@@ -1,6 +1,7 @@
 mod activation;
 mod admin;
 mod archives;
+mod catalog;
 mod checks;
 mod code_io;
 mod commands;
@@ -239,6 +240,7 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = usize::MAX;
 struct Browser {
+    tools: ui::tools::Tools,
     picker_history: Vec<PickerPage>,
     font_preview: Option<typefaces::Fonts>,
     font_scroll: bool,
@@ -597,6 +599,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            tools: Default::default(),
             picker_history: Vec::new(),
             font_preview: None,
             font_scroll: false,

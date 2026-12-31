@@ -4873,6 +4873,7 @@ dependencies = [
  "x11rb",
  "zeroize",
  "zip",
+ "zstd",
 ]
 
 [[package]]

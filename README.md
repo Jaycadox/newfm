@@ -39,6 +39,18 @@ NewFM runs executable ELF files and scripts with a shebang directly. Other files
 
 For additional formats and integrations on Arch Linux, install the packages you need. ImageMagick handles uncommon images, FFmpeg and ffmpegthumbnailer handle media previews, Poppler provides a PDF fallback, mpv provides playback and Git provides repository information. If a preview fails, NewFM keeps the file-type icon.
 
+## Tools
+
+Open a tool from **Places → Tools** or the command palette. Middle-click a tool to open it beside the current folder. Drag its tab to dock it, or right-click the tab to detach it. **Ctrl+W** closes a tab.
+
+**System search** (Ctrl+Shift+F) searches Home, the current folder or the root filesystem. Combine fuzzy words with filters like `type:folder`, `ext:pdf`, `path:projects`, `size:>1m` and `size:<4g`. Arrow keys select results, Enter reveals a file or enters a folder, and Ctrl+Shift+C copies the path. Search ranks up to 10,000 fuzzy matches and shows the full match count. F5 rescans.
+
+**Disk usage** also opens from a folder’s context menu. Drill into folder totals, press Backspace to go up, or select **Largest files** for a recursive list. **On disk** counts allocated blocks and charges hard links once. Turn it off for logical sizes. Reflinks, snapshots and filesystem compression can affect the amount of space actually freed.
+
+Both tools share a scan for the same root. Scans skip nested mounts, avoid following symlinks and require confirmation on slow, remote, removable or unrecognized storage. Skipped items and memory limits are indicated in the status bar. Results are snapshots.
+
+**Keep Home index** is off by default. Turning it on allows NewFM to store a compressed, user-private snapshot of names and sizes in the XDG cache on a local SSD. The background service refreshes it every six hours if enabled. Without the service, refreshes happen on demand. Turning it off removes the saved index.
+
 ## Quick setup
 
 At the bottom of Places, switch presets, choose a theme, pick an accent, or enable the background service. Dismiss the tile with **×** and bring it back from **Settings → Quick setup → Show**.

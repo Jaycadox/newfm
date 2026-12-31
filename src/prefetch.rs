@@ -13,6 +13,15 @@ fn rotational(dev: &str) -> Option<bool> {
     if !["nvme", "sd", "mmcblk"].iter().any(|p| name.starts_with(p)) {
         return None;
     }
+    if disk
+        .components()
+        .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"usb"))
+        || fs::read_to_string(disk.join("removable"))
+            .ok()
+            .is_some_and(|s| s.trim() == "1")
+    {
+        return None;
+    }
     match fs::read_to_string(disk.join("queue/rotational"))
         .ok()?
         .trim()
@@ -23,6 +32,14 @@ fn rotational(dev: &str) -> Option<bool> {
     }
 }
 fn mounts(info: &str, path: &Path, device: impl Fn(&str) -> Option<bool>) -> bool {
+    local_mount(info, path, device, true)
+}
+fn local_mount(
+    info: &str,
+    path: &Path,
+    device: impl Fn(&str) -> Option<bool>,
+    avoid_children: bool,
+) -> bool {
     let mut best = None;
     for line in info.lines() {
         let Some((left, right)) = line.split_once(" - ") else {
@@ -37,7 +54,7 @@ fn mounts(info: &str, path: &Path, device: impl Fn(&str) -> Option<bool>) -> boo
                 .replace("\\012", "\n")
                 .replace("\\134", "\\"),
         );
-        if root.parent() == Some(path) {
+        if avoid_children && root.parent() == Some(path) {
             return false;
         }
         if path.starts_with(&root)
@@ -51,6 +68,12 @@ fn mounts(info: &str, path: &Path, device: impl Fn(&str) -> Option<bool>) -> boo
     matches!(best,Some((_,dev,Some("ext4"|"ext3"|"xfs"|"f2fs"|"btrfs"))) if device(dev)==Some(false))
 }
 pub fn local(path: &Path) -> bool {
+    local_impl(path, true)
+}
+pub fn local_volume(path: &Path) -> bool {
+    local_impl(path, false)
+}
+fn local_impl(path: &Path, avoid_children: bool) -> bool {
     if !path.is_absolute()
         || path
             .components()
@@ -61,7 +84,11 @@ pub fn local(path: &Path) -> bool {
     let Ok(info) = fs::read_to_string("/proc/self/mountinfo") else {
         return false;
     };
-    if !mounts(&info, path, rotational) {
+    if !(if avoid_children {
+        mounts(&info, path, rotational)
+    } else {
+        local_mount(&info, path, rotational, false)
+    }) {
         return false;
     }
     let mut at = PathBuf::new();

@@ -245,6 +245,7 @@ impl Browser {
                 Shell(id) => self.dock.sessions.contains_key(&id),
                 Preview => self.inspector_dir.is_some(),
                 Places => !self.settings.no_sidebar,
+                Tool(_) => true,
             },
             cx,
         );
@@ -311,6 +312,7 @@ impl Browser {
             }
             Preview => self.preview_focus.focus(w, cx),
             Places => self.focus.focus(w, cx),
+            Tool(k) => self.tools.focus(k, w, cx),
         }
         cx.notify()
     }
@@ -329,6 +331,12 @@ impl Browser {
         match item {
             Shell(id) => self.close_terminal(id, w, cx),
             Preview => self.close_preview(w, cx),
+            Tool(k) => {
+                self.tools.close(k);
+                self.workspace.discard(|t| t != item, cx);
+                self.focus.focus(w, cx);
+                cx.notify()
+            }
             Places => {
                 self.settings.no_sidebar = true;
                 self.workspace.places_folded = false;
@@ -395,6 +403,7 @@ impl Browser {
         if !self.workspace.custom() {
             self.customize(w);
         }
+        self.tools = Default::default();
         self.workspace = Workspace {
             main,
             ..Workspace::new(w)
@@ -456,7 +465,7 @@ impl Browser {
         self.return_surface(id, cx);
         true
     }
-    fn focus_in_window(&self, id: WindowId, item: Item, cx: &mut Context<Self>) {
+    pub(super) fn focus_in_window(&self, id: WindowId, item: Item, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
         cx.defer(move |cx| {
             if let Some(handle) = cx.windows().into_iter().find(|h| h.window_id() == id) {
@@ -529,6 +538,7 @@ impl Browser {
             move |w, cx| {
                 w.set_window_title(match item {
                     Places => "NewFM — Places",
+                    Tool(k) => k.title(),
                     Preview => "NewFM — Preview",
                     Shell(_) => "NewFM — Terminal",
                     _ => "NewFM — Files",
@@ -623,6 +633,7 @@ impl Browser {
     fn tile_name(&self, item: Item) -> String {
         match item {
             Places => "Places".into(),
+            Tool(k) => k.title().into(),
             Files(i) => self.folder_label(&self.panes[i].tab().path),
             Shell(id) => self
                 .dock
@@ -678,6 +689,7 @@ impl Browser {
             _ => {
                 let max = match tab {
                     Places => 145.,
+                    Tool(_) => 225.,
                     Files(_) => 170.,
                     Shell(_) => 236.,
                     Preview => 290.,
@@ -783,6 +795,7 @@ impl Browser {
                     };
                     icon(glyph, 16., color).into_any_element()
                 }
+                Tool(k) => icon(k.icon(), 16., self.accent()).into_any_element(),
                 Places => icon("panels-top-left", 16., palette().soft).into_any_element(),
                 Preview => icon("eye", 16., 0x73ceab).into_any_element(),
             };
@@ -796,6 +809,7 @@ impl Browser {
                 Shell(id) => self.dock.active == id && self.term_focus.is_focused(w),
                 Preview => self.preview_focus.is_focused(w),
                 Places => false,
+                Tool(k) => self.tools.focused(w, cx) == Some(k),
             };
             let reserved = (g.tabs.len() - 1) as f32 * 136.;
             let budget = if active {
@@ -896,7 +910,7 @@ impl Browser {
             let dest = match tab {
                 Files(i) => Some(Destination::Folder(self.panes[i].tab().path.clone())),
                 Shell(id) => Some(Destination::Terminal(id)),
-                Preview | Places => None,
+                Preview | Places | Tool(_) => None,
             };
             if let Some(dest) = dest {
                 button_tab = drag::target(button_tab, cx.weak_entity(), dest, self.tint())
@@ -952,7 +966,7 @@ impl Browser {
                     );
                 }
             }
-            Places => {}
+            Places | Tool(_) => {}
             Preview => {
                 if let Some(e) = preview {
                     if meta_room > 0. {
@@ -1156,6 +1170,7 @@ impl Browser {
             let label = self.tile_name(tab);
             let glyph = match tab {
                 Places => "panels-top-left",
+                Tool(k) => k.icon(),
                 Files(_) => "folder",
                 Shell(_) => "terminal",
                 Preview => "eye",
@@ -1352,6 +1367,7 @@ impl Browser {
                     .size_full()
                     .track_focus(&self.term_focus),
                 Places => div().size_full().child(self.sidebar(cx)),
+                Tool(k) => self.tool_body(k, r.w, w, cx),
                 Preview => self.inspect(w, cx),
             };
             root = root.child(

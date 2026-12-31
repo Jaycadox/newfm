@@ -7,6 +7,7 @@ pub enum Category {
     Places,
     Bookmarks,
     Storage,
+    Tools,
 }
 use Category::{Bookmarks, Places, Storage};
 
@@ -17,6 +18,7 @@ pub struct Order {
     places: Vec<PathBuf>,
     drives: Vec<String>,
     extra: Vec<String>,
+    tools: Vec<tools::Kind>,
 }
 
 fn rank<T: Eq>(order: &[T], key: &T) -> usize {
@@ -48,12 +50,14 @@ enum Key {
     Bookmark(PathBuf),
     Drive(String),
     Extra(String),
+    Tool(tools::Kind),
 }
 impl Key {
     fn category(&self) -> Category {
         match self {
             Self::Heading(c) => *c,
             Self::Place(_) => Places,
+            Self::Tool(_) => Category::Tools,
             Self::Bookmark(_) => Bookmarks,
             _ => Storage,
         }
@@ -191,8 +195,8 @@ impl Browser {
             let _ = view.update(cx, |s, cx| s.scroll_sidebar(scrolling, w, cx));
         });
     }
-    fn categories(&self) -> [Category; 3] {
-        let mut categories = [Places, Bookmarks, Storage];
+    fn categories(&self) -> [Category; 4] {
+        let mut categories = [Places, Bookmarks, Storage, Category::Tools];
         categories.sort_by_key(|c| rank(&self.settings.sidebar.categories, c));
         categories
     }
@@ -213,6 +217,11 @@ impl Browser {
                     a,
                     &to.category(),
                 )
+            }
+            (Key::Tool(a), Key::Tool(b)) => {
+                let mut list = tools::Kind::ALL.to_vec();
+                list.sort_by_key(|k| rank(&self.settings.sidebar.tools, k));
+                reorder(&mut self.settings.sidebar.tools, &list, a, b)
             }
             (Key::Place(a), Key::Place(b)) => {
                 let current = self
@@ -321,6 +330,74 @@ impl Browser {
                         .map(|p| (label(p), "bookmark", p.clone()))
                         .collect(),
                 ),
+                Category::Tools => {
+                    places = places.child(
+                        row()
+                            .id("sidebar-tools")
+                            .px_2()
+                            .gap_2()
+                            .mt_1()
+                            .h(dp(26.))
+                            .flex_shrink_0()
+                            .cursor(CursorStyle::OpenHand)
+                            .child(icon("tools", 15., palette().soft))
+                            .child(small("Tools"))
+                            .map(|d| {
+                                self.sortable(d, Key::Heading(category), "Tools".into(), group, cx)
+                            }),
+                    );
+                    let mut list = tools::Kind::ALL.to_vec();
+                    list.sort_by_key(|k| rank(&self.settings.sidebar.tools, k));
+                    for (j, kind) in list.into_iter().enumerate() {
+                        let active = self.workspace.owner(Item::Tool(kind)).is_some();
+                        let cmd = kind.command();
+                        places = places.child(
+                            row()
+                                .id(("tool-link", kind as usize))
+                                .pl(dp(SIDEBAR_INDENT))
+                                .pr_1()
+                                .gap_2()
+                                .flex_shrink_0()
+                                .rounded(dp(3.))
+                                .h(dp(28.))
+                                .cursor_pointer()
+                                .hover(|d| d.bg(rgb(palette().hover)))
+                                .child(icon(
+                                    kind.icon(),
+                                    17.,
+                                    if active {
+                                        self.accent()
+                                    } else {
+                                        palette().soft
+                                    },
+                                ))
+                                .child(div().truncate().flex_1().child(kind.title()))
+                                .map(|d| {
+                                    self.sortable(d, Key::Tool(kind), kind.title().into(), j, cx)
+                                })
+                                .tooltip(move |w, cx| {
+                                    gpui::component::tooltip::Tooltip::new(format!(
+                                        "{}    {}   ·   Middle-click to split",
+                                        kind.title(),
+                                        key_label(cmd)
+                                    ))
+                                    .build(w, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Middle,
+                                    cx.listener(move |s, _, w, cx| {
+                                        s.open_tool(kind, layout::Side::Right, None, w, cx)
+                                    }),
+                                )
+                                .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                                    if !e.is_right_click() {
+                                        s.open_tool(kind, layout::Side::Tab, None, w, cx)
+                                    }
+                                })),
+                        );
+                    }
+                    continue;
+                }
                 Storage => {
                     places = self.storage_rows(places, group, cx);
                     continue;

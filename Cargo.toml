@@ -23,6 +23,7 @@ resvg = {version="0.49", default-features=false, features=["text","system-fonts"
 lru="0.16"
 fast_image_resize = "6.2"
 flate2 = "1"
+zstd = { version="0.13", default-features=false }
 tar = { version = "0.4", default-features = false }
 hayro = "0.10"
 hayro-jpeg2000 = "0.6"

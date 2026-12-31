@@ -14,6 +14,7 @@ pub enum Surface {
     Files(usize, &'static str),
     Code,
     Places,
+    Tools(crate::ui::tools::Kind),
     Settings,
     Properties,
     Sort,

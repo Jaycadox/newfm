@@ -9,6 +9,7 @@ pub(crate) mod drag;
 pub(crate) mod property_panel;
 mod setup;
 mod specimen;
+pub(crate) mod tools;
 pub(crate) mod workspace;
 use super::*;
 use crate::layout::Item;
@@ -3421,6 +3422,12 @@ impl Browser {
                     "Fast reopening after closing",
                     s.fast_reopen,
                 ),
+                (
+                    "search",
+                    "Keep Home index",
+                    "Background indexing for system search and disk usage on local SSDs",
+                    s.index_home,
+                ),
             ]
         };
         let toggles = toggle_rows(s);
@@ -3457,6 +3464,7 @@ impl Browser {
                     9 => s.common_sense = !on,
                     10 => s.mounts_first = !on,
                     11 => s.vim = !on,
+                    13 => return b.toggle_index(cx),
                     _ => {
                         s.fast_reopen = !on;
                         standby::rearm(s.fast_reopen);
@@ -3533,6 +3541,7 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new(hint).build(w,cx)
                         })
                     })
+                    .when(i == 13, |d|d.tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Cache names and sizes privately. The background service refreshes Home every six hours on local SSDs. Turn off to delete the cache.").build(w,cx)))
                     .when(i == 9, |d| {
                         d.tooltip(|w, cx| {
                             let hint = "Protect Home and system folders. Confirm risky changes before writing.";
