@@ -17,11 +17,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libssl-dev \
+            pkg-config libglib2.0-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libssl-dev \
             patchelf squashfs-tools desktop-file-utils \
             fonts-inter fonts-dejavu-core fontconfig xdg-utils libglib2.0-bin \
             git coreutils util-linux mount udisks2 imagemagick libheif-plugin-libde265 \
             ffmpegthumbnailer ffmpeg poppler-utils libmpv2
+          pkg-config --modversion glib-2.0 gobject-2.0 gio-2.0
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
