@@ -20,6 +20,7 @@ mod packages;
 mod paths;
 mod prefetch;
 mod properties;
+mod recycle;
 mod safety;
 mod service;
 mod standby;

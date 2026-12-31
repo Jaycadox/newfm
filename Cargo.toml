@@ -31,6 +31,7 @@ symphonia = { version = "0.5.5", features = ["aac", "isomp4", "mp3", "alac", "ai
 lofty = "0.22"
 nucleo-matcher = "0.3"
 libc = "0.2"
+percent-encoding = "2"
 rustix = {version="1",features=["fs","process","net","event"]}
 two-face = "0.5.3"
 syntect = {version="5.3", default-features=false, features=["parsing","regex-onig"]}

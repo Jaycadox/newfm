@@ -78,6 +78,15 @@ impl Policy {
             Rename(..) => ("Rename", 1),
             Batch(pairs) => ("Rename", pairs.len()),
             Trash(items) => ("Move to trash", items.len()),
+            Restore(_) => return None,
+            Remove(r) => (
+                if r.clear {
+                    "Clear Trash"
+                } else {
+                    "Delete immediately"
+                },
+                r.paths.len(),
+            ),
             Create(..) => ("Create", 1),
         };
         let personal = self
@@ -193,6 +202,24 @@ impl Policy {
                     .iter()
                     .any(|(src, dst)| src != dst && inspect(src, Some(dst)));
             }
+            Restore(_) => unreachable!(),
+            Remove(r) => {
+                r.paths.iter().any(|p| inspect(p, None));
+                if review.is_none() {
+                    review = Some(Review {
+                        action,
+                        reason: if r.clear {
+                            "Permanently delete all items in Trash? This cannot be undone."
+                        } else {
+                            "This permanently deletes the selection. It cannot be undone."
+                        },
+                        source: r.paths[0].clone(),
+                        target: None,
+                        count,
+                        blocked: false,
+                    });
+                }
+            }
             Trash(items) => {
                 items.iter().any(|p| inspect(p, None));
             }
@@ -225,9 +252,16 @@ impl Policy {
 }
 
 impl Browser {
-    pub(super) fn operate(&mut self, op: Operation, cx: &mut Context<Self>) {
+    pub(super) fn operate(&mut self, mut op: Operation, cx: &mut Context<Self>) {
         if self.busy || self.pending.is_some() {
             self.message = "Wait for the current operation to finish".into();
+            cx.notify();
+            return;
+        }
+        if let Operation::Paste(_, dir, _) = &op
+            && dir == crate::recycle::place()
+        {
+            self.message = "Use Move to trash to recycle items".into();
             cx.notify();
             return;
         }
@@ -236,7 +270,7 @@ impl Browser {
         {
             return;
         }
-        if !self.settings.common_sense {
+        if !self.settings.common_sense && !matches!(op, Operation::Remove(_)) {
             self.execute(op, cx);
             return;
         }
@@ -253,13 +287,23 @@ impl Browser {
         };
         self.busy = true;
         let check = cx.background_executor().spawn(async move {
-            let review = policy.check(&op);
-            (review, op)
+            if let Operation::Remove(request) = &mut op {
+                request.prepare()?;
+            }
+            Ok::<_, anyhow::Error>((policy.check(&op), op))
         });
         cx.spawn(async move |view, cx| {
-            let (review, operation) = check.await;
+            let result = check.await;
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
+                let (review, operation) = match result {
+                    Ok(value) => value,
+                    Err(e) => {
+                        s.message = format!("{e:#}");
+                        cx.notify();
+                        return;
+                    }
+                };
                 if let Some(review) = review {
                     s.pending = Some(Pending {
                         review,

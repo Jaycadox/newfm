@@ -433,6 +433,9 @@ pub type Snapshot = Arc<Vec<Entry>>;
 // One preview batch limits reordering to a single transition. A tab owns the
 // only strong request token, so closing or navigating cancels stale scans.
 pub fn scan(path: &Path, live: impl Fn() -> bool, preview: impl Fn(&[Entry])) -> Result<Snapshot> {
+    if path == crate::recycle::place() {
+        return crate::recycle::scan(live);
+    }
     let mut all = Vec::new();
     for item in fs::read_dir(path).with_context(|| format!("Cannot read {}", path.display()))? {
         if all.len() % 64 == 0 {
@@ -556,6 +559,8 @@ pub enum Operation {
     Rename(PathBuf, PathBuf),
     Paste(Vec<PathBuf>, PathBuf, bool),
     Trash(Vec<PathBuf>),
+    Remove(crate::recycle::Removal),
+    Restore(Vec<PathBuf>),
 }
 pub fn named(dir: &Path, name: &str) -> Result<PathBuf> {
     ensure!(
@@ -567,7 +572,7 @@ pub fn named(dir: &Path, name: &str) -> Result<PathBuf> {
     );
     Ok(dir.join(name))
 }
-fn move_new(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn move_new(src: &Path, dst: &Path) -> Result<()> {
     rustix::fs::renameat_with(
         rustix::fs::CWD,
         src,
@@ -609,6 +614,8 @@ impl Operation {
                 }
             }
             Self::Rename(a, b) => move_new(a, b)?,
+            Self::Remove(request) => request.run()?,
+            Self::Restore(paths) => crate::recycle::restore(paths)?,
             Self::Trash(paths) => {
                 for p in paths {
                     use gio::prelude::FileExt;

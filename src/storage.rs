@@ -188,7 +188,7 @@ impl Volume {
         .into()
     }
 }
-fn decoded(s: &str) -> String {
+pub(crate) fn decoded(s: &str) -> String {
     s.replace("\\040", " ")
         .replace("\\011", "\t")
         .replace("\\012", "\n")

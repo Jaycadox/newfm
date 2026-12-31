@@ -15,8 +15,8 @@ grim side-before.png
 drag_side 143 220 500
 test ! -e "$HOME/Alpha/Documents"
 drag_side 143 53
-drag_side 353 383
-drag_side 417 50
+drag_side 383 413
+drag_side 447 50
 grim side-after.png
 drag_side 82 110
 grim side-drives.png

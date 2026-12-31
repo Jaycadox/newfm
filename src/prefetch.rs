@@ -193,7 +193,8 @@ impl Browser {
         token: std::sync::Weak<()>,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.no_previews {
+        // The merged Trash may span sleeping removable disks.
+        if self.settings.no_previews || path == recycle::place() {
             return;
         }
         let mut neighbors = Vec::new();

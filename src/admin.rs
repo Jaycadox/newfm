@@ -134,6 +134,8 @@ pub fn affects(op: &Operation, dir: &Path) -> bool {
         Operation::Rename(a, b) => child(a) || child(b),
         Operation::Paste(paths, dst, cut) => dst == dir || (*cut && paths.iter().any(child)),
         Operation::Trash(paths) => paths.iter().any(child),
+        Operation::Remove(r) => r.paths.iter().any(child),
+        Operation::Restore(_) => true,
         Operation::Batch(pairs) => pairs.iter().any(|(a, b)| child(a) || child(b)),
     }
 }

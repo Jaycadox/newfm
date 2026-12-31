@@ -1,0 +1,45 @@
+# All writes target disposable files in the private XDG data directory.
+export XDG_CONFIG_HOME="$tmp/trash-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Recycle" "$tmp/trash-data"
+printf '{"setup_dismissed":true,"common_sense":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+printf 'recover me' > "$HOME/Recycle/Keep me.txt"
+XDG_DATA_HOME="$tmp/trash-data" "$app" "$HOME/Recycle" >"$tmp/trash-log" 2>&1 &
+pid=$!
+sleep 1
+trash_keys() { wtype -k Shift_L -s 100 "$@" -s 450; }
+trash_menu() {
+    move_cursor 270 78
+    echo '270 78 5' >&3
+    sleep .1
+    echo '270 78 4' >&3
+    sleep .25
+    grim "trash-$1.png"
+    trash_keys -d 15 "$2" -s 160 -k Return
+}
+trash_menu normal 'delete immediately'
+grim trash-confirm.png
+trash_keys -k Escape
+test -f "$HOME/Recycle/Keep me.txt"
+trash_keys -k Delete -s 200 -k Return
+test ! -e "$HOME/Recycle/Keep me.txt"
+test -f "$tmp/trash-data/Trash/files/Keep me.txt"
+trash_keys -M ctrl -k p -m ctrl -s 200 -d 14 'open trash' -s 150 -k Return
+grim trash-list.png
+trash_keys -M ctrl -k p -m ctrl -s 200 -d 14 'clear trash' -s 150 -k Return
+grim trash-clear.png
+trash_keys -k Escape
+test -f "$tmp/trash-data/Trash/files/Keep me.txt"
+trash_keys -d 12 "Keep me.txt" -s 200 -k Escape -s 150 -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$tmp/trash-data/Trash/files/Keep me.txt"
+trash_menu inside 'restore'
+grep -q 'recover me' "$HOME/Recycle/Keep me.txt"
+test ! -e "$tmp/trash-data/Trash/info/Keep me.txt.trashinfo"
+trash_keys -M alt -k Left -m alt
+trash_keys -k Home -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/Recycle/Keep me.txt"
+trash_keys -k Home -M shift -k Delete -m shift
+test -f "$HOME/Recycle/Keep me.txt"
+trash_keys -M ctrl -k Return -m ctrl
+test ! -e "$HOME/Recycle/Keep me.txt"
+test ! -e "$tmp/trash-data/Trash/files/Keep me.txt"
+finish_sample

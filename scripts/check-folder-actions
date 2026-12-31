@@ -24,14 +24,14 @@ copy_selected "$HOME/Documents/document"
 wtype -k Shift_L -s 100 -M ctrl -k w -m ctrl -s 320
 copy_selected "$HOME/Source/original"
 # Use the bookmark and drive rows with an unrelated file selected.
-folder_menu 85 353
+folder_menu 85 383
 grim bookmark-menu.png
 copy_selected "$HOME/Pictures"
 copy_selected "$HOME/Source/original"
-folder_menu 85 413
+folder_menu 85 443
 grim drive-menu.png
 copy_selected /
-folder_menu 85 353
+folder_menu 85 383
 wtype -k Shift_L -s 100 -d 10 'remove bookmark' -s 150 -k Return -s 250
 python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
 import json, sys

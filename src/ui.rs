@@ -416,6 +416,9 @@ fn folder_for(
     path: &std::path::Path,
     n: f32,
 ) -> AnyElement {
+    if path == recycle::place() {
+        return place_icon("trash-2", n);
+    }
     if let Some(v) = mounts.get(path) {
         return volume_icon(v, n);
     }
@@ -429,6 +432,9 @@ fn folder_for(
 }
 impl Browser {
     fn folder_label(&self, path: &std::path::Path) -> String {
+        if path == recycle::place() {
+            return "Trash".into();
+        }
         self.mounts
             .get(path)
             .filter(|v| v.application.is_some())
@@ -893,6 +899,9 @@ impl Browser {
                 break;
             }
             paths.push(p);
+            if p == recycle::place() {
+                break;
+            }
             room -= width + 21.;
         }
         for (j, p) in paths.into_iter().enumerate().rev() {
@@ -1022,7 +1031,43 @@ impl Browser {
         } else {
             String::new()
         };
+        let trash = t.path == recycle::place();
         let bar = bar
+            .when(trash && room > 600. && !t.selection.is_empty(), |d| {
+                d.child(
+                    button(("restore-trash", i))
+                        .w_auto()
+                        .px_2()
+                        .gap_1()
+                        .child(icon("arrow-up", 15., palette().soft))
+                        .child("Restore")
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.active = i;
+                            s.run(RestoreTrash, w, cx);
+                        })),
+                )
+            })
+            .when(trash, |d| {
+                d.child(
+                    button(("empty-trash", i))
+                        .w_auto()
+                        .px_2()
+                        .gap_1()
+                        .child(icon(
+                            "trash-2",
+                            16.,
+                            if palette().light { 0xb63c31 } else { 0xff897a },
+                        ))
+                        .when(room >= 380., |b| b.child("Clear Trash"))
+                        .tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new("Clear Trash").build(w, cx)
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.active = i;
+                            s.run(ClearTrash, w, cx);
+                        })),
+                )
+            })
             .when(t.access == admin::Access::Listing, |d| {
                 d.child(
                     button(("relock", i))
@@ -1114,7 +1159,7 @@ impl Browser {
                         ),
                 )
             })
-            .child(self.tool(Dock, i, cx))
+            .when(!trash, |d| d.child(self.tool(Dock, i, cx)))
             .when(room >= 345., |d| d.child(self.tool(Refresh, i, cx)))
             .child(div().w(px(1.)).h(dp(16.)).mx_1().bg(rgb(palette().line)));
         bar.child(
@@ -1149,7 +1194,7 @@ impl Browser {
                     }),
                 ),
         )
-        .when(room >= 530., |d| {
+        .when(!trash && room >= 530., |d| {
             d.child(self.tool(Pin, i, cx))
                 .child(self.tool(Folder, i, cx))
         })
@@ -2214,6 +2259,8 @@ impl Browser {
                     "Loading…"
                 } else if !t.filter.is_empty() {
                     "No matching files"
+                } else if t.path == recycle::place() {
+                    "Trash is empty"
                 } else {
                     "This folder is empty"
                 }
@@ -4642,6 +4689,8 @@ impl Browser {
                                 14.,
                                 if j == active {
                                     palette().text
+                                } else if matches!(act, DeleteNow | ClearTrash) {
+                                    if palette().light { 0xb63c31 } else { 0xff897a }
                                 } else {
                                     palette().soft
                                 },
@@ -4671,6 +4720,7 @@ impl Browser {
 fn place_icon(glyph: &'static str, n: f32) -> AnyElement {
     let px = |v: f32| gpui::px(units(v * n / 19.).max(1.));
     let (back, front, ink) = match glyph {
+        "trash-2" => return icon("trash-2", n, 0x95aabe).into_any_element(),
         "house" => (0x15977d, 0x60e1ba, 0x06463d),
         "account-group" => (0x418aca, 0x78c5ff, 0x133f71),
         "rocket-launch" => (0xcd6b42, 0xff9e70, 0x712a11),
@@ -6634,8 +6684,16 @@ impl Browser {
         let r = &pending.review;
         let p = palette();
         let warning = if p.light { 0x9d3429 } else { 0xffaa85 };
+        let permanent = matches!(pending.operation, Operation::Remove(_));
+        let clearing = matches!(&pending.operation, Operation::Remove(req) if req.clear);
         let title = if r.blocked {
             format!("{} blocked", r.action)
+        } else if clearing {
+            format!(
+                "Clear Trash · {} {}",
+                r.count,
+                if r.count == 1 { "item" } else { "items" }
+            )
         } else if r.count > 1 {
             format!("{} · {} items", r.action, r.count)
         } else {
@@ -6669,7 +6727,11 @@ impl Browser {
                     .gap_2()
                     .border_b_1()
                     .border_color(rgb(p.line))
-                    .child(icon("shield-lock", 16., warning))
+                    .child(icon(
+                        if permanent { "trash-2" } else { "shield-lock" },
+                        16.,
+                        warning,
+                    ))
                     .child(div().flex_1().truncate().child(title)),
             )
             .child(
@@ -6678,7 +6740,10 @@ impl Browser {
                     .py_2()
                     .gap_1()
                     .child(div().text_color(rgb(warning)).child(r.reason))
-                    .child(path_row("folder", &r.source))
+                    .when(
+                        !permanent || r.blocked || (!clearing && r.count == 1),
+                        |d| d.child(path_row("folder", &r.source)),
+                    )
                     .when_some(r.target.as_deref(), |d, path| {
                         d.child(path_row("arrow-right", path))
                     }),

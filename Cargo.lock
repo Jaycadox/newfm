@@ -4851,6 +4851,7 @@ dependencies = [
  "notify",
  "nucleo-matcher",
  "pelite",
+ "percent-encoding",
  "portable-pty",
  "quick-xml",
  "raw-window-handle",

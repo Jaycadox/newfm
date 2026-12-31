@@ -29,6 +29,10 @@ commands! {
  Rename,"Rename","pencil","f2";
  Properties,"Properties","file-cog","alt-enter";
  Trash,"Move to trash","trash-2","delete";
+ DeleteNow,"Delete immediately","trash-2","shift-delete";
+ ClearTrash,"Clear Trash","trash-2","";
+ RestoreTrash,"Restore","arrow-up","";
+ ShowTrash,"Open Trash","trash-2","";
  Info,"Toggle inspector","panel-right","space";
  PinPreview,"Pin preview","pin","shift-space";
 
@@ -147,12 +151,16 @@ impl Browser {
         let mut buf = vec![];
         let candidates: &[Cmd] = match &self.context_menu {
             None => ALL,
+            Some(menu) if menu.folder.as_deref() == Some(recycle::place()) => {
+                &[Open, OpenTab, OpenPane, OpenWindow, ClearTrash]
+            }
             Some(menu) if menu.folder.is_some() => &[
                 Open, OpenTab, OpenPane, OpenWindow, Other, ShellHere, Pin, CopyPath, Paste,
                 Properties,
             ],
             Some(_) => &[
                 Open,
+                RestoreTrash,
                 OpenArchive,
                 OpenTab,
                 OpenPane,
@@ -178,6 +186,8 @@ impl Browser {
                 CopyPath,
                 Rename,
                 Trash,
+                DeleteNow,
+                ClearTrash,
                 Select,
                 Hidden,
                 Refresh,
@@ -700,7 +710,30 @@ impl Browser {
             self.message = "Select one item first".into();
             return;
         }
-        if matches!(a, Rename | Cut | Copy | CopyPath | Trash) && n == 0 {
+        let in_trash = dir == recycle::place();
+        let a = if in_trash && a == Trash { DeleteNow } else { a };
+        if in_trash
+            && matches!(
+                a,
+                File | Folder
+                    | Rename
+                    | Cut
+                    | Compress
+                    | ShellHere
+                    | Pin
+                    | ExtractHere
+                    | ExtractFolderHere
+            )
+        {
+            self.message = "Restore the item before modifying it".into();
+            cx.notify();
+            return;
+        }
+        if matches!(
+            a,
+            Rename | Cut | Copy | CopyPath | Trash | DeleteNow | RestoreTrash
+        ) && n == 0
+        {
             self.message = "Select files or folders first".into();
             return;
         }
@@ -717,6 +750,7 @@ impl Browser {
                 a,
                 File | Folder
                     | Trash
+                    | DeleteNow
                     | Rename
                     | Cut
                     | Compress
@@ -733,6 +767,17 @@ impl Browser {
             return;
         }
         match a {
+            ShowTrash => self.go(recycle::place().to_owned(), true, cx),
+            RestoreTrash if in_trash => self.operate(Operation::Restore(self.selected()), cx),
+            RestoreTrash => return,
+            ClearTrash | DeleteNow => {
+                let clear = a == ClearTrash;
+                let paths = if clear { vec![] } else { self.selected() };
+                self.operate(
+                    Operation::Remove(recycle::Removal::new(paths, clear, in_trash)),
+                    cx,
+                );
+            }
             OpenArchive => {
                 if self.available(a) {
                     self.archive_start(Open, self.selected(), w, cx)
@@ -875,6 +920,13 @@ impl Browser {
                 }
             }
             Home => self.go(home(), true, cx),
+            Up if in_trash => {
+                if self.tab().back.is_empty() {
+                    self.go(home(), true, cx)
+                } else {
+                    self.run(Back, w, cx)
+                }
+            }
             Up => {
                 if let Some(p) = dir.parent() {
                     self.go(p.to_owned(), true, cx)
@@ -1622,6 +1674,19 @@ impl Cmd {
             Paste => ("Edit", "Transfer clipboard items into this folder."),
             CopyPath => ("Edit", "Copy absolute paths to the system clipboard."),
             Trash => ("File", "Send selected items to the desktop trash."),
+            DeleteNow => (
+                "File",
+                "Permanently delete the selection after confirmation.",
+            ),
+            ClearTrash => (
+                "Trash",
+                "Permanently delete all items in Trash after confirmation.",
+            ),
+            RestoreTrash => (
+                "Trash",
+                "Return selected items to their original locations.",
+            ),
+            ShowTrash => ("Trash", "Browse deleted files and folders."),
             PinPreview => ("File", "Keep this preview while browsing other items."),
             EditImage => ("Tools", "Crop, draw, label and filter a photo."),
             SortBy => ("View", "Order by name, type, modification time or size."),
@@ -1652,6 +1717,18 @@ impl Browser {
         let inside = self.archives.find(&t.path).is_some();
         let archive = n == 1 && t.inspected().is_some_and(archives::supported);
         match a {
+            DeleteNow => n > 0 && !inside,
+            RestoreTrash => n > 0 && t.path == recycle::place(),
+            ClearTrash => self
+                .context_menu
+                .as_ref()
+                .is_none_or(|menu| menu.folder.as_deref().unwrap_or(&t.path) == recycle::place()),
+            Trash | File | Folder | Rename | Cut | Paste | Pin | Compress | ShellHere
+            | ExtractHere | ExtractFolderHere
+                if t.path == recycle::place() =>
+            {
+                false
+            }
             OpenArchive => archive,
             ExtractHere | ExtractTo | ExtractFolderHere | ExtractFolderTo => archive && !inside,
             Compress => n > 0 && !inside,
