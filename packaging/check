@@ -10,6 +10,13 @@ export PATH="$root/bin:$PATH"
 # Read the packaged SVG through its .DirIcon symlink without external tools.
 PATH=/nonexistent "$root/bin/newfm" --newfm-package "$1" > icon.rgba
 test "$(stat -c %s icon.rgba)" = 147464
+mkdir -p snap/meta/gui
+cp squashfs-root/newfm.svg snap/meta/gui/icon.svg
+for codec in gzip xz lz4 zstd; do
+    mksquashfs snap "$codec.snap" -noappend -comp "$codec" -processors 2 -no-progress >/dev/null
+    PATH=/nonexistent "$root/bin/newfm" --newfm-package "$PWD/$codec.snap" > "$codec.rgba"
+    cmp icon.rgba "$codec.rgba"
+done
 [[ $(fc-match -f '%{file}' Inter) == "$root"/share/fonts/* ]]
 [[ $(fc-match -f '%{file}' 'DejaVu Sans Mono') == "$root"/share/fonts/* ]]
 git --version

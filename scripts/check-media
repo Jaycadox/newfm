@@ -33,11 +33,11 @@ sleep .3
 grim media-seek.png
 finish_sample
 preview_sample PDF
-pdf_worker=$(pgrep -P "$pid" -f -- "--newfm-pdf")
+pdf_worker=$(pgrep -P "$pid" -f -- "--newfm-pdf ")
 click_at 1200 815
 wtype -k Shift_L -s 100 -k Page_Down -s 550
 grim media-second.png
-[[ $(pgrep -P "$pid" -f -- "--newfm-pdf") == "$pdf_worker" ]]
+[[ $(pgrep -P "$pid" -f -- "--newfm-pdf ") == "$pdf_worker" ]]
 finish_sample
 preview_sample Office
 sleep 2

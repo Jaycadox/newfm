@@ -11,6 +11,7 @@ sleep 1.3
 grim setup-start.png
 click_at 99 777
 sleep .5
+grim doctor-overview.png
 wtype -k Shift_L -s 100 -d 20 'ffmpeg' -s 250
 grim doctor-before.png
 ln -s /usr/bin/true "$tmp/setup-bin/ffmpeg"

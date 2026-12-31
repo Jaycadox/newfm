@@ -53,7 +53,10 @@ impl Browser {
         }
         format!(
             "{}/{}",
-            self.doctor.iter().filter(|r| r.found).count(),
+            self.doctor
+                .iter()
+                .filter(|r| r.status == doctor::Status::Ready)
+                .count(),
             self.doctor.len()
         )
     }
@@ -221,16 +224,17 @@ impl Browser {
                 (f32::from(content_bounds(w).size.height) - units(130.)).min(units(490.))
             ));
         let mut any = false;
-        for (found, label) in [(false, "Missing"), (true, "Available")] {
+        use doctor::Status::*;
+        for (state, label) in [
+            (Limited, "Limited"),
+            (Missing, "Unavailable"),
+            (Ready, "Available"),
+        ] {
+            let found = state == Ready;
             let matches: Vec<_> = self
                 .doctor
                 .iter()
-                .filter(|r| {
-                    r.found == found
-                        && format!("{} {} {label}", r.feature, r.helper)
-                            .to_lowercase()
-                            .contains(&query)
-                })
+                .filter(|r| r.status == state && r.matches(&query, label))
                 .collect();
             if matches.is_empty() {
                 continue;
@@ -251,34 +255,55 @@ impl Browser {
                     .flex_shrink_0(),
             );
             for r in matches {
-                let helper = r.helper.clone();
+                let copy = r.missing.clone();
+                let hint = if found {
+                    r.detail.clone()
+                } else {
+                    format!("{} · Click to copy missing requirements", r.detail)
+                };
+                let label = if found {
+                    r.provider.clone()
+                } else {
+                    copy.clone()
+                };
+                let label = label.replace("/usr/bin/", "");
                 body = body.child(
                     row()
                         .id(r.feature)
-                        .cursor_pointer()
                         .rounded(dp(4.))
                         .hover(|d| d.bg(rgb(p.hover)))
-                        .tooltip(|w, cx| {
-                            gpui::component::tooltip::Tooltip::new("Copy helper name").build(w, cx)
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                         })
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(helper.clone()))
+                        .when(!found, |d| {
+                            d.cursor_pointer().on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                            })
                         })
                         .h(dp(29.))
                         .flex_shrink_0()
                         .gap_2()
                         .px_2()
-                        .child(icon(if found { "check" } else { "minus" }, 14., color))
+                        .child(icon(
+                            match state {
+                                Ready => "check",
+                                Limited => "alert",
+                                Missing => "minus",
+                            },
+                            14.,
+                            color,
+                        ))
                         .child(div().flex_1().truncate().child(marked(
                             r.feature,
                             &self.query,
                             false,
                         )))
-                        .child(small(r.helper.clone()).text_color(rgb(if found {
-                            p.soft
-                        } else {
-                            p.text
-                        }))),
+                        .child(
+                            small(label)
+                                .max_w(dp(245.))
+                                .truncate()
+                                .text_color(rgb(if found { p.soft } else { p.text })),
+                        ),
                 );
             }
         }

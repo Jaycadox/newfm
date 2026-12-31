@@ -20,8 +20,10 @@ pub const TERMINALS: &[&str] = &[
 #[derive(PartialEq, Debug)]
 pub struct Check {
     pub feature: &'static str,
-    pub helper: String,
-    pub found: bool,
+    pub status: Status,
+    pub provider: String,
+    pub detail: String,
+    pub missing: String,
 }
 
 pub fn executable(path: &Path) -> bool {
@@ -52,120 +54,206 @@ fn services(bus: gio::BusType) -> HashSet<String> {
     names
 }
 
-fn tools(dirs: &[PathBuf]) -> Vec<Check> {
-    let mut rows = Vec::new();
-    for (feature, name) in [
-        ("Open with desktop apps", "xdg-open"),
-        ("Network mounts", "gio"),
-        ("Drive discovery", "lsblk"),
-        ("Removable drives", "udisksctl"),
-        ("Unmount fallback", "umount"),
-        ("File identification", "/usr/bin/file"),
-        ("Git integration", "git"),
-        ("Extra image formats and layered graphics", "magick"),
-        ("Video thumbnails", "ffmpegthumbnailer"),
-        ("Extra audio codecs and frame previews", "ffmpeg"),
-        ("Extra audio metadata", "ffprobe"),
-        ("Extra archives (7z, RAR and others)", "bsdtar"),
-        ("Office documents", "/usr/bin/libreoffice"),
-        ("CAD models", "/usr/bin/DRAWEXE"),
-        ("Conversion sandbox", "bwrap"),
-        ("Shell scripts", "/usr/bin/bash"),
-        ("Python syntax", "/usr/bin/python3"),
-        ("GRUB syntax", "/usr/bin/grub-script-check"),
-        ("Systemd unit checks", "/usr/bin/systemd-analyze"),
-        ("Administrator fallback", "/usr/bin/sudo"),
-        ("Terminal shell", "sh"),
-    ] {
-        rows.push(Check {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    Missing,
+    Limited,
+    Ready,
+}
+
+impl Check {
+    fn built_in(feature: &'static str, detail: &'static str) -> Self {
+        Self {
             feature,
-            helper: name.into(),
-            found: if Path::new(name).is_absolute() {
-                executable(Path::new(name))
-            } else {
-                dirs.iter().any(|dir| executable(&dir.join(name)))
-            },
-        });
+            status: Status::Ready,
+            provider: "Built in".into(),
+            detail: detail.into(),
+            missing: String::new(),
+        }
     }
-    let package = ["unsquashfs", "7zz", "7z"]
+    fn with_fallback(mut self, label: &str, present: bool) -> Self {
+        if present {
+            self.provider.push_str(" + ");
+            self.provider.push_str(label);
+        } else {
+            self.detail
+                .push_str(&format!(" · Optional {label} fallback unavailable"));
+        }
+        self
+    }
+    // Each requirement is an AND. Resolve interchangeable providers first.
+    fn requires(
+        feature: &'static str,
+        partial: Option<&str>,
+        requirements: &[(&str, bool)],
+    ) -> Self {
+        let missing = requirements
+            .iter()
+            .filter(|(_, ok)| !*ok)
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let provider = requirements
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let status = if missing.is_empty() {
+            Status::Ready
+        } else if partial.is_some() {
+            Status::Limited
+        } else {
+            Status::Missing
+        };
+        let detail = match status {
+            Status::Ready => format!("Provided by {provider}"),
+            Status::Limited => format!("{}. Full support needs {missing}", partial.unwrap()),
+            Status::Missing => format!("Requires {provider}"),
+        };
+        Self {
+            feature,
+            status,
+            provider,
+            detail,
+            missing,
+        }
+    }
+    pub fn matches(&self, query: &str, label: &str) -> bool {
+        let terms = format!(
+            "{} {} {} {} {label}",
+            self.feature, self.provider, self.detail, self.missing
+        )
+        .to_lowercase();
+        query.split_whitespace().all(|term| terms.contains(term))
+    }
+}
+
+fn features(has: impl Fn(&str) -> bool) -> Vec<Check> {
+    let mut rows = vec![
+        Check::built_in(
+            "Image previews",
+            "JPEG, PNG, SVG, GIF, WebP, TIFF, JPEG 2000, Farbfeld and more",
+        ),
+        Check::built_in(
+            "Layered artwork",
+            "PSD and PSB composites, Krita and OpenRaster previews",
+        ),
+        Check::built_in("PDF previews", "Hayro renders pages locally").with_fallback(
+            "Poppler",
+            has("libpoppler-glib.so.8") || (has("pdfinfo") && has("pdftoppm")),
+        ),
+        Check::built_in(
+            "AppImage and Snap icons",
+            "SquashFS reader for gzip, XZ, LZ4 and Zstandard",
+        )
+        .with_fallback("unsquashfs", has("unsquashfs"))
+        .with_fallback("7-Zip", has("7zz") || has("7z")),
+        Check::built_in("Archives and ebooks", "ZIP, TAR, TAR.GZ, EPUB, CBZ and CBT"),
+        Check::built_in("Audio waveforms and tags", "WAV, FLAC, MP3 and more")
+            .with_fallback("ffmpeg", has("ffmpeg"))
+            .with_fallback("ffprobe", has("ffprobe")),
+        Check::built_in("3D model previews", "OBJ, STL, 3MF, glTF, GLB and Collada"),
+        Check::built_in(
+            "Text and code previews",
+            "Syntax highlighting and rendered Markdown",
+        ),
+    ];
+    for (feature, program) in [
+        ("Open with desktop apps", "xdg-open"),
+        ("Git status and history", "git"),
+        ("Extra image formats", "magick"),
+        ("7z and RAR archives", "bsdtar"),
+        ("Detailed file identification", "/usr/bin/file"),
+        ("Shell syntax checks", "/usr/bin/bash"),
+        ("Python syntax checks", "/usr/bin/python3"),
+        ("GRUB script checks", "/usr/bin/grub-script-check"),
+        ("Unmount network filesystems", "umount"),
+        ("Protected editor saves via sudo", "/usr/bin/sudo"),
+        ("Audio and video playback", "libmpv.so.2"),
+    ] {
+        rows.push(Check::requires(feature, None, &[(program, has(program))]));
+    }
+    let shell = portable_pty::CommandBuilder::new_default_prog().get_shell();
+    rows.push(Check::requires(
+        "Integrated terminal",
+        None,
+        &[(&shell, has(&shell))],
+    ));
+    let thumb = ["ffmpegthumbnailer", "ffmpeg"]
         .into_iter()
-        .find(|name| dirs.iter().any(|d| executable(&d.join(name))));
+        .find(|name| has(name));
+    rows.push(Check::requires(
+        "Video thumbnails",
+        None,
+        &[(
+            thumb.unwrap_or("ffmpegthumbnailer or ffmpeg"),
+            thumb.is_some(),
+        )],
+    ));
     let terminal = TERMINALS
         .iter()
         .copied()
-        .find(|name| executable(&Path::new("/usr/bin").join(name)));
-    for (feature, found, fallback) in [
-        ("AppImage and Snap icons", package, "unsquashfs / 7zz / 7z"),
+        .find(|name| has(&format!("/usr/bin/{name}")));
+    rows.push(Check::requires(
+        "External terminal",
+        None,
+        &[(
+            terminal.unwrap_or("xdg-terminal-exec or terminal"),
+            terminal.is_some(),
+        )],
+    ));
+    for (feature, partial, requirements) in [
         (
-            "External terminal",
-            terminal,
-            "xdg-terminal-exec or terminal",
+            "Office previews",
+            Some("Text and embedded previews available. Page layout needs conversion"),
+            &["/usr/bin/libreoffice", "bwrap"][..],
+        ),
+        ("CAD previews", None, &["/usr/bin/DRAWEXE", "bwrap"]),
+        (
+            "Drive discovery",
+            Some("Mounted volumes available. Unmounted devices need lsblk"),
+            &["lsblk"],
+        ),
+        ("Mount and eject devices", None, &["udisksctl", "UDisks2"]),
+        ("Disconnect virtual shares", None, &["gio", "GVfs"]),
+        (
+            "Administrator file access",
+            None,
+            &["gvfsd-admin", "GVfs", "Polkit"],
+        ),
+        (
+            "Systemd unit checks",
+            Some("Basic unit checks available"),
+            &["/usr/bin/systemd-analyze"],
         ),
     ] {
-        rows.push(Check {
-            feature,
-            helper: found.unwrap_or(fallback).into(),
-            found: found.is_some(),
-        });
+        let deps: Vec<_> = requirements.iter().map(|&id| (id, has(id))).collect();
+        rows.push(Check::requires(feature, partial, &deps));
     }
+    rows.sort_by_key(|r| r.feature);
     rows
 }
 
 pub fn scan() -> Vec<Check> {
     let dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
-    let mut rows = tools(&dirs);
-    let library = "libmpv.so.2";
-    let found = library_present(library);
-    let sessions = library_present("libpoppler-glib.so.8");
-    rows.push(Check {
-        feature: "PDF previews",
-        helper: if sessions {
-            "libpoppler-glib.so.8"
-        } else {
-            "poppler-glib or poppler-utils"
-        }
-        .into(),
-        found: sessions
-            || ["pdfinfo", "pdftoppm"]
-                .iter()
-                .all(|name| dirs.iter().any(|dir| executable(&dir.join(name)))),
-    });
-    rows.push(Check {
-        feature: "Audio and video playback",
-        helper: library.into(),
-        found,
-    });
-    rows.push(Check {
-        feature: "Administrator file access",
-        helper: "gvfsd-admin".into(),
-        found: [
+    let system = services(gio::BusType::System);
+    let session = services(gio::BusType::Session);
+    features(|id| match id {
+        "UDisks2" => system.contains("org.freedesktop.UDisks2"),
+        "Polkit" => system.contains("org.freedesktop.PolicyKit1"),
+        "GVfs" => session.contains("org.gtk.vfs.Daemon"),
+        "libmpv.so.2" | "libpoppler-glib.so.8" => library_present(id),
+        "gvfsd-admin" => [
             "/usr/lib",
             "/usr/libexec",
             "/usr/lib/gvfs",
             "/usr/libexec/gvfs",
         ]
         .iter()
-        .any(|dir| executable(&Path::new(dir).join("gvfsd-admin"))),
-    });
-    let system = services(gio::BusType::System);
-    let session = services(gio::BusType::Session);
-    for (feature, name, bus) in [
-        ("Disk management", "org.freedesktop.UDisks2", &system),
-        (
-            "Polkit authorization",
-            "org.freedesktop.PolicyKit1",
-            &system,
-        ),
-        ("Virtual filesystems", "org.gtk.vfs.Daemon", &session),
-    ] {
-        rows.push(Check {
-            feature,
-            helper: name.into(),
-            found: bus.contains(name),
-        });
-    }
-    rows.sort_by_key(|r| r.found);
-    rows
+        .any(|dir| executable(&Path::new(dir).join(id))),
+        _ if Path::new(id).is_absolute() => executable(Path::new(id)),
+        _ => dirs.iter().any(|dir| executable(&dir.join(id))),
+    })
 }
 
 fn library_present(library: &str) -> bool {
@@ -197,23 +285,49 @@ fn library_present(library: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn check(feature: &str, available: &[&str]) -> Check {
+        features(|id| available.contains(&id))
+            .into_iter()
+            .find(|r| r.feature == feature)
+            .unwrap()
+    }
     #[test]
-    fn refresh_tracks_install_permissions_alternatives_and_removal() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = [tmp.path().to_path_buf()];
-        let package = || {
-            tools(&dirs)
-                .into_iter()
-                .find(|r| r.feature.contains("AppImage"))
-                .unwrap()
-        };
-        let path = tmp.path().join("7zz");
-        std::fs::write(&path, []).unwrap();
-        assert!(!package().found);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(package().found);
-        assert_eq!(package().helper, "7zz");
-        std::fs::remove_file(path).unwrap();
-        assert!(!package().found);
+    fn builtins_do_not_require_fallbacks() {
+        for title in [
+            "AppImage and Snap icons",
+            "PDF previews",
+            "Audio waveforms and tags",
+            "Image previews",
+        ] {
+            assert_eq!(check(title, &[]).status, Status::Ready);
+        }
+        for (name, tool) in [
+            ("PDF previews", "libpoppler-glib.so.8"),
+            ("AppImage and Snap icons", "unsquashfs"),
+        ] {
+            assert_ne!(check(name, &[]).provider, check(name, &[tool]).provider);
+        }
+    }
+    #[test]
+    fn alternatives_and_partial_support() {
+        for exe in ["ffmpeg", "ffmpegthumbnailer"] {
+            assert_eq!(check("Video thumbnails", &[exe]).status, Status::Ready);
+        }
+        let office = check("Office previews", &["/usr/bin/libreoffice"]);
+        assert_eq!(office.status, Status::Limited);
+        assert_eq!(office.missing, "bwrap");
+        assert!(office.matches("office bwrap", "Limited"));
+        assert_eq!(
+            check("Office previews", &["/usr/bin/libreoffice", "bwrap"]).status,
+            Status::Ready
+        );
+        assert_eq!(
+            check("Mount and eject devices", &["udisksctl"]).missing,
+            "UDisks2"
+        );
+        assert_eq!(
+            check("Administrator file access", &["GVfs", "Polkit"]).missing,
+            "gvfsd-admin"
+        );
     }
 }

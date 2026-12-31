@@ -396,7 +396,7 @@ impl Browser {
                     match a {
                         Storage => "Search drives, mounts and shares…",
                         Settings => "Search settings…",
-                        Doctor => "Doctor · Search features and helpers…",
+                        Doctor => "Doctor · Search features…",
                         InterfaceFont => "Interface font…",
                         MonoFont => "Monospace font…",
                         SyntaxTheme => "Search syntax themes…",
@@ -1529,7 +1529,10 @@ impl Cmd {
                 "Appearance",
                 "Change syntax highlighting colors for code and text previews.",
             ),
-            Doctor => ("Tools", "Check installed programs and services."),
+            Doctor => (
+                "Tools",
+                "Check available features and missing requirements.",
+            ),
             Settings => ("Tools", "Open appearance and behavior preferences."),
             Rename => ("File", "Rename one item or preview a batch pattern."),
             Copy => ("Edit", "Copy selected items to the NewFM clipboard."),

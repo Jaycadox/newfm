@@ -6,12 +6,15 @@ python - "$HOME" <<'PY'
 import gzip, io, sys, tarfile, zipfile
 from pathlib import Path
 from PIL import Image
-for i,ext in enumerate(('jpg','png','svg','svgz','cbz','cbt')):
+for i,ext in enumerate(('jpg','png','svg','svgz','cbz','cbt','jp2','ff')):
     path=Path(sys.argv[1])/('Native-'+ext)/('sample.'+ext)
     path.parent.mkdir()
-    color=(32+32*i,177,87)
+    color=(24+30*i,177,87)
     image=Image.new('RGB',(500,500),color)
-    if ext in ('svg','svgz'):
+    if ext=="ff":
+        import struct
+        path.write_bytes(b"farbfeld"+struct.pack(">II",500,500)+struct.pack(">4H",*(x*257 for x in color),65535)*250000)
+    elif ext in ("svg","svgz"):
         data=('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500">'
               '<rect width="500" height="500" fill="#%02x%02x%02x"/></svg>'%color).encode()
         path.write_bytes(gzip.compress(data) if ext=='svgz' else data)
@@ -30,7 +33,7 @@ for i,ext in enumerate(('jpg','png','svg','svgz','cbz','cbt')):
     else:
         image.save(path)
 PY
-for ext in jpg png svg svgz cbz cbt; do
+for ext in jpg png svg svgz cbz cbt jp2 ff; do
     PATH="$tmp/no-tools" "$app" "$HOME/Native-$ext" >"$tmp/native-$ext.log" 2>&1 &
     pid=$!
     sleep .8
@@ -40,7 +43,25 @@ for ext in jpg png svg svgz cbz cbt; do
 done
 python - <<'PY'
 from PIL import Image
-for i,ext in enumerate(('jpg','png','svg','svgz','cbz','cbt')):
+for i,ext in enumerate(('jpg','png','svg','svgz','cbz','cbt','jp2','ff')):
     pixel=Image.open('native-'+ext+'.png').convert('RGB').getpixel((1070,452))
-    assert all(abs(a-b)<10 for a,b in zip(pixel,(32+32*i,177,87))), (ext,pixel)
+    assert all(abs(a-b)<10 for a,b in zip(pixel,(24+30*i,177,87))), (ext,pixel)
 PY
+# Without bwrap, DOCX still offers selectable text. Two clicks select a line.
+mkdir "$HOME/Native-docx"
+python - "$HOME/Native-docx/Notes.docx" <<'PY'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1],"w") as z:
+    z.writestr("word/document.xml",'<w:document xmlns:w="urn:word"><w:p><w:r><w:t>Native document preview</w:t></w:r></w:p></w:document>')
+PY
+PATH="$tmp/no-tools" "$app" "$HOME/Native-docx" >"$tmp/native-docx.log" 2>&1 &
+pid=$!
+sleep .8
+wtype -k Shift_L -s 90 -k space -s 650
+grim native-docx.png
+click_at 850 87
+click_at 850 87
+wtype -k Shift_L -s 90 -M ctrl -k c -m ctrl -s 150
+wl-paste -n | grep -F 'Native document preview'
+finish_sample
