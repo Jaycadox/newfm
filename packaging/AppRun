@@ -1,6 +1,10 @@
 #!/bin/bash
 set -eu
-root=$(dirname "$(realpath "$0")")
+# The Type 2 runtime supplies an absolute path. Avoid two external commands
+# on every activation, including a hand-off to the background service.
+entry=$0
+if [[ $entry != /* || -L $entry ]]; then entry=$(realpath -- "$entry"); fi
+root=${entry%/*}
 unset NEWFM_HOST_FONTS
 export NEWFM_HOST_PATH="$PATH"
 if [[ -v FONTCONFIG_FILE ]]; then export NEWFM_HOST_FONTS="$FONTCONFIG_FILE"; fi

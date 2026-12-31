@@ -15,10 +15,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build tools and runtime dependencies
         run: |
+          # Use the same signed Noble repositories for binaries and sources.
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libglib2.0-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libssl-dev \
-            patchelf squashfs-tools desktop-file-utils \
+            build-essential nasm meson ninja-build python3-jinja2 libass-dev libdav1d-dev libopus-dev \
+            libpipewire-0.3-dev libpulse-dev libasound2-dev libdrm-dev libva-dev libffmpeg-nvenc-dev \
+            zlib1g-dev patchelf squashfs-tools desktop-file-utils \
             fonts-inter fonts-dejavu-core fontconfig xdg-utils libglib2.0-bin \
             git coreutils util-linux mount udisks2 imagemagick libheif-plugin-libde265 \
             ffmpegthumbnailer ffmpeg poppler-utils libpoppler-glib-dev libmpv2
@@ -26,10 +30,18 @@ jobs:
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: appimage-release
-      - run: cargo build --locked --release
+          key: appimage-dist
+      - run: cargo build --locked --profile dist
+      - name: Build local playback libraries and retain matching source packages
+        run: |
+          mkdir -p dist "$RUNNER_TEMP/media-sources"
+          cd "$RUNNER_TEMP/media-sources"
+          apt-get source ffmpeg mpv libplacebo
+          cp "$GITHUB_WORKSPACE/packaging/media" .
+          tar -cf "$GITHUB_WORKSPACE/dist/NewFM-media-source.tar" media ffmpeg_* mpv_* libplacebo_*
+          ./media "$RUNNER_TEMP/media"
       - name: Package and smoke test
-        run: packaging/build
+        run: packaging/build "$RUNNER_TEMP/media"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: NewFM-x86_64

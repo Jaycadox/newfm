@@ -1,6 +1,7 @@
 #!/bin/bash
-# Run from the checkout root on Ubuntu 24.04 after cargo build --release --locked.
+# Run from the checkout root on Ubuntu 24.04 after cargo build --profile dist --locked.
 set -euo pipefail
+media=$(realpath "${1:?pass the prefix built by packaging/media}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 app=$work/NewFM.AppDir
@@ -13,11 +14,13 @@ desktop-file-validate packaging/newfm.desktop
 cp packaging/{AppRun,newfm.desktop} "$app/"
 cp assets/icon.svg "$app/newfm.svg"
 ln -s newfm.svg "$app/.DirIcon"
-cp target/release/{newfm,newfm-launch} packaging/{magick,lsblk} "$bin/"
+cp target/dist/{newfm,newfm-launch} packaging/{magick,lsblk} "$bin/"
 cp /usr/bin/lsblk "$bin/lsblk.bin"
-cp -L /usr/bin/{git,unsquashfs,gio,xdg-open,ffmpeg,ffprobe,ffmpegthumbnailer,pdfinfo,pdftoppm,convert-im6.q16,udisksctl,umount} "$bin/"
+cp -L "$media"/bin/{ffmpeg,ffprobe} "$bin/"
+cp -L "$media/lib/libmpv.so.2" "$lib/"
+cp -L /usr/bin/{git,unsquashfs,gio,xdg-open,ffmpegthumbnailer,pdfinfo,pdftoppm,convert-im6.q16,udisksctl,umount} "$bin/"
 chmod 755 "$bin/umount"
-cp -L "$system"/{libmpv.so.2,libpoppler-glib.so.8,libwayland-client.so.0,libwayland-cursor.so.0,libX11.so.6,libXcursor.so.1} "$lib/"
+cp -L "$system"/{libpoppler-glib.so.8,libwayland-client.so.0,libwayland-cursor.so.0,libX11.so.6,libXcursor.so.1} "$lib/"
 cp "$system"/ImageMagick-6*/modules-Q16/coders/{jpeg,png,webp,gif,heic,bmp,tiff,psd,tga,dds,pnm,icon}.{so,la} "$lib/coders/"
 sed -i "s/^installed=yes/installed=no/" "$lib"/coders/*.la
 cp "$system"/libheif/plugins/*.so "$lib/heif/"
@@ -27,10 +30,10 @@ cp /usr/share/fonts/opentype/inter/Inter-{Regular,Medium,SemiBold,Bold}.otf \
    /usr/share/fonts/truetype/dejavu/DejaVuSans{,-Bold,Mono,Mono-Bold}.ttf "$share/fonts/"
 cp assets/mdi/{LICENSE,Apache-2.0.txt} "$share/licenses/"
 for pkg in git squashfs-tools libglib2.0-bin xdg-utils fontconfig ffmpeg ffmpegthumbnailer poppler-utils \
-           imagemagick-6.q16 udisks2 mount util-linux libmpv2 fonts-inter fonts-dejavu-core; do
+           imagemagick-6.q16 udisks2 mount util-linux libmpv2 libplacebo338 libpoppler-glib8t64 fonts-inter fonts-dejavu-core; do
   cp "/usr/share/doc/$pkg/copyright" "$share/licenses/$pkg"
 done
-python3 packaging/libraries.py "$app"
+LD_LIBRARY_PATH="$media/lib" python3 packaging/libraries.py "$app"
 # Noble sets a private RUNPATH that would bypass the bundled libpulsecommon.
 patchelf --remove-rpath "$lib/libpulse.so.0"
 

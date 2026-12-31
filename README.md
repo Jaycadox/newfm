@@ -15,6 +15,14 @@ On systems without FUSE, run `./NewFM-x86_64.AppImage --appimage-extract-and-run
 
 Each push produces an [Actions artifact](https://github.com/Jaycadox/newfm/actions/workflows/appimage.yml). Successful main builds update the preview. Download the matching checksum alongside the AppImage and run `sha256sum -c NewFM-x86_64.AppImage.sha256` to verify it.
 
+### Distribution builds
+
+The AppImage uses `cargo build --locked --profile dist`. Thin LTO and a single codegen unit per crate reduce binary size. The application, thumbnail resizer, JPEG decoder, fuzzy matcher and GPUI retain speed optimizations. Normal release builds keep the faster edit and rebuild cycle.
+
+The [AppImage workflow](.github/workflows/appimage.yml) builds FFmpeg, libmpv and libplacebo from Ubuntu 24.04 source packages. The bundled tools share one local-file media stack for playback, scrubbing, thumbnails and audio fallback. They omit network protocols, capture devices, most encoders and the shader compilers unused by NewFM’s software video surface. They are private to the AppImage. The preview release includes `NewFM-media-source.tar` with the corresponding sources and build script. Only the AppImage is needed to run NewFM.
+
+To rebuild the media libraries on a Noble builder with the workflow dependencies installed, extract that tar into an empty directory, run `dpkg-source -x` on each of the three `.dsc` files, then run `./media /absolute/path/to/prefix` there. After building the Rust distribution profile, run `packaging/build /absolute/path/to/prefix` in the NewFM checkout. Packaging checks library resolution, H.264 and AAC playback, thumbnail generation, waveform fallback and PDF linkage.
+
 ## Run from source
 
 Build locally with `cargo build --release --locked`, or use the desktop builder below. From the project directory run

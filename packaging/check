@@ -17,21 +17,62 @@ lsblk --properties-by udev -Jbp -o NAME,TYPE,SIZE >/dev/null
 # UDisks needs a system bus, so check linkage without contacting the daemon.
 ldd -r "$root/bin/udisksctl" > linkage
 if grep -E "not found|undefined symbol" linkage; then exit 1; fi
-# The build host also has PulseAudio. Verify FFmpeg uses our private copy.
-ldd "$root/bin/ffmpeg" > linkage
+# Reject accidental fallback to the builder's full multimedia stack.
+for tool in "$root"/bin/{ffmpeg,ffprobe,ffmpegthumbnailer} "$root/lib/ui/libmpv.so.2"; do
+    ldd -r "$tool" > linkage
+    if grep -E "not found|undefined symbol" linkage; then exit 1; fi
+    grep -F "libavcodec.so" linkage | grep -F "$root/"
+done
 grep -F "libpulsecommon-" linkage | grep -F "$root/"
+grep -F "libplacebo.so" linkage | grep -F "$root/"
+ffmpeg -hide_banner -protocols > protocols
+if grep -E 'https?|tcp|udp' protocols; then exit 1; fi
 pdftoppm -v
 ldd -r "$root/lib/ui/libpoppler-glib.so.8" > linkage
 if grep -E "not found|undefined symbol" linkage; then exit 1; fi
 grep -F "libpoppler.so" linkage | grep -F "$root/"
-ffmpeg -nostdin -loglevel error -f lavfi -i color=blue:s=32x32 -frames:v 1 -threads 1 test.png
+# Generate fixtures with the build host's encoders. Exercise the actual
+# production preview paths with the packaged decoders and filters.
+/usr/bin/ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=s=96x64:d=2 \
+    -f lavfi -i sine=duration=2 -c:v libx264 -threads 1 -c:a aac test.mp4
+ffprobe -v error -select_streams v:0 -show_entries stream=codec_name test.mp4 | grep h264
+ffmpeg -nostdin -loglevel error -protocol_whitelist file -i test.mp4 -an -frames:v 1 \
+    -vf scale=32:32:force_original_aspect_ratio=decrease -threads 1 test.png
 magick 'png:-[0]' -thumbnail '16x16>' thumb.png < test.png
-ffmpeg -nostdin -loglevel error -loop 1 -i test.png -t 1 -c:v mpeg4 test.mp4
+ffmpeg -nostdin -loglevel error -protocol_whitelist file -i test.mp4 -vn \
+    -af 'aformat=channel_layouts=mono,aeval=abs(val(0)),aresample=600' -f s16le - > audio.raw
+test -s audio.raw
 ffmpegthumbnailer -i test.mp4 -o video.png -s 16
 test -s video.png
 test ! -e "$root/lib/ui/libwayland-client.so.0"
 python3 - "$root/lib/ui/libmpv.so.2" <<'PYTHON'
 import ctypes
 import sys
-assert ctypes.CDLL(sys.argv[1]).mpv_client_api_version()
+import time
+mpv = ctypes.CDLL(sys.argv[1])
+assert mpv.mpv_client_api_version()
+mpv.mpv_create.restype = ctypes.c_void_p
+ctx = ctypes.c_void_p(mpv.mpv_create())
+assert ctx
+try:
+    # No compositor or sound server on the runner. Require both decoders
+    # to initialize and advance on the same movie used by the thumbnail test.
+    for key, value in [(b"config", b"no"), (b"ao", b"null"), (b"vo", b"null")]:
+        assert mpv.mpv_set_option_string(ctx, key, value) == 0
+    assert mpv.mpv_initialize(ctx) == 0
+    assert mpv.mpv_command(ctx, (ctypes.c_char_p * 3)(b"loadfile", b"test.mp4", None)) == 0
+    def number(name):
+        value = ctypes.c_double()
+        if mpv.mpv_get_property(ctx, name, 5, ctypes.byref(value)) < 0:
+            return 0
+        return value.value
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if number(b"time-pos") > .1 and number(b"width") == 96 and number(b"audio-params/samplerate") > 0:
+            break
+        time.sleep(.025)
+    else:
+        raise RuntimeError("Bundled libmpv did not play the fixture")
+finally:
+    mpv.mpv_terminate_destroy(ctx)
 PYTHON

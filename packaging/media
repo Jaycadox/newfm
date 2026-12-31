@@ -1,0 +1,42 @@
+#!/bin/bash
+# Build from the release's signed Ubuntu source packages, including distro fixes.
+# Keep the application, ffmpegthumbnailer and libmpv on the same FFmpeg ABI.
+set -euo pipefail
+prefix=$(realpath -m "$1")
+mkdir -p "$prefix"
+jobs=${JOBS:-$(nproc)}
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+export LD_LIBRARY_PATH="$prefix/lib"
+build_meson() {
+    meson setup build --prefix="$prefix" --libdir=lib --buildtype=minsize \
+        --strip --wrap-mode=nodownload -Dauto_features=disabled "$@"
+    ninja -C build -j "$jobs" install
+}
+
+# NewFM supplies a software render surface. libplacebo's shader compilers
+# and window-system backends are unused by that libmpv API.
+(
+    cd libplacebo-*/
+    build_meson -Ddemos=false
+)
+(
+    cd ffmpeg-*/
+    ./configure --prefix="$prefix" --enable-shared --disable-static \
+        --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
+        --disable-network --disable-protocols --enable-protocol=file,pipe,fd \
+        --disable-avdevice --disable-postproc --disable-encoders --disable-muxers \
+        --enable-encoder=png,mjpeg,pcm_s16le,rawvideo,wrapped_avframe \
+        --enable-muxer=image2,image2pipe,pcm_s16le,rawvideo,null \
+        --disable-filters --enable-filter=scale,format,transpose,hflip,vflip,crop,pad,setsar,setdar,fps,thumbnail,yadif,bwdif,rotate,overlay,split,trim,setpts,aresample,aeval,aformat,volume,atempo,asplit,atrim,asetpts,pan,anull,null \
+        --enable-zlib --enable-libdav1d --enable-libopus --enable-libdrm \
+        --enable-vaapi --enable-ffnvcodec --enable-cuda --enable-nvdec
+    make -j "$jobs" install
+)
+(
+    cd mpv-*/
+    # Noble mpv 0.37 also needs present_sync.c for DRM-only VAAPI builds.
+    sed -i "/^if features\['wayland'\] or features\['x11'\]$/s/$/ or features['drm']/" meson.build
+    build_meson -Dlibmpv=true -Dgl=disabled -Dvulkan=disabled -Dcplayer=false -Dlua=disabled -Diconv=enabled \
+        -Dzlib=enabled -Dalsa=enabled -Dpulse=enabled -Dpipewire=enabled \
+        -Ddrm=enabled -Dvaapi=enabled -Dvaapi-drm=enabled -Dcuda-hwaccel=enabled
+)
