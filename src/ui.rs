@@ -279,7 +279,7 @@ impl Browser {
         if self.full {
             return f32::from(content_bounds(w).size.width);
         }
-        if !self.inspector {
+        if self.inspector_dir.is_none() {
             return 0.;
         }
         let width = f32::from(content_bounds(w).size.width);
@@ -331,7 +331,7 @@ impl Browser {
     fn tool(&self, a: Cmd, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.view_tab(i);
         let on = match a {
-            Info => self.inspector,
+            Info => self.inspector_dir.is_some(),
             Dock => self.dock.visible.is_some(),
             List => !t.grid,
             Grid => t.grid,
@@ -575,7 +575,7 @@ impl Browser {
         } else {
             0.
         };
-        let right = if last && !self.inspector {
+        let right = if last && self.inspector_dir.is_none() {
             chrome::space(w, cx, false)
         } else {
             0.
@@ -1746,6 +1746,20 @@ impl Render for Browser {
             return chrome::decorate(self.edit_surface(w, cx), w, cx);
         }
         let selected = self.tab().inspected().map(|e| (e.path.clone(), e.stamp));
+        // Reconcile before measuring panes, including when switching tabs or
+        // splits. A refresh or deselection in the same folder is not navigation.
+        if self.pinned.is_none()
+            && self
+                .inspector_dir
+                .as_ref()
+                .is_some_and(|dir| dir != &self.tab().path)
+        {
+            if selected.is_some() {
+                self.inspector_dir = Some(self.tab().path.clone());
+            } else {
+                self.close_preview(w, cx);
+            }
+        }
         if selected != self.warm.selected {
             self.warm.selected = selected;
             if let Some(j) = self.tab().cursor {
@@ -1834,7 +1848,7 @@ impl Render for Browser {
             self.pinned_parent = parent.map(ToOwned::to_owned);
             self.watch_visible();
         }
-        let entry = if self.inspector {
+        let entry = if self.inspector_dir.is_some() {
             self.pinned
                 .as_ref()
                 .or_else(|| self.panes[self.active].tab().inspected())
@@ -1871,7 +1885,7 @@ impl Render for Browser {
             if self.strip_visible {
                 root = root.child(self.carousel(w, cx))
             }
-        } else if self.inspector {
+        } else if self.inspector_dir.is_some() {
             root = root.child(self.inspect(w, cx)).child(
                 div()
                     .absolute()
@@ -2537,8 +2551,11 @@ impl Browser {
             self.toggle_full(w, cx);
         }
         self.pinned = None;
-        self.inspector = false;
-        self.focus.focus(w, cx);
+        self.inspector_dir = None;
+        self.resizing_preview = false;
+        if self.preview_focus.is_focused(w) {
+            self.focus.focus(w, cx);
+        }
         cx.notify();
     }
     fn inspect(&self, w: &Window, cx: &Context<Self>) -> Div {
@@ -3317,7 +3334,7 @@ impl Browser {
             if self.pinned.is_none() && self.tab().inspected().is_none() {
                 return;
             }
-            self.inspector = true;
+            self.inspector_dir = Some(self.tab().path.clone());
             self.restore_full = !w.is_fullscreen();
             self.focus.focus(w, cx);
         } else {

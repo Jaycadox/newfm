@@ -381,7 +381,7 @@ impl Browser {
             PinPreview => {
                 if let Some(e) = self.tab().inspected().cloned() {
                     self.pinned = Some(e);
-                    self.inspector = true
+                    self.inspector_dir = Some(self.tab().path.clone())
                 }
             }
             Info => {
@@ -389,7 +389,8 @@ impl Browser {
                     .pinned
                     .as_ref()
                     .is_some_and(|p| self.tab().inspected().is_some_and(|e| e.path != p.path));
-                self.inspector = !self.inspector || changed;
+                self.inspector_dir =
+                    (self.inspector_dir.is_none() || changed).then(|| self.tab().path.clone());
                 self.pinned = None;
             }
             Open | Other => {
@@ -633,7 +634,11 @@ impl Browser {
             return;
         }
         if self.dialog.is_none() && !self.term_focus.is_focused(w) {
-            if key == "escape" && !self.full && self.inspector && self.preview_focus.is_focused(w) {
+            if key == "escape"
+                && !self.full
+                && self.inspector_dir.is_some()
+                && self.preview_focus.is_focused(w)
+            {
                 self.close_preview(w, cx);
                 cx.stop_propagation();
                 w.prevent_default();
@@ -716,7 +721,7 @@ impl Browser {
             && !m.control
             && !m.alt
             && !m.shift
-            && self.inspector
+            && self.inspector_dir.is_some()
             && let Some(entry) = self.pinned.as_ref().or_else(|| self.tab().inspected())
             && thumbs::video(&entry.ext)
         {
@@ -774,7 +779,7 @@ impl Browser {
                 } else {
                     self.dismiss(w, cx);
                     self.pinned = None;
-                    self.inspector = true;
+                    self.inspector_dir = Some(self.tab().path.clone());
                     cx.notify()
                 }
                 cx.stop_propagation();

@@ -546,7 +546,7 @@ impl Browser {
                     }
                     if s.pinned.as_ref().is_some_and(|e| e.path.starts_with(&root)) {
                         s.pinned = None;
-                        s.inspector = false
+                        s.inspector_dir = None
                     }
                     s.cache.retain(|c| !c.path.starts_with(&root));
                     for i in 0..s.panes.len() {

@@ -519,3 +519,19 @@ assert network_icon(grid,(377,78,520,166))>350
 assert network_icon(grid,(545,78,685,166))==0
 assert meter_pixels(grid,(211,209,350,219))>200
 PY
+
+# Navigation should reclaim the inspector width unless the preview is pinned.
+wtype -k Shift_L -s 100 -M ctrl -k 1 -m ctrl -s 200 -k Home -s 100 -k space -s 350
+grim inspector-before.png
+wtype -k Shift_L -s 100 -k Return -s 350
+grim inspector-navigated.png
+wtype -k Shift_L -s 100 -M alt -k Left -m alt -s 350 -k Home -s 100 -M shift -k space -m shift -s 300 -k Return -s 350
+grim inspector-pinned.png
+python - <<'PY'
+from PIL import Image
+for name, expected in [('before', True), ('navigated', False), ('pinned', True)]:
+    im = Image.open(f"inspector-{name}.png").convert("RGB")
+    divider = im.width - round(im.width * .44)
+    visible = all(im.getpixel((divider, y)) == (52,55,56) for y in (140, 350, 500))
+    assert visible == expected, f"unexpected inspector visibility: {name}"
+PY

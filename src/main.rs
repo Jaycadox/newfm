@@ -194,7 +194,8 @@ struct Browser {
     rename_items: Vec<(PathBuf, bool)>,
     dialog: Option<Cmd>,
     context_at: Option<Point<Pixels>>,
-    inspector: bool,
+    // None when closed, otherwise the last folder the inspector followed.
+    inspector_dir: Option<PathBuf>,
     pinned: Option<Entry>,
     pinned_parent: Option<PathBuf>,
     pin_request: Arc<()>,
@@ -453,7 +454,7 @@ impl Browser {
             rename_items: vec![],
             dialog: None,
             context_at: None,
-            inspector: false,
+            inspector_dir: None,
             pinned: None,
             pinned_parent: None,
             pin_request: Arc::new(()),
