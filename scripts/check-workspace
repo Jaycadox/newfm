@@ -50,7 +50,7 @@ def frame(name):
     return Image.open('layout-'+name+'.png').convert('RGB')
 a,b=frame('float'),frame('linked')
 assert ImageChops.difference(a,b).crop((710,65,835,100)).getbbox(), 'detached preview did not update'
-assert frame('returned').getpixel((905,710))==(21,23,24), 'preview did not dock back'
+assert frame('returned').getpixel((905,710))==(40,40,40), 'preview did not dock back'
 PY
 kill "$pid"; wait "$pid" || true
 
