@@ -104,6 +104,24 @@ fn icon(name: &'static str, n: f32, c: u32) -> Svg {
         .flex_shrink_0()
         .text_color(rgb(c))
 }
+// GPUI's missing-family fallback uses regular weight. Choose an installed
+// face with a distinct bold variant even when Inter isn't installed.
+fn executable_font(w: &Window) -> &'static str {
+    static FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| {
+        let fonts = w.text_system();
+        [
+            "Inter",
+            ".SystemUIFont",
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+        ]
+        .into_iter()
+        .find(|&name| fonts.resolve_font(&font(name)) != fonts.resolve_font(&font(name).bold()))
+        .unwrap_or("Inter")
+    })
+}
 fn small(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(dp(12.))
@@ -1163,6 +1181,14 @@ impl Browser {
         } else {
             e.name.clone()
         };
+        let executable = e.regular && e.mode & 0o111 != 0;
+        let filename = div()
+            .truncate()
+            .when(executable, |d| {
+                d.font_family(executable_font(w))
+                    .font_weight(FontWeight::BOLD)
+            })
+            .child(filename);
         let git = t.git.as_ref().and_then(|g| g.files.get(&e.path)).copied();
         let scale = t.scale();
         let mut cell = div()
@@ -1182,7 +1208,7 @@ impl Browser {
                     palette().row_line
                 }))
             })
-            .when(!selected && e.regular && e.mode & 0o111 != 0, |d| {
+            .when(!selected && executable, |d| {
                 d.bg(rgba((self.accent() << 8) | 0x1c))
             })
             .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
@@ -1433,7 +1459,7 @@ impl Browser {
                         .justify_center()
                         .map(show_icon),
                 )
-                .child(div().w_full().truncate().text_center().child(filename))
+                .child(filename.w_full().text_center())
                 .map(|d| {
                     // Reuse the metadata line so small tiles never cover the model or filename.
                     let meta = small(match mount {
@@ -1485,12 +1511,7 @@ impl Browser {
                             .flex_shrink_0()
                             .map(show_icon),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .when(execute.is_some(), |d| d.min_w_0().flex_1())
-                            .child(filename),
-                    )
+                    .child(filename.when(execute.is_some(), |d| d.min_w_0().flex_1()))
                     .children(execute)
                     .when(pinned, |d| {
                         d.child(icon(
