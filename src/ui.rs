@@ -1826,30 +1826,45 @@ impl Browser {
         if found {
             body = body.child(colors)
         }
-        for (i, (title, detail, on)) in [
-            ("Compact rows", "Fit more files in details view", s.compact),
+        for (i, (glyph, title, detail, on)) in [
             (
+                "list",
+                "Compact rows",
+                "Fit more files in details view",
+                s.compact,
+            ),
+            (
+                "file-image",
                 "Show thumbnails",
                 "Images, videos and PDF covers",
                 !s.no_previews,
             ),
-            ("Large tiles", "Use a larger preview in grid view", s.large),
             (
+                "grid-2x2",
+                "Large tiles",
+                "Use a larger preview in grid view",
+                s.large,
+            ),
+            (
+                "eye",
                 "Show hidden files",
                 "Include names starting with a dot",
                 s.hidden,
             ),
             (
+                "corner-down-right",
                 "Single-click to open",
                 "Use Ctrl + click to select instead",
                 s.single,
             ),
             (
+                "panel-left",
                 "Show sidebar",
                 "Places, bookmarks and storage",
                 !s.no_sidebar,
             ),
             (
+                "columns-2",
                 "Side-by-side folders and files",
                 "Use two lists in wide details panes",
                 s.side_by_side,
@@ -1873,18 +1888,7 @@ impl Browser {
                     .cursor_pointer()
                     .id(("preference", i))
                     .hover(|d| d.bg(rgb(HOVER)))
-                    .child(icon(
-                        [
-                            "list",
-                            "file-image",
-                            "grid-2x2",
-                            "eye",
-                            "corner-down-right",
-                            "panel-left",
-                        ][i],
-                        16.,
-                        SOFT,
-                    ))
+                    .child(icon(glyph, 16., SOFT))
                     .child(div().flex_1().child(marked(title, &self.query, false)))
                     .child(
                         row()
