@@ -104,6 +104,9 @@ impl Order {
         let mut main = vec![];
         let mut extra = vec![];
         for (i, v) in volumes.iter().enumerate() {
+            if v.appimage {
+                continue;
+            }
             let key = drive_key(v);
             let hidden =
                 self.extra.contains(&key) || (v.secondary() && !self.drives.contains(&key));
@@ -382,7 +385,7 @@ impl Browser {
                             })
                         })
                         .child(if let Some(v) = mount {
-                            icon(v.glyph(), 19., v.icon_color()).into_any_element()
+                            volume_icon(v, 19.)
                         } else if category == Bookmarks {
                             system_glyph(&path)
                                 .map_or_else(|| place_icon(glyph, 19.), |g| place_icon(g, 19.))
@@ -502,6 +505,48 @@ impl Browser {
                             cx,
                         ));
                     }
+                }
+            }
+        }
+        let mut apps: Vec<_> = self
+            .volumes
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.appimage)
+            .collect();
+        if !apps.is_empty() {
+            apps.sort_by_cached_key(|(_, v)| v.name.to_lowercase());
+            places = places.child(
+                row()
+                    .id("running-appimages")
+                    .h(dp(28.))
+                    .mt_1()
+                    .px_2()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(palette().hover)))
+                    .child(icon("application", 15., palette().soft))
+                    .child(small("AppImages"))
+                    .child(div().flex_1())
+                    .child(small(apps.len().to_string()))
+                    .child(icon(
+                        if self.apps_collapsed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        14.,
+                        palette().soft,
+                    ))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.apps_collapsed = !s.apps_collapsed;
+                        cx.notify()
+                    })),
+            );
+            if !self.apps_collapsed {
+                for (i, v) in apps {
+                    places = places.child(self.volume_row(i, v, true, cx));
                 }
             }
         }

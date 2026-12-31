@@ -4453,6 +4453,7 @@ dependencies = [
  "portable-pty",
  "quick-xml",
  "raw-window-handle",
+ "resvg",
  "roxmltree 0.21.3",
  "rustix",
  "serde",

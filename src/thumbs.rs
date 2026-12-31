@@ -480,7 +480,7 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
     };
     render(rgba)
 }
-fn render(mut rgba: image::RgbaImage) -> Thumb {
+pub(crate) fn render(mut rgba: image::RgbaImage) -> Thumb {
     for p in rgba.pixels_mut() {
         p.0.swap(0, 2);
     }

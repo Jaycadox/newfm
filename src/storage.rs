@@ -1,5 +1,6 @@
 //! Device discovery uses kernel mount and udev metadata. Capacity probes are
 //! isolated per mount so a stalled share cannot hold up local devices.
+mod appimage;
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
@@ -17,6 +18,8 @@ pub struct Volume {
     pub removable: bool,
     pub network: bool,
     pub gvfs: bool,
+    pub appimage: bool,
+    pub app_icon: Option<Arc<RenderImage>>,
     id: String,
 }
 // Index the same snapshot as Storage. Never stat a visible path on the UI thread.
@@ -33,10 +36,10 @@ fn mount_index(volumes: &[Volume]) -> Mounts {
 
 impl Volume {
     pub fn kind(&self) -> &'static str {
-        ["Local disk", "Removable", "Network"][self.group()]
+        ["Local disk", "Removable", "Network", "AppImage"][self.group()]
     }
     pub fn icon_color(&self) -> u32 {
-        [0xb0b6bc, 0x79caaa, 0x77c8e9][self.group()]
+        [0xb0b6bc, 0x79caaa, 0x77c8e9, 0x75aef4][self.group()]
     }
     pub fn available(&self) -> Option<String> {
         self.free
@@ -45,6 +48,9 @@ impl Volume {
     }
 
     fn rank(&self) -> u8 {
+        if self.appimage {
+            return 8;
+        }
         if self.path.as_deref() == Some(Path::new("/")) {
             return 0;
         }
@@ -74,10 +80,12 @@ impl Volume {
         }
     }
     pub fn secondary(&self) -> bool {
-        self.rank() >= 5
+        !self.appimage && self.rank() >= 5
     }
     pub fn group(&self) -> usize {
-        if self.network {
+        if self.appimage {
+            3
+        } else if self.network {
             2
         } else if self.removable {
             1
@@ -86,7 +94,12 @@ impl Volume {
         }
     }
     pub fn glyph(&self) -> &'static str {
-        ["hard-drive", "usb-flash-drive", "folder-network"][self.group()]
+        [
+            "hard-drive",
+            "usb-flash-drive",
+            "folder-network",
+            "application",
+        ][self.group()]
     }
     pub fn fraction(&self) -> Option<f32> {
         self.free
@@ -102,6 +115,9 @@ impl Volume {
         }
     }
     pub fn capacity(&self) -> String {
+        if self.appimage {
+            return "Read-only AppImage".into();
+        }
         match (self.total, self.free) {
             (0, _) => "Capacity unavailable".into(),
             (t, None) => bytes(t),
@@ -117,6 +133,9 @@ impl Volume {
             )
     }
     pub fn detachable(&self) -> bool {
+        if self.appimage {
+            return false;
+        }
         self.path.as_ref().is_some_and(|p| {
             !matches!(
                 p.to_str(),
@@ -231,6 +250,18 @@ fn volumes(info: &str, blocks: &Value) -> Vec<Volume> {
                 | "glusterfs"
                 | "afs"
         ) || source.starts_with("//");
+        if !network && let Some(name) = appimage::fallback(&path, fs, &source) {
+            out.push(Volume {
+                name,
+                id: format!("app:{mount_id}:{}:{source}", path.display()),
+                appimage: true,
+                path: Some(path),
+                device: source,
+                fs: fs.into(),
+                ..Default::default()
+            });
+            continue;
+        }
         if path != Path::new("/")
             && !network
             && (matches!(
@@ -338,6 +369,7 @@ enum Update {
 pub enum Request {
     Refresh,
     Probed(String, Option<Space>),
+    Application(String, appimage::Metadata),
 }
 
 // Start before GPUI initializes the renderer. Never wait for the cache,
@@ -377,6 +409,11 @@ impl Sidebar {
                         s.apply_sidebar(update);
                         while let Ok(next) = self.events.try_recv() {
                             s.apply_sidebar(next);
+                        }
+                        for (path, old) in previous.iter() {
+                            if old.appimage && !s.mounts.get(path).is_some_and(|v| v.id == old.id) {
+                                s.forget_mount(path, true, cx);
+                            }
                         }
                         if s.settings.mounts_first
                             && !Arc::ptr_eq(&previous, &s.mounts)
@@ -492,6 +529,7 @@ fn monitor(
         return;
     }
     let mut pending = HashSet::new();
+    let mut applications = HashMap::<String, appimage::Metadata>::new();
     let mut cached: HashMap<_, _> = previous
         .iter()
         .filter_map(|v| Some((v.id.clone(), (v.total, v.free?))))
@@ -518,14 +556,22 @@ fn monitor(
                 }
                 items = discover();
                 fingerprint = current;
+                applications.retain(|id, _| items.iter().any(|v| &v.id == id));
                 cached.retain(|id, _| items.iter().any(|v| &v.id == id));
                 for v in &items {
                     let Some(path) = v.path.clone() else { continue };
-                    if !pending.insert(v.id.clone()) {
+                    if applications.contains_key(&v.id) || !pending.insert(v.id.clone()) {
                         continue;
                     }
                     let id = v.id.clone();
                     let reply = reply.clone();
+                    if v.appimage {
+                        thread::spawn(move || {
+                            let meta = appimage::inspect(&path);
+                            let _ = reply.send(Request::Application(id, meta));
+                        });
+                        continue;
+                    }
                     thread::spawn(move || {
                         let space = rustix::fs::statvfs(path).ok().map(|s| {
                             (
@@ -541,7 +587,12 @@ fn monitor(
         }
         let mut list = items.clone();
         for v in &mut list {
-            if let Some(&(total, avail)) = cached.get(&v.id) {
+            if let Some(meta) = applications.get(&v.id) {
+                if let Some(name) = &meta.name {
+                    v.name.clone_from(name);
+                }
+                v.app_icon = meta.icon.clone();
+            } else if let Some(&(total, avail)) = cached.get(&v.id) {
                 v.total = total;
                 v.free = Some(avail);
             }
@@ -582,6 +633,12 @@ fn monitor(
                     Request::Refresh => {
                         refresh = Instant::now();
                         next_write = refresh;
+                    }
+                    Request::Application(id, meta) => {
+                        pending.remove(&id);
+                        if items.iter().any(|v| v.id == id) {
+                            applications.insert(id, meta);
+                        }
                     }
                     Request::Probed(id, space) => {
                         pending.remove(&id);
@@ -647,6 +704,43 @@ fn change(v: &Volume) -> Result<String> {
     ))
 }
 impl Browser {
+    // A vanished mount can expose an unrelated, writable directory underneath it.
+    fn forget_mount(&mut self, root: &Path, temporary: bool, cx: &mut Context<Self>) {
+        for pane in &mut self.panes {
+            for t in &mut pane.tabs {
+                t.back.retain(|v| !v.path.starts_with(root));
+                t.forward.retain(|v| !v.path.starts_with(root));
+                if t.path.starts_with(root) {
+                    let prior = if temporary { t.back.pop() } else { None };
+                    let path = prior.as_ref().map_or_else(home, |v| v.path.clone());
+                    let mut next = Tab::new(path.clone(), self.settings.grid_for(&path));
+                    if let Some(v) = prior {
+                        next.scroll = v.scroll;
+                        next.file_scroll = v.file_scroll;
+                        next.pin_scroll = v.pin_scroll;
+                        next.back = std::mem::take(&mut t.back);
+                    }
+                    *t = next;
+                }
+            }
+        }
+        if self.code.is_none()
+            && self
+                .pinned
+                .as_ref()
+                .is_some_and(|e| e.path.starts_with(root))
+        {
+            self.pinned = None;
+            self.inspector_dir = None;
+        }
+        self.cache.retain(|c| !c.path.starts_with(root));
+        self.warm.folders.retain(|c| !c.path.starts_with(root));
+        for i in 0..self.panes.len() {
+            if self.panes[i].tab().request == 0 {
+                self.load(i, true, cx)
+            }
+        }
+    }
     pub fn refresh_folder_order(&mut self, cx: &mut Context<Self>) {
         for target in (0..self.panes.len())
             .map(Some)
@@ -680,7 +774,12 @@ impl Browser {
                     v.device,
                     v.state(),
                     v.fs,
-                    ["local", "usb removable", "network"][v.group()]
+                    [
+                        "local",
+                        "usb removable",
+                        "network",
+                        "appimage running application"
+                    ][v.group()]
                 )
                 .to_lowercase();
                 q.split_whitespace().all(|word| detail.contains(word))
@@ -745,28 +844,7 @@ impl Browser {
                 if result.is_ok()
                     && let Some(root) = detached
                 {
-                    // A former mountpoint can now be an ordinary writable directory.
-                    // Keep open tabs from silently writing to the underlying filesystem.
-                    let home = home();
-                    for pane in &mut s.panes {
-                        for t in &mut pane.tabs {
-                            if t.path.starts_with(&root) {
-                                *t = Tab::new(home.clone(), s.settings.grid_for(&home));
-                            }
-                            t.back.retain(|v| !v.path.starts_with(&root));
-                            t.forward.retain(|v| !v.path.starts_with(&root));
-                        }
-                    }
-                    if s.pinned.as_ref().is_some_and(|e| e.path.starts_with(&root)) {
-                        s.pinned = None;
-                        s.inspector_dir = None
-                    }
-                    s.cache.retain(|c| !c.path.starts_with(&root));
-                    for i in 0..s.panes.len() {
-                        if s.panes[i].tab().request == 0 {
-                            s.load(i, true, cx)
-                        }
-                    }
+                    s.forget_mount(&root, false, cx);
                 }
                 s.storage_note = result.unwrap_or_else(|e| format!("{e:#}"));
                 s.message = s.storage_note.clone();

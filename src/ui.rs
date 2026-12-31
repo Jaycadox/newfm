@@ -256,6 +256,17 @@ fn system_glyph(path: &std::path::Path) -> Option<&'static str> {
         _ => return None,
     })
 }
+fn volume_icon(v: &storage::Volume, n: f32) -> AnyElement {
+    if let Some(image) = &v.app_icon {
+        img(image.clone())
+            .size(dp(n))
+            .flex_shrink_0()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element()
+    } else {
+        icon(v.glyph(), n, v.icon_color()).into_any_element()
+    }
+}
 fn folder_for(
     places: &[Place],
     mounts: &storage::Mounts,
@@ -263,7 +274,7 @@ fn folder_for(
     n: f32,
 ) -> AnyElement {
     if let Some(v) = mounts.get(path) {
-        return icon(v.glyph(), n, v.icon_color()).into_any_element();
+        return volume_icon(v, n);
     }
     if let Some((_, glyph, _)) = places.iter().find(|(_, _, p)| p == path) {
         place_icon(glyph, n)
@@ -274,6 +285,12 @@ fn folder_for(
     }
 }
 impl Browser {
+    fn folder_label(&self, path: &std::path::Path) -> String {
+        self.mounts
+            .get(path)
+            .filter(|v| v.appimage)
+            .map_or_else(|| label(path), |v| v.name.clone())
+    }
     fn file_icon(&self, e: &Entry, n: f32) -> AnyElement {
         self.scaled_file_icon(e, n, 1.)
     }
@@ -592,7 +609,7 @@ impl Browser {
                         cx,
                     )
                 } else {
-                    div().flex_1().truncate().child(label(&t.path))
+                    div().flex_1().truncate().child(self.folder_label(&t.path))
                 })
                 .child(
                     button("close-tab")
@@ -711,7 +728,7 @@ impl Browser {
         let mut room = space;
         let mut paths = Vec::new();
         for p in t.path.ancestors().take(8) {
-            let width = (label(p).chars().count() as f32 * 7. + 12.).min(160.);
+            let width = (self.folder_label(p).chars().count() as f32 * 7. + 12.).min(160.);
             if !paths.is_empty() && room < width {
                 break;
             }
@@ -733,7 +750,7 @@ impl Browser {
                         } else {
                             palette().soft
                         }))
-                        .child(label(p)),
+                        .child(self.folder_label(p)),
                 );
                 if j > 0 {
                     crumbs = crumbs.child(icon("chevron-right", 12., palette().soft));
@@ -765,7 +782,7 @@ impl Browser {
                             self.tint(),
                         )
                     })
-                    .child(label(p))
+                    .child(self.folder_label(p))
                     .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), Some(i)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -5379,14 +5396,18 @@ impl Browser {
     ) -> Stateful<Div> {
         let target = v.clone();
         let action = v.clone();
-        let caption = format!(
-            "{}   {}   {}   {}   {}",
-            v.state(),
-            v.device,
-            v.model,
-            v.fs,
-            v.capacity()
-        );
+        let caption = if v.appimage {
+            format!("{}  ·  Read-only AppImage  ·  {}", v.name, v.state())
+        } else {
+            format!(
+                "{}   {}   {}   {}   {}",
+                v.state(),
+                v.device,
+                v.model,
+                v.fs,
+                v.capacity()
+            )
+        };
         let active = !side && idx == self.highlight;
         let fg = if active { 0xe1f4fd } else { palette().soft };
         let info = div()
@@ -5397,12 +5418,17 @@ impl Browser {
         let mut r = row()
             .id((if side { "drive" } else { "volume" }, idx))
             .when_some(v.path.as_ref(), |d, path| {
-                drag::target(
-                    folder_actions(d, cx.weak_entity(), path.clone(), None),
-                    cx.weak_entity(),
-                    Destination::Folder(path.clone()),
-                    self.tint(),
-                )
+                let d = folder_actions(d, cx.weak_entity(), path.clone(), None);
+                if v.appimage {
+                    d
+                } else {
+                    drag::target(
+                        d,
+                        cx.weak_entity(),
+                        Destination::Folder(path.clone()),
+                        self.tint(),
+                    )
+                }
             })
             .gap_2()
             .px_2()
@@ -5425,8 +5451,10 @@ impl Browser {
                 gpui::component::tooltip::Tooltip::new(caption.clone()).build(w, cx)
             })
             .child(
-                icon(v.glyph(), if side { 19. } else { 16. }, v.icon_color())
-                    .when(side, |d| d.mr_1()),
+                row()
+                    .flex_shrink_0()
+                    .when(side, |d| d.mr_1())
+                    .child(volume_icon(v, if side { 19. } else { 16. })),
             )
             .child(info)
             .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
@@ -5437,6 +5465,18 @@ impl Browser {
                 s.active = s.local_pane(w);
                 s.open_volume(&target, w, cx)
             }));
+        if v.appimage {
+            return r.when(!side, |d| {
+                d.child(small("AppImage").text_color(rgb(fg)).w(dp(86.)))
+                    .child(
+                        small(v.state())
+                            .text_color(rgb(fg))
+                            .text_ellipsis_start()
+                            .w(relative(0.45)),
+                    )
+                    .child(icon("chevron-right", 14., fg))
+            });
+        }
         if side {
             let summary = v
                 .free

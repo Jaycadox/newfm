@@ -619,7 +619,7 @@ impl Browser {
     fn tile_name(&self, item: Item) -> String {
         match item {
             Places => "Places".into(),
-            Files(i) => label(&self.panes[i].tab().path),
+            Files(i) => self.folder_label(&self.panes[i].tab().path),
             Shell(id) => self
                 .dock
                 .sessions
