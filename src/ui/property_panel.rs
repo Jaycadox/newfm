@@ -18,6 +18,7 @@ pub(crate) struct Panel {
     info: Option<Arc<Metadata>>,
     changes: Changes,
     page: Page,
+    octal: Entity<InputState>,
     args: Entity<InputState>,
     cwd: Entity<InputState>,
     terminal: Option<ProgramTerminal>,
@@ -29,6 +30,7 @@ pub(crate) struct Panel {
 impl Panel {
     fn reset(&mut self, w: &mut Window, cx: &mut Context<Browser>) {
         self.changes = Changes::default();
+        self.octal.update(cx, |s, cx| s.set_value("", w, cx));
         self.error.clear();
         let Some(profile) = self.info.as_ref().and_then(|v| v.launch.as_ref()) else {
             return;
@@ -38,6 +40,24 @@ impl Panel {
             .update(cx, |s, cx| s.set_value(profile.arguments.clone(), w, cx));
         self.cwd
             .update(cx, |s, cx| s.set_value(profile.directory.clone(), w, cx));
+    }
+    fn effective(&self, cx: &App) -> Changes {
+        let mut changes = self.changes;
+        if let Some(mode) = properties::octal(&self.octal.read(cx).value()) {
+            changes.set(0o777, mode);
+        }
+        changes
+    }
+    fn edit(&mut self, mask: u32, bits: u32, w: &mut Window, cx: &mut Context<Browser>) {
+        self.changes = self.effective(cx);
+        self.changes.set(mask, bits);
+        self.octal
+            .update(cx, |field, cx| field.set_value("", w, cx));
+        self.error.clear();
+    }
+    fn valid_mode(&self, cx: &App) -> bool {
+        let text = self.octal.read(cx).value();
+        text.is_empty() || properties::octal(&text).is_some()
     }
     fn launch(&self, cx: &App) -> Option<Launch> {
         self.info.as_ref()?.launch.as_ref().map(|_| Launch {
@@ -72,6 +92,16 @@ impl Browser {
         };
         let args = field("Example: --profile \"Work files\" --verbose", w, cx);
         let key = args.entity_id();
+        let octal = field("e.g. 755", w, cx);
+        cx.subscribe_in(&octal, w, |s, input, event, _, cx| {
+            if matches!(event, EditEvent::Change)
+                && let Some(p) = &mut s.properties
+                && p.octal.entity_id() == input.entity_id()
+            {
+                cx.notify();
+            }
+        })
+        .detach();
         self.properties = Some(Panel {
             title: if paths.len() == 1 {
                 label(&location)
@@ -79,6 +109,7 @@ impl Browser {
                 format!("{} items", paths.len())
             },
             location,
+            octal,
             args,
             cwd: field("Program folder", w, cx),
             terminal: None,
@@ -128,8 +159,11 @@ impl Browser {
         else {
             return;
         };
+        if !panel.valid_mode(cx) {
+            return;
+        }
         let launch = panel.launch(cx);
-        let changes = panel.changes;
+        let changes = panel.effective(cx);
         let key = panel.args.entity_id();
         panel.saving = true;
         panel.error.clear();
@@ -255,7 +289,8 @@ impl Browser {
                         .when(p.page == page, |d| d.bg(self.tint()))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
+                            cx.listener(move |s, _, w, cx| {
+                                s.focus.focus(w, cx);
                                 if let Some(p) = &mut s.properties {
                                     p.page = page;
                                     p.scroll = ScrollHandle::new();
@@ -265,8 +300,9 @@ impl Browser {
                         ),
                 );
             }
-            let all = p.changes.apply(info.all);
-            let any = p.changes.apply(info.any);
+            let edits = p.effective(cx);
+            let all = edits.apply(info.all);
+            let any = edits.apply(info.any);
             let mode = if all == any {
                 format!("{all:04o}")
             } else {
@@ -352,9 +388,9 @@ impl Browser {
                                     .when(info.editable, |d| {
                                         d.on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |s, _, _, cx| {
+                                            cx.listener(move |s, _, w, cx| {
                                                 if let Some(p) = &mut s.properties {
-                                                    p.changes.set(bit, if on { 0 } else { bit });
+                                                    p.edit(bit, if on { 0 } else { bit }, w, cx);
                                                 }
                                                 cx.notify();
                                             }),
@@ -386,15 +422,34 @@ impl Browser {
                             presets =
                                 presets.child(command(("access-preset", j), name).on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |s, _, _, cx| {
+                                    cx.listener(move |s, _, w, cx| {
                                         if let Some(p) = &mut s.properties {
-                                            p.changes.set(mask, value);
+                                            p.edit(mask, value, w, cx);
                                         }
                                         cx.notify();
                                     }),
                                 ));
                         }
                         body = body.child(presets);
+                        body = body.child(
+                            line()
+                                .h(dp(40.))
+                                .child(small("Octal mode"))
+                                .child(
+                                    div()
+                                        .w(dp(100.))
+                                        .child(Input::new(&p.octal).cleanable(true)),
+                                )
+                                .child(
+                                    small(if p.valid_mode(cx) {
+                                        "Read 4   Write 2   Execute 1"
+                                    } else {
+                                        "Use three digits from 0 to 7"
+                                    })
+                                    .when(!p.valid_mode(cx), |d| d.text_color(rgb(0xff9283))),
+                                ),
+                        );
+
                         if folders && info.targets.len() == 1 {
                             for (bit, name) in [
                                 (0o2000u32, "Inherit the folder group for new items"),
@@ -414,9 +469,9 @@ impl Browser {
                                         .child(name)
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |s, _, _, cx| {
+                                            cx.listener(move |s, _, w, cx| {
                                                 if let Some(p) = &mut s.properties {
-                                                    p.changes.set(bit, if on { 0 } else { bit });
+                                                    p.edit(bit, if on { 0 } else { bit }, w, cx);
                                                 }
                                                 cx.notify();
                                             }),
@@ -524,6 +579,13 @@ impl Browser {
         } else if p.error.is_empty() {
             shell = shell.child(small("Reading properties…").p_3());
         }
+        if !p.valid_mode(cx) && p.page != Page::Access {
+            shell = shell.child(
+                small("Check the octal mode under Access.")
+                    .p_2()
+                    .text_color(rgb(0xff9283)),
+            );
+        }
         if !p.error.is_empty() {
             shell = shell.child(div().p_2().text_color(rgb(0xff9283)).child(p.error.clone()));
         }
@@ -531,6 +593,7 @@ impl Browser {
             .info
             .as_ref()
             .is_some_and(|i| i.editable || i.launch.is_some())
+            && p.valid_mode(cx)
             && !p.saving;
         shell = shell.child(
             line()
@@ -541,7 +604,9 @@ impl Browser {
                 .child(command("reset-properties", "Reset").on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|s, _, w, cx| {
-                        if let Some(p) = &mut s.properties {
+                        if let Some(p) = &mut s.properties
+                            && p.info.is_some()
+                        {
                             p.reset(w, cx);
                         }
                         cx.notify();

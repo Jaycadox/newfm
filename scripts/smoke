@@ -583,6 +583,7 @@ for name, expected in [('before', True), ('navigated', False), ('pinned', True)]
 PY
 
 kill "$pid"; wait "$pid" || true
+source scripts/check-properties
 source scripts/check-terminals
 source scripts/check-clicks
 source scripts/check-single-entry

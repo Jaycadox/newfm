@@ -48,6 +48,7 @@ On Wayland, each window follows its output’s scale, including fractional value
 | Ctrl+Shift+D | Search storage volumes, paths and filesystems |
 | Ctrl+Shift+O | Sort and configure details columns |
 | Ctrl+E | Edit the selected image |
+| Alt+Enter | Properties for the selection |
 | F11 | Fullscreen preview. Left and Right cycle files |
 | Escape | Close a focused preview, dialog or search. From the file list, go back in the current tab |
 | Alt+Left / Alt+Right | Go back or forward and restore the scroll position |
@@ -128,6 +129,12 @@ There is one preview across all windows. It follows the active file tab by defau
 
 Settings remembers where new terminal and preview panels open and whether to split folders below. The live arrangement lasts for the current session. **Reset layout** brings tabs back to the main window and restores the default panel positions.
 
+### Properties
+
+Right-click a file, folder or selection and choose **Properties**, or press **Alt+Enter**. **Access** edits Linux read, write and execute permissions. Use the grid, a preset or a three-digit octal mode such as `640`. A dash indicates mixed values. Applying changes to a folder leaves its contents alone. **Reset** discards edits, **Ctrl+Enter** applies them, and **Escape** cancels. Click a row under **Details** to copy its value.
+
+For ELF programs and scripts with a shebang, **Launch** saves arguments, the working directory and a terminal preference for NewFM. Quote arguments containing spaces. Shell variables and wildcards stay literal. Relative working directories resolve from the program folder. These preferences are tied to the path, device and inode. They are stored as private, unencrypted files in the NewFM configuration directory. Avoid putting secrets in launch arguments.
+
 ### Programs and terminals
 
 On local SSDs, NewFM checks the first four bytes of visible extensionless files and common Linux binary downloads such as AppImages. **+x** gives the file owner execute permission. Clicking it does not launch the program. Only enable executables you trust.
@@ -136,7 +143,7 @@ Open an executable to run it in its containing folder. The terminal appears on t
 
 In **Settings → Terminal when launching programs**, **On output** is the default. **Always** opens the terminal tab immediately, even for silent programs. **Don’t open** starts programs independently, with no terminal, input or output capture. Right-click an executable for the opposite launch mode just once. **Open with terminal** shows its tab immediately, even for a silent program. Both choices are also in the command palette when an executable is selected.
 
-The terminal icon in a pane footer opens a shell in that folder. Hiding the dock keeps sessions running. With a terminal focused, Ctrl+Shift+T creates a tab, Ctrl+Tab cycles tabs, Ctrl+Shift+D toggles a side-by-side split, Ctrl+Shift+V pastes and Ctrl+Shift+W closes the active tab. Drag the top edge to change the dock height or double-click it to reset. Ctrl+plus and Ctrl+minus change the terminal text size. Ctrl+0 restores the default size. In custom layouts Ctrl+Shift+D adds a terminal to the right.
+The terminal icon in the navigation toolbar opens a shell in that folder. Hiding the dock keeps sessions running. With a terminal focused, Ctrl+Shift+T creates a tab, Ctrl+Tab cycles tabs, Ctrl+Shift+D toggles a side-by-side split, Ctrl+Shift+V pastes and Ctrl+Shift+W closes the active tab. Drag the top edge to change the dock height or double-click it to reset. Ctrl+plus and Ctrl+minus change the terminal text size. Ctrl+0 restores the default size. In custom layouts Ctrl+Shift+D adds a terminal to the right.
 
 When you close a running program’s tab or quit NewFM, **Detach** keeps it running and discards further output. **Terminate** stops it. Select **Remember my choice** to skip future prompts. Change this under **Settings → Closing a program tab**. This choice applies to programs launched from the file list. Commands typed into a shell share that shell’s session.
 

@@ -71,6 +71,7 @@ pub struct ActionMenu {
     pub position: Point<Pixels>,
     // None uses the current list selection, including multi-selection.
     folder: Option<PathBuf>,
+    terminal: terminal::ProgramTerminal,
 }
 
 impl Browser {
@@ -164,10 +165,10 @@ impl Browser {
                 Palette => false,
                 WithTerminal | WithoutTerminal => {
                     self.available(a)
-                        && (self.context_menu.is_none()
-                            || (a == WithTerminal)
-                                == (self.settings.program_terminal
-                                    == terminal::ProgramTerminal::Never))
+                        && self.context_menu.as_ref().is_none_or(|menu| {
+                            (a == WithTerminal)
+                                == (menu.terminal == terminal::ProgramTerminal::Never)
+                        })
                 }
                 _ => true,
             })
@@ -198,8 +199,36 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.context_menu = Some(ActionMenu { position, folder });
-        self.popup(Palette, String::new(), w, cx)
+        let executable = (folder.is_none() && self.available(WithTerminal))
+            .then(|| self.tab().inspected().unwrap().path.clone());
+        self.context_menu = Some(ActionMenu {
+            position,
+            folder,
+            terminal: self.settings.program_terminal,
+        });
+        self.popup(Palette, String::new(), w, cx);
+        // Resolve per-program overrides without blocking the popup on metadata I/O.
+        if let Some(path) = executable {
+            let task = cx.background_executor().spawn(async move {
+                let meta = fs::metadata(&path).ok()?;
+                let mode = properties::profile(&path, &meta).ok()?.terminal?;
+                Some((path, mode))
+            });
+            cx.spawn(async move |view, cx| {
+                if let Some((path, mode)) = task.await {
+                    let _ = view.update(cx, |s, cx| {
+                        if s.tab().inspected().is_some_and(|e| e.path == path)
+                            && let Some(menu) = &mut s.context_menu
+                            && menu.folder.is_none()
+                        {
+                            menu.terminal = mode;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
     }
     pub fn filter_changed(&mut self, cx: &mut Context<Self>) {
         self.search_moved = false;

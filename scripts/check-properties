@@ -1,0 +1,73 @@
+# Sourced by smoke in an isolated HOME and headless Sway session.
+export XDG_CONFIG_HOME="$tmp/properties-config"
+mkdir "$HOME/Props"
+cat >"$HOME/Props/Run me" <<'APP'
+#!/bin/sh
+if [ -t 0 ]; then echo tty; else echo off; fi >> "$HOME/property-modes"
+printf '%s\n' "$PWD" "$@" > "$HOME/result"
+APP
+chmod 640 "$HOME/Props/Run me"
+"$app" "$HOME/Props" >"$tmp/props-log" 2>&1 &
+pid=$!
+sleep 1
+move_cursor 261 78
+echo '261 78 5' >&3; sleep .1; echo '261 78 4' >&3; sleep .2
+grim prop-menu.png
+wtype -k Shift_L -s 100 -d 20 'properties' -s 150 -k Return -s 400
+grim prop-access.png
+click_at 542 506
+wtype -k Shift_L -s 100 -d 18 '777' -s 170
+grim prop-octal.png
+click_at 445 618
+test "$(stat -c %a "$HOME/Props/Run me")" = 640
+click_at 510 280
+grim prop-launch.png
+click_at 560 350
+wtype -k Shift_L -s 100 -d 15 'alpha "two words" $HOME' -s 200
+click_at 541 422
+wtype -k Shift_L -s 100 -d 15 '..' -s 150
+click_at 649 482
+grim prop-args.png
+click_at 444 280
+click_at 890 358
+grim prop-draft.png
+click_at 917 616
+sleep .35
+grim prop-saved.png
+test "$(stat -c %a "$HOME/Props/Run me")" = 740
+wtype -k Shift_L -s 120 -k Return -s 550
+grim prop-run.png
+move_cursor 261 78
+echo "261 78 5" >&3; sleep .1; echo "261 78 4" >&3; sleep .25
+grim prop-override.png
+wtype -k Shift_L -s 100 -k Escape -s 200
+printf '%s\n' "$HOME" alpha 'two words' '$HOME' | cmp - "$HOME/result"
+wtype -k Shift_L -s 100 -M alt -k Return -m alt -s 300
+click_at 510 280
+grim prop-again.png
+click_at 593 482
+wtype -k Shift_L -s 100 -M ctrl -k Return -m ctrl -s 450
+rm "$HOME/result"
+wtype -k Shift_L -s 100 -k Return -s 650
+grim prop-terminal.png
+printf '%s\n' "$HOME" alpha 'two words' '$HOME' | cmp - "$HOME/result"
+printf 'off\ntty\n' | cmp - "$HOME/property-modes"
+kill "$pid"; wait "$pid" || true
+pid=
+# Edit mixed modes together without replacing the untouched bits.
+mkdir "$HOME/BatchProps"
+touch "$HOME/BatchProps"/{a,b}
+chmod 640 "$HOME/BatchProps/a"
+chmod 600 "$HOME/BatchProps/b"
+"$app" "$HOME/BatchProps" >"$tmp/batch-props-log" 2>&1 &
+pid=$!
+sleep .95
+wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -s 160 -M alt -k Return -m alt -s 350
+grim prop-mixed.png
+click_at 798 358
+click_at 916 616
+sleep .25
+test "$(stat -c %a "$HOME/BatchProps/a")" = 440
+test "$(stat -c %a "$HOME/BatchProps/b")" = 400
+kill "$pid"; wait "$pid" || true
+pid=

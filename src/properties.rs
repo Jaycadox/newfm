@@ -121,6 +121,18 @@ impl Target {
     }
 }
 
+pub fn octal(text: &str) -> Option<u32> {
+    let digits = if text.len() == 4 {
+        text.strip_prefix('0')?
+    } else {
+        text
+    };
+    if digits.len() != 3 || !digits.bytes().all(|c| (b'0'..=b'7').contains(&c)) {
+        return None;
+    }
+    u32::from_str_radix(digits, 8).ok()
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct Changes {
     pub mask: u32,
@@ -330,6 +342,17 @@ mod tests {
     }
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().mode() & 0o7777
+    }
+    #[test]
+    fn numeric_modes_preserve_special_bits() {
+        assert_eq!(octal("0755"), Some(0o755));
+        assert_eq!(octal("640"), Some(0o640));
+        for invalid in ["", "+77", "77", "888", "4755"] {
+            assert_eq!(octal(invalid), None);
+        }
+        let mut edits = Changes::default();
+        edits.set(0o777, octal("750").unwrap());
+        assert_eq!(edits.apply(0o2755), 0o2750);
     }
     #[test]
     fn batch_changes_only_touched_bits_and_skips_duplicate_inodes() -> Result<()> {
