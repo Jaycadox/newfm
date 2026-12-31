@@ -1,4 +1,5 @@
 pub(crate) mod appearance;
+pub(crate) mod sidebar;
 use appearance::{dp, palette, units};
 mod chrome;
 mod dock;
@@ -445,246 +446,6 @@ impl Browser {
         (0..self.panes.len())
             .find(|&i| self.workspace.visible(w, i))
             .unwrap_or(self.active)
-    }
-    fn sidebar(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let tile = self.workspace.rect(w, Item::Places);
-        let mut side = col()
-            .id("sidebar")
-            .w(px(tile.map_or_else(|| self.side_width(w), |r| r.w)))
-            .h_full()
-            .bg(rgb(palette().side))
-            .border_r_1()
-            .border_color(rgb(palette().line))
-            .flex_shrink_0()
-            .when(tile.is_none(), |d| {
-                d.child(
-                    strip()
-                        .px_2()
-                        .pl(px(units(8.) + chrome::space(w, cx, true)))
-                        .child(
-                            button("drag-places")
-                                .child(icon("panels-top-left", 16., palette().soft))
-                                .cursor(CursorStyle::OpenHand)
-                                .tooltip(|w, cx| {
-                                    gpui::component::tooltip::Tooltip::new(
-                                        "Drag Places to dock · right-click for layout",
-                                    )
-                                    .build(w, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, e: &MouseDownEvent, _, _| {
-                                        s.workspace.begin(Item::Places, e.position)
-                                    }),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                                        s.workspace.popup(Item::Places, e.position, w);
-                                        cx.notify()
-                                    }),
-                                ),
-                        )
-                        .child(chrome::drag_area(div().flex_1(), w, cx))
-                        .child(self.tool(Sidebar, self.active, cx)),
-                )
-            })
-            .child(
-                navigation()
-                    .px_3()
-                    .gap_2()
-                    .cursor_pointer()
-                    .id("sidebar-command")
-                    .hover(|s| s.bg(rgb(palette().hover)))
-                    .child(icon("search", 14., palette().soft))
-                    .child(small("Command palette…"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.run(Palette, w, cx)),
-                    ),
-            );
-        let mut places = col()
-            .id("places")
-            .track_scroll(&self.scrolls.places)
-            .overflow_y_scroll()
-            .flex_1()
-            .px_1()
-            .pt_1();
-        let mut list = self.places.clone();
-        // Root is always available, independently of home-directory discovery.
-        list.insert(1, ("Root".into(), "hard-drive", PathBuf::from("/")));
-        for (section, items) in [
-            ("Places", list),
-            (
-                "Bookmarks",
-                self.settings
-                    .bookmarks
-                    .iter()
-                    .map(|p| (label(p), "bookmark", p.clone()))
-                    .collect(),
-            ),
-        ] {
-            places = places.child(
-                row()
-                    .mt_1()
-                    .px_2()
-                    .h(dp(25.))
-                    .gap_2()
-                    .child(icon(
-                        if section == "Places" {
-                            "folder"
-                        } else if section == "Bookmarks" {
-                            "bookmark"
-                        } else {
-                            "hard-drive"
-                        },
-                        15.,
-                        palette().soft,
-                    ))
-                    .child(small(section))
-                    .child(div().flex_1())
-                    .when(section == "Bookmarks", |r| {
-                        r.child(self.tool(Pin, self.active, cx))
-                    }),
-            );
-            for (index, (name, glyph, path)) in items.into_iter().enumerate() {
-                let current = path == self.tab().path;
-                // The File system row already carries the root drive's capacity.
-                let mount = self
-                    .mounts
-                    .get(&path)
-                    .filter(|_| path != std::path::Path::new("/"));
-                places = places.child(
-                    row()
-                        .h(dp(30.))
-                        .rounded(dp(3.))
-                        .pl(dp(SIDEBAR_INDENT))
-                        .pr_2()
-                        .gap_2()
-                        .cursor_pointer()
-                        .id((section, index))
-                        .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), None))
-                        .on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
-                        .hover(|s| s.bg(rgb(palette().hover)))
-                        .when(current, |r| {
-                            r.bg(self.tint()).text_color(rgb(palette().text))
-                        })
-                        .when_some(mount, |d, v| {
-                            d.when_some(v.fraction(), |d, f| {
-                                d.relative().child(
-                                    div()
-                                        .absolute()
-                                        .left(dp(SIDEBAR_LABEL))
-                                        .right(dp(9.))
-                                        .bottom(px(1.))
-                                        .child(meter(f, v.color(), 2.)),
-                                )
-                            })
-                        })
-                        .child(if let Some(v) = mount {
-                            icon(v.glyph(), 19., v.icon_color()).into_any_element()
-                        } else if section == "Bookmarks" {
-                            system_glyph(&path)
-                                .map_or_else(|| place_icon(glyph, 19.), |g| place_icon(g, 19.))
-                        } else {
-                            place_icon(glyph, 19.)
-                        })
-                        .child(div().truncate().child(name))
-                        .map(|d| {
-                            drag::target(
-                                d,
-                                cx.weak_entity(),
-                                Destination::Folder(path.clone()),
-                                self.tint(),
-                            )
-                        })
-                        .map(|d| drag::source(d, cx.weak_entity(), None, path.clone(), true))
-                        .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
-                            if event.is_right_click() {
-                                return;
-                            }
-                            s.active = s.local_pane(w);
-                            s.workspace.select(Item::Files(s.active));
-                            s.focus.focus(w, cx);
-                            s.go(path.clone(), true, cx)
-                        })),
-                );
-            }
-        }
-        places = places.child(
-            row()
-                .h(dp(28.))
-                .mt_1()
-                .px_2()
-                .gap_2()
-                .flex_shrink_0()
-                .cursor_pointer()
-                .id("storage")
-                .hover(|d| d.bg(rgb(palette().hover)))
-                .child(icon("hard-drive", 15., palette().soft))
-                .child(small("Storage"))
-                .child(div().flex_1())
-                .child(icon("chevron-right", 14., palette().soft))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| s.run(Storage, w, cx)),
-                ),
-        );
-        let top = self.volumes.partition_point(|v| !v.secondary());
-        for (idx, v) in self.volumes.iter().enumerate() {
-            if idx == top {
-                places = places.child(
-                    row()
-                        .id("more-volumes")
-                        .h(dp(26.))
-                        .flex_shrink_0()
-                        .pl(dp(SIDEBAR_INDENT))
-                        .pr_2()
-                        .gap_2()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(palette().hover)))
-                        .child(icon(
-                            if self.more_volumes {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                            19.,
-                            palette().soft,
-                        ))
-                        .child(small("More volumes"))
-                        .child(div().flex_1())
-                        .child(small((self.volumes.len() - top).to_string()))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, _, cx| {
-                                s.more_volumes = !s.more_volumes;
-                                cx.notify()
-                            }),
-                        ),
-                );
-                if !self.more_volumes {
-                    break;
-                }
-            }
-            places = places.child(self.volume_row(idx, v, true, cx))
-        }
-        side = side.child(self.viewport(Surface::Places, Some(&self.scrolls.places), places, cx));
-        side.child(
-            footer()
-                .px_4()
-                .gap_3()
-                .cursor_pointer()
-                .id("sidebar-settings")
-                .hover(|s| s.bg(rgb(palette().hover)))
-                .child(icon("settings", 16., palette().soft))
-                .child("Settings")
-                .child(div().flex_1())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| s.run(Settings, w, cx)),
-                ),
-        )
     }
     fn tabs(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let pane = &self.panes[i];
@@ -1722,7 +1483,7 @@ impl Browser {
                         }
                     });
                 })
-                .map(|d| drag::source(d, source, Some(i), e.path.clone(), e.dir)),
+                .map(|d| drag::source(d, source, i, e.path.clone(), e.dir)),
         )
     }
     fn folder_grip(
@@ -5094,14 +4855,14 @@ impl Browser {
                     .when(side, |d| d.mr_1()),
             )
             .child(info)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, w, cx| {
-                    cx.stop_propagation();
-                    s.active = s.local_pane(w);
-                    s.open_volume(&target, w, cx)
-                }),
-            );
+            .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                if event.is_right_click() {
+                    return;
+                }
+                cx.stop_propagation();
+                s.active = s.local_pane(w);
+                s.open_volume(&target, w, cx)
+            }));
         if side {
             let summary = v
                 .free
@@ -5163,13 +4924,10 @@ impl Browser {
                     .child(icon(glyph, 15., fg))
                     .when(!side, |d| d.child(txt))
                     .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(txt).build(w, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.volume_action(&action, w, cx)
-                        }),
-                    ),
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.volume_action(&action, w, cx)
+                    })),
             );
         }
         r.when(!side || actionable, |r| r.child(end))

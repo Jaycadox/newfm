@@ -39,15 +39,13 @@ impl Tab {
 pub(super) fn source(
     d: Stateful<Div>,
     view: WeakEntity<Browser>,
-    pane: Option<usize>,
+    i: usize,
     path: PathBuf,
     dir: bool,
 ) -> Stateful<Div> {
     d.on_drag(Dragged::default(), move |drag, _, _, cx| {
         let files = drag.0.get_or_init(|| {
-            if let Some(i) = pane
-                && let Some(s) = view.upgrade()
-            {
+            if let Some(s) = view.upgrade() {
                 let s = s.read(cx);
                 let tab = if i == PREVIEW {
                     s.folder_preview.as_ref()
