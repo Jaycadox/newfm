@@ -23,10 +23,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+struct Visit {
+    path: PathBuf,
+    scroll: UniformListScrollHandle,
+}
 struct Tab {
     path: PathBuf,
-    back: Vec<PathBuf>,
-    forward: Vec<PathBuf>,
+    back: Vec<Visit>,
+    forward: Vec<Visit>,
     grid: bool,
     data: Snapshot,
     ids: Arc<Vec<usize>>,
@@ -58,6 +62,12 @@ impl Tab {
             token: Arc::new(()),
             error: None,
             loading: true,
+        }
+    }
+    fn visit(&self) -> Visit {
+        Visit {
+            path: self.path.clone(),
+            scroll: self.scroll.clone(),
         }
     }
     fn entry(&self, i: usize) -> &Entry {
@@ -475,7 +485,7 @@ impl Browser {
         let grid = self.settings.grid_for(&path);
         let t = self.tab_mut();
         if history && path != t.path {
-            t.back.push(t.path.clone());
+            t.back.push(t.visit());
             t.forward.clear()
         }
         let mut next = Tab::new(path, grid);

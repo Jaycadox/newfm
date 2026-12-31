@@ -283,11 +283,12 @@ impl Browser {
                 };
                 if let Some(p) = p {
                     if a == Back {
-                        t.forward.push(dir)
+                        t.forward.push(t.visit())
                     } else {
-                        t.back.push(dir)
+                        t.back.push(t.visit())
                     }
-                    self.go(p, false, cx)
+                    self.go(p.path, false, cx);
+                    self.tab_mut().scroll = p.scroll
                 }
             }
             Home => self.go(home(), true, cx),
@@ -446,6 +447,8 @@ impl Browser {
             } else if !self.tab().filter.is_empty() {
                 self.tab_mut().filter.clear();
                 self.reproject(cx)
+            } else if !self.tab().back.is_empty() {
+                self.run(Back, w, cx)
             } else {
                 self.tab_mut().selection.clear();
                 self.message.clear();
