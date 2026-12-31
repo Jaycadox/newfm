@@ -108,6 +108,7 @@ wait "$keys"
 cmp "$HOME/Videos/orange.png" "$HOME/Documents/01 - orange.png"
 [[ -f "$HOME/Documents/02 - transfer.txt" ]]
 kill "$pid"; wait "$pid" || true
+source scripts/check-sidebar
 SHELL=/usr/bin/fish NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
 pid=$!
 for _ in {1..120};do grep -q 'first frame' "$tmp/log2" && break; sleep .05;done

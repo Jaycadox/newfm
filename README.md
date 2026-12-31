@@ -129,6 +129,8 @@ Hovering or pausing on a selection for 115 ms can warm a folder snapshot, highli
 
 Settings and bookmarks live in `$XDG_CONFIG_HOME/newfm/settings.json` (default `~/.config/newfm`). Thumbnail files live under `$XDG_CACHE_HOME/newfm` (default `~/.cache/newfm`). The cache is pruned toward 512 MiB at startup. Decoded previews have separate bounded caches for rows and the inspector. Directory reads run in the background, with an initial batch for large directories and cached snapshots on return. The list and grid use virtual rows.
 
+Sidebar discovery runs alongside window startup. NewFM caches which standard folders exist and the last reported capacities under `$XDG_CACHE_HOME/newfm`. It matches capacity bars against the live mount table before displaying them. Free space can briefly reflect the previous session while fresh measurements arrive. Unmounted devices come from live discovery.
+
 The inspector loads 228 syntax definitions on demand. For longer files it publishes the first 72 highlighted lines while it processes the rest of the preview. It checks the filename, extension and first line, then falls back to plain text. It also handles UTF-16 with a byte order mark. Preview work runs off the UI thread and the eight most recent results are cached. Previews stop at 128 KiB or 2,000 lines, clip individual lines at 2,048 bytes and limit syntax styling to approximately 16,000 spans. Run `./newfm --syntax-licenses` for syntax and theme acknowledgements.
 
 ## Desktop builds and headless tests

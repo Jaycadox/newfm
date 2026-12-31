@@ -1,0 +1,32 @@
+# Sourced after smoke has primed the caches. Hold device discovery until
+# after window construction to catch accidental synchronous storage work.
+mkdir -p "$tmp/slow-bin"
+cat >"$tmp/slow-bin/lsblk" <<'SH'
+#!/bin/sh
+touch "$XDG_RUNTIME_DIR/discovering"
+for i in $(seq 1 100); do
+    test -f "$XDG_RUNTIME_DIR/resume" && break
+    sleep .05
+done
+touch "$XDG_RUNTIME_DIR/resumed"
+exec /usr/bin/lsblk "$@"
+SH
+chmod +x "$tmp/slow-bin/lsblk"
+PATH="$tmp/slow-bin:$PATH" NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/sidebar-log" 2>&1 &
+pid=$!
+for _ in {1..150}; do
+    if [[ -f $tmp/discovering ]] && grep -q 'first frame' "$tmp/sidebar-log"; then break; fi
+    sleep .025
+done
+cat "$tmp/sidebar-log"
+[[ -f $tmp/discovering && ! -f $tmp/resumed ]]
+grep -q 'first frame' "$tmp/sidebar-log"
+grep -Eq 'Initial sidebar: 8 places, [1-9][0-9]* volumes, [1-9][0-9]* capacities' "$tmp/sidebar-log"
+sleep .45
+grim sidebar-cached.png
+touch "$tmp/resume"
+sleep .45
+[[ -f $tmp/resumed ]]
+grim sidebar-live.png
+kill "$pid"; wait "$pid" || true
+pid=
