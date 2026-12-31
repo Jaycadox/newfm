@@ -405,7 +405,42 @@ impl Browser {
                     cx.listener(|s, _, w, cx| s.run(Storage, w, cx)),
                 ),
         );
+        let top = self.volumes.partition_point(|v| !v.secondary());
         for (idx, v) in self.volumes.iter().enumerate() {
+            if idx == top {
+                places = places.child(
+                    row()
+                        .id("more-volumes")
+                        .h(px(26.))
+                        .flex_shrink_0()
+                        .px_2()
+                        .gap_2()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(HOVER)))
+                        .child(icon(
+                            if self.more_volumes {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            15.,
+                            SOFT,
+                        ))
+                        .child(small("More volumes"))
+                        .child(div().flex_1())
+                        .child(small((self.volumes.len() - top).to_string()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| {
+                                s.more_volumes = !s.more_volumes;
+                                cx.notify()
+                            }),
+                        ),
+                );
+                if !self.more_volumes {
+                    break;
+                }
+            }
             places = places.child(self.volume_row(idx, v, true, cx))
         }
         side = side.child(places);

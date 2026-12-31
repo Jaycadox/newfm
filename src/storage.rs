@@ -20,6 +20,45 @@ pub struct Volume {
     id: String,
 }
 impl Volume {
+    fn rank(&self) -> u8 {
+        if self.path.as_deref() == Some(Path::new("/")) {
+            return 0;
+        }
+        if self.removable {
+            return 1;
+        }
+        if self.network {
+            return 2;
+        }
+        if let Some(p) = &self.path {
+            return if [
+                "/boot", "/efi", "/var", "/usr", "/opt", "/run", "/root", "/snap",
+            ]
+            .iter()
+            .any(|d| p.starts_with(d))
+                && !p.starts_with("/run/media")
+            {
+                6
+            } else {
+                3
+            };
+        }
+        if self.total < 4 * 1024 * 1024 * 1024
+            || matches!(
+                self.name.to_ascii_lowercase().as_str(),
+                "restore" | "recovery" | "system" | "efi" | "myasus"
+            )
+        {
+            6
+        } else if self.mountable() {
+            4
+        } else {
+            5
+        }
+    }
+    pub fn secondary(&self) -> bool {
+        self.rank() >= 4
+    }
     pub fn group(&self) -> usize {
         if self.network {
             2
@@ -120,7 +159,7 @@ fn volumes(info: &str, blocks: &Value) -> Vec<Volume> {
         }
         let name = if !get("label").is_empty() {
             get("label").to_owned()
-        } else if !model.is_empty() {
+        } else if removable && !model.is_empty() {
             model.to_owned()
         } else {
             label(Path::new(device))
@@ -227,13 +266,7 @@ fn volumes(info: &str, blocks: &Value) -> Vec<Volume> {
     }
     devices.retain(|d| !out.iter().any(|m| m.device == d.device));
     out.extend(devices);
-    out.sort_by_key(|v| {
-        (
-            v.group(),
-            v.path.is_none(),
-            v.path.as_deref() != Some(Path::new("/")),
-        )
-    });
+    out.sort_by_key(Volume::rank);
     out
 }
 fn discover() -> Vec<Volume> {
@@ -274,6 +307,7 @@ fn discover() -> Vec<Volume> {
             });
         }
     }
+    list.sort_by_key(Volume::rank);
     list
 }
 type Probe = (String, Option<(u64, u64)>);
@@ -488,6 +522,21 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::volumes;
+    #[test]
+    fn hide_internal_partitions_but_keep_usb_and_shares() {
+        let json = serde_json::json!({"blockdevices":[{"name":"/dev/nvme0n1p5","label":"ISO_USB","fstype":"vfat"},{"name":"/dev/sdb","tran":"usb","fstype":"exfat"}]});
+        let v = volumes(
+            "1 0 1:2 / / rw - ext4 /dev/root rw\n2 0 0:1 / /mnt/store rw - nfs4 server:/dir rw\n3 0 8:1 / /boot rw - vfat /dev/boot rw",
+            &json,
+        );
+        assert_eq!(
+            v.iter()
+                .filter(|v| !v.secondary())
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            ["File system", "sdb", "store"]
+        );
+    }
     #[test]
     fn devices_and_mounts() {
         let json = serde_json::json!({"blockdevices":[{"name":"/dev/sdb","tran":"usb","children":[{"name":"/dev/sdb1","fstype":"exfat","size":8000,"label":"Camera"},{"name":"/dev/sdb2","fstype":"ext4","size":2000}]}]});
