@@ -365,7 +365,7 @@ impl Browser {
         }
         cx.notify()
     }
-    pub fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn key(&mut self, e: &KeystrokeEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         if key == "escape" {

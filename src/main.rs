@@ -183,6 +183,11 @@ impl Browser {
             })
             .unwrap_or(true)
         });
+        let keys = cx.weak_entity();
+        cx.intercept_keystrokes(move |e, w, cx| {
+            let _ = keys.update(cx, |s, cx| s.key(e, w, cx));
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let input = cx.new(|cx| InputState::new(w, cx));

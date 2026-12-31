@@ -808,8 +808,7 @@ impl Render for Browser {
             .text_color(rgb(TEXT))
             .font_family("Inter")
             .text_size(px(12.5))
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key));
+            .track_focus(&self.focus);
         if self.side_width(w) > 0. {
             root = root.child(self.sidebar(w, cx))
         }

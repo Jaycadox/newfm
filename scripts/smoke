@@ -18,7 +18,7 @@ export WAYLAND_DISPLAY=wayland-1
 [[ -S $tmp/wayland-1 ]] || { cat "$tmp/sway.log"; exit 1; }
 export HOME=$tmp/Home
 mkdir -p "$HOME"/{Documents,Downloads,Pictures,Music,Desktop,Videos,Projects,Public}
-for file in Notes.txt Report.pdf Cargo.toml map.json Sample.mp4 Album.flac Archive.zip; do touch "$HOME/$file"; done
+for file in .hidden Notes.txt Report.pdf Cargo.toml map.json Sample.mp4 Album.flac Archive.zip; do touch "$HOME/$file"; done
 for color in orange slateblue steelblue tomato; do magick -size 400x300 "gradient:$color-black" "$HOME/Pictures/$color.png"; done
 NEWFM_TIMING=1 "$app" "$HOME" "$HOME/Pictures" >"$tmp/log" 2>&1 &
 pid=$!
@@ -38,9 +38,20 @@ sleep .4
 grim after.png
 cat "$tmp/log"
 [[ -f $HOME/created.txt ]] || { echo "File creation failed" >&2; exit 1; }
+# Pick a subfolder, create an item there, then copy it into the second pane.
+wtype -k Shift_L -s 200 -M ctrl -k l -m ctrl -s 900 -d 20 "Docu" -s 300 -k Return -s 500 -M ctrl -k n -m ctrl -s 200 "transfer.txt" -s 150 -k Return -s 600 -k Down -s 200 -M ctrl -k c -m ctrl -s 150 -k Tab -s 150 -M ctrl -k v -m ctrl -s 600 &
+keys=$!
+sleep .55
+grim path.png
+wait "$keys"
+grim transfer.png
+cat "$tmp/log"
+[[ -f $HOME/Documents/transfer.txt && -f $HOME/Pictures/transfer.txt ]] || { echo "Path picker or split-pane copy failed" >&2; exit 1; }
 kill "$pid"; wait "$pid" || true
 NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
 pid=$!
 for _ in {1..120};do grep -q 'first frame' "$tmp/log2" && break; sleep .05;done
 echo 'Second launch'
 cat "$tmp/log2"
+grep -q 'first frame' "$tmp/log2"
+kill -0 "$pid"
