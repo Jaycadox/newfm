@@ -49,7 +49,7 @@ impl Browser {
                 Some(0) => 0x73ceab,
                 Some(_) => 0xff8888,
                 None if sh.program.is_some() => 0x74c7ef,
-                _ => SOFT,
+                _ => palette().soft,
             };
             tabs = tabs.child(
                 row()
@@ -61,7 +61,7 @@ impl Browser {
                     .gap_2()
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(HOVER)))
+                    .hover(|d| d.bg(rgb(palette().hover)))
                     .when(active, |d| d.bg(self.tint()))
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
@@ -95,11 +95,15 @@ impl Browser {
                         15.,
                         fg,
                     ))
-                    .child(small(title).text_color(rgb(if active { TEXT } else { SOFT })))
+                    .child(small(title).text_color(rgb(if active {
+                        palette().text
+                    } else {
+                        palette().soft
+                    })))
                     .child(
                         button(("close-shell", id))
                             .size(px(22.))
-                            .child(icon("x", 14., SOFT))
+                            .child(icon("x", 14., palette().soft))
                             .tooltip(|w, cx| {
                                 gpui::component::tooltip::Tooltip::new("Close tab    Ctrl+Shift+W")
                                     .build(w, cx)
@@ -120,7 +124,7 @@ impl Browser {
             .child(self.viewport(Surface::TerminalTabs, Some(&self.dock.tabs), tabs, cx))
             .child(
                 button("new-shell")
-                    .child(icon("plus", 16., TEXT))
+                    .child(icon("plus", 16., palette().text))
                     .tooltip(|w, cx| {
                         gpui::component::tooltip::Tooltip::new("New terminal    Ctrl+Shift+T")
                             .build(w, cx)
@@ -133,7 +137,7 @@ impl Browser {
             .child(
                 button("split-shell")
                     .when(split, |d| d.bg(self.tint()))
-                    .child(icon("columns-2", 16., TEXT))
+                    .child(icon("columns-2", 16., palette().text))
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(if split {
                             "Unsplit    Ctrl+Shift+D"
@@ -149,7 +153,7 @@ impl Browser {
             )
             .child(
                 button("hide-shell")
-                    .child(icon("chevron-down", 16., TEXT))
+                    .child(icon("chevron-down", 16., palette().text))
                     .tooltip(|w, cx| {
                         gpui::component::tooltip::Tooltip::new("Hide terminal    Ctrl+`")
                             .build(w, cx)
@@ -167,7 +171,9 @@ impl Browser {
                 self.terminal_body(id, width, dock.height(w) - 29., split, w, cx)
                     .when(split && index == 0, |d| d.w(px(boundary)).flex_shrink_0())
                     .when(!split || index > 0, |d| d.flex_1())
-                    .when(index > 0, |d| d.border_l_1().border_color(rgb(LINE))),
+                    .when(index > 0, |d| {
+                        d.border_l_1().border_color(rgb(palette().line))
+                    }),
             );
         }
         if split {
@@ -313,8 +319,8 @@ impl Browser {
             .px_2()
             .gap_2()
             .border_t_1()
-            .border_color(rgb(LINE))
-            .child(icon("terminal", 16., SOFT))
+            .border_color(rgb(palette().line))
+            .child(icon("terminal", 16., palette().soft))
             .child(div().flex_1().child(label))
     }
     pub(super) fn program_launch_setting(&self, cx: &Context<Self>) -> Div {
@@ -414,9 +420,9 @@ impl Browser {
                 .child(
                     col()
                         .w(px(434.))
-                        .bg(rgb(SIDE))
+                        .bg(rgb(palette().side))
                         .border_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(palette().line))
                         .rounded_md()
                         .shadow_lg()
                         .p_3()
@@ -424,7 +430,7 @@ impl Browser {
                         .child(
                             row()
                                 .gap_2()
-                                .child(icon("terminal", 17., SOFT))
+                                .child(icon("terminal", 17., palette().soft))
                                 .child(div().truncate().child(title)),
                         )
                         .child(
@@ -446,9 +452,13 @@ impl Browser {
                                         .size(px(15.))
                                         .rounded_sm()
                                         .border_1()
-                                        .border_color(rgb(SOFT))
+                                        .border_color(rgb(palette().soft))
                                         .when(p.remember, |d| {
-                                            d.bg(rgb(self.accent())).child(icon("check", 13., TEXT))
+                                            d.bg(rgb(self.accent())).child(icon(
+                                                "check",
+                                                13.,
+                                                palette().text,
+                                            ))
                                         }),
                                 )
                                 .child(small("Remember my choice")),

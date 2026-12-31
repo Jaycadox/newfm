@@ -229,6 +229,7 @@ impl Browser {
         self.motion.stop();
         self.edit_names = Default::default();
         self.dialog = None;
+        self.theme_gallery = false;
         self.suggestions = Default::default();
         self.rename_indices.clear();
         self.rename_items.clear();

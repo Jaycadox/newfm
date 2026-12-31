@@ -231,6 +231,7 @@ struct Browser {
     panes: Vec<Pane>,
     active: usize,
     settings: Settings,
+    theme_gallery: bool,
     focus: FocusHandle,
     input: Entity<InputState>,
     rename_indices: std::collections::HashMap<PathBuf, usize>,
@@ -344,6 +345,7 @@ impl Browser {
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
             .unwrap_or_default();
+        ui::appearance::apply(&settings, cx);
         let view = cx.weak_entity();
         w.on_window_should_close(cx, move |_, cx| {
             view.update(cx, |s, cx| s.can_close(cx)).unwrap_or(true)
@@ -529,6 +531,7 @@ impl Browser {
             panes,
             active: 0,
             settings,
+            theme_gallery: false,
             focus,
             input,
             rename_indices: Default::default(),

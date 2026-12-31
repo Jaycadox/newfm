@@ -1,3 +1,5 @@
+pub(crate) mod appearance;
+use appearance::palette;
 mod chrome;
 mod dock;
 mod drag;
@@ -37,15 +39,6 @@ fn folder_actions<E: InteractiveElement>(
 
 const SIDEBAR_INDENT: f32 = 31.;
 const SIDEBAR_LABEL: f32 = SIDEBAR_INDENT + 19. + 8.;
-const BG: u32 = 0x151718;
-const SIDE: u32 = 0x1d2021;
-const BAR: u32 = 0x222526;
-const LINE: u32 = 0x343738;
-const SOFT: u32 = 0x989da0;
-const TEXT: u32 = 0xe0e2e3;
-const HOVER: u32 = 0x292d2e;
-const GOLD: u32 = 0xffda80;
-const ACCENTS: [u32; 4] = [0x007aa3, 0x147665, 0x6055a1, 0x9d5534];
 // GPUI Root owns the shadow, 1px frame and resize handles on untiled edges.
 // Pane sizes and pointer coordinates must use the inside of that frame.
 pub(crate) fn content_bounds(w: &Window) -> Bounds<Pixels> {
@@ -79,24 +72,24 @@ fn strip() -> Div {
     row()
         .h(px(35.))
         .flex_shrink_0()
-        .bg(rgb(BAR))
+        .bg(rgb(palette().bar))
         .border_b_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(palette().line))
 }
 fn navigation() -> Div {
     row()
         .h(px(30.))
         .flex_shrink_0()
         .border_b_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(palette().line))
 }
 fn footer() -> Div {
     row()
         .h(px(29.))
         .flex_shrink_0()
         .border_t_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(SIDE))
+        .border_color(rgb(palette().line))
+        .bg(rgb(palette().side))
 }
 fn col() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
@@ -111,7 +104,7 @@ fn icon(name: &'static str, n: f32, c: u32) -> Svg {
 fn small(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
-        .text_color(rgb(SOFT))
+        .text_color(rgb(palette().soft))
         .truncate()
         .child(text.into())
 }
@@ -123,7 +116,7 @@ fn button(id: impl Into<ElementId>) -> Stateful<Div> {
         .rounded(px(4.))
         .cursor_pointer()
         .flex_shrink_0()
-        .hover(|s| s.bg(rgb(HOVER)))
+        .hover(|s| s.bg(rgb(palette().hover)))
 }
 fn folder(n: f32) -> Div {
     div()
@@ -167,7 +160,7 @@ fn folder(n: f32) -> Div {
                 .w_full()
                 .h(px(n * 0.52))
                 .rounded(px(n * 0.075))
-                .bg(rgb(GOLD)),
+                .bg(rgb(if palette().light { 0x865900 } else { 0xffda80 })),
         )
 }
 type Place = (String, &'static str, PathBuf);
@@ -318,7 +311,7 @@ impl Browser {
 }
 impl Browser {
     fn accent(&self) -> u32 {
-        ACCENTS[self.settings.accent % 4]
+        palette().accent
     }
     fn tint(&self) -> Rgba {
         rgba((self.accent() << 8) | 0x58)
@@ -428,7 +421,11 @@ impl Browser {
             })
             .when(on, |d| d.bg(self.tint()))
             .when(off, |d| d.opacity(0.35))
-            .child(icon(a.icon(), 16., if on { TEXT } else { 0xaaadaf }))
+            .child(icon(
+                a.icon(),
+                16.,
+                if on { palette().text } else { palette().soft },
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, w, cx| {
@@ -452,9 +449,9 @@ impl Browser {
             .id("sidebar")
             .w(px(tile.map_or_else(|| self.side_width(w), |r| r.w)))
             .h_full()
-            .bg(rgb(SIDE))
+            .bg(rgb(palette().side))
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(palette().line))
             .flex_shrink_0()
             .when(tile.is_none(), |d| {
                 d.child(
@@ -463,7 +460,7 @@ impl Browser {
                         .pl(px(8. + chrome::space(w, cx, true)))
                         .child(
                             button("drag-places")
-                                .child(icon("panels-top-left", 16., SOFT))
+                                .child(icon("panels-top-left", 16., palette().soft))
                                 .cursor(CursorStyle::OpenHand)
                                 .tooltip(|w, cx| {
                                     gpui::component::tooltip::Tooltip::new(
@@ -495,8 +492,8 @@ impl Browser {
                     .gap_2()
                     .cursor_pointer()
                     .id("sidebar-command")
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .child(icon("search", 14., SOFT))
+                    .hover(|s| s.bg(rgb(palette().hover)))
+                    .child(icon("search", 14., palette().soft))
                     .child(small("Command palette…"))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -539,7 +536,7 @@ impl Browser {
                             "hard-drive"
                         },
                         15.,
-                        SOFT,
+                        palette().soft,
                     ))
                     .child(small(section))
                     .child(div().flex_1())
@@ -565,8 +562,10 @@ impl Browser {
                         .id((section, index))
                         .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), None))
                         .on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
+                        .hover(|s| s.bg(rgb(palette().hover)))
+                        .when(current, |r| {
+                            r.bg(self.tint()).text_color(rgb(palette().text))
+                        })
                         .when_some(mount, |d, v| {
                             d.when_some(v.fraction(), |d, f| {
                                 d.relative().child(
@@ -618,11 +617,11 @@ impl Browser {
                 .flex_shrink_0()
                 .cursor_pointer()
                 .id("storage")
-                .hover(|d| d.bg(rgb(HOVER)))
-                .child(icon("hard-drive", 15., SOFT))
+                .hover(|d| d.bg(rgb(palette().hover)))
+                .child(icon("hard-drive", 15., palette().soft))
                 .child(small("Storage"))
                 .child(div().flex_1())
-                .child(icon("chevron-right", 14., SOFT))
+                .child(icon("chevron-right", 14., palette().soft))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|s, _, w, cx| s.run(Storage, w, cx)),
@@ -640,7 +639,7 @@ impl Browser {
                         .pr_2()
                         .gap_2()
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(HOVER)))
+                        .hover(|d| d.bg(rgb(palette().hover)))
                         .child(icon(
                             if self.more_volumes {
                                 "chevron-down"
@@ -648,7 +647,7 @@ impl Browser {
                                 "chevron-right"
                             },
                             19.,
-                            SOFT,
+                            palette().soft,
                         ))
                         .child(small("More volumes"))
                         .child(div().flex_1())
@@ -674,8 +673,8 @@ impl Browser {
                 .gap_3()
                 .cursor_pointer()
                 .id("sidebar-settings")
-                .hover(|s| s.bg(rgb(HOVER)))
-                .child(icon("settings", 16., SOFT))
+                .hover(|s| s.bg(rgb(palette().hover)))
+                .child(icon("settings", 16., palette().soft))
                 .child("Settings")
                 .child(div().flex_1())
                 .on_mouse_down(
@@ -745,13 +744,17 @@ impl Browser {
                 .cursor_pointer()
                 .rounded_t_md()
                 .id((if i == 0 { "tab-l" } else { "tab-r" }, j))
-                .hover(|s| s.bg(rgb(HOVER)))
+                .hover(|s| s.bg(rgb(palette().hover)))
                 .when(on, |r| {
-                    r.bg(rgb(BG))
+                    r.bg(rgb(palette().bg))
                         .border_l_1()
                         .border_t_1()
                         .border_r_1()
-                        .border_color(rgb(if active { 0x393c3d } else { LINE }))
+                        .border_color(rgb(if active {
+                            palette().line
+                        } else {
+                            palette().line
+                        }))
                 })
                 .map(|d| {
                     drag::target(
@@ -778,7 +781,7 @@ impl Browser {
                 .child(
                     button("close-tab")
                         .size(px(22.))
-                        .child(icon("x", 13., SOFT))
+                        .child(icon("x", 13., palette().soft))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, _, w, cx| {
@@ -828,7 +831,7 @@ impl Browser {
                     "chevron-left"
                 };
                 button((glyph, i))
-                    .child(icon(glyph, 14., SOFT))
+                    .child(icon(glyph, 14., palette().soft))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |_, _, _, cx| {
@@ -899,9 +902,13 @@ impl Browser {
                     .rounded_sm()
                     .px_1()
                     .py_1()
-                    .text_color(rgb(if j == 0 { TEXT } else { SOFT }))
+                    .text_color(rgb(if j == 0 {
+                        palette().text
+                    } else {
+                        palette().soft
+                    }))
                     .id((if i == 0 { "crumb-l" } else { "crumb-r" }, j))
-                    .hover(|s| s.bg(rgb(HOVER)))
+                    .hover(|s| s.bg(rgb(palette().hover)))
                     .when(j > 0, |d| {
                         d.on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
                     })
@@ -947,7 +954,7 @@ impl Browser {
                     })),
             );
             if j > 0 {
-                crumbs = crumbs.child(icon("chevron-right", 13., 0x666a6b))
+                crumbs = crumbs.child(icon("chevron-right", 13., palette().soft))
             }
         }
         crumbs.on_mouse_down(
@@ -970,7 +977,7 @@ impl Browser {
                 |d| d.child(self.tool(Forward, i, cx)),
             )
             .child(self.tool(Up, i, cx))
-            .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+            .child(div().w(px(1.)).h(px(16.)).bg(rgb(palette().line)))
             .child(self.breadcrumb(i, self.pane_width(w, i) - 280., cx));
         self.toolbar_end(bar, i, wide, cx)
     }
@@ -1035,9 +1042,9 @@ impl Browser {
                     64.
                 }))
             .w(px(324.))
-            .bg(rgb(BAR))
+            .bg(rgb(palette().bar))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(palette().line))
             .rounded(px(5.))
             .shadow_lg()
             .p_1()
@@ -1072,7 +1079,7 @@ impl Browser {
                                 "arrow-up"
                             },
                             14.,
-                            TEXT,
+                            palette().text,
                         ))
                     })
                     .on_mouse_down(
@@ -1094,7 +1101,7 @@ impl Browser {
         menu = menu.child(
             row()
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(palette().line))
                 .mt_1()
                 .px_2()
                 .child(small("Columns"))
@@ -1121,7 +1128,7 @@ impl Browser {
                 .flex_shrink_0()
                 .px_1()
                 .gap_1()
-                .hover(|d| d.bg(rgb(HOVER)))
+                .hover(|d| d.bg(rgb(palette().hover)))
                 .drag_over::<FieldDrag>(|d, _, _, _| d.bg(rgb(0x275269)))
                 .on_drop(cx.listener(move |s, drag: &FieldDrag, _, cx| {
                     let cols = &mut s.settings.columns;
@@ -1139,7 +1146,7 @@ impl Browser {
                         .h_full()
                         .gap_2()
                         .cursor(CursorStyle::OpenHand)
-                        .child(icon("drag", 16., SOFT))
+                        .child(icon("drag", 16., palette().soft))
                         .child(c.field.title())
                         .on_drag(FieldDrag(idx, c.field.title()), |drag, _, _, cx| {
                             cx.new(|_| drag.clone())
@@ -1152,22 +1159,31 @@ impl Browser {
                     if step > 0 {
                         line = line.child(small(format!("{} px", c.width)).w(px(48.)).text_center())
                     }
-                    line = line.child(button((id, idx)).child(icon(id, 14., SOFT)).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            let field = &mut s.settings.columns[idx];
-                            field.width = field.width.saturating_add_signed(step).clamp(48, 480);
-                            field.show = true;
-                            s.persist(cx)
-                        }),
-                    ));
+                    line = line.child(
+                        button((id, idx))
+                            .child(icon(id, 14., palette().soft))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, _, cx| {
+                                    let field = &mut s.settings.columns[idx];
+                                    field.width =
+                                        field.width.saturating_add_signed(step).clamp(48, 480);
+                                    field.show = true;
+                                    s.persist(cx)
+                                }),
+                            ),
+                    );
                 }
                 line = line.child(
                     button(("show-column", idx))
                         .child(icon(
                             if c.show { "eye" } else { "eye-off" },
                             15.,
-                            if c.show { TEXT } else { SOFT },
+                            if c.show {
+                                palette().text
+                            } else {
+                                palette().soft
+                            },
                         ))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1273,17 +1289,21 @@ impl Browser {
             .rounded(px(3.))
             .when(t.grid, |d| d.border_1().border_color(transparent_black()))
             .when(!t.grid, |d| {
-                d.border_b_1()
-                    .border_color(rgb(if pin_boundary { LINE } else { 0x1e2021 }))
-            })
-            .when(!selected, |d| d.hover(|d| d.bg(rgb(HOVER))))
-            .when(selected, |d| {
-                d.bg(if t.cursor == Some(j) {
-                    rgb(self.accent()).into()
+                d.border_b_1().border_color(rgb(if pin_boundary {
+                    palette().line
                 } else {
-                    self.tint()
-                })
-                .border_color(rgba((self.accent() << 8) | 0xb0))
+                    palette().side
+                }))
+            })
+            .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
+            .when(selected, |d| {
+                d.when(t.cursor == Some(j), |d| d.text_color(rgb(0xffffff)))
+                    .bg(if t.cursor == Some(j) {
+                        rgb(self.accent()).into()
+                    } else {
+                        self.tint()
+                    })
+                    .border_color(rgba((self.accent() << 8) | 0xb0))
             });
         let scrub_view = entity.clone();
         let hover = entity.clone();
@@ -1405,10 +1425,10 @@ impl Browser {
                 .flex_shrink_0()
                 .rounded(px(3.))
                 .cursor_pointer()
-                .bg(rgb(0x292d30))
+                .bg(rgb(palette().hover))
                 .text_size(px(11.))
                 .text_color(rgb(color))
-                .hover(|d| d.bg(rgb(0x414649)))
+                .hover(|d| d.bg(rgb(palette().hover)))
                 .child(if enabled { "✓ x" } else { "+x" })
                 .tooltip(move |w, cx| {
                     gpui::component::tooltip::Tooltip::new(if enabled {
@@ -1460,7 +1480,9 @@ impl Browser {
                         None => e.bytes(),
                     })
                     .max_w_full()
-                    .when(selected, |d| d.text_color(rgb(TEXT))),
+                    .when(selected && t.cursor == Some(j), |d| {
+                        d.text_color(rgb(0xffffff))
+                    }),
                 )
                 .when_some(mount, |d, v| {
                     d.when_some(v.fraction(), |d, f| {
@@ -1498,7 +1520,7 @@ impl Browser {
                     )
                     .child(div().truncate().child(filename))
                     .children(execute)
-                    .when(pinned, |d| d.child(icon("pin", 13., SOFT)))
+                    .when(pinned, |d| d.child(icon("pin", 13., palette().soft)))
                     .when_some(mount, |d, v| {
                         let room = width
                             - layout
@@ -1528,7 +1550,9 @@ impl Browser {
                 };
                 line = line.child(
                     small(text)
-                        .when(selected, |d| d.text_color(rgb(TEXT)))
+                        .when(selected && t.cursor == Some(j), |d| {
+                            d.text_color(rgb(0xffffff))
+                        })
                         .w(px(c.width as f32))
                         .when(c.field == Field::Size, |d| d.text_right().pr_1()),
                 );
@@ -1538,13 +1562,12 @@ impl Browser {
         wrapper.child(
             content
                 .when(pinned && t.grid, |d| {
-                    d.relative().child(
-                        div()
-                            .absolute()
-                            .top_1()
-                            .right_1()
-                            .child(icon("pin", 14., SOFT)),
-                    )
+                    d.relative()
+                        .child(div().absolute().top_1().right_1().child(icon(
+                            "pin",
+                            14.,
+                            palette().soft,
+                        )))
                 })
                 .when_some(git.filter(|g| !g.ignored), |d, g| {
                     d.relative().child(
@@ -1626,7 +1649,7 @@ impl Browser {
                                     .top_1()
                                     .right_1()
                                     .bg(rgba(0x111314cc))
-                                    .text_color(rgb(TEXT))
+                                    .text_color(rgb(palette().text))
                                     .px_1(),
                                 )
                             })
@@ -1770,7 +1793,7 @@ impl Browser {
                     .justify_center()
                     .items_center()
                     .gap_3()
-                    .child(icon("folder-open", 42., SOFT))
+                    .child(icon("folder-open", 42., palette().soft))
                     .child(small(msg)),
             )
         } else {
@@ -1862,7 +1885,7 @@ impl Browser {
                         .flex_1()
                         .min_h_0()
                         .child(folders)
-                        .child(div().w(px(1.)).flex_shrink_0().bg(rgb(LINE)))
+                        .child(div().w(px(1.)).flex_shrink_0().bg(rgb(palette().line)))
                         .child(files)
                         .child(grip),
                 );
@@ -1872,7 +1895,7 @@ impl Browser {
                         .relative()
                         .flex_1()
                         .child(folders)
-                        .child(div().h(px(1.)).flex_shrink_0().bg(rgb(LINE)))
+                        .child(div().h(px(1.)).flex_shrink_0().bg(rgb(palette().line)))
                         .child(files)
                         .child(self.folder_grip(i, false, top_height, available, cx)),
                 );
@@ -1895,7 +1918,7 @@ impl Browser {
             .flex_shrink_0()
             .h_full()
             .overflow_hidden()
-            .when(i == 1, |d| d.border_l_1().border_color(rgb(LINE)))
+            .when(i == 1, |d| d.border_l_1().border_color(rgb(palette().line)))
             .map(|d| {
                 drag::target(
                     d,
@@ -1950,7 +1973,7 @@ impl Browser {
                     .gap_2()
                     .bg(self.tint())
                     .child(if action == Rename {
-                        icon("pencil", 17., SOFT).into_any_element()
+                        icon("pencil", 17., palette().soft).into_any_element()
                     } else {
                         self.file_icon(&draft, 18.)
                     })
@@ -1992,7 +2015,7 @@ impl Browser {
                         })
                         .gap_2()
                         .cursor_pointer()
-                        .child(icon("search", 14., SOFT))
+                        .child(icon("search", 14., palette().soft))
                         .child(
                             small(if t.filter.is_empty() {
                                 "Search…".to_string()
@@ -2018,12 +2041,12 @@ impl Browser {
                             .gap_1()
                             .cursor_pointer()
                             .max_w(px(150.))
-                            .hover(|d| d.bg(rgb(HOVER)))
+                            .hover(|d| d.bg(rgb(palette().hover)))
                             .tooltip(move |w, cx| {
                                 gpui::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
                             })
                             .child(icon("source-branch", 14., 0x88cba3))
-                            .child(small(g.branch.clone()).text_color(rgb(TEXT)))
+                            .child(small(g.branch.clone()).text_color(rgb(palette().text)))
                             .child(small(if g.changes.is_empty() {
                                 String::new()
                             } else {
@@ -2039,10 +2062,10 @@ impl Browser {
                             ),
                     )
                 })
-                .child(small(status).flex_1().text_color(rgb(TEXT)))
-                .child(icon("folder", 14., SOFT))
+                .child(small(status).flex_1().text_color(rgb(palette().text)))
+                .child(icon("folder", 14., palette().soft))
                 .child(small(dirs.to_string()))
-                .child(icon("file", 14., SOFT))
+                .child(icon("file", 14., palette().soft))
                 .child(small((n - dirs).to_string()))
                 .child(self.tool(Dock, i, cx))
                 .child(self.tool(Refresh, i, cx)),
@@ -2117,8 +2140,8 @@ impl Render for Browser {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(palette().bg))
+            .text_color(rgb(palette().text))
             .font_family("Inter")
             .text_size(px(12.5))
             .track_focus(&self.focus)
@@ -2290,7 +2313,7 @@ impl Render for Browser {
         let mut root = col()
             .size_full()
             .relative()
-            .text_color(rgb(TEXT))
+            .text_color(rgb(palette().text))
             .font_family("Inter")
             .text_size(px(12.5))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
@@ -2350,15 +2373,24 @@ fn cap(text: impl Into<SharedString>) -> Div {
         .px(px(5.))
         .py(px(1.))
         .text_size(px(11.))
-        .bg(rgb(0x2c2f30))
+        .bg(rgb(palette().hover))
         .border_1()
-        .border_color(rgb(0x404344))
+        .border_color(rgb(palette().line))
         .rounded(px(5.))
-        .text_color(rgb(0xc7cbcc))
+        .text_color(rgb(palette().text))
 }
 fn marked(text: &'static str, query: &str, on: bool) -> StyledText {
     let style = HighlightStyle {
-        color: Some(rgb(if on { 0xffffff } else { 0x25bbea }).into()),
+        color: Some(
+            rgb(if on {
+                0xffffff
+            } else if palette().light {
+                palette().accent
+            } else {
+                0x25bbea
+            })
+            .into(),
+        ),
         font_weight: Some(FontWeight::SEMIBOLD),
         ..Default::default()
     };
@@ -2376,39 +2408,14 @@ fn marked(text: &'static str, query: &str, on: bool) -> StyledText {
 impl Browser {
     fn preferences(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
         let s = &self.settings;
-        let mut body = col()
+        let body = col()
             .id("settings")
             .track_scroll(&self.scrolls.settings)
             .p_2()
             .overflow_y_scroll()
             .max_h(px(f32::from(content_bounds(w).size.height) - 130.));
-        let mut colors = row()
-            .gap_2()
-            .h(px(40.))
-            .px_2()
-            .child(icon("settings", 16., SOFT))
-            .child(div().flex_1().child("Accent color"));
-        for (i, c) in ACCENTS.into_iter().enumerate() {
-            colors = colors.child(
-                button(("accent", i))
-                    .size(px(22.))
-                    .rounded_full()
-                    .bg(rgb(c))
-                    .when(self.accent() == c, |d| d.child(icon("check", 15., BG)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.settings.accent = i;
-                            s.persist(cx)
-                        }),
-                    ),
-            );
-        }
         let query = self.query.to_lowercase();
-        let mut found = "accent color".contains(&query);
-        if found {
-            body = body.child(colors)
-        }
+        let (mut body, mut found) = self.appearance(body, &query, cx);
         let filter_by_name = !"syntax theme highlighting code colors text preview".contains(&query);
         if !filter_by_name || !text::matches(&query).is_empty() {
             found = true;
@@ -2425,13 +2432,13 @@ impl Browser {
                     .px_2()
                     .gap_2()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(palette().line))
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(HOVER)))
-                    .child(icon("code-json", 16., SOFT))
+                    .hover(|d| d.bg(rgb(palette().hover)))
+                    .child(icon("code-json", 16., palette().soft))
                     .child(div().flex_1().child("Syntax theme"))
-                    .child(small(text::scheme(&s.syntax_theme).1).text_color(rgb(TEXT)))
-                    .child(icon("chevron-right", 15., SOFT))
+                    .child(small(text::scheme(&s.syntax_theme).1).text_color(rgb(palette().text)))
+                    .child(icon("chevron-right", 15., palette().soft))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, w, cx| s.popup(SyntaxTheme, filter.clone(), w, cx)),
@@ -2508,11 +2515,11 @@ impl Browser {
                     .gap_2()
                     .flex_shrink_0()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(palette().line))
                     .cursor_pointer()
                     .id(("preference", i))
-                    .hover(|d| d.bg(rgb(HOVER)))
-                    .child(icon(glyph, 16., SOFT))
+                    .hover(|d| d.bg(rgb(palette().hover)))
+                    .child(icon(glyph, 16., palette().soft))
                     .child(div().flex_1().child(marked(title, &self.query, false)))
                     .child(
                         row()
@@ -2520,9 +2527,9 @@ impl Browser {
                             .justify_center()
                             .rounded(px(3.))
                             .border_1()
-                            .border_color(rgb(if on { self.accent() } else { 0x55595a }))
+                            .border_color(rgb(if on { self.accent() } else { palette().soft }))
                             .when(on, |d| {
-                                d.bg(rgb(self.accent())).child(icon("check", 14., TEXT))
+                                d.bg(rgb(self.accent())).child(icon("check", 14., 0xffffff))
                             }),
                     )
                     .on_mouse_down(
@@ -2571,8 +2578,8 @@ impl Browser {
             });
             body = body.child(
                 row().h(px(40.)).flex_shrink_0().px_2().gap_2()
-                    .border_t_1().border_color(rgb(LINE))
-                    .child(icon("columns-2", 16., SOFT))
+                    .border_t_1().border_color(rgb(palette().line))
+                    .child(icon("columns-2", 16., palette().soft))
                     .child(div().flex_1().truncate().child("Folders and files"))
                     .children(choices),
             );
@@ -2645,13 +2652,13 @@ impl Browser {
                         .bottom(px(bottom))
                         .w(px(self.pane_width(w, self.active).min(370.)))
                         .h(px(32.))
-                        .bg(rgb(BAR))
+                        .bg(rgb(palette().bar))
                         .border_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(palette().line))
                         .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
                         .child(
                             Input::new(&self.input)
-                                .prefix(icon("search", 14., SOFT))
+                                .prefix(icon("search", 14., palette().soft))
                                 .appearance(false)
                                 .cleanable(true),
                         ),
@@ -2670,9 +2677,9 @@ impl Browser {
             .w(px(430.))
             .overflow_hidden()
             .rounded(px(9.))
-            .bg(rgb(0x191b1c))
+            .bg(rgb(palette().side))
             .border_1()
-            .border_color(rgb(0x383b3c))
+            .border_color(rgb(palette().line))
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
@@ -2687,7 +2694,7 @@ impl Browser {
                 row()
                     .h(px(36.))
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(palette().line))
                     .px_2()
                     .gap_2()
                     .justify_end()
@@ -2734,8 +2741,8 @@ impl Browser {
             .px_2()
             .gap_2()
             .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(0x1b1d1e));
+            .border_color(rgb(palette().line))
+            .bg(rgb(palette().side));
         top = if location {
             top.child(folder_for(
                 &self.places,
@@ -2744,7 +2751,7 @@ impl Browser {
                 16.,
             ))
         } else {
-            top.child(icon("search", 16., SOFT))
+            top.child(icon("search", 16., palette().soft))
         };
         top = top.child(
             div()
@@ -2755,7 +2762,7 @@ impl Browser {
         if location {
             top = top.child(
                 button("parent")
-                    .child(icon("arrow-up", 16., SOFT))
+                    .child(icon("arrow-up", 16., palette().soft))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|s, _, w, cx| {
@@ -2767,21 +2774,23 @@ impl Browser {
                     ),
             );
         }
-        top = top.child(div().w(px(1.)).h(px(17.)).bg(rgb(LINE))).child(
-            button("dismiss-picker")
-                .child(icon("x", 15., SOFT))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                ),
-        );
+        top = top
+            .child(div().w(px(1.)).h(px(17.)).bg(rgb(palette().line)))
+            .child(
+                button("dismiss-picker")
+                    .child(icon("x", 15., palette().soft))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
+                    ),
+            );
         let mut panel = col()
             .w(px(width))
             .rounded(px(10.))
             .overflow_hidden()
-            .bg(rgb(0x191b1c))
+            .bg(rgb(palette().side))
             .border_1()
-            .border_color(rgb(0x383b3c))
+            .border_color(rgb(palette().line))
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(top);
@@ -2819,9 +2828,9 @@ impl Browser {
                 panel = panel.child(
                     div()
                         .border_t_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(palette().line))
                         .p_2()
-                        .text_color(rgb(GOLD))
+                        .text_color(rgb(if palette().light { 0x865900 } else { 0xffda80 }))
                         .child(if self.storage_note.is_empty() {
                             "File operation active · Wait before unmounting".to_string()
                         } else {
@@ -2893,7 +2902,7 @@ impl Browser {
                             .gap_2()
                             .h(px(if location { 28. } else { 45. }))
                             .border_b_1()
-                            .border_color(rgb(0x212324))
+                            .border_color(rgb(palette().side))
                             .cursor_pointer()
                             .when(on, |d| {
                                 d.bg(rgb(accent)).rounded(px(3.)).text_color(rgb(0xffffff))
@@ -2905,11 +2914,9 @@ impl Browser {
                             let (id, name) = text::SCHEMES[index];
                             line = line
                                 .h(px(36.))
-                                .child(
-                                    div()
-                                        .w(px(18.))
-                                        .when(id == current, |d| d.child(icon("check", 16., TEXT))),
-                                )
+                                .child(div().w(px(18.)).when(id == current, |d| {
+                                    d.child(icon("check", 16., palette().text))
+                                }))
                                 .child(div().flex_1().truncate().child(name));
                             if let Some(sample) =
                                 text::SAMPLES.get().and_then(|samples| samples.get(index))
@@ -2963,7 +2970,7 @@ impl Browser {
                         }
                         let (act, enabled) = actions[i];
                         let (group, detail) = act.details();
-                        let fg = if on { 0xe3f6ff } else { 0xa1a6a7 };
+                        let fg = if on { 0xe3f6ff } else { palette().soft };
                         line = line
                             .when(!enabled, |d| d.opacity(0.43).cursor_default())
                             .child(
@@ -3026,7 +3033,7 @@ impl Browser {
         }
         let mut bottom = row()
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(palette().line))
             .h(px(32.))
             .justify_center()
             .gap_1();
@@ -3091,8 +3098,8 @@ impl Browser {
             .h_full()
             .flex_shrink_0()
             .border_l_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(BG));
+            .border_color(rgb(palette().line))
+            .bg(rgb(palette().bg));
         let t = self.source_tab();
         let entry = self.pinned.as_ref().or_else(|| t.previewed(&self.peek));
         let controls = chrome::space(w, cx, false);
@@ -3105,7 +3112,7 @@ impl Browser {
                     .gap(px(if compact { 0. } else { 8. }))
                     .child(
                         button("close-inspector")
-                            .child(icon("x", 14., SOFT))
+                            .child(icon("x", 14., palette().soft))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|s, _, w, cx| s.close_preview(w, cx)),
@@ -3129,7 +3136,7 @@ impl Browser {
                                     cx.notify()
                                 }),
                             )
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(palette().text))
                             .min_w_0()
                             .flex_1(),
                     )
@@ -3140,7 +3147,7 @@ impl Browser {
                                     gpui::component::tooltip::Tooltip::new("Edit image    Ctrl+E")
                                         .build(w, cx)
                                 })
-                                .child(icon("pencil", 16., TEXT))
+                                .child(icon("pencil", 16., palette().text))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|s, _, w, cx| s.run(EditImage, w, cx)),
@@ -3163,7 +3170,7 @@ impl Browser {
                                         "fullscreen"
                                     },
                                     17.,
-                                    TEXT,
+                                    palette().text,
                                 ))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -3179,7 +3186,7 @@ impl Browser {
                                     .build(w, cx)
                                 })
                                 .when(self.pinned.is_some(), |d| d.bg(self.tint()))
-                                .child(icon("pin", 15., TEXT))
+                                .child(icon("pin", 15., palette().text))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|s, _, w, cx| {
@@ -3400,20 +3407,24 @@ impl Browser {
             .left(px(x))
             .top(px(y))
             .w(px(294.))
-            .bg(rgb(SIDE))
+            .bg(rgb(palette().side))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(palette().line))
             .rounded_lg()
             .shadow_lg()
             .overflow_hidden()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
-                row().h(px(36.)).border_b_1().border_color(rgb(LINE)).child(
-                    Input::new(&self.input)
-                        .prefix(icon("search", 14., SOFT))
-                        .appearance(false)
-                        .cleanable(true),
-                ),
+                row()
+                    .h(px(36.))
+                    .border_b_1()
+                    .border_color(rgb(palette().line))
+                    .child(
+                        Input::new(&self.input)
+                            .prefix(icon("search", 14., palette().soft))
+                            .appearance(false)
+                            .cleanable(true),
+                    ),
             );
         if n == 0 {
             body = body.child(small("No matching actions").m_2())
@@ -3433,7 +3444,15 @@ impl Browser {
                             .when(j == active, |d| d.bg(rgb(color)))
                             .id(("action", j))
                             .hover(|d| d.bg(rgb(color)))
-                            .child(icon(act.icon(), 14., if j == active { TEXT } else { SOFT }))
+                            .child(icon(
+                                act.icon(),
+                                14.,
+                                if j == active {
+                                    palette().text
+                                } else {
+                                    palette().soft
+                                },
+                            ))
                             .child(div().flex_1().truncate().child(title))
                             .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))))
                             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
@@ -3634,7 +3653,11 @@ impl Browser {
                                 .tooltip(move |w, cx| {
                                     gpui::component::tooltip::Tooltip::new(title).build(w, cx)
                                 })
-                                .child(icon(ic, 15., if on { TEXT } else { SOFT }))
+                                .child(icon(
+                                    ic,
+                                    15.,
+                                    if on { palette().text } else { palette().soft },
+                                ))
                                 .when(on, |d| {
                                     d.on_mouse_down(
                                         MouseButton::Left,
@@ -3734,7 +3757,7 @@ impl Browser {
                     ]
                     .map(|(name, label, factor)| {
                         button(name)
-                            .child(icon(name, 15., SOFT))
+                            .child(icon(name, 15., palette().soft))
                             .tooltip(move |w, cx| {
                                 gpui::component::tooltip::Tooltip::new(label).build(w, cx)
                             })
@@ -3767,7 +3790,15 @@ impl Browser {
                 "chevron-left"
             };
             button(glyph)
-                .child(icon(glyph, 17., if enabled { TEXT } else { LINE }))
+                .child(icon(
+                    glyph,
+                    17.,
+                    if enabled {
+                        palette().text
+                    } else {
+                        palette().line
+                    },
+                ))
                 .when(enabled, |d| {
                     d.on_mouse_down(
                         MouseButton::Left,
@@ -3877,7 +3908,11 @@ impl Browser {
                 .justify_center()
                 .gap_3()
                 .px_3()
-                .child(small(e.name.clone()).truncate().text_color(rgb(TEXT)))
+                .child(
+                    small(e.name.clone())
+                        .truncate()
+                        .text_color(rgb(palette().text)),
+                )
                 .child(small(self.media.detail.clone()).truncate())
                 .child(
                     row()
@@ -3899,7 +3934,7 @@ impl Browser {
                                 .w(relative(progress))
                                 .bg(rgba(0x7bd9ff16))
                                 .border_r_1()
-                                .border_color(rgb(TEXT)),
+                                .border_color(rgb(palette().text)),
                         )
                         .on_mouse_down(MouseButton::Left, wave_seek),
                 )
@@ -3921,7 +3956,7 @@ impl Browser {
                             .rounded_full()
                             .bg(rgba(0x090a0cce))
                             .justify_center()
-                            .child(icon("play", 30., TEXT)),
+                            .child(icon("play", 30., palette().text)),
                     )
                 })
                 .on_mouse_down(MouseButton::Left, toggle(Control::Play))
@@ -3950,7 +3985,7 @@ impl Browser {
                         div()
                             .w_full()
                             .h(px(4.))
-                            .bg(rgb(LINE))
+                            .bg(rgb(palette().line))
                             .child(div().h_full().w(relative(progress)).bg(rgb(self.accent()))),
                     )
                     .on_mouse_down(MouseButton::Left, bar_seek),
@@ -3965,7 +4000,11 @@ impl Browser {
                                 gpui::component::tooltip::Tooltip::new("Play / pause    K")
                                     .build(w, cx)
                             })
-                            .child(icon(if playing { "pause" } else { "play" }, 17., TEXT))
+                            .child(icon(
+                                if playing { "pause" } else { "play" },
+                                17.,
+                                palette().text,
+                            ))
                             .on_mouse_down(MouseButton::Left, toggle(Control::Play)),
                     )
                     .when_else(
@@ -3986,7 +4025,7 @@ impl Browser {
                             .child(icon(
                                 if p.muted { "volume-off" } else { "volume-high" },
                                 16.,
-                                TEXT,
+                                palette().text,
                             ))
                             .on_mouse_down(MouseButton::Left, toggle(Control::Mute)),
                     ),
@@ -4164,10 +4203,12 @@ impl Browser {
             .saturating_sub(count / 2)
             .min(n.saturating_sub(count));
         let arrow = |step: isize, name| {
-            button(name).child(icon(name, 18., TEXT)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, _, cx| s.cycle(step, cx)),
-            )
+            button(name)
+                .child(icon(name, 18., palette().text))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, _, cx| s.cycle(step, cx)),
+                )
         };
         row()
             .absolute()
@@ -4180,7 +4221,7 @@ impl Browser {
                     .rounded(px(7.))
                     .bg(rgba(0x16191af5))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(palette().line))
                     .p_1()
                     .gap_1()
                     .child(arrow(-1, "chevron-left"))
@@ -4217,9 +4258,9 @@ impl Browser {
                                         .border_color(if j == current {
                                             rgb(self.accent())
                                         } else {
-                                            rgb(BAR)
+                                            rgb(palette().bar)
                                         })
-                                        .hover(|d| d.bg(rgb(HOVER)))
+                                        .hover(|d| d.bg(rgb(palette().hover)))
                                         .child(visual)
                                         .on_mouse_down(
                                             MouseButton::Left,
@@ -4267,9 +4308,9 @@ impl Browser {
             .h(px(
                 (f32::from(content_bounds(w).size.height) - 54.).min(565.)
             ))
-            .bg(rgb(0x191b1c))
+            .bg(rgb(palette().side))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(palette().line))
             .shadow_lg()
             .rounded(px(8.))
             .overflow_hidden()
@@ -4288,7 +4329,7 @@ impl Browser {
                     )
                     .child(
                         button("git-refresh")
-                            .child(icon("refresh-cw", 15., TEXT))
+                            .child(icon("refresh-cw", 15., palette().text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|s, _, _, cx| s.refresh_git(s.active, true, cx)),
@@ -4296,7 +4337,7 @@ impl Browser {
                     )
                     .child(
                         button("close-git")
-                            .child(icon("x", 15., TEXT))
+                            .child(icon("x", 15., palette().text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
@@ -4315,7 +4356,7 @@ impl Browser {
                                 .px_2()
                                 .h_full()
                                 .cursor_pointer()
-                                .hover(|d| d.bg(rgb(HOVER)))
+                                .hover(|d| d.bg(rgb(palette().hover)))
                                 .when(self.git_page == page, |d| d.bg(self.tint()))
                                 .when(!enabled, |d| d.opacity(0.4))
                                 .child(name)
@@ -4349,8 +4390,8 @@ impl Browser {
                     .flex_shrink_0()
                     .gap_2()
                     .border_b_1()
-                    .border_color(rgb(LINE))
-                    .hover(|d| d.bg(rgb(HOVER)))
+                    .border_color(rgb(palette().line))
+                    .hover(|d| d.bg(rgb(palette().hover)))
             };
             match self.git_page {
                 0 => {
@@ -4424,7 +4465,7 @@ impl Browser {
                             line(j)
                                 .cursor_pointer()
                                 .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), None))
-                                .child(icon("source-repository", 15., SOFT))
+                                .child(icon("source-repository", 15., palette().soft))
                                 .child(div().w(px(156.)).truncate().child(branch.clone()))
                                 .child(small(path.display().to_string()).flex_1())
                                 .on_mouse_down(
@@ -4536,7 +4577,7 @@ impl Browser {
             .gap_2()
             .child(
                 button("edit-close")
-                    .child(icon("x", 15., TEXT))
+                    .child(icon("x", 15., palette().text))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|s, _, w, cx| s.end_edit(w, cx)),
@@ -4589,7 +4630,7 @@ impl Browser {
                         .px_3()
                         .gap_2()
                         .bg(rgb(self.accent()))
-                        .child(icon("content-save", 14., TEXT))
+                        .child(icon("content-save", 14., palette().text))
                         .child(if ed.saving_as { "Save copy" } else { "Save" })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -4612,7 +4653,7 @@ impl Browser {
         let mut tools = row()
             .h(px(42.))
             .flex_shrink_0()
-            .bg(rgb(SIDE))
+            .bg(rgb(palette().side))
             .px_2()
             .gap_1()
             .children(
@@ -4628,7 +4669,7 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new(title).build(w, cx)
                         })
                         .when(ed.tool == tool, |d| d.bg(rgb(self.accent())))
-                        .child(icon(glyph, 17., TEXT))
+                        .child(icon(glyph, 17., palette().text))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, _, w, cx| {
@@ -4651,7 +4692,7 @@ impl Browser {
                         )
                 }),
             )
-            .child(div().w(px(1.)).h(px(19.)).bg(rgb(LINE)).mx_1());
+            .child(div().w(px(1.)).h(px(19.)).bg(rgb(palette().line)).mx_1());
         if ed.tool == Tool::Text && !ed.saving_as {
             tools = tools.child(
                 div()
@@ -4684,7 +4725,12 @@ impl Browser {
                     button(("weight", i))
                         .w(px(19.))
                         .when(ed.weight == weight, |d| d.bg(self.tint()))
-                        .child(div().rounded_full().bg(rgb(TEXT)).size(px(weight + 1.)))
+                        .child(
+                            div()
+                                .rounded_full()
+                                .bg(rgb(palette().text))
+                                .size(px(weight + 1.)),
+                        )
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, _, _, cx| {
@@ -4702,7 +4748,7 @@ impl Browser {
             .map(|(redo, glyph, off)| {
                 button(glyph)
                     .when(off, |d| d.opacity(0.32))
-                    .child(icon(glyph, 17., TEXT))
+                    .child(icon(glyph, 17., palette().text))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, _, cx| s.edit_undo(redo, cx)),
@@ -4816,7 +4862,7 @@ impl Browser {
         }
         let bottom = row()
             .h(px(40.))
-            .bg(rgb(SIDE))
+            .bg(rgb(palette().side))
             .flex_shrink_0()
             .px_2()
             .gap_1()
@@ -4848,10 +4894,10 @@ impl Browser {
             );
         col()
             .size_full()
-            .bg(rgb(BG))
+            .bg(rgb(palette().bg))
             .font_family("Inter")
             .text_size(px(12.5))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(palette().text))
             .track_focus(&self.focus)
             .child(header)
             .child(tools)
@@ -4901,10 +4947,10 @@ struct FieldDrag(usize, &'static str);
 impl Render for FieldDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         row()
-            .bg(rgb(BAR))
+            .bg(rgb(palette().bar))
             .px_3()
             .py_1()
-            .text_color(rgb(TEXT))
+            .text_color(rgb(palette().text))
             .child(self.1)
     }
 }
@@ -4939,7 +4985,7 @@ fn mount_usage(name: Div, v: &storage::Volume, room: f32, scale: f32, selected: 
                         .w(px(92.))
                         .pr_2()
                         .text_right()
-                        .when(selected, |d| d.text_color(rgb(TEXT))),
+                        .when(selected, |d| d.text_color(rgb(0xffffff))),
                 )
             })
         })
@@ -4950,7 +4996,7 @@ fn meter(fraction: f32, color: u32, height: f32) -> Div {
         .w_full()
         .h(px(height))
         .flex_shrink_0()
-        .bg(rgb(0x414648))
+        .bg(rgb(palette().line))
         .rounded(px(2.))
         .overflow_hidden()
         .child(
@@ -4979,7 +5025,7 @@ impl Browser {
             v.capacity()
         );
         let active = !side && idx == self.highlight;
-        let fg = if active { 0xe1f4fd } else { SOFT };
+        let fg = if active { 0xe1f4fd } else { palette().soft };
         let info = div()
             .flex_1()
             .truncate()
@@ -5004,7 +5050,7 @@ impl Browser {
             .h(px(28.))
             .relative()
             .when(active, |d| d.bg(rgb(self.accent())))
-            .hover(|d| d.bg(rgb(HOVER)))
+            .hover(|d| d.bg(rgb(palette().hover)))
             .when(
                 side && self.tab().path != std::path::Path::new("/")
                     && v.path.as_ref() == Some(&self.tab().path),
@@ -5109,11 +5155,11 @@ impl Browser {
             .right(px(12.))
             .bottom(px(36.))
             .w(px((f32::from(content_bounds(w).size.width) - 24.).min(390.)))
-            .bg(rgb(0x1d2021))
+            .bg(rgb(palette().side))
             .rounded(px(6.))
             .shadow_lg()
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(palette().line))
             .occlude()
             .px_3()
             .pb_2()
@@ -5130,7 +5176,11 @@ impl Browser {
         if !error {
             header = header.child(
                 button("collapse-copy")
-                    .child(icon(if t.collapsed { "plus" } else { "minus" }, 15., SOFT))
+                    .child(icon(
+                        if t.collapsed { "plus" } else { "minus" },
+                        15.,
+                        palette().soft,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|s, _, _, cx| {
@@ -5144,7 +5194,7 @@ impl Browser {
         }
         header = header.child(
             button("stop-copy")
-                .child(icon("x", 14., SOFT))
+                .child(icon("x", 14., palette().soft))
                 .tooltip(move |w, cx| {
                     gpui::component::tooltip::Tooltip::new(if error {
                         "Dismiss"
@@ -5206,9 +5256,9 @@ impl Browser {
                     )
                     .w_full()
                     .h(px(45.))
-                    .bg(rgb(BG)),
+                    .bg(rgb(palette().bg)),
                 )
-                .child(small(detail).text_color(rgb(TEXT)));
+                .child(small(detail).text_color(rgb(palette().text)));
         }
         panel.child(meter(fraction, color, 5.))
     }

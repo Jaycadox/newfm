@@ -640,7 +640,11 @@ impl Browser {
                     div()
                         .flex_1()
                         .truncate()
-                        .text_color(rgb(if active { TEXT } else { SOFT }))
+                        .text_color(rgb(if active {
+                            palette().text
+                        } else {
+                            palette().soft
+                        }))
                         .child(name)
                         .into_any_element(),
                 )
@@ -697,7 +701,7 @@ impl Browser {
                     };
                     icon(glyph, 16., color).into_any_element()
                 }
-                Places => icon("panels-top-left", 16., SOFT).into_any_element(),
+                Places => icon("panels-top-left", 16., palette().soft).into_any_element(),
                 Preview => icon("eye", 16., 0x73ceab).into_any_element(),
             };
             let active = tab == item;
@@ -742,13 +746,15 @@ impl Browser {
                 .pl_2()
                 .pr_1()
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(HOVER)))
+                .hover(|d| d.bg(rgb(palette().hover)))
                 .when(active, |d| {
-                    d.bg(rgb(BG)).border_t_2().border_color(rgb(if focused {
-                        self.accent()
-                    } else {
-                        LINE
-                    }))
+                    d.bg(rgb(palette().bg))
+                        .border_t_2()
+                        .border_color(rgb(if focused {
+                            self.accent()
+                        } else {
+                            palette().line
+                        }))
                 })
                 .tooltip(move |w, cx| {
                     gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
@@ -763,7 +769,7 @@ impl Browser {
                 .child(
                     button(("tile-close", k * 100000 + j))
                         .size(px(20.))
-                        .child(icon("x", 13., SOFT))
+                        .child(icon("x", 13., palette().soft))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, _, w, cx| {
@@ -839,7 +845,7 @@ impl Browser {
                 if space > 210. {
                     bar = bar.child(
                         button(("tile-add-shell", k))
-                            .child(icon("plus", 16., TEXT))
+                            .child(icon("plus", 16., palette().text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |s, _, w, cx| {
@@ -864,7 +870,7 @@ impl Browser {
                     bar = bar
                         .child(
                             button("tile-pin")
-                                .child(icon("pin", 15., TEXT))
+                                .child(icon("pin", 15., palette().text))
                                 .when(self.pinned.is_some(), |d| d.bg(self.tint()))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -878,7 +884,7 @@ impl Browser {
                         )
                         .child(
                             button("tile-full")
-                                .child(icon("fullscreen", 16., TEXT))
+                                .child(icon("fullscreen", 16., palette().text))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|s, _, w, cx| s.toggle_full(w, cx)),
@@ -891,7 +897,7 @@ impl Browser {
     }
     pub(super) fn layout_button(&self, item: Item, k: usize, cx: &Context<Self>) -> Stateful<Div> {
         button(("panel-layout", k))
-            .child(icon("layers", 16., SOFT))
+            .child(icon("layers", 16., palette().soft))
             .tooltip(|w, cx| {
                 gpui::component::tooltip::Tooltip::new("Panel layout · drag a tab to dock")
                     .build(w, cx)
@@ -1005,7 +1011,7 @@ impl Browser {
                     .child(
                         div()
                             .absolute()
-                            .bg(rgb(LINE))
+                            .bg(rgb(palette().line))
                             .when(d.horizontal, |a| a.left(px(3.)).w(px(1.)).h_full())
                             .when(!d.horizontal, |a| a.top(px(3.)).h(px(1.)).w_full()),
                     )
@@ -1191,9 +1197,9 @@ impl Browser {
             .p_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(palette().line))
             .shadow_lg()
-            .bg(rgb(SIDE))
+            .bg(rgb(palette().side))
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 s.workspace.menu = None;
                 cx.notify()
@@ -1226,7 +1232,7 @@ impl Browser {
                     .px_2()
                     .rounded_sm()
                     .hover(|d| d.bg(rgb(self.accent())))
-                    .child(icon(glyph, 15., TEXT))
+                    .child(icon(glyph, 15., palette().text))
                     .child(div().flex_1().truncate().child(title))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1308,8 +1314,12 @@ impl Browser {
             .px_2()
             .gap_1()
             .border_t_1()
-            .border_color(rgb(LINE))
-            .child(icon(if preview { "eye" } else { "terminal" }, 16., SOFT))
+            .border_color(rgb(palette().line))
+            .child(icon(
+                if preview { "eye" } else { "terminal" },
+                16.,
+                palette().soft,
+            ))
             .child(div().flex_1().child(if preview {
                 "New previews"
             } else {

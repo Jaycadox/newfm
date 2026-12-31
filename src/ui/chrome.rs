@@ -86,9 +86,9 @@ fn control(b: WindowButton, w: &Window, cx: &Context<Browser>) -> Stateful<Div> 
         .flex_shrink_0()
         .justify_center()
         .cursor_pointer()
-        .hover(move |d| d.bg(rgb(if close { 0xbb4149 } else { 0x3a3e40 })))
+        .hover(move |d| d.bg(rgb(if close { 0xbb4149 } else { palette().hover })))
         .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(name).build(w, cx))
-        .child(icon(glyph, if close { 14. } else { 13. }, TEXT))
+        .child(icon(glyph, if close { 14. } else { 13. }, palette().text))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |s, _, w, cx| match b {
             WindowButton::Minimize => w.minimize_window(),
@@ -110,7 +110,7 @@ pub(super) fn decorate(mut root: Div, w: &Window, cx: &Context<Browser>) -> Div 
         if group.iter().all(Option::is_none) {
             continue;
         }
-        let separator = || div().h(px(15.)).w(px(1.)).bg(rgb(0x424648));
+        let separator = || div().h(px(15.)).w(px(1.)).bg(rgb(palette().line));
         root = root.child(
             row()
                 .absolute()

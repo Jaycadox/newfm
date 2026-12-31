@@ -9,14 +9,14 @@ struct Badge(String);
 impl Render for Badge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         row()
-            .bg(rgb(BAR))
+            .bg(rgb(palette().bar))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(palette().line))
             .rounded_md()
             .px_3()
             .py_1()
             .gap_2()
-            .child(icon("files", 14., TEXT))
+            .child(icon("files", 14., palette().text))
             .child(small(self.0.clone()).max_w(px(250.)))
     }
 }
