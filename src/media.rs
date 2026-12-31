@@ -62,7 +62,7 @@ pub fn office(ext: &str) -> bool {
     )
 }
 pub fn paged(ext: &str) -> bool {
-    ext == "pdf" || office(ext)
+    ext == "pdf" || office(ext) || book(ext)
 }
 
 pub fn output(cmd: &mut Command, limit: usize) -> Option<Vec<u8>> {
@@ -126,16 +126,18 @@ pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
             ]),
         20 << 20,
     )?;
-    let samples = pcm
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
-        .collect::<Vec<_>>();
-    let peak = f32::from((*samples.iter().max()?).max(32));
+    let max_level = |data: &[u8]| {
+        data.chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+            .max()
+    };
+    let peak = f32::from(max_level(&pcm)?.max(32));
+    let samples = pcm.len() / 2;
     let mut im = image::RgbaImage::new(960, 288);
     for i in 0..240 {
-        let a = samples.len() * i / 240;
-        let b = (samples.len() * (i + 1) / 240).max(a + 1);
-        let level = f32::from(*samples[a..b].iter().max()?) / peak;
+        let a = samples * i / 240;
+        let b = (samples * (i + 1) / 240).max(a + 1);
+        let level = f32::from(max_level(&pcm[2 * a..2 * b])?) / peak;
         let h = 2 + (level.sqrt() * 137.) as u32;
         for y in (144 - h)..(144 + h) {
             let t = i as f32 / 240.;
@@ -199,6 +201,8 @@ impl Inspector {
             let task = cx.background_executor().spawn(async move {
                 if audio(&ext) {
                     audio_info(&path)
+                } else if book(&ext) {
+                    Some((book_pages(&path, &ext)?.len() as u32, String::new(), 0.))
                 } else {
                     let pdf = document(&path, stamp, &ext)?;
                     let data = output(
@@ -291,7 +295,7 @@ fn audio_info(path: &Path) -> Option<(u32, String, f64)> {
 
 // Only expose the input and a scratch directory. The converter gets no home
 // files, network, desktop session or persistent user profile.
-pub fn sandbox(path: &Path, name: &str, out: &Path) -> Command {
+pub fn sandbox(path: &Path, name: &str, out: &Path, memory_limit: u64) -> Command {
     let mut cmd = Command::new("timeout");
     cmd.args([
         "-k",
@@ -346,11 +350,7 @@ pub fn sandbox(path: &Path, name: &str, out: &Path) -> Command {
         "/tmp",
         "prlimit",
         "--fsize=134217728",
-        if name == "/input" {
-            "--as=805306368"
-        } else {
-            "--as=3221225472"
-        },
+        &format!("--as={memory_limit}"),
         "--",
     ]);
     cmd
@@ -377,7 +377,7 @@ pub fn document(path: &Path, stamp: i64, ext: &str) -> Option<PathBuf> {
     }
     let dir = tempfile::tempdir_in(root).ok()?;
     let input = format!("/input.{ext}");
-    let mut cmd = sandbox(path, &input, dir.path());
+    let mut cmd = sandbox(path, &input, dir.path(), 3 << 30);
     cmd.args([
         "libreoffice",
         "-env:UserInstallation=file:///tmp/profile",
@@ -409,20 +409,9 @@ pub fn embedded(path: &Path, ext: &str, dst: &Path, edge: u32) -> Option<()> {
             "docProps/thumbnail.jpg",
         ],
     };
-    for name in members {
-        if let Some(buf) = extract(path, name, 16 << 20) {
-            let mut decoder = image::ImageReader::new(std::io::Cursor::new(buf))
-                .with_guessed_format()
-                .ok()?;
-            let mut limits = image::Limits::default();
-            limits.max_alloc = Some(128 << 20);
-            decoder.limits(limits);
-            if let Ok(im) = decoder.decode() {
-                return im.thumbnail(edge, edge).save(dst).ok();
-            }
-        }
-    }
-    None
+    members
+        .iter()
+        .find_map(|name| decode_member(path, name, dst, edge))
 }
 
 pub fn specimen(path: &Path, dst: &Path, edge: u32) -> Option<()> {
@@ -463,4 +452,88 @@ pub fn specimen(path: &Path, dst: &Path, edge: u32) -> Option<()> {
         }
     }
     im.save(dst).ok()
+}
+
+pub fn archive(ext: &str) -> bool {
+    matches!(
+        ext,
+        "zip"
+            | "tar"
+            | "tgz"
+            | "gz"
+            | "xz"
+            | "zst"
+            | "bz2"
+            | "rar"
+            | "7z"
+            | "jar"
+            | "apk"
+            | "war"
+            | "whl"
+            | "deb"
+            | "rpm"
+            | "aab"
+            | "ipa"
+            | "vsix"
+            | "iso"
+    )
+}
+pub fn listing(path: &Path) -> Option<String> {
+    let names = output(
+        Command::new("timeout")
+            .args(["4s", "bsdtar", "-tf"])
+            .arg(path),
+        2 << 20,
+    )?;
+    Some(String::from_utf8_lossy(&names).into_owned())
+}
+pub fn book(ext: &str) -> bool {
+    matches!(ext, "cbz" | "cbr" | "cb7" | "cbt" | "epub")
+}
+fn book_pages(path: &Path, ext: &str) -> Option<Vec<String>> {
+    let mut names = listing(path)?
+        .lines()
+        .filter(|s| {
+            !s.contains(['*', '?', '[', '\\'])
+                && !s.starts_with("__MACOSX/")
+                && s.rsplit_once('.').is_some_and(|(_, ext)| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "webp"
+                    )
+                })
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    names.sort();
+    if ext == "epub" {
+        let i = names
+            .iter()
+            .position(|p| p.to_lowercase().contains("cover"))
+            .unwrap_or(0);
+        if !names.is_empty() {
+            names.swap(0, i);
+        }
+        names.truncate(1);
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+pub fn cover(path: &Path, ext: &str, page: u32, dst: &Path, edge: u32) -> Option<()> {
+    let names = book_pages(path, ext)?;
+    let member = names.get(page.checked_sub(1)? as usize)?;
+    decode_member(path, member, dst, edge)
+}
+
+fn decode_member(path: &Path, name: &str, dst: &Path, edge: u32) -> Option<()> {
+    let buf = extract(path, name, 24 << 20)?;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(buf))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(160 << 20);
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    decoder.limits(limits);
+    decoder.decode().ok()?.thumbnail(edge, edge).save(dst).ok()
 }

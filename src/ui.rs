@@ -3666,6 +3666,17 @@ impl Browser {
                     .inset_0(),
             )
             .child(visual)
+            .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
+                let amount = f32::from(ev.delta.pixel_delta(px(38.)).y);
+                s.model.zoom((amount * 0.004).clamp(-0.25, 0.25).exp(), cx);
+                cx.stop_propagation()
+            }))
+            .on_pinch(cx.listener(|s, ev: &PinchEvent, _, cx| {
+                if ev.phase == TouchPhase::Moved {
+                    s.model.zoom(1. + ev.delta, cx);
+                }
+                cx.stop_propagation()
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, _, cx| {
@@ -3761,13 +3772,18 @@ impl Browser {
         };
         panel
             .child(
-                row()
-                    .flex_1()
-                    .min_h_0()
-                    .justify_center()
-                    .overflow_hidden()
-                    .p_2()
-                    .child(content),
+                self.viewport(
+                    Surface::Pages,
+                    None,
+                    row()
+                        .flex_1()
+                        .min_h_0()
+                        .justify_center()
+                        .overflow_hidden()
+                        .p_2()
+                        .child(content),
+                    cx,
+                ),
             )
             .child(
                 footer()
@@ -3797,7 +3813,7 @@ impl Browser {
         let frame = p
             .frame
             .clone()
-            .or_else(|| if audio { None } else { self.preview.get(e) })
+            .or_else(|| self.preview.get(e))
             .or_else(|| self.thumbs.get(e));
         let visual = frame
             .map(|f| {

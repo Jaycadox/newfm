@@ -1,0 +1,74 @@
+# Real spreadsheet, presentation and OpenDocument conversions, plus embedded art.
+export XDG_CONFIG_HOME="$tmp/format-config"
+export XDG_CACHE_HOME="$tmp/format-cache"
+fixture="$HOME/Formats"
+mkdir -p "$fixture"
+printf 'Team,Score\nBlue,42\n' > "$tmp/Score.csv"
+printf 'NewFM sample document\n' > "$tmp/Notes.txt"
+cat >"$tmp/Slide.fodp" <<'XML'
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.presentation">
+<office:body><office:presentation><draw:page draw:name="Test">
+<draw:frame svg:width="15cm" svg:height="5cm" svg:x="3cm" svg:y="3cm"><draw:text-box><text:p>Presentation</text:p></draw:text-box></draw:frame>
+</draw:page></office:presentation></office:body></office:document>
+XML
+python - "$tmp" <<'PY'
+from pathlib import Path
+from zipfile import ZipFile
+import sys
+d=Path(sys.argv[1])
+mime="application/vnd.oasis.opendocument.presentation"
+with ZipFile(d/"Slide.odp","w") as z:
+    z.writestr('mimetype',mime)
+    z.writestr('content.xml',(d/"Slide.fodp").read_text().replace("office:document","office:document-content"))
+    z.writestr('META-INF/manifest.xml',f'<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="{mime}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>')
+PY
+for pair in Score.csv:xlsx Slide.odp:pptx Notes.txt:odt; do
+    libreoffice -env:UserInstallation="file://$tmp/lo-forms" --headless --convert-to "${pair#*:}" --outdir "$fixture" "$tmp/${pair%%:*}"
+done
+for file in Score.xlsx Slide.pptx Notes.odt; do
+    test -s "$fixture/$file"
+    mkdir -p "$HOME/Only-$file"
+    mv "$fixture/$file" "$HOME/Only-$file/"
+    "$app" "$HOME/Only-$file" >"$tmp/format-$file" 2>&1 &
+    pid=$!
+    sleep .8
+    wtype -k Shift_L -s 80 -k space -s 2300
+    grim "media-$file.png"
+    kill "$pid"; wait "$pid" || true
+    pid=
+done
+for pdf in "$XDG_CACHE_HOME"/newfm/thumbs-v1/*.pdf; do
+    pdftotext "$pdf" -
+done >"$tmp/pages"
+cat "$tmp/pages"
+for word in Team Presentation NewFM; do grep -q "$word" "$tmp/pages"; done
+# A comic is read from its archive without writing the member paths.
+python - "$fixture" <<'PY'
+from io import BytesIO
+from PIL import Image
+from pathlib import Path
+from zipfile import ZipFile
+import sys
+with ZipFile(Path(sys.argv[1])/"Pages.cbz","w") as z:
+    for i,color in enumerate(["#bb5599","#00bb55"]):
+        data=BytesIO()
+        Image.new("RGB",(360,480),color).save(data,"PNG")
+        z.writestr(f"Chapter 1/{i:02}.png",data.getvalue())
+PY
+"$app" "$fixture" >"$tmp/log-cbz" 2>&1 &
+pid=$!
+sleep .8
+wtype -k Shift_L -s 100 -k space -s 650
+grim comic-first.png
+move_cursor 1180 412
+for _ in {1..12}; do echo "1180 412 2" >&3; sleep .01; done
+sleep 1
+grim comic-second.png
+kill "$pid"; wait "$pid" || true
+pid=
+python - <<'PY'
+from PIL import Image
+for page,expected in [('first',(187,85,153)),('second',(0,187,85))]:
+    im=Image.open('comic-'+page+'.png').convert('RGB')
+    assert im.getpixel((1070,425))==expected, page
+PY

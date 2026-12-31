@@ -578,4 +578,7 @@ source scripts/check-pins
 source scripts/check-layout-options
 source scripts/check-motion
 source scripts/check-folder-actions
+source scripts/check-media
+source scripts/check-model
+source scripts/check-formats
 source scripts/check-workspace

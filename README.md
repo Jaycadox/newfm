@@ -52,8 +52,9 @@ NewFM runs executable ELF files and scripts with a shebang directly. Other files
 | Ctrl+1 / Ctrl+2 | Details or thumbnails |
 | Space | Preview the selection, replace a pinned preview or close the inspector |
 | Shift+Space | Pin the selected file or folder while browsing |
-| K / M | Play or pause / mute the video in the inspector |
+| K / M | Play or pause / mute audio or video in the inspector |
 | J / L | Seek back or forward five seconds |
+| Page Up / Page Down | Previous or next page in a focused or fullscreen document |
 | Ctrl+H | Toggle hidden files (visible by default) |
 | Ctrl+D | Bookmark the current folder |
 | Ctrl+, | Settings |
@@ -82,6 +83,24 @@ Code and text previews use **Gruvbox Dark** by default. Open **Settings → Synt
 Drag over highlighted text and press Ctrl+C to copy. In fullscreen preview, move the pointer to the bottom to reveal the thumbnail strip. In the grid, hover over a video thumbnail and move horizontally to sample frames without sound on supported local SSDs.
 
 Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon show the Windows 11 application window for EXEs or the document with gears for DLLs.
+
+### Rich previews
+
+Press Space for the inspector or F11 for fullscreen. The preview follows your selection unless pinned.
+
+| File | Interaction and dependencies |
+| --- | --- |
+| Audio | Click the waveform to start at that position. Use the play, mute and timeline controls or K, M, J and L. FFmpeg builds the envelope, ffprobe reads metadata and libmpv plays the track. Includes FLAC, MP3, WAV, AAC, M4A, Ogg, Opus, AIFF, WavPack and WMA. |
+| Documents | Scroll over the page, use the footer arrows or press Page Up or Page Down. Poppler renders PDFs. Word, Excel, PowerPoint, RTF and OpenDocument use a private headless LibreOffice profile under Bubblewrap with networking disabled. Sheets use their print layout. Embedded thumbnails can appear before conversion finishes. |
+| Models | Hover a thumbnail to move the light. In the inspector, drag to orbit, move the pointer to relight, scroll or pinch to zoom and double-click to reset. Supports OBJ, STL, COLLADA, GLB, glTF and mesh geometry from 3MF. STEP, IGES and BREP use Open CASCADE’s DRAWEXE under Bubblewrap. FreeCAD files use their embedded thumbnail. |
+| Graphics and fonts | Photoshop composites, XCF, JPEG XL, EXR, HDR, DDS, TGA, camera RAW and other formats depend on installed ImageMagick codecs. SVG uses rsvg-convert. Krita and OpenRaster use embedded composites. TTF, OTF and TTC show a specimen rendered in the actual font. |
+| Books and archives | CBZ, CBR, CB7 and CBT show image pages. EPUB shows the cover or first image. Select and copy paths inside archive listings, including ZIP, TAR, JAR and 7z. These previews and 3MF use bsdtar. |
+
+On Arch Linux, optional host packages include `libreoffice-fresh` or `libreoffice-still`, `bubblewrap`, `opencascade`, `libarchive`, `librsvg` and `util-linux`. Office and CAD conversion require working unprivileged user namespaces. External helpers are optional for startup. The AppImage uses host applications for Office and CAD.
+
+3D previews use geometry with studio lighting. Materials, textures, animations and complex 3MF assembly transforms are omitted. Mesh imports run in a separate process with memory and CPU limits. Each input buffer is limited to 80 MiB and the mesh to 800,000 triangles. The disk cache stores a compressed normal map for each thumbnail. Hovering relights its pixels without loading geometry. The inspector keeps the current mesh and rerasterizes only when the pose or zoom changes.
+
+Preview data, including converted PDFs, lives under `$XDG_CACHE_HOME/newfm/thumbs-v1` (normally `~/.cache/newfm/thumbs-v1`). It is pruned toward 512 MiB on startup. Clearing this directory discards cached previews. Large, encrypted or unsupported inputs may show only a file icon. Audio playback remains available when waveform generation times out.
 
 ### Arranging panels
 
@@ -149,7 +168,7 @@ scripts/desktop smoke
 
 The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. Successful builds return the release executable. The builder and client need compatible Linux architectures and libraries.
 
-The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with Pillow and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
+The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with Pillow, LibreOffice, Bubblewrap, bsdtar and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
 
 The EXE and DLL fallback images in `assets/windows` are Microsoft Windows 11 shell resources 3 and 154, respectively, from [Windows11-all-icons](https://github.com/FengZhen77/Windows11-all-icons/tree/main/shell32). Microsoft retains the rights to these images.
 

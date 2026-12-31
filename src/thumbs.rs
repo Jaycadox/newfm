@@ -6,28 +6,30 @@ use gpui::{App, RenderImage};
 use lru::LruCache;
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::HashMap,
     fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::Instant,
 };
 type Key = blake3::Hash;
 type Thumb = Option<Arc<RenderImage>>;
 type Cached = (Thumb, Option<model::Map>);
-pub type ResultItem = (Key, Cached);
+pub type ResultItem = (Key, Option<Cached>);
 struct Job {
     key: Key,
     path: PathBuf,
     format: &'static str,
     stamp: i64,
     page: u32,
+    seen: Arc<Mutex<Instant>>,
 }
 pub struct Thumbs {
     edge: u32,
     ready: RefCell<LruCache<Key, Cached>>,
-    pending: RefCell<HashSet<Key>>,
+    pending: RefCell<HashMap<Key, Arc<Mutex<Instant>>>>,
     tx: Sender<Job>,
     slow: Sender<Job>,
 }
@@ -107,6 +109,14 @@ impl Thumbs {
                     .mode(0o700)
                     .create(&root);
                 while let Ok(job) = rx.recv_blocking() {
+                    // Discard queued work for rows that have scrolled away.
+                    // A skipped item must never become a cached decoder failure.
+                    if job.seen.lock().unwrap().elapsed().as_millis() > 650 {
+                        if done.send_blocking((job.key, None)).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     let result = if job.format == "model" {
                         match normal_map(&root, &job) {
                             Some(map) => (Some(model::initial(&map)), Some(Arc::new(map))),
@@ -115,7 +125,7 @@ impl Thumbs {
                     } else {
                         (load(&root, &job, edge), None)
                     };
-                    if done.send_blocking((job.key, result)).is_err() {
+                    if done.send_blocking((job.key, Some(result))).is_err() {
                         break;
                     }
                 }
@@ -148,7 +158,9 @@ impl Thumbs {
     }
     fn cache_key(&self, e: &Entry, page: u32) -> Key {
         let mut h = blake3::Hasher::new();
-        h.update(&self.edge.to_le_bytes());
+        // A single envelope on disk serves the inspector and all grid sizes.
+        let size = if media::audio(&e.ext) { 960 } else { self.edge };
+        h.update(&size.to_le_bytes());
         if page > 1 {
             h.update(&page.to_le_bytes());
         }
@@ -167,23 +179,29 @@ impl Thumbs {
         } else {
             &self.tx
         };
-        if !pending.contains(&key)
-            && queue
-                .try_send(Job {
-                    key,
-                    path: e.path.clone(),
-                    format,
-                    stamp: e.stamp,
-                    page,
-                })
-                .is_ok()
+        if let Some(seen) = pending.get(&key) {
+            *seen.lock().unwrap() = Instant::now();
+            return None;
+        }
+        let seen = Arc::new(Mutex::new(Instant::now()));
+        if queue
+            .try_send(Job {
+                key,
+                seen: seen.clone(),
+                path: e.path.clone(),
+                format,
+                stamp: e.stamp,
+                page,
+            })
+            .is_ok()
         {
-            pending.insert(key);
+            pending.insert(key, seen);
         }
         None
     }
     pub fn finish(&self, (key, result): ResultItem, cx: &mut App) {
         self.pending.borrow_mut().remove(&key);
+        let Some(result) = result else { return };
         if let Some((_, (Some(old), _))) = self.ready.borrow_mut().push(key, result) {
             cx.drop_image(old, None)
         }
@@ -204,6 +222,10 @@ fn normal_map(root: &Path, j: &Job) -> Option<image::RgbaImage> {
 fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
     let size = edge.to_string();
     let dst = root.join(format!("{}.png", j.key));
+    // Coalesce simultaneous waveform requests without blocking other tracks.
+    static WAVES: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
+    let guard = (j.format == "audio" && !dst.exists())
+        .then(|| WAVES[j.key.as_bytes()[0] as usize % 16].lock().unwrap());
     if !dst.exists() {
         let tmp = dst.with_extension(format!("{}.tmp.png", std::process::id()));
         let ext = j.path.extension()?.to_str()?.to_lowercase();
@@ -211,6 +233,9 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
             "audio" => Some(media::waveform(&j.path, &tmp)),
             "font" => Some(media::specimen(&j.path, &tmp, edge)),
             "pe" => Some(windows_icon(&j.path).and_then(|im| im.save(&tmp).ok())),
+            "document" if media::book(&ext) => {
+                Some(media::cover(&j.path, &ext, j.page, &tmp, edge))
+            }
             "embedded" => Some(media::embedded(&j.path, &ext, &tmp, edge)),
             "document"
                 if edge == 320
@@ -319,7 +344,9 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
             }
         }
     }
+    drop(guard);
     let mut rgba = match image::open(&dst) {
+        Ok(im) if j.format == "audio" && edge == 320 => im.thumbnail(320, 96).into_rgba8(),
         Ok(im) => im.into_rgba8(),
         Err(_) => {
             let _ = fs::remove_file(dst);

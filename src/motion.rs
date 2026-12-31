@@ -24,6 +24,7 @@ pub enum Surface {
     Terminal(usize),
     Search(usize),
     Carousel,
+    Pages,
 }
 impl Surface {
     fn horizontal(self) -> bool {
@@ -270,6 +271,21 @@ impl Browser {
                 }
                 -extra
             }
+            Surface::Pages => {
+                if self.media.pages < 2 || self.inspector_dir.is_none() {
+                    self.motion.stop();
+                    return;
+                }
+                let (n, extra) = steps(
+                    self.media.page as usize - 1,
+                    self.media.pages as usize - 1,
+                    160.,
+                    &mut self.motion.remainder,
+                    -delta,
+                );
+                self.media.page = (self.media.page as usize).saturating_add_signed(n) as u32;
+                -extra
+            }
             Surface::Carousel => {
                 if !self.full || !self.strip_visible {
                     self.motion.stop();
@@ -373,6 +389,7 @@ impl Browser {
         let line = match key {
             Surface::Terminal(_) => self.dock.line() * 3.,
             Surface::Search(_) => 16.,
+            Surface::Pages => 160.,
             _ => 38.,
         };
         let d = e.delta.pixel_delta(px(line));

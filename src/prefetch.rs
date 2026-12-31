@@ -252,6 +252,7 @@ impl Browser {
             } else if let Some(e) = &file
                 && !cached
                 && e.size <= 512 * 1024
+                && !media::archive(&e.ext)
                 && thumbs::format(&e.ext).is_none()
             {
                 text = text::warm(e, scheme, || weak.strong_count() != 0);

@@ -295,11 +295,16 @@ fn read(
     live: impl Fn() -> bool,
     first: impl Fn(Document),
 ) -> Option<Document> {
+    let archive = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| crate::media::archive(&ext.to_ascii_lowercase()));
     let data = match cached {
         Some(text) => text,
+        None if archive => crate::media::listing(path)?.into(),
         None => source(path)?,
     };
-    let mut partial = *size > LIMIT as u64;
+    let mut partial = !archive && *size > LIMIT as u64;
     if !live() {
         return None;
     }
@@ -330,6 +335,11 @@ fn read(
             set.find_syntax_by_first_line(&line[..line.floor_char_boundary(512)])
         })
         .unwrap_or_else(|| set.find_syntax_plain_text());
+    let language = if archive {
+        format!("Archive  ·  {} entries", data.lines().count())
+    } else {
+        syntax.name.clone()
+    };
     let mut painter = HighlightLines::new(syntax, THEMES.get(*scheme));
     let mut lines = vec![];
     let mut spans = 0;
@@ -343,7 +353,7 @@ fn read(
                 scheme: *scheme,
                 source: data.clone(),
                 widest: None,
-                language: syntax.name.clone(),
+                language: language.clone(),
                 lines: lines.clone(),
                 partial,
             });
@@ -392,7 +402,7 @@ fn read(
         scheme: *scheme,
         source: data,
         widest,
-        language: syntax.name.clone(),
+        language: language.clone(),
         lines,
         partial,
     })

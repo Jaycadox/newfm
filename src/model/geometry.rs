@@ -126,7 +126,7 @@ fn cad(path: &Path, ext: &str) -> Option<Vec<u8>> {
     let script = format!(
         "pload ALL;{import};incmesh shape 0.003 -relative 1;writestl shape /out/mesh.stl 1"
     );
-    let mut cmd = media::sandbox(path, "/input", dir.path());
+    let mut cmd = media::sandbox(path, "/input", dir.path(), 768 << 20);
     cmd.args(["DRAWEXE", "-b", "-c", &script]);
     media::output(&mut cmd, 1 << 20)?;
     read(&dir.path().join("mesh.stl"))
