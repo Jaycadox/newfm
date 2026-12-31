@@ -11,9 +11,9 @@ use std::{
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
 pub enum Sort {
-    #[default]
     Name,
     Size,
+    #[default]
     Modified,
     Kind,
 }
@@ -358,8 +358,8 @@ impl Default for Settings {
             large: false,
             bookmarks: vec![],
             accent: 0,
-            sort: Sort::Name,
-            reverse: false,
+            sort: Sort::Modified,
+            reverse: true,
         }
     }
 }
@@ -367,6 +367,13 @@ impl Default for Settings {
 #[cfg(test)]
 mod performance_tests {
     use super::*;
+    #[test]
+    fn default_order_and_override() {
+        let s = Settings::default();
+        assert_eq!((s.sort, s.reverse), (Sort::Modified, true));
+        let s: Settings = serde_json::from_str(r#"{"sort":"Name","reverse":false}"#).unwrap();
+        assert_eq!((s.sort, s.reverse), (Sort::Name, false));
+    }
     #[test]
     fn dotfiles_default_and_override() {
         assert!(Settings::default().hidden);

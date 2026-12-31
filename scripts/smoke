@@ -33,6 +33,12 @@ for color in orange slateblue steelblue tomato; do magick -size 400x300 "gradien
 touch "$HOME/Pictures/Unavailable.mp4"
 ffmpeg -v error -f lavfi -i "color=c=0x22dd99:s=320x180:r=8:d=1" -an -threads 1 "$HOME/Pictures/Video.mp4"
 cp "$HOME/Pictures/Video.mp4" "$HOME/Video.mp4"
+# Stable descending mtimes for the pixel and pointer fixtures.
+stamp=2100000000
+for file in .hidden Album.flac Archive.zip Cargo.toml map.json Notes.txt Report.pdf Sample.mp4 Video.mp4 Pictures/{orange,slateblue,steelblue,tomato}.png Pictures/{Unavailable,Video}.mp4; do
+    touch -d "@$stamp" "$HOME/$file"
+    stamp=$((stamp-10))
+done
 NEWFM_TIMING=1 "$app" "$HOME" "$HOME/Pictures" >"$tmp/log" 2>&1 &
 pid=$!
 for _ in {1..150};do grep -q 'first frame' "$tmp/log" && break; kill -0 "$pid" 2>/dev/null || break; sleep .1;done
@@ -40,6 +46,11 @@ cat "$tmp/log"
 kill -0 "$pid"
 sleep 1
 grim screen.png
+for y in 142 172 202; do
+    echo "90 $y -1" >&3
+    sleep .07
+    grim -g "0,90 190x158" "sidebar-$y.png"
+done
 wtype -k Shift_L -s 200 -M ctrl -k p -m ctrl -s 850 -d 20 settings -s 200 -k Return -s 850 -k Escape -s 250 -M ctrl -k n -m ctrl -s 300 created.txt -s 200 -k Return -s 300 &
 keys=$!
 sleep .6
@@ -52,7 +63,12 @@ grim after.png
 cat "$tmp/log"
 [[ -f $HOME/created.txt ]] || { echo "File creation failed" >&2; exit 1; }
 # Pick a subfolder, create an item there, then copy it into the second pane.
-wtype -k Shift_L -s 200 -M ctrl -k l -m ctrl -s 900 -d 20 "Docu" -s 300 -k Return -s 500 -M ctrl -k n -m ctrl -s 200 "transfer.txt" -s 150 -k Return -s 600 -k Down -s 200 -M ctrl -k c -m ctrl -s 150 -k Tab -s 150 -M ctrl -k v -m ctrl -s 600 &
+echo "555 50 -1" >&3
+sleep .08
+echo "555 50 1" >&3
+sleep .05
+echo "555 50 0" >&3
+wtype -k Shift_L -s 100 -d 20 "D" -s 200 -k Down -s 200 -k Up -s 100 "ocu" -s 200 -k Return -s 500 -M ctrl -k n -m ctrl -s 200 "transfer.txt" -s 150 -k Return -s 600 -k Down -s 200 -M ctrl -k c -m ctrl -s 150 -k Tab -s 150 -M ctrl -k v -m ctrl -s 600 &
 keys=$!
 sleep .55
 grim path.png

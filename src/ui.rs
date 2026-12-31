@@ -53,8 +53,9 @@ fn small(text: impl Into<SharedString>) -> Div {
         .truncate()
         .child(text.into())
 }
-fn button() -> Div {
+fn button(id: impl Into<ElementId>) -> Stateful<Div> {
     row()
+        .id(id)
         .justify_center()
         .size(px(27.))
         .rounded(px(4.))
@@ -212,8 +213,7 @@ impl Browser {
             Up => t.path.parent().is_none(),
             _ => false,
         };
-        button()
-            .id((a.key(), i))
+        button((a.key(), i))
             .tooltip(move |w, cx| {
                 gpui::component::tooltip::Tooltip::new(format!("{}    {}", a.name(), key_label(a)))
                     .build(w, cx)
@@ -251,6 +251,7 @@ impl Browser {
                     .px_3()
                     .gap_2()
                     .cursor_pointer()
+                    .id("sidebar-command")
                     .hover(|s| s.bg(rgb(HOVER)))
                     .child(icon("search", 14., SOFT))
                     .child(small("Command palette…"))
@@ -304,7 +305,7 @@ impl Browser {
                         r.child(self.tool(Pin, self.active, cx))
                     }),
             );
-            for (name, glyph, path) in items {
+            for (index, (name, glyph, path)) in items.into_iter().enumerate() {
                 let current = path == self.tab().path;
                 places = places.child(
                     row()
@@ -314,6 +315,7 @@ impl Browser {
                         .pr_2()
                         .gap_2()
                         .cursor_pointer()
+                        .id((section, index))
                         .hover(|s| s.bg(rgb(HOVER)))
                         .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
                         .child(place_icon(glyph, 19.))
@@ -331,6 +333,7 @@ impl Browser {
                 .px_4()
                 .gap_3()
                 .cursor_pointer()
+                .id("sidebar-settings")
                 .hover(|s| s.bg(rgb(HOVER)))
                 .child(icon("settings", 16., SOFT))
                 .child("Settings")
@@ -352,7 +355,7 @@ impl Browser {
         let start = (pane.current + 1).saturating_sub(max);
         if start > 0 {
             strip = strip.child(
-                button()
+                button(("previous-tabs", i))
                     .child(icon("chevron-left", 14., SOFT))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -377,6 +380,7 @@ impl Browser {
                     .pr_1()
                     .cursor_pointer()
                     .rounded_t_md()
+                    .id((if i == 0 { "tab-l" } else { "tab-r" }, j))
                     .hover(|s| s.bg(rgb(HOVER)))
                     .when(on, |r| {
                         r.bg(rgb(BG))
@@ -388,7 +392,7 @@ impl Browser {
                     .child(folder_for(&self.places, &t.path, 16.))
                     .child(div().flex_1().truncate().child(label(&t.path)))
                     .child(
-                        button()
+                        button("close-tab")
                             .size(px(22.))
                             .child(icon("x", 13., SOFT))
                             .on_mouse_down(
@@ -413,7 +417,7 @@ impl Browser {
         }
         if start + max < pane.tabs.len() {
             strip = strip.child(
-                button()
+                button(("next-tabs", i))
                     .child(icon("chevron-right", 14., SOFT))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -459,6 +463,7 @@ impl Browser {
                     .px_1()
                     .py_1()
                     .text_color(rgb(if j == 0 { TEXT } else { SOFT }))
+                    .id((if i == 0 { "crumb-l" } else { "crumb-r" }, j))
                     .hover(|s| s.bg(rgb(HOVER)))
                     .child(label(p))
                     .on_mouse_down(
@@ -488,6 +493,7 @@ impl Browser {
             .child(crumbs.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
                     s.active = i;
                     s.run(Location, w, cx)
                 }),
@@ -948,6 +954,7 @@ impl Render for Browser {
                     .h_full()
                     .occlude()
                     .cursor(CursorStyle::ResizeLeftRight)
+                    .id("divider")
                     .hover(|d| d.bg(self.tint()))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1028,7 +1035,7 @@ impl Browser {
             .child(div().flex_1().child("Accent color"));
         for (i, c) in ACCENTS.into_iter().enumerate() {
             colors = colors.child(
-                button()
+                button(("accent", i))
                     .size(px(22.))
                     .rounded_full()
                     .bg(rgb(c))
@@ -1088,6 +1095,7 @@ impl Browser {
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .cursor_pointer()
+                    .id(("preference", i))
                     .hover(|s| s.bg(rgb(HOVER)))
                     .child(div().flex_1().child(title))
                     .child(
@@ -1176,10 +1184,14 @@ impl Browser {
                             .text_size(px(15.))
                             .child(a.name()),
                     )
-                    .child(button().child(icon("x", 16., SOFT)).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                    )),
+                    .child(
+                        button("dismiss-dialog")
+                            .child(icon("x", 16., SOFT))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
+                            ),
+                    ),
             );
         match a {
             Settings => panel = panel.child(self.preferences(w, cx)),
@@ -1222,10 +1234,16 @@ impl Browser {
                     row()
                         .justify_end()
                         .gap_2()
-                        .child(button().w_auto().px_3().child("Cancel").on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                        ))
+                        .child(
+                            button("cancel")
+                                .w_auto()
+                                .px_3()
+                                .child("Cancel")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
+                                ),
+                        )
                         .child(
                             row()
                                 .h(px(31.))
@@ -1279,21 +1297,27 @@ impl Browser {
                 .child(Input::new(&self.input).appearance(false)),
         );
         if location {
-            top = top.child(button().child(icon("arrow-up", 16., SOFT)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| {
-                    let p = PathBuf::from(&s.query);
-                    if let Some(p) = p.parent() {
-                        s.set_location(p.to_owned(), w, cx)
-                    }
-                }),
-            ));
+            top = top.child(
+                button("parent")
+                    .child(icon("arrow-up", 16., SOFT))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            let p = PathBuf::from(&s.query);
+                            if let Some(p) = p.parent() {
+                                s.set_location(p.to_owned(), w, cx)
+                            }
+                        }),
+                    ),
+            );
         }
         top = top.child(div().w(px(1.)).h(px(17.)).bg(rgb(LINE))).child(
-            button().child(icon("x", 15., SOFT)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-            ),
+            button("dismiss-picker")
+                .child(icon("x", 15., SOFT))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
+                ),
         );
         let mut panel = col()
             .w(px(width))
@@ -1338,6 +1362,7 @@ impl Browser {
                             .when(on, |d| {
                                 d.bg(rgb(accent)).rounded(px(3.)).text_color(rgb(0xffffff))
                             })
+                            .id(("match", i))
                             .when(!on, |d| d.hover(|d| d.bg(tint).rounded(px(3.))));
                         if location {
                             let p = dirs[i].clone();
@@ -1476,10 +1501,14 @@ impl Browser {
             strip()
                 .px_2()
                 .gap_2()
-                .child(button().child(icon("x", 14., SOFT)).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| s.run(Info, w, cx)),
-                ))
+                .child(
+                    button("close-inspector")
+                        .child(icon("x", 14., SOFT))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, cx| s.run(Info, w, cx)),
+                        ),
+                )
                 .child(
                     small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))
                         .text_color(rgb(TEXT)),
@@ -1575,6 +1604,7 @@ impl Browser {
                             .rounded(px(3.))
                             .cursor_pointer()
                             .when(j == active, |d| d.bg(rgb(color)))
+                            .id(("action", j))
                             .hover(|d| d.bg(rgb(color)))
                             .child(icon(act.icon(), 14., if j == active { TEXT } else { SOFT }))
                             .child(div().flex_1().truncate().child(act.name()))

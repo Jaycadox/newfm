@@ -34,3 +34,8 @@ for region, color in [
 ]:
     pixels = screen.crop(region).get_flattened_data() if hasattr(screen, "get_flattened_data") else screen.crop(region).getdata()
     assert sum(max(abs(x-y) for x,y in zip(pixel,color)) < 8 for pixel in pixels) > 15, region
+
+for y in (142, 172, 202):
+    sidebar = Image.open(f"sidebar-{y}.png").convert("RGB")
+    for row in (142, 172, 202):
+        assert (sidebar.getpixel((170, row-90)) == (41,45,46)) == (row == y)
