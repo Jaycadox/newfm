@@ -61,7 +61,7 @@ fn read(root: &fs::File, path: &Path, limit: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
-fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     if let Ok(format) = image::guess_format(bytes) {
         let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
         let mut limits = image::Limits::default();
@@ -69,88 +69,140 @@ fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
         limits.max_image_height = Some(2048);
         limits.max_alloc = Some(32 << 20);
         reader.limits(limits);
-        return thumbs::render(reader.decode().ok()?.thumbnail(96, 96).into_rgba8());
+        return Some(reader.decode().ok()?.thumbnail(192, 192).into_rgba8());
     }
     let mut opt = resvg::usvg::Options::default();
     opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
     opt.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
-    let tree = resvg::usvg::Tree::from_str(std::str::from_utf8(bytes).ok()?, &opt).ok()?;
+    let svg = std::str::from_utf8(bytes).ok()?;
+    if svg.contains("<text") {
+        // resvg does not discover fonts implicitly. Initialize once off-thread,
+        // only for artwork that actually contains text.
+        static FONTS: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> =
+            std::sync::OnceLock::new();
+        opt.fontdb = FONTS
+            .get_or_init(|| {
+                let mut db = resvg::usvg::fontdb::Database::new();
+                db.load_system_fonts();
+                if let Ok(exe) = std::env::current_exe()
+                    && std::env::var_os("APPDIR").is_some()
+                    && let Some(usr) = exe.parent().and_then(Path::parent)
+                {
+                    db.load_fonts_dir(usr.join("share/fonts"));
+                }
+                for family in ["Inter", "Noto Sans", "DejaVu Sans", "Liberation Sans"] {
+                    if db
+                        .faces()
+                        .any(|face| face.families.iter().any(|(name, _)| name == family))
+                    {
+                        db.set_sans_serif_family(family);
+                        break;
+                    }
+                }
+                Arc::new(db)
+            })
+            .clone();
+        opt.font_family = opt
+            .fontdb
+            .family_name(&resvg::usvg::fontdb::Family::SansSerif)
+            .into();
+    }
+    let tree = resvg::usvg::Tree::from_str(svg, &opt).ok()?;
     let size = tree.size();
-    let scale = 96. / size.width().max(size.height());
-    let mut pix = resvg::tiny_skia::Pixmap::new(96, 96)?;
+    let scale = 192. / size.width().max(size.height());
+    let mut pix = resvg::tiny_skia::Pixmap::new(192, 192)?;
     let transform = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(
-        (96. - size.width() * scale) / 2.,
-        (96. - size.height() * scale) / 2.,
+        (192. - size.width() * scale) / 2.,
+        (192. - size.height() * scale) / 2.,
     );
     resvg::render(&tree, transform, &mut pix.as_mut());
-    thumbs::render(image::RgbaImage::from_fn(96, 96, |x, y| {
-        let c = pix.pixels()[(y * 96 + x) as usize].demultiply();
+    Some(image::RgbaImage::from_fn(192, 192, |x, y| {
+        let c = pix.pixels()[(y * 192 + x) as usize].demultiply();
         image::Rgba([c.red(), c.green(), c.blue(), c.alpha()])
     }))
 }
 
-pub(super) fn inspect(path: &Path) -> Metadata {
+pub(crate) fn desktop(bytes: &[u8]) -> Option<(Option<String>, Option<String>)> {
+    let key = gio::glib::KeyFile::new();
+    key.load_from_data(
+        std::str::from_utf8(bytes).ok()?,
+        gio::glib::KeyFileFlags::NONE,
+    )
+    .ok()?;
+    let field = |name| {
+        key.locale_string("Desktop Entry", name, None)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains(char::is_control))
+    };
+    Some((field("Name"), field("Icon")))
+}
+
+pub(crate) fn icons(icon: &str) -> Vec<PathBuf> {
+    let icon = icon
+        .strip_prefix("${SNAP}/")
+        .or_else(|| icon.strip_prefix("$SNAP/"))
+        .unwrap_or(icon)
+        .trim_start_matches('/');
+    let mut candidates = vec![icon.into()];
+    if !icon.contains('/') {
+        for ext in ["png", "svg", "webp"] {
+            candidates.push(format!("{icon}.{ext}").into());
+        }
+        for (size, ext) in [
+            ("128x128", "png"),
+            ("256x256", "png"),
+            ("scalable", "svg"),
+            ("64x64", "png"),
+            ("512x512", "png"),
+            ("48x48", "png"),
+        ] {
+            candidates.push(format!("usr/share/icons/hicolor/{size}/apps/{icon}.{ext}").into());
+        }
+        candidates.push(format!("usr/share/pixmaps/{icon}.png").into());
+    }
+    candidates
+}
+
+pub(super) fn inspect(path: &Path, desktop_dir: &str, app_id: Option<&str>) -> Metadata {
     let Ok(root) = fs::File::open(path) else {
         return Metadata::default();
     };
     let mut meta = Metadata::default();
     let mut candidates = vec![PathBuf::from(".DirIcon")];
-    if let Ok(entries) = fs::read_dir(path) {
-        for entry in entries.flatten().take(128) {
-            let file = PathBuf::from(entry.file_name());
-            if !file.extension().is_some_and(|e| e == "desktop") {
-                continue;
-            }
-            let Some(bytes) = read(&root, &file, 128 << 10) else {
+    if let Ok(entries) = fs::read_dir(path.join(desktop_dir)) {
+        let mut files: Vec<_> = entries
+            .flatten()
+            .take(128)
+            .map(|e| Path::new(desktop_dir).join(e.file_name()))
+            .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
+            .collect();
+        files.sort_by_key(|p| p.file_stem().and_then(|s| s.to_str()) != app_id);
+        for file in files {
+            let Some((name, icon)) = read(&root, &file, 128 << 10).and_then(|b| desktop(&b)) else {
                 continue;
             };
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            let key = gio::glib::KeyFile::new();
-            if key
-                .load_from_data(text, gio::glib::KeyFileFlags::NONE)
-                .is_err()
-            {
-                continue;
-            }
-            let field = |name| {
-                key.locale_string("Desktop Entry", name, None)
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains(char::is_control))
-            };
-            meta.name = field("Name");
-            if let Some(icon) = field("Icon") {
-                let icon = icon.trim_start_matches('/');
-                candidates.push(icon.into());
-                if !icon.contains('/') {
-                    for ext in ["png", "svg", "webp"] {
-                        candidates.push(format!("{icon}.{ext}").into());
-                    }
-                    for (size, ext) in [
-                        ("128x128", "png"),
-                        ("256x256", "png"),
-                        ("scalable", "svg"),
-                        ("64x64", "png"),
-                        ("512x512", "png"),
-                        ("48x48", "png"),
-                    ] {
-                        candidates.push(
-                            format!("usr/share/icons/hicolor/{size}/apps/{icon}.{ext}").into(),
-                        );
-                    }
-                    candidates.push(format!("usr/share/pixmaps/{icon}.png").into());
-                }
+            meta.name = name;
+            if let Some(icon) = icon {
+                candidates.extend(icons(&icon));
             }
             if meta.name.is_some() {
                 break;
             }
         }
     }
-    meta.icon = candidates
-        .iter()
-        .find_map(|p| decode(&read(&root, p, 4 << 20)?));
+    if let Some(id) = app_id {
+        candidates.extend(icons(id));
+    }
+    candidates.extend(["meta/gui/icon.png".into(), "meta/gui/icon.svg".into()]);
+    meta.icon = candidates.iter().find_map(|p| {
+        let path = if app_id.is_some() {
+            p.strip_prefix("usr").unwrap_or(p)
+        } else {
+            p
+        };
+        thumbs::render(decode(&read(&root, path, 4 << 20)?)?)
+    });
     meta
 }
 
@@ -159,6 +211,15 @@ mod tests {
     use super::{fs, inspect};
     use std::os::unix::fs::symlink;
 
+    #[test]
+    fn branded_svg_has_white_lettering() {
+        let img = super::decode(include_bytes!("../../assets/icon.svg")).unwrap();
+        let white = img
+            .pixels()
+            .filter(|p| p[0] > 245 && p[1] > 245 && p[2] > 245 && p[3] > 245)
+            .count();
+        assert!(white > 100, "text layer missing");
+    }
     #[test]
     fn desktop_name_and_contained_icon() {
         let dir = tempfile::tempdir().unwrap();
@@ -171,7 +232,7 @@ mod tests {
         let icons = root.join("usr/share/icons/hicolor/scalable/apps");
         fs::create_dir_all(&icons).unwrap();
         fs::write(icons.join("example.svg"),r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="red"/></svg>"#).unwrap();
-        let meta = inspect(root);
+        let meta = inspect(root, "", None);
         assert_eq!(meta.name.as_deref(), Some("Example Studio"));
         assert!(meta.icon.is_some());
         fs::remove_file(icons.join("example.svg")).unwrap();
@@ -179,10 +240,10 @@ mod tests {
             .save(root.join("brand.png"))
             .unwrap();
         symlink("brand.png", root.join(".DirIcon")).unwrap();
-        assert!(inspect(root).icon.is_some());
+        assert!(inspect(root, "", None).icon.is_some());
         fs::remove_file(root.join(".DirIcon")).unwrap();
         symlink(root.join("brand.png"), root.join(".DirIcon")).unwrap();
-        assert!(inspect(root).icon.is_none());
+        assert!(inspect(root, "", None).icon.is_none());
     }
 
     #[test]

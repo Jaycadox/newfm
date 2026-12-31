@@ -1,6 +1,6 @@
 //! Device discovery uses kernel mount and udev metadata. Capacity probes are
 //! isolated per mount so a stalled share cannot hold up local devices.
-mod appimage;
+pub(crate) mod appimage;
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
@@ -567,7 +567,7 @@ fn monitor(
                     let reply = reply.clone();
                     if v.appimage {
                         thread::spawn(move || {
-                            let meta = appimage::inspect(&path);
+                            let meta = appimage::inspect(&path, "", None);
                             let _ = reply.send(Request::Application(id, meta));
                         });
                         continue;
