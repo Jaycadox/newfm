@@ -58,6 +58,7 @@ struct Tab {
     selection: HashSet<PathBuf>,
     anchor: usize,
     cursor: Option<usize>,
+    entering: bool,
     scroll: UniformListScrollHandle,
     file_scroll: UniformListScrollHandle,
     pin_scroll: UniformListScrollHandle,
@@ -86,6 +87,7 @@ impl Tab {
             selection: Default::default(),
             anchor: 0,
             cursor: None,
+            entering: true,
             scroll: UniformListScrollHandle::new(),
             file_scroll: UniformListScrollHandle::new(),
             pin_scroll: UniformListScrollHandle::new(),
@@ -110,6 +112,18 @@ impl Tab {
     }
     fn entry(&self, i: usize) -> &Entry {
         &self.data[self.ids[i]]
+    }
+    // Wait for a complete listing: a cached or partially streamed folder
+    // can still gain rows. Never reselect after a manual clear or refresh.
+    fn select_on_entry(&mut self) {
+        if std::mem::take(&mut self.entering)
+            && self.filter.is_empty()
+            && self.ids.len() == 1
+            && self.cursor.is_none()
+            && self.selection.is_empty()
+        {
+            self.pick(0, false, false);
+        }
     }
     fn pick(&mut self, i: usize, ctrl: bool, shift: bool) {
         if i >= self.ids.len() {
@@ -705,6 +719,7 @@ impl Browser {
                         t.data = data.clone();
                         t.ids = ids;
                         t.pinned_rows = pinned_rows;
+                        t.select_on_entry();
                         if !t.filter.is_empty() && t.cursor.is_none() && !t.ids.is_empty() {
                             t.pick(0, false, false)
                         }

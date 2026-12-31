@@ -1,0 +1,30 @@
+# Navigate a chain with just Enter, then preview the only visible file.
+export XDG_CONFIG_HOME="$tmp/single-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Only/Child"
+printf '{"hidden":false,"bookmarks":["%s/Only/Child"]}' "$HOME" >"$XDG_CONFIG_HOME/newfm/settings.json"
+touch "$HOME/Only/Child/.hidden"
+printf '#!/bin/sh\ntouch ../opened\n' > "$HOME/Only/Child/run.sh"
+chmod +x "$HOME/Only/Child/run.sh"
+"$app" "$HOME/Only" >"$tmp/single-log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -k Return -s 350 -M ctrl -M shift -k c -m shift -m ctrl -s 180
+test "$(wl-paste -n)" = "$HOME/Only/Child/run.sh"
+wtype -k Shift_L -s 100 -k space -s 500
+grim single-preview.png
+wtype -k Shift_L -s 100 -k space -s 180 -k Return -s 400
+test -f "$HOME/Only/opened"
+click_at 435 350
+wtype -k Shift_L -s 100 -k F5 -s 400
+grim single-cleared.png
+python - <<'PY'
+from PIL import Image
+def frame(name):
+    return Image.open("single-"+name+".png").convert("RGB")
+im=frame("preview")
+assert im.getpixel((330,78))==(0,122,163)
+assert im.getpixel((1170,240))==(40,40,40)
+assert frame("cleared").getpixel((330,78))!=(0,122,163)
+PY
+kill "$pid"; wait "$pid" || true
+pid=

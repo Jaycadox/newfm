@@ -65,6 +65,8 @@ NewFM runs executable ELF files and scripts with a shebang directly. Other files
 
 Search ranks matches as you type. Enter opens the highlighted result immediately, including the first suggestion. Space types a space until you move the selection with the wheel or arrow keys, then it previews the selected item. Escape clears the filter.
 
+Entering a directory with one visible item selects it automatically. Press Enter to open it or Space to preview it.
+
 Click the path bar to append to the current path. Ctrl+A selects the entire path. Pinch or hold Ctrl while scrolling to zoom around the pointer. Details and grid have separate zoom levels. Explicit view choices are shared across tabs and panes for the same folder. New folders use Details by default, except ~/Videos which starts in grid view.
 
 Long mixed directories in Details have independently scrolling folders and files, separated by an accent line. Pinned folders appear as shortcuts above the list and come first in the folder list with a pin icon. The selected sort applies within each group. Selecting either highlights both and counts the folder once. Turn on **Side-by-side folders and files** in Settings to put pinned shortcuts above the folders on the left and give files the full height on the right. Drag the vertical divider to resize the columns in the current tab. Double-click to reset the split to 40/60. Both columns stay in place even when one or both are empty. Narrow panes stack automatically. Searches always use a single ranked list.

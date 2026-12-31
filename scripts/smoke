@@ -565,6 +565,7 @@ PY
 
 kill "$pid"; wait "$pid" || true
 source scripts/check-terminals
+source scripts/check-single-entry
 source scripts/check-pins
 source scripts/check-motion
 source scripts/check-workspace
