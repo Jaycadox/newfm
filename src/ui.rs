@@ -770,6 +770,303 @@ impl Render for Browser {
         for i in 0..self.panes.len() {
             root = root.child(self.pane(i, w, cx))
         }
+        if let Some(a) = self.dialog {
+            root = root.child(self.overlay(a, w, cx))
+        }
         root
+    }
+}
+fn shortcut(a: Cmd) -> Div {
+    small(
+        a.key()
+            .split('-')
+            .map(|p| match p {
+                "ctrl" => "Ctrl".into(),
+                "alt" => "Alt".into(),
+                "shift" => "Shift".into(),
+                _ => p.to_uppercase(),
+            })
+            .collect::<Vec<String>>()
+            .join(" + "),
+    )
+    .text_size(px(11.))
+    .px_1()
+    .rounded_sm()
+    .bg(rgb(LINE))
+}
+impl Browser {
+    fn palette(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let actions = self.matches();
+        let n = actions.len();
+        let entity = cx.weak_entity();
+        let active = self.highlight;
+        let mut body = col().gap_2().child(
+            Input::new(&self.input)
+                .prefix(icon("search", 16., SOFT))
+                .cleanable(true),
+        );
+        if n == 0 {
+            return body.child(div().p_4().child(small("No matching commands")));
+        }
+        let list = uniform_list("palette", n, move |range, _, _| {
+            range
+                .map(|i| {
+                    let act = actions[i];
+                    let view = entity.clone();
+                    row()
+                        .w_full()
+                        .h(px(36.))
+                        .px_3()
+                        .gap_3()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .when(i == active, |d| d.bg(rgb(0x16557b)))
+                        .when(i != active, |d| d.hover(|d| d.bg(rgb(LINE))))
+                        .child(icon(
+                            act.icon(),
+                            16.,
+                            if act == Trash { 0xff897a } else { TEXT },
+                        ))
+                        .child(div().flex_1().child(act.name()))
+                        .child(shortcut(act))
+                        .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                            let _ = view.update(cx, |s, cx| s.run(act, w, cx));
+                        })
+                })
+                .collect()
+        })
+        .track_scroll(&self.menu_scroll)
+        .size_full();
+        body = body.child(
+            div()
+                .relative()
+                .h(px((36. * n as f32)
+                    .min(360.)
+                    .min(f32::from(w.viewport_size().height) - 204.)))
+                .child(list)
+                .child(Scrollbar::vertical(&self.menu_scroll)),
+        );
+        body.child(
+            row()
+                .pt_2()
+                .gap_3()
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .child(small("↑ ↓  Navigate"))
+                .child(small("Enter  Run"))
+                .child(div().flex_1())
+                .child(small(format!("{n} commands"))),
+        )
+    }
+    fn preferences(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
+        let s = &self.settings;
+        let mut body = col()
+            .id("settings")
+            .overflow_y_scroll()
+            .max_h(px(f32::from(w.viewport_size().height) - 130.));
+        let mut colors = row()
+            .gap_2()
+            .h(px(45.))
+            .child(div().flex_1().child("Accent color"));
+        for (i, c) in ACCENTS.into_iter().enumerate() {
+            colors = colors.child(
+                button()
+                    .size(px(22.))
+                    .rounded_full()
+                    .bg(rgb(c))
+                    .when(self.accent() == c, |d| d.child(icon("check", 15., BG)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            s.settings.accent = i;
+                            s.persist(cx)
+                        }),
+                    ),
+            );
+        }
+        body = body.child(colors);
+        for (i, (title, detail, on)) in [
+            ("Compact rows", "Fit more files in details view", s.compact),
+            (
+                "Show thumbnails",
+                "Images, videos and PDF covers",
+                !s.no_previews,
+            ),
+            ("Large tiles", "Use a larger preview in grid view", s.large),
+            (
+                "Show hidden files",
+                "Include names starting with a dot",
+                s.hidden,
+            ),
+            (
+                "Single-click to open",
+                "Use Ctrl + click to select instead",
+                s.single,
+            ),
+            (
+                "Show sidebar",
+                "Places, bookmarks and storage",
+                !s.no_sidebar,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            body = body.child(
+                row()
+                    .h(px(60.))
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(col().flex_1().gap_1().child(title).child(small(detail)))
+                    .child(
+                        row()
+                            .w(px(35.))
+                            .h(px(20.))
+                            .px(px(3.))
+                            .rounded_full()
+                            .bg(rgb(if on { self.accent() } else { 0x49515e }))
+                            .when(on, |d| d.justify_end())
+                            .child(div().rounded_full().size(px(14.)).bg(rgb(if on {
+                                BG
+                            } else {
+                                TEXT
+                            }))),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |b, _, _, cx| {
+                            let s = &mut b.settings;
+                            match i {
+                                0 => s.compact = !on,
+                                1 => s.no_previews = on,
+                                2 => s.large = !on,
+                                3 => s.hidden = !on,
+                                4 => s.single = !on,
+                                _ => s.no_sidebar = on,
+                            }
+                            b.persist(cx);
+                            if i == 3 {
+                                b.reproject(cx)
+                            }
+                        }),
+                    ),
+            );
+        }
+        body.child(small("Changes are saved automatically.").mt_3())
+            .into_any_element()
+    }
+    fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
+        let mut panel = col()
+            .w(px(if a == Palette { 484. } else { 438. }))
+            .p_4()
+            .gap_3()
+            .bg(rgb(BAR))
+            .border_1()
+            .border_color(rgb(0x424853))
+            .rounded_xl()
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
+            .child(
+                row()
+                    .gap_2()
+                    .child(icon(a.icon(), 18., self.accent()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(15.))
+                            .child(a.name()),
+                    )
+                    .child(button().child(icon("x", 16., SOFT)).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
+                    )),
+            );
+        match a {
+            Settings => panel = panel.child(self.preferences(w, cx)),
+            Palette => panel = panel.child(self.palette(w, cx)),
+            Info => {
+                if let Some(e) = self
+                    .tab()
+                    .data
+                    .iter()
+                    .find(|e| self.tab().selection.contains(&e.path))
+                {
+                    let visual = if !self.settings.no_previews
+                        && let Some(t) = self.thumbs.get(e)
+                    {
+                        img(t)
+                            .size_full()
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    } else {
+                        file_icon(e, 62.)
+                    };
+                    panel = panel
+                        .child(row().justify_center().h(px(155.)).child(visual))
+                        .child(div().truncate().child(e.name.clone()))
+                        .child(small(e.path.display().to_string()))
+                        .child(small(format!(
+                            "{}     {}     {}",
+                            e.kind(),
+                            e.bytes(),
+                            e.date()
+                        )));
+                }
+            }
+            _ => {
+                let label = match a {
+                    Trash => "Move to trash",
+                    Location => "Go",
+                    Filter => "Apply",
+                    Rename => "Rename",
+                    _ => "Create",
+                };
+                if a == Trash {
+                    panel = panel.child(div().child(format!(
+                        "Move {} selected item(s) to the trash?",
+                        self.tab().selection.len()
+                    )))
+                } else {
+                    panel = panel.child(Input::new(&self.input).cleanable(true))
+                }
+                panel = panel.child(
+                    row()
+                        .justify_end()
+                        .gap_2()
+                        .child(button().w_auto().px_3().child("Cancel").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
+                        ))
+                        .child(
+                            row()
+                                .h(px(31.))
+                                .px_3()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_color(rgb(BG))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .bg(rgb(if a == Trash { 0xff897a } else { self.accent() }))
+                                .child(label)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, w, cx| s.submit(w, cx)),
+                                ),
+                        ),
+                );
+            }
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x05070b88))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel)
     }
 }

@@ -454,6 +454,9 @@ fn main() {
     gpui::application()
         .with_assets(gpui::assets::AllAssets)
         .run(move |cx| {
+            if std::env::var_os("NEWFM_TIMING").is_some() {
+                eprintln!("Platform: {:?}", start.elapsed());
+            }
             gpui::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -467,6 +470,9 @@ fn main() {
                 },
                 cx,
                 move |w, cx| {
+                    if std::env::var_os("NEWFM_TIMING").is_some() {
+                        eprintln!("Window: {:?}", start.elapsed());
+                    }
                     w.set_window_title("NewFM");
                     w.on_next_frame(move |_, _| {
                         if std::env::var_os("NEWFM_TIMING").is_some() {

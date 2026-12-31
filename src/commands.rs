@@ -78,6 +78,16 @@ impl Browser {
         self.query = value.clone();
         if matches!(a, Palette | Location | Filter | Rename | File | Folder) {
             self.input.update(cx, |s, cx| {
+                s.set_placeholder(
+                    match a {
+                        Palette => "Search commands or shortcuts…",
+                        Filter => "Part of a file name…",
+                        Location => "Folder or file path",
+                        _ => "Name",
+                    },
+                    w,
+                    cx,
+                );
                 s.set_value(value, w, cx);
                 s.focus(w, cx);
                 s.select_all(w, cx)

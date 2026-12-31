@@ -27,3 +27,20 @@ cat "$tmp/log"
 kill -0 "$pid"
 sleep 1
 grim screen.png
+wtype -k Shift_L -s 200 -M ctrl -k p -m ctrl -s 850 -d 20 settings -s 200 -k Return -s 850 -k Escape -s 250 -M ctrl -k n -m ctrl -s 300 created.txt -s 200 -k Return -s 300 &
+keys=$!
+sleep .6
+grim palette.png
+sleep 1.25
+grim settings.png
+wait "$keys"
+sleep .4
+grim after.png
+cat "$tmp/log"
+[[ -f $HOME/created.txt ]] || { echo "File creation failed" >&2; exit 1; }
+kill "$pid"; wait "$pid" || true
+NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
+pid=$!
+for _ in {1..120};do grep -q 'first frame' "$tmp/log2" && break; sleep .05;done
+echo 'Second launch'
+cat "$tmp/log2"
