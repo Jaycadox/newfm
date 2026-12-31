@@ -1591,7 +1591,9 @@ impl Browser {
         let n = t.ids.len();
         let width = self.pane_width(w, i);
         let cols = self.columns(w, i);
-        if n == 0 {
+        let sections = self.sections(i, w);
+        let parallel = sections.iter().any(|s| s.key == "side-dirs");
+        if n == 0 && (!parallel || t.loading || t.error.is_some()) {
             let msg = t.error.clone().unwrap_or_else(|| {
                 if t.loading {
                     "Loading…"
@@ -1613,8 +1615,6 @@ impl Browser {
             )
         } else {
             let height = self.row_height(i);
-            let sections = self.sections(i, w);
-            let parallel = sections.iter().any(|s| s.key == "side-dirs");
             let pins_on_top = sections.first().is_some_and(|s| s.key == "pinned-items");
             let mut pair = row().items_stretch().flex_1().min_h_0();
             for section in sections {
@@ -1698,18 +1698,20 @@ impl Browser {
                 } else {
                     region.flex_1()
                 };
-                let region = region
-                    .child(self.list_view(
-                        if self.dialog == Some(Filter) && self.active == i {
-                            Surface::Search(i)
-                        } else {
-                            Surface::Files(i, section.key)
-                        },
-                        handle,
-                        list,
-                        cx,
-                    ))
-                    .child(Scrollbar::vertical(handle));
+                let region = region.when(count > 0, |region| {
+                    region
+                        .child(self.list_view(
+                            if self.dialog == Some(Filter) && self.active == i {
+                                Surface::Search(i)
+                            } else {
+                                Surface::Files(i, section.key)
+                            },
+                            handle,
+                            list,
+                            cx,
+                        ))
+                        .child(Scrollbar::vertical(handle))
+                });
                 if parallel {
                     let title = if left { "Folders" } else { "Files" };
                     if !left {
@@ -3621,8 +3623,7 @@ impl Browser {
         let parallel = self.settings.side_by_side
             && !t.grid
             && self.pane_width(w, i) >= 760.
-            && folder_count > 0
-            && file_count > 0;
+            && t.filter.is_empty();
         let split = parallel
             || !t.grid
                 && folder_count >= 4

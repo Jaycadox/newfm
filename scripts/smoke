@@ -446,8 +446,20 @@ assert blue("copied")<100
 PY
 wtype -k Shift_L -s 100 -M ctrl -M shift -k d -m shift -m ctrl -s 250
 grim storage.png
-wtype -k Shift_L -s 100 -k Escape -s 150 -k F3 -s 200 -M alt -k Home -m alt -s 450
+wtype -k Shift_L -s 100 -k Escape -s 150 -k F3 -s 350
+grim dual-files-only.png
+wtype -k Shift_L -s 100 -M alt -k Home -m alt -s 450
 grim dual.png
+python - <<'PYTHON'
+from PIL import Image
+# Both copy fixtures contain a single file. Returning home adds folders
+# and pinned places but must leave the vertical divider exactly in place.
+def divider(name):
+    im = Image.open(name+'.png').convert('RGB')
+    return [x for x in range(400,900) if all(im.getpixel((x,y))==(0,122,163) for y in (150,350,690))]
+files = divider('dual-files-only')
+assert len(files)==1 and files==divider('dual'), 'side-by-side columns shifted'
+PYTHON
 wtype -k Shift_L -s 100 -M ctrl -M shift -k o -m shift -m ctrl -s 200
 grim cols.png
 move_cursor 1050 228
