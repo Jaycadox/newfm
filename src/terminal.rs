@@ -6,10 +6,28 @@ use std::{
     thread,
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CloseAction {
+    #[default]
+    Ask,
+    Detach,
+    Terminate,
+}
+
+#[derive(Clone, Copy)]
+pub struct Prompt {
+    pub id: Option<usize>,
+    pub remember: bool,
+}
+
 #[derive(Default)]
 pub struct Dock {
-    pub visible: Option<PathBuf>,
-    sessions: std::collections::HashMap<PathBuf, Shell>,
+    pub visible: bool,
+    pub active: usize,
+    pub panes: Vec<usize>,
+    pub sessions: std::collections::BTreeMap<usize, Shell>,
+    pub prompt: Option<Prompt>,
+    next: usize,
 }
 // Let the VT parser assemble fragmented requests, including ones split across reads.
 struct Replies(std::sync::mpsc::Sender<String>);
@@ -37,17 +55,74 @@ impl vt100::Callbacks for Replies {
     }
 }
 pub struct Shell {
+    pub dir: PathBuf,
+    pub program: Option<PathBuf>,
+    pub exit: Option<u32>,
+    pub revealed: bool,
     master: Box<dyn MasterPty + Send>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+    killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    pidfd: Option<std::os::fd::OwnedFd>,
     input: std::sync::mpsc::Sender<String>,
     parser: Arc<Mutex<vt100::Parser<Replies>>>,
 }
-impl Drop for Shell {
-    fn drop(&mut self) {
-        let _ = self.killer.kill();
+
+impl Shell {
+    pub fn title(&self) -> String {
+        let mut title = label(self.program.as_ref().unwrap_or(&self.dir));
+        if let Some(status) = self.exit {
+            title.push_str(&format!(" · exit {status}"));
+        }
+        title
+    }
+    fn running(&self) -> bool {
+        self.program.is_some() && self.exit.is_none()
+    }
+
+    fn detach(&mut self) -> anyhow::Result<()> {
+        // Keep the master open and drain further writes even after NewFM exits.
+        // The helper exits at PTY EOF and never receives a shell command.
+        let fd = duplicate(&*self.master)?;
+        let mut drain = Command::new("/usr/bin/cat")
+            .stdin(fd)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        thread::spawn(move || {
+            let _ = drain.wait();
+        });
+        self.killer = None;
+        self.pidfd = None;
+        Ok(())
     }
 }
-fn dimensions(w: &Window) -> PtySize {
+impl Drop for Shell {
+    fn drop(&mut self) {
+        if self.exit.is_some() {
+            return;
+        }
+        if let Some(fd) = self.pidfd.take() {
+            use rustix::process::{Signal, pidfd_send_signal};
+            if pidfd_send_signal(&fd, Signal::TERM).is_ok() {
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(2));
+                    let _ = pidfd_send_signal(fd, Signal::KILL);
+                });
+            }
+        } else if let Some(mut killer) = self.killer.take() {
+            let _ = killer.kill();
+        }
+    }
+}
+
+fn duplicate(master: &dyn MasterPty) -> anyhow::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::BorrowedFd;
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| anyhow::anyhow!("No terminal descriptor"))?;
+    // SAFETY: the borrowed master owns the descriptor throughout the duplication.
+    Ok(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?)
+}
+pub fn dimensions(w: &Window, split: bool) -> PtySize {
     let fonts = w.text_system();
     let width = fonts
         .advance(fonts.resolve_font(&font(mono(w))), px(12.), '0')
@@ -57,129 +132,311 @@ fn dimensions(w: &Window) -> PtySize {
 
     PtySize {
         rows: (f32::from(ui::content_bounds(w).size.height) * 0.32 / 17.).clamp(4., 28.) as u16,
-        cols: ((f32::from(ui::content_bounds(w).size.width) - 24.) / width).clamp(10., 500.) as u16,
+        cols: ((f32::from(ui::content_bounds(w).size.width) / if split { 2. } else { 1. } - 24.)
+            / width)
+            .clamp(10., 500.) as u16,
         ..Default::default()
     }
 }
+struct Started {
+    shell: Shell,
+    output: async_channel::Receiver<()>,
+    done: async_channel::Receiver<u32>,
+}
+
+fn start(dir: PathBuf, program: Option<PathBuf>, size: PtySize) -> anyhow::Result<Started> {
+    let pair = portable_pty::native_pty_system().openpty(size)?;
+    let mut cmd = match &program {
+        Some(path) => CommandBuilder::new(path),
+        None => CommandBuilder::new_default_prog(),
+    };
+    if let Some(host) = std::env::var_os("NEWFM_HOST_PATH") {
+        cmd.env("PATH", host);
+        cmd.env_remove("FONTCONFIG_FILE");
+        cmd.env_remove("NEWFM_HOST_PATH");
+        cmd.env_remove("NEWFM_HOST_FONTS");
+        if let Some(fonts) = std::env::var_os("NEWFM_HOST_FONTS") {
+            cmd.env("FONTCONFIG_FILE", fonts);
+        }
+    }
+    cmd.cwd(&dir);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    let mut reader = pair.master.try_clone_reader()?;
+    // portable-pty's writer injects a newline and EOF on drop, which would
+    // submit pending input when detaching a program.
+    let mut writer = fs::File::from(duplicate(&*pair.master)?);
+    let mut child = pair.slave.spawn_command(cmd)?;
+    drop(pair.slave);
+    let pidfd = child
+        .process_id()
+        .and_then(|id| rustix::process::Pid::from_raw(id as i32))
+        .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok());
+    let killer = Some(child.clone_killer());
+    let (input, keys) = std::sync::mpsc::channel::<String>();
+    let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+        size.rows.try_into()?,
+        size.cols.try_into()?,
+        3000,
+        Replies(input.clone()),
+    )));
+    let output = parser.clone();
+    let (tx, rx) = async_channel::bounded(1);
+    thread::spawn(move || {
+        let mut buf = [0; 16384];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.is_closed() {
+                break;
+            }
+            output.lock().unwrap().process(&buf[..n]);
+            let _ = tx.try_send(());
+        }
+    });
+    thread::spawn(move || {
+        for key in keys {
+            if writer.write_all(key.as_bytes()).is_err() {
+                break;
+            }
+        }
+    });
+    let (exit, done) = async_channel::bounded(1);
+    thread::spawn(move || {
+        let code = child.wait().map_or(1, |s| s.exit_code());
+        let _ = exit.try_send(code);
+    });
+    Ok(Started {
+        shell: Shell {
+            dir,
+            revealed: program.is_none(),
+            program,
+            exit: None,
+            master: pair.master,
+            killer,
+            pidfd,
+            input,
+            parser,
+        },
+        output: rx,
+        done,
+    })
+}
+
 impl Dock {
     pub fn current(&self) -> Option<&Shell> {
-        self.sessions.get(self.visible.as_ref()?)
+        if self.visible {
+            self.sessions.get(&self.active)
+        } else {
+            None
+        }
     }
-    pub fn close(&mut self) {
-        if let Some(path) = self.visible.take() {
-            self.sessions.remove(&path);
+    pub fn select(&mut self, id: usize) {
+        if !self.sessions.contains_key(&id) {
+            return;
+        }
+        if !self.panes.contains(&id) {
+            if let Some(slot) = self.panes.iter_mut().find(|slot| **slot == self.active) {
+                *slot = id;
+            } else {
+                self.panes.push(id);
+            }
+        }
+        self.active = id;
+        self.visible = true;
+    }
+    pub fn cycle(&mut self, back: bool) {
+        let ids: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.revealed)
+            .map(|(&id, _)| id)
+            .collect();
+        if let Some(i) = ids.iter().position(|&id| id == self.active) {
+            self.select(ids[(i + if back { ids.len() - 1 } else { 1 }) % ids.len()])
+        }
+    }
+    fn remove(&mut self, id: usize) {
+        self.sessions.remove(&id);
+        self.panes.retain(|&p| p != id);
+        if self.active == id {
+            if let Some(&next) = self.panes.first().or_else(|| {
+                self.sessions
+                    .iter()
+                    .rev()
+                    .find(|(_, s)| s.revealed)
+                    .map(|(id, _)| id)
+            }) {
+                let shown = self.visible;
+                self.select(next);
+                self.visible = shown;
+            } else {
+                self.visible = false;
+            }
         }
     }
     pub fn show(
         &mut self,
-        path: PathBuf,
+        dir: PathBuf,
         w: &Window,
         cx: &mut Context<Browser>,
     ) -> anyhow::Result<()> {
-        if !self.sessions.contains_key(&path) {
-            let size = dimensions(w);
-            let pair = portable_pty::native_pty_system().openpty(size)?;
-            let mut cmd = CommandBuilder::new_default_prog();
-            // Keep packaged tools out of interactive shell sessions.
-            if let Some(host) = std::env::var_os("NEWFM_HOST_PATH") {
-                cmd.env("PATH", host);
-                cmd.env_remove("FONTCONFIG_FILE");
-                cmd.env_remove("NEWFM_HOST_PATH");
-                cmd.env_remove("NEWFM_HOST_FONTS");
-                if let Some(fonts) = std::env::var_os("NEWFM_HOST_FONTS") {
-                    cmd.env("FONTCONFIG_FILE", fonts);
+        if self
+            .sessions
+            .get(&self.active)
+            .is_some_and(|s| s.dir == dir)
+        {
+            self.visible = true;
+        } else if let Some((&id, _)) = self
+            .sessions
+            .iter()
+            .rev()
+            .find(|(_, s)| s.dir == dir && s.revealed)
+        {
+            self.select(id);
+        } else {
+            self.new_shell(dir, false, w, cx)?;
+        }
+        Ok(())
+    }
+    pub fn new_shell(
+        &mut self,
+        dir: PathBuf,
+        split: bool,
+        w: &Window,
+        cx: &mut Context<Browser>,
+    ) -> anyhow::Result<()> {
+        if split && self.panes.len() > 1 {
+            self.panes = vec![self.active];
+            return Ok(());
+        }
+        let job = start(dir, None, dimensions(w, split || self.panes.len() > 1))?;
+        self.attach(job, split, cx);
+        Ok(())
+    }
+    fn attach(&mut self, job: Started, split: bool, cx: &mut Context<Browser>) {
+        let Started {
+            shell,
+            output,
+            done,
+        } = job;
+        self.next += 1;
+        let id = self.next;
+        let reveal = shell.revealed;
+        self.sessions.insert(id, shell);
+        if reveal {
+            if split {
+                self.panes.push(id);
+            }
+            self.select(id);
+        }
+        cx.spawn(async move |this, cx| {
+            // Drain pending output first so a short command can't disappear
+            // before its last frame (or even its first frame) is displayed.
+            while output.recv().await.is_ok() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                if !this
+                    .update(cx, |s, cx| {
+                        let dock = &mut s.dock;
+                        let Some(sh) = dock.sessions.get_mut(&id) else {
+                            return false;
+                        };
+                        if !sh.revealed {
+                            sh.revealed = true;
+                            dock.select(id);
+                        }
+                        if dock.visible && dock.panes.contains(&id) {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    return;
                 }
             }
-            cmd.cwd(&path);
-            cmd.env("TERM", "xterm-256color");
-            cmd.env("COLORTERM", "truecolor");
-            let mut reader = pair.master.try_clone_reader()?;
-            let mut writer = pair.master.take_writer()?;
-            let mut child = pair.slave.spawn_command(cmd)?;
-            let killer = child.clone_killer();
-            drop(pair.slave);
-            let (input, keys) = std::sync::mpsc::channel::<String>();
-            let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
-                size.rows.try_into()?,
-                size.cols.try_into()?,
-                3000,
-                Replies(input.clone()),
-            )));
-            let output = parser.clone();
-            let (tx, rx) = async_channel::bounded(1);
-            thread::spawn(move || {
-                let mut buf = [0; 16384];
-                while let Ok(n) = reader.read(&mut buf) {
-                    if n == 0 {
-                        break;
+            let code = done.recv().await.unwrap_or(1);
+            let _ = this.update(cx, |s, cx| {
+                let dock = &mut s.dock;
+                let Some(sh) = dock.sessions.get_mut(&id) else {
+                    return;
+                };
+                sh.exit = Some(code);
+                if !sh.revealed || sh.program.is_none() {
+                    if code != 0 && sh.program.is_some() {
+                        s.message = sh.title();
                     }
-                    output.lock().unwrap().process(&buf[..n]);
-                    let _ = tx.try_send(());
+                    dock.remove(id);
                 }
+                if dock.prompt.is_some_and(|p| p.id == Some(id)) {
+                    dock.prompt = None;
+                }
+                cx.notify()
             });
+        })
+        .detach();
+    }
 
-            thread::spawn(move || {
-                for key in keys {
-                    if writer.write_all(key.as_bytes()).is_err() {
-                        break;
-                    }
-                }
+    pub fn request_close(
+        &mut self,
+        id: Option<usize>,
+        action: CloseAction,
+    ) -> anyhow::Result<bool> {
+        let running: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(k, s)| id.is_none_or(|id| id == **k) && s.running())
+            .map(|(&k, _)| k)
+            .collect();
+        if !running.is_empty() && action == CloseAction::Ask {
+            self.prompt = Some(Prompt {
+                id,
+                remember: false,
             });
-            let (exit, done) = async_channel::bounded(1);
-            thread::spawn(move || {
-                let _ = child.wait();
-                let _ = exit.try_send(());
-            });
-            let dir = path.clone();
-            let identity = Arc::downgrade(&parser);
-            cx.spawn(async move |this, cx| {
-                while rx.recv().await.is_ok() {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(10))
-                        .await;
-                    if this
-                        .update(cx, |s, cx| {
-                            if s.dock.visible.as_ref() == Some(&dir) {
-                                cx.notify()
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
-            let dir = path.clone();
-            cx.spawn(async move |this, cx| {
-                let _ = done.recv().await;
-                let _ = this.update(cx, |s, cx| {
-                    if s.dock
-                        .sessions
-                        .get(&dir)
-                        .is_some_and(|sh| identity.ptr_eq(&Arc::downgrade(&sh.parser)))
-                    {
-                        s.dock.sessions.remove(&dir);
-                        if s.dock.visible.as_ref() == Some(&dir) {
-                            s.dock.visible = None;
-                            cx.notify()
-                        }
-                    }
-                });
-            })
-            .detach();
-            self.sessions.insert(
-                path.clone(),
-                Shell {
-                    master: pair.master,
-                    killer,
-                    input,
-                    parser,
-                },
-            );
+            return Ok(false);
         }
-        self.visible = Some(path);
-        Ok(())
+        for k in running {
+            if action == CloseAction::Detach {
+                self.sessions.get_mut(&k).unwrap().detach()?;
+            }
+            self.remove(k);
+        }
+        if let Some(k) = id {
+            self.remove(k);
+        }
+        self.prompt = None;
+        Ok(true)
+    }
+}
+
+impl Browser {
+    pub fn launch_file(&mut self, path: PathBuf, size: PtySize, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::metadata(&path)?;
+            if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+                let mut magic = [0; 4];
+                if fs::File::open(&path)?.read_exact(&mut magic).is_ok()
+                    && (magic == *b"\x7fELF" || magic.starts_with(b"#!"))
+                {
+                    let dir = path.parent().unwrap().to_path_buf();
+                    return start(dir, Some(path), size).map(Ok);
+                }
+            }
+            Ok(Err(path))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |s, cx| {
+                match result {
+                    Ok(Ok(job)) => s.dock.attach(job, false, cx),
+                    Ok(Err(path)) => s.external("xdg-open", path, cx),
+                    Err(e) => s.message = format!("Could not launch: {e}"),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
     }
 }
 // Escape each argument separately for bash, zsh and fish. Never send literal
@@ -280,8 +537,8 @@ impl Shell {
         let screen = parser.screen_mut();
         screen.set_scrollback((screen.scrollback() as f32 + delta).max(0.) as usize);
     }
-    pub fn lines(&self, w: &Window, focused: bool) -> Vec<StyledText> {
-        let size = dimensions(w);
+    pub fn lines(&self, w: &Window, focused: bool, split: bool) -> Vec<StyledText> {
+        let size = dimensions(w, split);
         let mut p = self.parser.lock().unwrap();
         let dims = (size.rows.try_into().unwrap(), size.cols.try_into().unwrap());
         if p.screen().size() != dims && self.master.resize(size).is_ok() {

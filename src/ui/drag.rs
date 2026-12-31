@@ -75,7 +75,7 @@ pub(super) fn source(
 pub(super) enum Destination {
     Folder(PathBuf),
     Pane(usize, PathBuf),
-    Terminal,
+    Terminal(usize),
 }
 
 impl Destination {
@@ -90,8 +90,11 @@ impl Destination {
             return;
         }
         match self {
-            Self::Terminal => {
-                if let Some(shell) = s.dock.current() {
+            Self::Terminal(id) => {
+                s.dock.select(*id);
+                if let Some(shell) = s.dock.current()
+                    && shell.exit.is_none()
+                {
                     match shell.insert_paths(&paths) {
                         Ok(()) => s.term_focus.focus(w, cx),
                         Err(err) => s.message = err.to_string(),

@@ -92,6 +92,7 @@ impl Settings {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
+    pub close_program: crate::terminal::CloseAction,
     pub columns: [Column; 7],
     pub side_by_side: bool,
     pub hidden: bool,
@@ -528,6 +529,7 @@ mod tests {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            close_program: Default::default(),
             columns: default_columns(),
             side_by_side: false,
             hidden: true,

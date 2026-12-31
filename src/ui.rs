@@ -1,4 +1,5 @@
 mod chrome;
+mod dock;
 mod drag;
 use super::*;
 use Cmd::*;
@@ -332,7 +333,7 @@ impl Browser {
         let t = self.view_tab(i);
         let on = match a {
             Info => self.inspector_dir.is_some(),
-            Dock => self.dock.visible.is_some(),
+            Dock => self.dock.visible,
             List => !t.grid,
             Grid => t.grid,
             Split => self.panes.len() > 1,
@@ -1122,7 +1123,7 @@ impl Browser {
                         s.tab_mut().pick(j, m.control, m.shift);
                     }
                     if !m.control && !m.shift && ev.click_count == 2 && !s.settings.single {
-                        s.open(j, cx)
+                        s.open(j, w, cx)
                     }
                     cx.notify()
                 });
@@ -1410,7 +1411,7 @@ impl Browser {
                     })
                 })
                 .on_hover(prefetch::hover(hover, hover_path, Some((i, j))))
-                .on_click(move |event, _, cx| {
+                .on_click(move |event, w, cx| {
                     let ClickEvent::Mouse(event) = event else {
                         return;
                     };
@@ -1435,7 +1436,7 @@ impl Browser {
                             cx.notify();
                         }
                         if i != PREVIEW && s.settings.single {
-                            s.open(j, cx);
+                            s.open(j, w, cx);
                         }
                     });
                 })
@@ -1781,7 +1782,7 @@ impl Tab {
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.editor.is_some() {
-            return chrome::decorate(self.edit_surface(w, cx), w, cx);
+            return self.with_program_prompt(chrome::decorate(self.edit_surface(w, cx), w, cx), cx);
         }
         let selected = self.tab().inspected().map(|e| (e.path.clone(), e.stamp));
         // Reconcile before measuring panes, including when switching tabs or
@@ -1955,80 +1956,8 @@ impl Render for Browser {
             .font_family("Inter")
             .text_size(px(12.5))
             .child(root.flex_1().min_h_0());
-        if !self.full
-            && let (Some(path), Some(sh)) = (&self.dock.visible, self.dock.current())
-        {
-            let lines = sh.lines(w, self.term_focus.is_focused(w));
-            root = root.child(
-                col()
-                    .flex_shrink_0()
-                    .bg(rgb(0x101213))
-                    .track_focus(&self.term_focus)
-                    .map(|d| drag::target(d, cx.weak_entity(), Destination::Terminal, self.tint()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| {
-                            s.term_focus.focus(w, cx);
-                            cx.notify()
-                        }),
-                    )
-                    .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
-                        if let Some(sh) = s.dock.current() {
-                            sh.scroll(f32::from(e.delta.pixel_delta(px(51.)).y) / 17.);
-                            cx.notify()
-                        }
-                    }))
-                    .child(
-                        footer()
-                            .px_2()
-                            .gap_2()
-                            .child(icon("terminal", 16., SOFT))
-                            .child(small(path.display().to_string()).flex_1())
-                            .child(
-                                button("hide-shell")
-                                    .child(icon("chevron-down", 15., SOFT))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|s, _, w, cx| {
-                                            cx.stop_propagation();
-                                            s.run(Dock, w, cx)
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                button("close-shell")
-                                    .tooltip(|w, cx| {
-                                        gpui::component::tooltip::Tooltip::new("End shell session")
-                                            .build(w, cx)
-                                    })
-                                    .child(icon("x", 15., SOFT))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|s, _, w, cx| {
-                                            cx.stop_propagation();
-                                            s.dock.close();
-                                            s.focus.focus(w, cx);
-                                            cx.notify()
-                                        }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .px(px(10.))
-                            .py(px(5.))
-                            .font_family(mono(w))
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .children(lines.into_iter().map(|l| {
-                                div()
-                                    .h(px(17.))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(l)
-                            })),
-                    ),
-            );
+        if !self.full && self.dock.visible {
+            root = root.child(self.terminal_panel(w, cx));
         }
         if let Some(t) = &self.transfer {
             root = root.child(self.copy_panel(t, w, cx))
@@ -2038,7 +1967,7 @@ impl Render for Browser {
         {
             root = root.child(self.overlay(a, w, cx))
         }
-        chrome::decorate(drag::platform(root, w, cx), w, cx)
+        self.with_program_prompt(chrome::decorate(drag::platform(root, w, cx), w, cx), cx)
     }
 }
 fn key_label(a: Cmd) -> String {
@@ -2215,6 +2144,10 @@ impl Browser {
                         }),
                     ),
             );
+        }
+        if "terminal close program detach terminate ask".contains(&query) {
+            found = true;
+            body = body.child(self.program_setting(cx));
         }
         if !found {
             body = body.child(small("No matching settings").p_2())
@@ -3273,7 +3206,7 @@ impl Browser {
         let n = t.ids.len();
         let mut sections = Vec::with_capacity(3);
         let height = self.row_height(i);
-        let terminal = if !self.full && self.dock.visible.is_some() {
+        let terminal = if !self.full && self.dock.visible {
             (f32::from(content_bounds(w).size.height) * 0.32 / 17.)
                 .clamp(4., 28.)
                 .floor()

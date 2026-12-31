@@ -291,6 +291,7 @@ impl Browser {
                 } else {
                     dir.join(text)
                 };
+                let size = terminal::dimensions(w, self.dock.panes.len() > 1);
                 let task = cx.background_executor().spawn(async move {
                     p.canonicalize().map(|p| {
                         let dir = p.is_dir();
@@ -301,7 +302,7 @@ impl Browser {
                     let res = task.await;
                     let _ = this.update(cx, |s, cx| match res {
                         Ok((p, true)) => s.go(p, true, cx),
-                        Ok((p, false)) => s.external("xdg-open", p, cx),
+                        Ok((p, false)) => s.launch_file(p, size, cx),
                         Err(e) => {
                             s.message = e.to_string();
                             cx.notify()
@@ -412,7 +413,7 @@ impl Browser {
                     .iter()
                     .position(|&i| self.tab().data[i].path == p)
                 {
-                    self.open(i, cx)
+                    self.open(i, w, cx)
                 }
             }
             Back | Forward => {
@@ -467,7 +468,7 @@ impl Browser {
                 } else if self.panes.len() == 2 {
                     self.active = 1 - idx;
                     self.run(Split, w, cx)
-                } else if !self.busy {
+                } else if self.can_close(cx) {
                     w.remove_window()
                 }
             }
@@ -539,8 +540,8 @@ impl Browser {
                 self.message = "Path copied".into()
             }
             Dock => {
-                if self.dock.visible.is_some() {
-                    self.dock.visible = None
+                if self.dock.visible {
+                    self.dock.visible = false
                 } else {
                     match self.dock.show(dir, w, cx) {
                         Ok(()) => self.term_focus.focus(w, cx),
@@ -608,6 +609,15 @@ impl Browser {
         self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if self.dock.prompt.is_some() {
+            if key == "escape" {
+                self.dock.prompt = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if key == "escape" && cx.stop_active_drag(w) {
             self.xdnd = None;
             cx.stop_propagation();
@@ -697,11 +707,20 @@ impl Browser {
             w.prevent_default();
             return;
         }
-        if self.dialog.is_none()
-            && self.term_focus.is_focused(w)
-            && let Some(sh) = self.dock.current()
-        {
-            sh.key(&e.keystroke, cx);
+        if self.dialog.is_none() && self.term_focus.is_focused(w) && self.dock.visible {
+            match (m.control, m.shift, key) {
+                (true, true, "t") => self.add_terminal(false, w, cx),
+                (true, true, "d") => self.add_terminal(true, w, cx),
+                (true, true, "w") => self.close_terminal(self.dock.active, w, cx),
+                (true, _, "tab") => self.dock.cycle(m.shift),
+                _ => {
+                    if let Some(sh) = self.dock.current()
+                        && sh.exit.is_none()
+                    {
+                        sh.key(&e.keystroke, cx);
+                    }
+                }
+            }
             cx.stop_propagation();
             w.prevent_default();
             cx.notify();

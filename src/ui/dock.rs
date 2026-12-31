@@ -1,0 +1,351 @@
+use super::*;
+use terminal::CloseAction::{self, Ask, Detach, Terminate};
+
+impl Browser {
+    pub fn add_terminal(&mut self, split: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = self.dock.new_shell(self.tab().path.clone(), split, w, cx) {
+            self.message = e.to_string();
+        } else {
+            self.term_focus.focus(w, cx);
+        }
+        cx.notify()
+    }
+    pub fn close_terminal(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = self
+            .dock
+            .request_close(Some(id), self.settings.close_program)
+        {
+            self.message = e.to_string();
+        }
+        if !self.dock.visible {
+            self.focus.focus(w, cx);
+        }
+        cx.notify()
+    }
+    pub(super) fn terminal_panel(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let mut tabs = row()
+            .id("terminal-tabs")
+            .h_full()
+            .flex_1()
+            .overflow_x_scroll()
+            .gap_1();
+        let dock = &self.dock;
+        let split = dock.panes.len() > 1;
+        for (&id, sh) in &dock.sessions {
+            if !sh.revealed {
+                continue;
+            }
+            let active = id == dock.active;
+            let hint = sh.program.as_ref().unwrap_or(&sh.dir).display().to_string();
+            let fg = match sh.exit {
+                Some(0) => 0x73ceab,
+                Some(_) => 0xff8888,
+                None if sh.program.is_some() => 0x74c7ef,
+                _ => SOFT,
+            };
+            tabs = tabs.child(
+                row()
+                    .id(("shell-tab", id))
+                    .flex_shrink_0()
+                    .max_w(px(242.))
+                    .h(px(25.))
+                    .pl_2()
+                    .gap_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .when(active, |d| d.bg(self.tint()))
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| {
+                            s.dock.select(id);
+                            s.term_focus.focus(w, cx);
+                            cx.notify()
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |s, _, w, cx| s.close_terminal(id, w, cx)),
+                    )
+                    .child(icon(
+                        if sh.program.is_some() {
+                            "play-circle"
+                        } else {
+                            "terminal"
+                        },
+                        15.,
+                        fg,
+                    ))
+                    .child(small(sh.title()).text_color(rgb(if active { TEXT } else { SOFT })))
+                    .child(
+                        button(("close-shell", id))
+                            .size(px(22.))
+                            .child(icon("x", 14., SOFT))
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new("Close tab    Ctrl+Shift+W")
+                                    .build(w, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.close_terminal(id, w, cx)
+                                }),
+                            ),
+                    ),
+            );
+        }
+        let bar = footer()
+            .px_1()
+            .gap_1()
+            .child(tabs)
+            .child(
+                button("new-shell")
+                    .child(icon("plus", 16., TEXT))
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("New terminal    Ctrl+Shift+T")
+                            .build(w, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| s.add_terminal(false, w, cx)),
+                    ),
+            )
+            .child(
+                button("split-shell")
+                    .when(split, |d| d.bg(self.tint()))
+                    .child(icon("columns-2", 16., TEXT))
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(if split {
+                            "Unsplit    Ctrl+Shift+D"
+                        } else {
+                            "Split terminal    Ctrl+Shift+D"
+                        })
+                        .build(w, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| s.add_terminal(true, w, cx)),
+                    ),
+            )
+            .child(
+                button("hide-shell")
+                    .child(icon("chevron-down", 16., TEXT))
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Hide terminal    Ctrl+`")
+                            .build(w, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| s.run(Dock, w, cx)),
+                    ),
+            );
+        let mut panes = row().w_full().items_stretch();
+        for (index, &id) in dock.panes.iter().enumerate() {
+            let Some(sh) = dock.sessions.get(&id) else {
+                continue;
+            };
+            let active = dock.active == id;
+            let lines = sh.lines(
+                w,
+                active && self.term_focus.is_focused(w) && sh.exit.is_none(),
+                split,
+            );
+            panes = panes.child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .relative()
+                    .when(index > 0, |d| d.border_l_1().border_color(rgb(LINE)))
+                    .when(active && split, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .h(px(2.))
+                                .w_full()
+                                .bg(rgb(self.accent())),
+                        )
+                    })
+                    .map(|d| {
+                        drag::target(d, cx.weak_entity(), Destination::Terminal(id), self.tint())
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| {
+                            s.dock.select(id);
+                            s.term_focus.focus(w, cx);
+                            cx.notify()
+                        }),
+                    )
+                    .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {
+                        if let Some(sh) = s.dock.sessions.get(&id) {
+                            sh.scroll(f32::from(e.delta.pixel_delta(px(51.)).y) / 17.);
+                            cx.notify()
+                        }
+                    }))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .font_family(mono(w))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .children(lines.into_iter().map(|line| {
+                        div()
+                            .h(px(17.))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(line)
+                    })),
+            );
+        }
+        col()
+            .flex_shrink_0()
+            .bg(rgb(0x101213))
+            .track_focus(&self.term_focus)
+            .child(bar)
+            .child(panes)
+    }
+
+    pub(super) fn program_setting(&self, cx: &Context<Self>) -> Div {
+        row()
+            .h(px(40.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_2()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(icon("terminal", 16., SOFT))
+            .child(div().flex_1().child("Closing a program tab"))
+            .children(
+                [(Ask, "Ask"), (Detach, "Detach"), (Terminate, "Terminate")].map(
+                    |(action, name)| {
+                        button(name)
+                            .w_auto()
+                            .px_2()
+                            .child(name)
+                            .when(self.settings.close_program == action, |d| d.bg(self.tint()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, _, cx| {
+                                    s.settings.close_program = action;
+                                    s.persist(cx);
+                                }),
+                            )
+                    },
+                ),
+            )
+    }
+    fn answer_program(&mut self, action: CloseAction, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.dock.prompt.take() else {
+            return;
+        };
+        if action != Ask {
+            match self.dock.request_close(prompt.id, action) {
+                Ok(true) => {
+                    if prompt.remember {
+                        self.settings.close_program = action;
+                        self.persist(cx);
+                    }
+                    if prompt.id.is_none() && self.can_close(cx) {
+                        w.remove_window();
+                    } else if !self.dock.visible {
+                        self.focus.focus(w, cx);
+                    }
+                }
+                Err(err) => self.message = err.to_string(),
+                _ => {}
+            }
+        }
+        cx.notify()
+    }
+    pub(super) fn with_program_prompt(&self, root: Div, cx: &Context<Self>) -> Div {
+        let Some(p) = self.dock.prompt else {
+            return root;
+        };
+        let title = p.id.and_then(|id| self.dock.sessions.get(&id)).map_or_else(
+            || "Programs are still running".to_owned(),
+            |sh| format!("{} is still running", sh.title()),
+        );
+        root.child(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x00000066))
+                .child(
+                    col()
+                        .w(px(434.))
+                        .bg(rgb(SIDE))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .rounded_md()
+                        .shadow_lg()
+                        .p_3()
+                        .gap_3()
+                        .child(
+                            row()
+                                .gap_2()
+                                .child(icon("terminal", 17., SOFT))
+                                .child(div().truncate().child(title)),
+                        )
+                        .child(
+                            row()
+                                .id("remember-program")
+                                .cursor_pointer()
+                                .gap_2()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, _, cx| {
+                                        if let Some(p) = s.dock.prompt.as_mut() {
+                                            p.remember = !p.remember;
+                                        }
+                                        cx.notify()
+                                    }),
+                                )
+                                .child(
+                                    row()
+                                        .size(px(15.))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(rgb(SOFT))
+                                        .when(p.remember, |d| {
+                                            d.bg(rgb(self.accent())).child(icon("check", 13., TEXT))
+                                        }),
+                                )
+                                .child(small("Remember my choice")),
+                        )
+                        .child(
+                            row().justify_end().gap_2().children(
+                                [
+                                    (Ask, "Cancel"),
+                                    (Detach, "Detach"),
+                                    (Terminate, "Terminate"),
+                                ]
+                                .map(|(action, name)| {
+                                    button(name)
+                                        .w_auto()
+                                        .px_3()
+                                        .child(name)
+                                        .when(action == Detach, |d| d.bg(rgb(self.accent())))
+                                        .when(action == Terminate, |d| d.text_color(rgb(0xff9191)))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |s, _, w, cx| {
+                                                cx.stop_propagation();
+                                                s.answer_program(action, w, cx)
+                                            }),
+                                        )
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+}

@@ -279,7 +279,16 @@ impl Browser {
             cx.notify();
             false
         } else {
-            true
+            match self.dock.request_close(None, self.settings.close_program) {
+                Ok(true) => true,
+                result => {
+                    if let Err(error) = result {
+                        self.message = error.to_string();
+                    }
+                    cx.notify();
+                    false
+                }
+            }
         }
     }
     fn new(paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -711,7 +720,7 @@ impl Browser {
         self.message.clear();
         self.load(self.active, true, cx)
     }
-    fn open(&mut self, i: usize, cx: &mut Context<Self>) {
+    fn open(&mut self, i: usize, w: &Window, cx: &mut Context<Self>) {
         if i >= self.tab().ids.len() {
             return;
         }
@@ -719,6 +728,8 @@ impl Browser {
         let p = e.path.clone();
         if e.dir {
             self.go(p, true, cx)
+        } else if e.mode & 0o111 != 0 && (e.regular || e.link) {
+            self.launch_file(p, terminal::dimensions(w, self.dock.panes.len() > 1), cx)
         } else {
             self.external("xdg-open", p, cx)
         }

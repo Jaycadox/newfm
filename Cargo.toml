@@ -18,7 +18,7 @@ blake3 = "1"
 image = {version="0.25",default-features=false,features=["png","jpeg","ico","webp"]}
 lru="0.16"
 nucleo-matcher = "0.3"
-rustix = {version="1",features=["fs"]}
+rustix = {version="1",features=["fs","process"]}
 two-face = "0.5.3"
 syntect = {version="5.3", default-features=false, features=["parsing","regex-onig"]}
 portable-pty="0.9"
