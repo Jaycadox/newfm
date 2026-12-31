@@ -105,15 +105,27 @@ fn resize(im: image::DynamicImage, edge: u32) -> Option<image::DynamicImage> {
     let options = fir::ResizeOptions::new()
         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
     thread_local! {static RESIZER:RefCell<fir::Resizer>=RefCell::new(fir::Resizer::new());}
-    RESIZER
-        .with_borrow_mut(|r| {
-            let result = r.resize(&src, &mut dst, &options);
-            if r.size_of_internal_buffers() > 8 << 20 {
-                r.reset_internal_buffers();
-            }
-            result
-        })
-        .ok()?;
+    RESIZER.with_borrow_mut(|r| {
+        // Dispatch only the pixel layouts we decode. The generic resize
+        // entry point also links all the 16/32-bit and float kernels.
+        let result = if kind == PixelType::U8x3 {
+            r.resize_typed(
+                &src.typed_image::<fir::pixels::U8x3>()?,
+                &mut dst.typed_image_mut()?,
+                &options,
+            )
+        } else {
+            r.resize_typed(
+                &src.typed_image::<fir::pixels::U8x4>()?,
+                &mut dst.typed_image_mut()?,
+                &options,
+            )
+        };
+        if r.size_of_internal_buffers() > 8 << 20 {
+            r.reset_internal_buffers();
+        }
+        result.ok()
+    })?;
     Some(if kind == PixelType::U8x3 {
         DynamicImage::ImageRgb8(image::RgbImage::from_raw(dw, dh, dst.into_vec())?)
     } else {

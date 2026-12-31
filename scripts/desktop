@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 host=${NEWFM_BUILDER:-computer}
 mode=${1:-build}
-case $mode in build|test|smoke) ;; *) echo "usage: $0 [build|test|smoke]" >&2; exit 2;; esac
+case $mode in build|test|smoke|dist) ;; *) echo "usage: $0 [build|test|smoke|dist]" >&2; exit 2;; esac
 job=$(ssh "$host" 'mkdir -p ~/.cache/newfm-build && mktemp -d ~/.cache/newfm-build/job.XXXXXXXX')
 [[ $job =~ ^/[a-zA-Z0-9_./-]+/.cache/newfm-build/job\.[[:alnum:]]+$ ]] || exit 1
 trap 'ssh "$host" "rm -rf -- $job"' EXIT
@@ -14,15 +14,19 @@ set -euo pipefail
 exec 9>../lock
 flock 9
 export CARGO_TARGET_DIR="$(dirname "$PWD")/target"
-if [[ $1 != build ]]; then cargo test --release --locked; fi
-cargo build --release --locked
-cp "$CARGO_TARGET_DIR/release/newfm" newfm
-cp "$CARGO_TARGET_DIR/release/newfm-launch" newfm-launch
+profile=release
+if [[ $1 == dist ]]; then profile=dist; fi
+if [[ $1 == test || $1 == smoke ]]; then cargo test --release --locked; fi
+cargo build --profile "$profile" --locked
+cp "$CARGO_TARGET_DIR/$profile/newfm" newfm
+cp "$CARGO_TARGET_DIR/$profile/newfm-launch" newfm-launch
 if [[ $1 == smoke ]]; then
   cargo build --release --locked --features ui-test
-  scripts/smoke "$CARGO_TARGET_DIR/release/newfm" || touch smoke-failed
+  scripts/smoke "$CARGO_TARGET_DIR/$profile/newfm" || touch smoke-failed
 fi
 REMOTE
-mkdir -p target/release
+profile=release
+if [[ $mode == dist ]]; then profile=dist; fi
+mkdir -p "target/$profile"
 if [[ $mode == smoke ]]; then rsync -az "$host:$job/*.png" target/; ssh "$host" "test ! -e $job/smoke-failed"; fi
-rsync -az "$host:$job/newfm" "$host:$job/newfm-launch" target/release/
+rsync -az "$host:$job/newfm" "$host:$job/newfm-launch" "target/$profile/"

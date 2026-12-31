@@ -241,6 +241,7 @@ The inspector loads 228 syntax definitions on demand. For longer files it publis
 scripts/desktop build
 scripts/desktop test
 scripts/desktop smoke
+scripts/desktop dist                 # Optimized pair in target/dist/
 ```
 
 The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. Successful builds return both the release executable and its small launcher. The builder and client need compatible Linux architectures and libraries.
