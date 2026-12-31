@@ -1,4 +1,4 @@
-# Exercise all six combinations through Settings and resize the horizontal split.
+# Exercise manual and adaptive layouts through Settings and resize the horizontal split.
 export XDG_CONFIG_HOME="$tmp/options-config"
 mkdir -p "$HOME/Options/Folder"
 touch "$HOME/Options/file.txt"
@@ -11,7 +11,14 @@ toggle_layout_setting() {
     wtype -k Shift_L -s 100 -k Escape -s 250
 }
 grim options-none.png
-toggle_layout_setting 'folders and files' 770
+toggle_layout_setting 'folders and files' 741
+grep -q '"folder_layout": "Auto"' "$XDG_CONFIG_HOME/newfm/settings.json"
+grim options-adaptive-wide.png
+wtype -k Shift_L -s 100 -k F3 -s 420
+grim options-adaptive-dual.png
+wtype -k Shift_L -s 100 -k F3 -s 420
+grim options-adaptive-back.png
+toggle_layout_setting 'folders and files' 820 428
 grim options-vertical.png
 # 785 px of list height fits exactly 28 complete 28 px rows.
 toggle_layout_setting 'folders and files' 876 466
@@ -50,7 +57,7 @@ move_cursor 520 290
 grim options-reset.png
 toggle_layout_setting 'combine tabs' 658
 grim options-horizontal-combined.png
-toggle_layout_setting 'folders and files' 770 428
+toggle_layout_setting 'folders and files' 820 428
 grim options-vertical-combined.png
 toggle_layout_setting 'folders and files' 688 428
 grim options-none-combined.png
@@ -71,6 +78,12 @@ def divider(name):
     assert (im.getpixel((662,275))==gray) == name.startswith('vertical'), name+' vertical'
     assert (im.getpixel((550,64))!=gray) == name.endswith('combined'), name+' toolbar'
     return [y for y in range(350,580) if all(im.getpixel((x,y))==gray for x in (300,600,1050))]
+for name in ('wide', 'back'):
+    im = Image.open('options-adaptive-'+name+'.png').convert('RGB')
+    assert im.getpixel((662,275)) == gray, name
+dual = Image.open('options-adaptive-dual.png').convert('RGB')
+for x in (350, 1000):
+    assert any(all(dual.getpixel((x+dx,y)) == gray for dx in (0,90,160)) for y in range(450,465)), x
 for suffix in ('','-combined'):
     assert not divider('none'+suffix)
     assert not divider('vertical'+suffix)

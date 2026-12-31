@@ -3636,16 +3636,25 @@ impl Browser {
                 }),
             ));
         }
-        let layout_keywords = "folders and files folder/file split folder layout side-by-side split vertically split horizontally stacked none split when always only when needed automatic overflow";
+        let layout_keywords = "folders and files folder/file split auto folder layout side-by-side split vertically split horizontally stacked none split when always only when needed automatic overflow";
         if layout_keywords.contains(&query) {
             let modes = [
                 (FolderLayout::None, "None"),
+                (FolderLayout::Auto, "Auto"),
                 (FolderLayout::Vertical, "Vertical"),
                 (FolderLayout::Horizontal, "Horizontal"),
             ];
             let choices = modes.map(|(layout, label)| {
                 segment(label, label)
                     .when(s.folder_layout == layout, |r| r.bg(self.tint()))
+                    .when(layout == FolderLayout::Auto, |d| {
+                        d.tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new(
+                                "Side by side in wide panes, stacked in narrow or tall panes",
+                            )
+                            .build(w, cx)
+                        })
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |b, _, w, cx| {
@@ -5467,11 +5476,7 @@ impl Browser {
             {
                 FolderLayout::None
             }
-            FolderLayout::Vertical if self.pane_width(w, i) >= units(760.) => {
-                FolderLayout::Vertical
-            }
-            FolderLayout::Horizontal if available >= units(120.) => FolderLayout::Horizontal,
-            _ => FolderLayout::None,
+            layout => layout.resolve(self.pane_width(w, i) / units(1.), available / units(1.)),
         };
         let pins = self.sticky_count(i);
         // A pane containing only pins can use the entire scroll area.

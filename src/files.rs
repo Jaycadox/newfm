@@ -92,8 +92,36 @@ impl Settings {
 pub enum FolderLayout {
     #[default]
     None,
+    Auto,
     Vertical,
     Horizontal,
+}
+
+impl FolderLayout {
+    // Compare the usable list area in logical units, after subtracting chrome.
+    // Never write the resolved orientation back to the saved preference.
+    pub fn resolve(self, width: f32, height: f32) -> Self {
+        match self {
+            Self::Auto if width >= 760. && width >= height => Self::Vertical,
+            Self::Auto | Self::Horizontal if height >= 120. => Self::Horizontal,
+            Self::Vertical if width >= 760. => Self::Vertical,
+            _ => Self::None,
+        }
+    }
+}
+
+#[test]
+fn automatic_split_tracks_each_pane() {
+    use FolderLayout::*;
+    assert_eq!(Auto.resolve(1164., 785.), Vertical);
+    assert_eq!(Auto.resolve(582., 785.), Horizontal);
+    assert_eq!(Auto.resolve(860., 1050.), Horizontal);
+    assert_eq!(Auto.resolve(860., 420.), Vertical);
+    assert_eq!(Auto.resolve(580., 320.), Horizontal);
+    assert_eq!(Auto.resolve(580., 100.), None);
+    assert_eq!(Vertical.resolve(580., 785.), None);
+    assert_eq!(Horizontal.resolve(1164., 785.), Horizontal);
+    assert_eq!(None.resolve(1164., 785.), None);
 }
 
 fn read_layout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FolderLayout, D::Error> {
@@ -745,7 +773,7 @@ impl Preset {
                 single_click_folders: true,
                 combine_toolbar: true,
                 pin_mode: PinMode::Sticky,
-                folder_layout: FolderLayout::Vertical,
+                folder_layout: FolderLayout::Auto,
                 program_terminal: crate::terminal::ProgramTerminal::Never,
                 close_program: crate::terminal::CloseAction::Detach,
                 ..Settings::default()
@@ -824,7 +852,7 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
     assert!(s.matches_preset(Preset::Advanced));
     assert_eq!(s.ui_theme, "OLED Black");
     assert!(s.compact && s.combine_toolbar && s.single_click_folders && !s.single_click_files);
-    assert_eq!(s.folder_layout, FolderLayout::Vertical);
+    assert_eq!(s.folder_layout, FolderLayout::Auto);
     assert_eq!(s.pin_mode, PinMode::Sticky);
     assert_eq!(s.program_terminal, crate::terminal::ProgramTerminal::Never);
     assert_eq!(s.close_program, crate::terminal::CloseAction::Detach);
@@ -1089,6 +1117,7 @@ fn toolbar_and_folder_layout_are_independent() {
     assert!(!old.split_on_overflow);
     for folder_layout in [
         FolderLayout::None,
+        FolderLayout::Auto,
         FolderLayout::Vertical,
         FolderLayout::Horizontal,
     ] {

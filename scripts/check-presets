@@ -13,6 +13,7 @@ grim preset-default.png
 click_at 892 446
 sleep .25
 grim preset-advanced.png
+grep -q '"folder_layout": "Auto"' "$settings"
 grep -q '"ui_theme": "OLED Black"' "$settings"
 grep -q '"program_terminal": "Never"' "$settings"
 grep -q '"close_program": "Detach"' "$settings"
@@ -25,6 +26,7 @@ wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 250 -d 15 preset -s 200
 click_at 720 446
 wtype -k Shift_L -s 100 -k Escape -s 240
 grim preset-reset.png
+grep -q '"folder_layout": "None"' "$settings"
 grep -q '"ui_theme": "Graphite"' "$settings"
 grep -q '"pin_mode": "Scroll"' "$settings"
 grep -q '"program_terminal": "OnOutput"' "$settings"
