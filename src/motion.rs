@@ -512,6 +512,31 @@ mod tests {
     use super::Motion;
     use std::time::{Duration, Instant};
     #[test]
+    fn fractional_rows_and_both_edges() {
+        let mut rem = 0.;
+        assert_eq!(super::steps(0, 4, 16., &mut rem, 6.), (0, 0.));
+        assert_eq!(super::steps(0, 4, 16., &mut rem, 12.), (1, 0.));
+        assert_eq!(super::steps(1, 4, 16., &mut rem, -21.), (-1, -3.));
+        assert_eq!(super::steps(0, 4, 16., &mut rem, 74.), (4, 10.));
+        assert_eq!(rem, 0.);
+    }
+    #[test]
+    fn travel_is_independent_of_refresh_rate() {
+        for fps in [30, 60, 120, 144] {
+            let mut m = Motion {
+                velocity: 2000.,
+                ..Default::default()
+            };
+            let travel: f32 = (0..fps).map(|_| m.coast(1. / fps as f32)).sum();
+            assert!((travel - 368.).abs() < 1.);
+            m.velocity = -1700.;
+            m.extent = 350.;
+            m.impact(-10.);
+            assert!(m.bounce < 0. && m.spring_velocity < 0.);
+            assert_eq!(m.velocity, 0.);
+        }
+    }
+    #[test]
     fn flick_survives_tail_and_reverses() {
         let mut m = Motion::default();
         let start = Instant::now();

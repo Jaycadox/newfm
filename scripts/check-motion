@@ -1,0 +1,56 @@
+# Sourced by smoke with the 1360x850 virtual finger device.
+export XDG_CONFIG_HOME="$tmp/motion-config"
+mkdir -p "$HOME/Motion"
+touch "$HOME/Motion/item-"{001..200}
+SHELL=/bin/bash "$app" "$HOME/Motion" >"$tmp/motion.log" 2>&1 &
+pid=$!
+sleep 1
+flick() {
+    for _ in {1..7}; do echo "$1 $2 $3" >&3; sleep .012; done
+}
+rebound() {
+    move_cursor "$1" "$2"
+    grim "$4-start.png"
+    flick "$1" "$2" "$3"
+    grim "$4-impact.png"
+    sleep .75
+    grim "$4-rest.png"
+}
+glide() {
+    move_cursor "$1" "$2"
+    grim "$4-start.png"
+    flick "$1" "$2" "$3"
+    sleep .035
+    grim "$4-release.png"
+    sleep .20
+    grim "$4-coast.png"
+}
+rebound 80 185 3 places
+for _ in {1..16}; do wtype -k Shift_L -s 65 -M ctrl -k t -m ctrl -s 95; done
+sleep .35
+rebound 440 18 6 tab-edge
+glide 440 18 7 tab-strip
+sleep .75
+wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 400
+rebound 560 340 3 prefs
+wtype -k Shift_L -s 100 -k Escape -s 180 -M ctrl -k p -m ctrl -s 400
+glide 570 350 2 commands
+wtype -k Shift_L -s 100 -k Escape -s 180 -d 30 item -s 450
+glide 510 310 2 results
+wtype -k Shift_L -s 100 -k Escape -s 180 -M ctrl -k grave -m ctrl -s 400 -d 10 'seq 1 500' -k Return -s 400
+rebound 540 690 2 tty
+glide 540 690 3 history
+kill "$pid"; wait "$pid" || true
+python - <<'PY'
+from PIL import Image
+def crop(name, phase, box):
+    return Image.open(f'{name}-{phase}.png').crop(box).tobytes()
+for name,box in [('tab-edge',(240,5,835,30)),('places',(12,90,140,350)),('prefs',(415,250,890,600)),('tty',(6,610,130,780))]:
+    start=crop(name,'start',box)
+    assert start!=crop(name,'impact',box), name+' missing impact'
+    assert start==crop(name,'rest',box), name+' did not settle'
+for name,box in [('tab-strip',(240,5,835,30)),('commands',(400,285,760,630)),('results',(220,66,450,810)),('history',(6,610,130,780))]:
+    release=crop(name,'release',box)
+    assert release!=crop(name,'start',box), name+' did not move'
+    assert release!=crop(name,'coast',box), name+' missing momentum'
+PY

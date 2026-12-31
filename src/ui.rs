@@ -657,122 +657,142 @@ impl Browser {
                 .child(self.tool(Up, i, cx))
         }
         let max = (((room - if merged { 570. } else { 126. }) / 130.) as usize).max(1);
-        let start = (pane.current + 1).saturating_sub(max);
-        if start > 0 {
-            strip = strip.child(
-                button(("previous-tabs", i))
-                    .child(icon("chevron-left", 14., SOFT))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.active = i;
-                            s.panes[i].current = start - 1;
-                            s.load(i, true, cx)
-                        }),
-                    ),
-            )
+        let overflow = pane.tabs.len() > max;
+        let reveal = overflow.then_some((pane.current, pane.tabs.len(), room as i32));
+        if pane.revealed_tab.replace(reveal) != reveal && overflow {
+            pane.tab_strip.scroll_to_item(pane.current);
         }
-        for (j, t) in pane.tabs.iter().enumerate().skip(start).take(max) {
+        let mut tabs = row()
+            .id(("folder-tabs", i))
+            .track_scroll(&pane.tab_strip)
+            .overflow_x_scroll()
+            .flex_1()
+            .gap_1()
+            .h(px(29.));
+        for (j, t) in pane.tabs.iter().enumerate() {
             let on = j == pane.current;
-            strip = strip.child(
-                row()
-                    .min_w_0()
-                    .max_w(px(if merged && on { 520. } else { 186. }))
-                    .flex_1()
-                    .h(px(29.))
-                    .gap_2()
-                    .pl_3()
-                    .pr_1()
-                    .cursor_pointer()
-                    .rounded_t_md()
-                    .id((if i == 0 { "tab-l" } else { "tab-r" }, j))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .when(on, |r| {
-                        r.bg(rgb(BG))
-                            .border_l_1()
-                            .border_t_1()
-                            .border_r_1()
-                            .border_color(rgb(if active { 0x393c3d } else { LINE }))
-                    })
-                    .map(|d| {
-                        drag::target(
-                            d,
-                            cx.weak_entity(),
-                            Destination::Folder(t.path.clone()),
-                            self.tint(),
-                        )
-                    })
-                    .child(folder_for(&self.places, &self.mounts, &t.path, 16.))
-                    .child(if merged && on {
-                        self.breadcrumb(
-                            i,
-                            if max == 1 || pane.tabs.len() == 1 {
-                                room - 500.
-                            } else {
-                                225.
-                            },
-                            cx,
-                        )
-                    } else {
-                        div().flex_1().truncate().child(label(&t.path))
-                    })
-                    .child(
-                        button("close-tab")
-                            .size(px(22.))
-                            .child(icon("x", 13., SOFT))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, w, cx| {
-                                    cx.stop_propagation();
-                                    s.active = i;
-                                    s.panes[i].current = j;
-                                    s.run(Close, w, cx)
-                                }),
-                            ),
+            let tab = row()
+                .min_w_0()
+                .max_w(px(if merged && on { 520. } else { 186. }))
+                .when(overflow, |d| {
+                    d.flex_shrink_0()
+                        .w(px(if merged && on { 265. } else { 146. }))
+                })
+                .when(!overflow, |d| d.flex_1())
+                .h(px(29.))
+                .gap_2()
+                .pl_3()
+                .pr_1()
+                .cursor_pointer()
+                .rounded_t_md()
+                .id((if i == 0 { "tab-l" } else { "tab-r" }, j))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .when(on, |r| {
+                    r.bg(rgb(BG))
+                        .border_l_1()
+                        .border_t_1()
+                        .border_r_1()
+                        .border_color(rgb(if active { 0x393c3d } else { LINE }))
+                })
+                .map(|d| {
+                    drag::target(
+                        d,
+                        cx.weak_entity(),
+                        Destination::Folder(t.path.clone()),
+                        self.tint(),
                     )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                            cx.stop_propagation();
-                            s.active = i;
-                            s.focus.focus(w, cx);
-                            if s.panes[i].current != j {
+                })
+                .child(folder_for(&self.places, &self.mounts, &t.path, 16.))
+                .child(if merged && on {
+                    self.breadcrumb(
+                        i,
+                        if max == 1 || pane.tabs.len() == 1 {
+                            room - 500.
+                        } else {
+                            225.
+                        },
+                        cx,
+                    )
+                } else {
+                    div().flex_1().truncate().child(label(&t.path))
+                })
+                .child(
+                    button("close-tab")
+                        .size(px(22.))
+                        .child(icon("x", 13., SOFT))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.active = i;
                                 s.panes[i].current = j;
-                                s.load(i, true, cx)
-                            }
-                            s.workspace.begin(Item::Files(i), e.position);
-                            cx.notify()
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                            cx.stop_propagation();
-                            s.active = i;
+                                s.run(Close, w, cx)
+                            }),
+                        ),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.active = i;
+                        s.focus.focus(w, cx);
+                        if s.panes[i].current != j {
                             s.panes[i].current = j;
-                            s.workspace.popup(Item::Files(i), e.position, w);
-                            cx.notify()
-                        }),
-                    ),
-            );
+                            s.load(i, true, cx)
+                        }
+                        s.workspace.begin(Item::Files(i), e.position);
+                        cx.notify()
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.active = i;
+                        s.panes[i].current = j;
+                        s.workspace.popup(Item::Files(i), e.position, w);
+                        cx.notify()
+                    }),
+                );
+            if overflow {
+                tabs = tabs.child(tab)
+            } else {
+                strip = strip.child(tab)
+            }
         }
-        if start + max < pane.tabs.len() {
-            strip = strip.child(
-                button(("next-tabs", i))
-                    .child(icon("chevron-right", 14., SOFT))
+        if overflow {
+            let page = |forward: bool| {
+                let handle = pane.tab_strip.clone();
+                let glyph = if forward {
+                    "chevron-right"
+                } else {
+                    "chevron-left"
+                };
+                button((glyph, i))
+                    .child(icon(glyph, 14., SOFT))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.active = i;
-                            s.panes[i].current = start + max;
-                            s.load(i, true, cx)
+                        cx.listener(move |_, _, _, cx| {
+                            let dx =
+                                handle.bounds().size.width * if forward { -0.85 } else { 0.85 };
+                            let x = (handle.offset().x + dx).clamp(-handle.max_offset().x, px(0.));
+                            handle.set_offset(point(x, px(0.)));
+                            cx.notify();
                         }),
-                    ),
-            )
+                    )
+            };
+            strip = strip
+                .child(page(false))
+                .child(self.viewport(Surface::Tabs(i), Some(&pane.tab_strip), tabs, cx))
+                .child(page(true));
         }
         strip = strip
             .child(self.tool(NewTab, i, cx))
-            .child(chrome::drag_area(div().flex_1().min_w(px(18.)), w, cx));
+            .child(chrome::drag_area(
+                div().when(!overflow, |d| d.flex_1()).min_w(px(18.)),
+                w,
+                cx,
+            ));
         if merged {
             strip = self.toolbar_end(strip, i, true, cx)
         }
@@ -2291,12 +2311,6 @@ impl Browser {
                 "Side-by-side folders and files",
                 "Use two lists in wide details panes",
                 s.side_by_side,
-            ),
-            (
-                "terminal",
-                "Open terminal on program output",
-                "When off, programs run without a terminal",
-                !s.no_program_terminal,
             ),
             (
                 "arrow-down",

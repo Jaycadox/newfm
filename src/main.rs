@@ -129,14 +129,21 @@ impl Tab {
     }
 }
 struct Pane {
+    tab_strip: ScrollHandle,
+    revealed_tab: std::cell::Cell<Option<(usize, usize, i32)>>,
     tabs: Vec<Tab>,
     current: usize,
 }
 impl Pane {
     fn new(path: PathBuf, grid: bool) -> Self {
+        Self::with_tabs(vec![Tab::new(path, grid)], 0)
+    }
+    fn with_tabs(tabs: Vec<Tab>, current: usize) -> Self {
         Self {
-            tabs: vec![Tab::new(path, grid)],
-            current: 0,
+            tabs,
+            current,
+            tab_strip: ScrollHandle::new(),
+            revealed_tab: Default::default(),
         }
     }
     fn tab(&self) -> &Tab {

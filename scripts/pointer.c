@@ -28,9 +28,9 @@ int main(void) {
         clock_gettime(CLOCK_MONOTONIC, &ts);
         uint32_t now = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
         zwlr_virtual_pointer_v1_motion_absolute(pointer, now, x, y, 1360, 850);
-        if (state == 2 || state == 3) {
+        if (state == 2 || state == 3 || state == 6 || state == 7) {
             zwlr_virtual_pointer_v1_axis_source(pointer, WL_POINTER_AXIS_SOURCE_FINGER);
-            zwlr_virtual_pointer_v1_axis(pointer, now, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(state == 2 ? 6 : -6));
+            zwlr_virtual_pointer_v1_axis(pointer, now, state >= 6 ? WL_POINTER_AXIS_HORIZONTAL_SCROLL : WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(state % 2 ? -6 : 6));
         } else if (state == 4 || state == 5) {
             zwlr_virtual_pointer_v1_button(pointer, now, BTN_RIGHT, state - 4);
         } else if (state >= 0) zwlr_virtual_pointer_v1_button(pointer, now, BTN_LEFT, state);

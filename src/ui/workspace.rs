@@ -148,17 +148,11 @@ impl Browser {
             let cur = self.panes[i].current;
             let mut tabs = std::mem::take(&mut self.panes[i].tabs);
             let current = tabs.remove(cur);
-            self.panes[i] = Pane {
-                tabs: vec![current],
-                current: 0,
-            };
+            self.panes[i] = Pane::with_tabs(vec![current], 0);
             let mut items = vec![];
             for tab in tabs {
                 items.push(Files(self.panes.len()));
-                self.panes.push(Pane {
-                    tabs: vec![tab],
-                    current: 0,
-                });
+                self.panes.push(Pane::with_tabs(vec![tab], 0));
             }
             items.insert(cur, Files(i));
             nodes.push(Node::Tabs(items, Files(i)));
@@ -386,10 +380,7 @@ impl Browser {
             .into_iter()
             .flat_map(|p| p.tabs)
             .collect();
-        self.panes = vec![Pane {
-            tabs,
-            current: self.active,
-        }];
+        self.panes = vec![Pane::with_tabs(tabs, self.active)];
         self.active = 0;
         self.split = 0.5;
         self.dock.ratio = None;
