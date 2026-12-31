@@ -4,6 +4,7 @@ mod executable;
 mod files;
 mod git;
 mod icons;
+mod layout;
 mod motion;
 mod prefetch;
 mod storage;
@@ -163,8 +164,9 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
         ("Projects".into(), "folder-code", home.join("Projects")),
     ]
 }
-const PREVIEW: usize = 2;
+const PREVIEW: usize = usize::MAX;
 struct Browser {
+    workspace: ui::workspace::Workspace,
     xdnd: Option<xdnd::Export>,
     window_drag: Option<Point<Pixels>>,
     editor: Option<editor::Editor>,
@@ -435,6 +437,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            workspace: ui::workspace::Workspace::new(w),
             xdnd: None,
             window_drag: None,
             editor: None,
@@ -864,7 +867,7 @@ fn main() {
             }
             gpui::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+
             let bounds = Bounds::centered(None, size(px(1220.), px(790.)), cx);
             gpui::open_window(
                 WindowOptions {
@@ -879,6 +882,13 @@ fn main() {
                     if std::env::var_os("NEWFM_TIMING").is_some() {
                         eprintln!("Window: {:?}", start.elapsed());
                     }
+                    let main = w.window_handle().window_id();
+                    cx.on_window_closed(move |cx, id| {
+                        if id == main {
+                            cx.quit()
+                        }
+                    })
+                    .detach();
                     w.set_window_title("NewFM");
                     w.on_next_frame(move |_, _| {
                         if std::env::var_os("NEWFM_TIMING").is_some() {

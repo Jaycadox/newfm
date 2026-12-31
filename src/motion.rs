@@ -268,12 +268,18 @@ impl Browser {
                             h.0.borrow().base_handle.bounds().contains(&e.position)
                         };
                         let pane = (0..if s.full { 0 } else { s.panes.len() }).find_map(|i| {
+                            if !s.workspace.visible(w, i) {
+                                return None;
+                            }
                             s.sections(i, w)
                                 .into_iter()
                                 .find(|sec| hit(sec.handle))
                                 .map(|sec| (Some(i), sec.handle.clone()))
                         });
                         let inspector = || {
+                            if !s.workspace.visible(w, PREVIEW) && !s.full {
+                                return None;
+                            }
                             s.folder_preview
                                 .as_ref()
                                 .and_then(|_| {

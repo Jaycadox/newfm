@@ -68,9 +68,17 @@ impl Browser {
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            s.workspace.begin(Item::Shell(id), e.position);
                             s.dock.select(id);
                             s.term_focus.focus(w, cx);
+                            cx.notify()
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            s.workspace.popup(Item::Shell(id), e.position, w);
                             cx.notify()
                         }),
                     )

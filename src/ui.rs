@@ -1,7 +1,9 @@
 mod chrome;
 mod dock;
 mod drag;
+pub(crate) mod workspace;
 use super::*;
+use crate::layout::Item;
 use Cmd::*;
 use drag::Destination;
 const BG: u32 = 0x151718;
@@ -285,8 +287,11 @@ impl Browser {
         rgba((self.accent() << 8) | 0x58)
     }
     fn inspect_width(&self, w: &Window) -> f32 {
-        if self.full {
+        if self.full && !self.tiled(w) {
             return f32::from(content_bounds(w).size.width);
+        }
+        if self.workspace.custom() {
+            return self.workspace.rect(w, Item::Preview).map_or(0., |r| r.w);
         }
         if self.inspector_dir.is_none() {
             return 0.;
@@ -299,6 +304,16 @@ impl Browser {
             .round()
     }
     fn side_width(&self, w: &Window) -> f32 {
+        if self.workspace.custom() {
+            return if !self.settings.no_sidebar
+                && self.workspace.main == w.window_handle().window_id()
+                && content_bounds(w).size.width >= px(740.)
+            {
+                196.
+            } else {
+                0.
+            };
+        }
         if self.settings.no_sidebar
             || content_bounds(w).size.width - px(self.inspect_width(w))
                 < px(if self.panes.len() == 2 { 880. } else { 670. })
@@ -314,6 +329,9 @@ impl Browser {
     pub fn pane_width(&self, w: &Window, i: usize) -> f32 {
         if i == PREVIEW {
             return self.inspect_width(w);
+        }
+        if self.workspace.custom() {
+            return self.workspace.rect(w, Item::Files(i)).map_or(300., |r| r.w);
         }
         let full = self.available_width(w);
         if self.panes.len() == 1 {
@@ -681,10 +699,24 @@ impl Browser {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            s.active = i;
+                            s.focus.focus(w, cx);
+                            if s.panes[i].current != j {
+                                s.panes[i].current = j;
+                                s.load(i, true, cx)
+                            }
+                            s.workspace.begin(Item::Files(i), e.position);
+                            cx.notify()
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                             s.active = i;
                             s.panes[i].current = j;
-                            s.load(i, true, cx)
+                            s.workspace.popup(Item::Files(i), e.position, w);
+                            cx.notify()
                         }),
                     ),
             );
@@ -711,6 +743,9 @@ impl Browser {
         }
         if last {
             strip = strip
+                .when(room > 490., |d| {
+                    d.child(self.layout_button(Item::Files(i), i, cx))
+                })
                 .when(room > 300., |d| d.child(self.tool(Palette, i, cx)))
                 .when(room > 240., |d| d.child(self.tool(Split, i, cx)))
                 .when(room > 210., |d| d.child(self.tool(Info, i, cx)))
@@ -719,7 +754,8 @@ impl Browser {
         strip
     }
     fn combined(&self, i: usize, w: &Window) -> bool {
-        self.settings.side_by_side
+        !self.workspace.custom()
+            && self.settings.side_by_side
             && self.panes.len() == 1
             && !self.view_tab(i).grid
             && self.pane_width(w, i) >= 760.
@@ -1642,7 +1678,7 @@ impl Browser {
                     s.run(Forward, w, cx)
                 }),
             )
-            .child(self.tabs(i, w, cx))
+            .when(!self.workspace.custom(), |d| d.child(self.tabs(i, w, cx)))
             .when(!self.combined(i, w), |d| d.child(self.toolbar(i, w, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1792,10 +1828,14 @@ impl Render for Browser {
         if self.editor.is_some() {
             return self.with_program_prompt(chrome::decorate(self.edit_surface(w, cx), w, cx), cx);
         }
+        self.layout_sync(w, cx);
+        let tiled = self.tiled(w);
+        let divs = if tiled { self.arrange(w) } else { vec![] };
         let selected = self.tab().inspected().map(|e| (e.path.clone(), e.stamp));
         // Reconcile before measuring panes, including when switching tabs or
         // splits. A refresh or deselection in the same folder is not navigation.
-        if self.pinned.is_none()
+        if !self.workspace.custom()
+            && self.pinned.is_none()
             && self
                 .inspector_dir
                 .as_ref()
@@ -1858,13 +1898,17 @@ impl Render for Browser {
                     cx.notify()
                 }),
             );
-        if !self.full && self.side_width(w) > 0. {
+        if (!self.full || tiled) && self.side_width(w) > 0. {
             root = root.child(self.sidebar(w, cx))
         }
-        for i in 0..if self.full { 0 } else { self.panes.len() } {
+        for i in 0..if self.full || tiled {
+            0
+        } else {
+            self.panes.len()
+        } {
             root = root.child(self.pane(i, w, cx))
         }
-        if !self.full && self.panes.len() == 2 {
+        if !tiled && !self.full && self.panes.len() == 2 {
             let left = self.side_width(w) + self.pane_width(w, 0);
             root = root.child(
                 div()
@@ -1896,14 +1940,18 @@ impl Render for Browser {
             self.watch_visible();
         }
         let entry = if self.inspector_dir.is_some() {
-            self.pinned
-                .as_ref()
-                .or_else(|| self.panes[self.active].tab().inspected())
+            self.pinned.as_ref().or_else(|| {
+                self.panes[self.workspace.follow.unwrap_or(self.active)]
+                    .tab()
+                    .inspected()
+            })
         } else {
             None
         };
         let video_width = self.inspect_width(w);
-        self.player.sync(entry, video_width, cx);
+        if !tiled || video_width > 0. || entry.is_none() {
+            self.player.sync(entry, video_width, cx);
+        }
         self.text.request(entry, cx);
         let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
         if self.folder_preview.as_ref().map(|t| &t.path) != folder.as_ref() {
@@ -1917,7 +1965,9 @@ impl Render for Browser {
                 self.watch_visible()
             }
         }
-        if self.full {
+        if tiled {
+            root = self.tiles(root, divs, w, cx)
+        } else if self.full {
             root = root.child(self.inspect(w, cx)).on_mouse_move(cx.listener(
                 |s, e: &MouseMoveEvent, w, cx| {
                     let show = e.position.y
@@ -1977,13 +2027,21 @@ impl Render for Browser {
                 cx.listener(|s, _, _, _| s.dock.sizing_height = false),
             )
             .child(root.flex_1().min_h_0());
-        if !self.full && self.dock.visible {
+        if !self.workspace.custom() && !self.full && self.dock.visible {
             root = root.child(self.terminal_panel(w, cx));
         }
-        if let Some(t) = &self.transfer {
+        if self.workspace.main == w.window_handle().window_id()
+            && let Some(t) = &self.transfer
+        {
             root = root.child(self.copy_panel(t, w, cx))
         }
+        root = self.layout_events(root, cx);
+        root = self.layout_menu(root, w, cx);
         if let Some(a) = self.dialog
+            && self
+                .workspace
+                .input_window
+                .is_none_or(|id| id == w.window_handle().window_id())
             && !matches!(a, Rename | File | Folder)
         {
             root = root.child(self.overlay(a, w, cx))
@@ -2119,6 +2177,12 @@ impl Browser {
                 "When off, programs run without a terminal",
                 !s.no_program_terminal,
             ),
+            (
+                "arrow-down",
+                "Split folders below",
+                "Stack new file panes vertically",
+                s.split_below,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -2163,7 +2227,8 @@ impl Browser {
                                 4 => s.single = !on,
                                 5 => s.no_sidebar = on,
                                 6 => s.side_by_side = !on,
-                                _ => s.no_program_terminal = on,
+                                7 => s.no_program_terminal = on,
+                                _ => s.split_below = !on,
                             }
                             b.persist(cx);
                             if i == 3 {
@@ -2172,6 +2237,14 @@ impl Browser {
                         }),
                     ),
             );
+        }
+        if "new terminals dock layout position".contains(&query) {
+            found = true;
+            body = body.child(self.side_setting(false, cx))
+        }
+        if "new previews inspector dock layout position".contains(&query) {
+            found = true;
+            body = body.child(self.side_setting(true, cx))
         }
         if "terminal close closing a program tab detach terminate ask".contains(&query) {
             found = true;
@@ -2570,87 +2643,107 @@ impl Browser {
             .border_l_1()
             .border_color(rgb(LINE))
             .bg(rgb(BG));
-        let t = self.tab();
+        let t = self.source_tab();
         let entry = self.pinned.as_ref().or_else(|| t.inspected());
         let controls = chrome::space(w, cx, false);
         let compact = self.inspect_width(w) - controls < 185.;
-        panel = panel.child(
-            strip()
-                .pl(px(if compact { 2. } else { 8. }))
-                .pr(px(controls + if compact { 2. } else { 8. }))
-                .gap(px(if compact { 0. } else { 8. }))
-                .child(
-                    button("close-inspector")
-                        .child(icon("x", 14., SOFT))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, w, cx| s.close_preview(w, cx)),
-                        ),
-                )
-                .child(chrome::drag_area(
-                    small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))
-                        .text_color(rgb(TEXT))
-                        .min_w_0()
-                        .flex_1(),
-                    w,
-                    cx,
-                ))
-                .when(entry.is_some_and(editor::supported), |d| {
-                    d.child(
-                        button("edit-photo")
-                            .tooltip(|w, cx| {
-                                gpui::component::tooltip::Tooltip::new("Edit image    Ctrl+E")
-                                    .build(w, cx)
-                            })
-                            .child(icon("pencil", 16., TEXT))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.run(EditImage, w, cx)),
-                            ),
-                    )
-                })
-                .when(entry.is_some(), |d| {
-                    d.child(
-                        button("expand-preview")
-                            .tooltip(|w, cx| {
-                                gpui::component::tooltip::Tooltip::new("Fullscreen preview    F11")
-                                    .build(w, cx)
-                            })
-                            .child(icon(
-                                if self.full {
-                                    "fullscreen-exit"
-                                } else {
-                                    "fullscreen"
-                                },
-                                17.,
-                                TEXT,
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.toggle_full(w, cx)),
-                            ),
-                    )
+        if !self.tiled(w) {
+            panel = panel.child(
+                strip()
+                    .pl(px(if compact { 2. } else { 8. }))
+                    .pr(px(controls + if compact { 2. } else { 8. }))
+                    .gap(px(if compact { 0. } else { 8. }))
                     .child(
-                        button("pin-preview")
-                            .tooltip(|w, cx| {
-                                gpui::component::tooltip::Tooltip::new("Pin preview    Shift+Space")
-                                    .build(w, cx)
-                            })
-                            .when(self.pinned.is_some(), |d| d.bg(self.tint()))
-                            .child(icon("pin", 15., TEXT))
+                        button("close-inspector")
+                            .child(icon("x", 14., SOFT))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|s, _, w, cx| {
-                                    if s.pinned.take().is_some() {
-                                        cx.notify()
-                                    } else {
-                                        s.run(PinPreview, w, cx)
-                                    }
-                                }),
+                                cx.listener(|s, _, w, cx| s.close_preview(w, cx)),
                             ),
                     )
-                }),
-        );
+                    .when(!self.full, |d| {
+                        d.child(self.layout_button(Item::Preview, PREVIEW, cx))
+                    })
+                    .child(
+                        small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, e: &MouseDownEvent, _, _| {
+                                    s.workspace.begin(Item::Preview, e.position)
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                                    s.workspace.popup(Item::Preview, e.position, w);
+                                    cx.notify()
+                                }),
+                            )
+                            .text_color(rgb(TEXT))
+                            .min_w_0()
+                            .flex_1(),
+                    )
+                    .when(entry.is_some_and(editor::supported), |d| {
+                        d.child(
+                            button("edit-photo")
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new("Edit image    Ctrl+E")
+                                        .build(w, cx)
+                                })
+                                .child(icon("pencil", 16., TEXT))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, w, cx| s.run(EditImage, w, cx)),
+                                ),
+                        )
+                    })
+                    .when(entry.is_some(), |d| {
+                        d.child(
+                            button("expand-preview")
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new(
+                                        "Fullscreen preview    F11",
+                                    )
+                                    .build(w, cx)
+                                })
+                                .child(icon(
+                                    if self.full {
+                                        "fullscreen-exit"
+                                    } else {
+                                        "fullscreen"
+                                    },
+                                    17.,
+                                    TEXT,
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, w, cx| s.toggle_full(w, cx)),
+                                ),
+                        )
+                        .child(
+                            button("pin-preview")
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new(
+                                        "Pin preview    Shift+Space",
+                                    )
+                                    .build(w, cx)
+                                })
+                                .when(self.pinned.is_some(), |d| d.bg(self.tint()))
+                                .child(icon("pin", 15., TEXT))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, w, cx| {
+                                        if s.pinned.take().is_some() {
+                                            cx.notify()
+                                        } else {
+                                            s.run(PinPreview, w, cx)
+                                        }
+                                    }),
+                                ),
+                        )
+                    }),
+            );
+        }
         panel = panel.child(
             navigation().px_3().child(small(
                 entry
@@ -3234,12 +3327,26 @@ impl Browser {
         let n = t.ids.len();
         let mut sections = Vec::with_capacity(3);
         let height = self.row_height(i);
-        let terminal = if !self.full && self.dock.visible {
+        let terminal = if !self.workspace.custom() && !self.full && self.dock.visible {
             self.dock.height(w)
         } else {
             0.
         };
-        let mut available = f32::from(content_bounds(w).size.height) - terminal - 94.;
+        let mut available = self
+            .workspace
+            .rect(
+                w,
+                if i == PREVIEW {
+                    Item::Preview
+                } else {
+                    Item::Files(i)
+                },
+            )
+            .map_or_else(
+                || f32::from(content_bounds(w).size.height) - terminal,
+                |r| r.h,
+            )
+            - 94.;
         let dirs = if t.filter.is_empty() {
             t.ids.partition_point(|&id| t.data[id].dir)
         } else {
@@ -3340,6 +3447,7 @@ impl Browser {
         }
         self.strip_visible = false;
         self.full = !self.full;
+        self.workspace.full_window = self.full.then(|| w.window_handle().window_id());
         cx.notify()
     }
     fn preview_index(&self) -> usize {

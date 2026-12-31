@@ -92,6 +92,9 @@ impl Settings {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
+    pub terminal_side: crate::layout::Side,
+    pub preview_side: crate::layout::Side,
+    pub split_below: bool,
     pub no_program_terminal: bool,
     pub close_program: crate::terminal::CloseAction,
     pub columns: [Column; 7],
@@ -530,6 +533,9 @@ mod tests {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            terminal_side: crate::layout::Side::Bottom,
+            preview_side: crate::layout::Side::Right,
+            split_below: false,
             no_program_terminal: false,
             close_program: Default::default(),
             columns: default_columns(),

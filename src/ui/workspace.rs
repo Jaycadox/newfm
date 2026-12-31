@@ -1,0 +1,1048 @@
+use super::*;
+use crate::layout::{
+    Divider, Group,
+    Item::{self, *},
+    Node, Rect, Side,
+};
+use std::collections::HashMap;
+
+pub struct Workspace {
+    pub main: WindowId,
+    roots: HashMap<WindowId, Node>,
+    groups: HashMap<WindowId, Vec<Group>>,
+    moving: Option<(Item, Point<Pixels>, bool)>,
+    sizing: Option<Divider>,
+    menu: Option<(WindowId, Item, Point<Pixels>)>,
+    pub full_window: Option<WindowId>,
+    pub input_window: Option<WindowId>,
+    pub follow: Option<usize>,
+    last_shell: Option<usize>,
+}
+impl Workspace {
+    pub fn new(w: &Window) -> Self {
+        Self {
+            main: w.window_handle().window_id(),
+            roots: HashMap::new(),
+            groups: HashMap::new(),
+            moving: None,
+            sizing: None,
+            menu: None,
+            full_window: None,
+            input_window: None,
+            follow: None,
+            last_shell: None,
+        }
+    }
+    pub fn custom(&self) -> bool {
+        !self.roots.is_empty()
+    }
+    pub fn rect(&self, w: &Window, item: Item) -> Option<Rect> {
+        self.groups
+            .get(&w.window_handle().window_id())?
+            .iter()
+            .find(|g| g.active == item)
+            .map(|g| g.rect)
+    }
+    pub fn visible(&self, w: &Window, i: usize) -> bool {
+        !self.custom()
+            || self
+                .rect(w, if i == PREVIEW { Preview } else { Files(i) })
+                .is_some()
+    }
+    fn owner(&self, item: Item) -> Option<WindowId> {
+        self.roots
+            .iter()
+            .find_map(|(&k, r)| r.contains(item).then_some(k))
+    }
+    pub fn add(&mut self, target: Item, item: Item, side: Side) {
+        if let Some(id) = self.owner(target) {
+            self.roots.get_mut(&id).unwrap().insert(target, item, side)
+        }
+    }
+    pub fn select(&mut self, item: Item) {
+        if let Some(id) = self.owner(item) {
+            self.roots.get_mut(&id).unwrap().select(item)
+        }
+    }
+    pub fn begin(&mut self, item: Item, p: Point<Pixels>) {
+        self.moving = Some((item, p, false))
+    }
+    pub fn popup(&mut self, item: Item, p: Point<Pixels>, w: &Window) {
+        self.moving = None;
+        self.menu = Some((w.window_handle().window_id(), item, p));
+    }
+    pub fn cancel(&mut self) -> bool {
+        let active = self.moving.is_some() || self.sizing.is_some() || self.menu.is_some();
+        self.moving = None;
+        self.sizing = None;
+        self.menu = None;
+        active
+    }
+    fn discard(&mut self, keep: impl Fn(Item) -> bool, cx: &mut Context<Browser>) {
+        let mut empty = vec![];
+        self.roots.retain(|&k, n| {
+            let ok = n.retain(&keep);
+            if !ok {
+                empty.push(k)
+            }
+            ok
+        });
+        for id in empty {
+            self.groups.remove(&id);
+            if id != self.main {
+                close_surface(id, cx)
+            }
+        }
+    }
+}
+fn close_surface(id: WindowId, cx: &mut Context<Browser>) {
+    cx.defer(move |cx| {
+        if let Some(handle) = cx.windows().into_iter().find(|h| h.window_id() == id) {
+            let _ = handle.update(cx, |_, w, _| w.remove_window());
+        }
+    })
+}
+#[derive(Clone, Copy)]
+enum Action {
+    AddFile(Side),
+    AddShell(Side),
+    Inspector,
+    Float,
+    Return,
+    Reset,
+    Follow,
+    Close,
+}
+impl Browser {
+    // Convert only when a panel actually moves. Existing tab state stays intact.
+    pub fn customize(&mut self, w: &Window) {
+        if self.workspace.custom() {
+            return;
+        }
+        let mut nodes = vec![];
+        for i in 0..self.panes.len() {
+            let cur = self.panes[i].current;
+            let mut tabs = std::mem::take(&mut self.panes[i].tabs);
+            let current = tabs.remove(cur);
+            self.panes[i] = Pane {
+                tabs: vec![current],
+                current: 0,
+            };
+            let mut items = vec![];
+            for tab in tabs {
+                items.push(Files(self.panes.len()));
+                self.panes.push(Pane {
+                    tabs: vec![tab],
+                    current: 0,
+                });
+            }
+            items.insert(cur, Files(i));
+            nodes.push(Node::Tabs(items, Files(i)));
+        }
+        let mut root = nodes.remove(0);
+        for n in nodes {
+            root.split(n, Side::Right, 1. - self.split)
+        }
+        if self.inspector_dir.is_some() {
+            let share = self.inspect_width(w)
+                / (f32::from(content_bounds(w).size.width) - self.side_width(w)).max(1.);
+            root.split(Node::one(Preview), Side::Right, share.clamp(0.15, 0.75));
+        }
+        if self.dock.visible
+            && let Some(&first) = self.dock.panes.first()
+        {
+            let tabs = self
+                .dock
+                .sessions
+                .iter()
+                .filter(|(id, s)| s.revealed && (!self.dock.panes.contains(id) || **id == first))
+                .map(|(&id, _)| Shell(id))
+                .collect();
+            let mut term = Node::Tabs(tabs, Shell(first));
+            if let Some(&second) = self.dock.panes.get(1) {
+                term.split(
+                    Node::one(Shell(second)),
+                    Side::Right,
+                    1. - self.dock.ratio.unwrap_or(0.5),
+                )
+            }
+            root.split(
+                term,
+                Side::Bottom,
+                self.dock.height(w) / f32::from(content_bounds(w).size.height),
+            );
+            self.workspace.last_shell = Some(self.dock.active);
+        }
+        self.workspace.roots.insert(self.workspace.main, root);
+        self.watch_visible();
+    }
+    pub fn layout_sync(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if !self.workspace.custom() {
+            if (self.dock.visible && self.settings.terminal_side != Side::Bottom)
+                || (self.inspector_dir.is_some() && self.settings.preview_side != Side::Right)
+            {
+                self.customize(w);
+                for (item, side) in [
+                    (Preview, self.settings.preview_side),
+                    (Shell(self.dock.active), self.settings.terminal_side),
+                ] {
+                    if self.workspace.owner(item).is_some() {
+                        self.workspace
+                            .roots
+                            .get_mut(&self.workspace.main)
+                            .unwrap()
+                            .relocate(item, Files(self.active), side, None)
+                    }
+                }
+            } else {
+                return;
+            }
+        }
+        let ws = &mut self.workspace;
+        ws.discard(
+            |i| match i {
+                Files(n) => n < self.panes.len(),
+                Shell(id) => self.dock.sessions.contains_key(&id),
+                Preview => self.inspector_dir.is_some(),
+            },
+            cx,
+        );
+        if !ws.roots.contains_key(&ws.main) {
+            // Keep a file target in the main window even if its last tile closed.
+            let i = self.panes.len();
+            let path = self.panes[self.active].tab().path.clone();
+            self.panes
+                .push(Pane::new(path.clone(), self.settings.grid_for(&path)));
+            ws.roots.insert(ws.main, Node::one(Files(i)));
+            self.load(i, true, cx);
+        }
+        let ws = &mut self.workspace;
+        for i in 0..self.panes.len() {
+            if ws.owner(Files(i)).is_none() {
+                let main = ws.roots.get_mut(&ws.main).unwrap();
+                main.insert(main.first(), Files(i), Side::Tab);
+            }
+        }
+        if self.inspector_dir.is_some() && ws.owner(Preview).is_none() {
+            ws.add(Files(self.active), Preview, self.settings.preview_side);
+        }
+        if self.dock.visible {
+            let mut anchor = ws.last_shell.map(Shell).filter(|&i| ws.owner(i).is_some());
+            for (&id, sh) in &self.dock.sessions {
+                if !sh.revealed || ws.owner(Shell(id)).is_some() {
+                    continue;
+                }
+                if let Some(a) = anchor {
+                    ws.add(a, Shell(id), Side::Tab)
+                } else {
+                    ws.add(Files(self.active), Shell(id), self.settings.terminal_side)
+                }
+                anchor = Some(Shell(id));
+            }
+            if ws.last_shell != Some(self.dock.active)
+                || anchor.is_some_and(|a| a != Shell(self.dock.active))
+            {
+                ws.select(Shell(self.dock.active));
+            }
+            ws.last_shell = Some(self.dock.active);
+        }
+    }
+    pub fn layout_file(&mut self, target: Item, path: PathBuf, side: Side, cx: &mut Context<Self>) {
+        let i = self.panes.len();
+        self.panes
+            .push(Pane::new(path.clone(), self.settings.grid_for(&path)));
+        self.workspace.add(target, Files(i), side);
+        self.active = i;
+        self.load(i, true, cx);
+        cx.notify()
+    }
+    pub fn layout_select(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.select(item);
+        match item {
+            Files(i) => {
+                self.active = i;
+                self.focus.focus(w, cx)
+            }
+            Shell(id) => {
+                self.dock.select(id);
+                self.workspace.last_shell = Some(id);
+                self.term_focus.focus(w, cx)
+            }
+            Preview => self.preview_focus.focus(w, cx),
+        }
+        cx.notify()
+    }
+    pub fn layout_cycle(&mut self, from: Item, back: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.roots.get_mut(&w.window_handle().window_id()) else {
+            return;
+        };
+        if let Some(Node::Tabs(t, a)) = root.group(from) {
+            let i = t.iter().position(|x| x == a).unwrap_or(0);
+            let next = t[(i + if back { t.len() - 1 } else { 1 }) % t.len()];
+            self.layout_select(next, w, cx)
+        }
+    }
+    pub fn layout_close(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
+        match item {
+            Shell(id) => self.close_terminal(id, w, cx),
+            Preview => self.close_preview(w, cx),
+            Files(i) if self.panes.len() > 1 => {
+                self.workspace.discard(|v| v != item, cx);
+                for root in self.workspace.roots.values_mut() {
+                    root.shift_files(i)
+                }
+                self.panes.remove(i);
+                self.active =
+                    (self.active - usize::from(self.active > i)).min(self.panes.len() - 1);
+                self.workspace.follow = self
+                    .workspace
+                    .follow
+                    .filter(|&j| j != i)
+                    .map(|j| j - usize::from(j > i));
+                self.grid_lock = None;
+                self.pinch = None;
+                self.watch_visible();
+                self.focus.focus(w, cx);
+            }
+            Files(_) => {
+                if self.can_close(cx) {
+                    w.remove_window()
+                }
+            }
+        }
+        cx.notify();
+    }
+    pub fn layout_shell(
+        &mut self,
+        target: Item,
+        side: Side,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(e) = self.dock.new_shell(self.tab().path.clone(), false, w, cx) {
+            self.message = e.to_string();
+            return;
+        }
+        let item = Shell(self.dock.active);
+        self.workspace.add(target, item, side);
+        self.layout_select(item, w, cx);
+    }
+    pub fn reset_layout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let main = self.workspace.main;
+        for &id in self.workspace.roots.keys() {
+            if id != main {
+                close_surface(id, cx)
+            }
+        }
+        self.workspace = Workspace {
+            main,
+            ..Workspace::new(w)
+        };
+        let tabs = std::mem::take(&mut self.panes)
+            .into_iter()
+            .flat_map(|p| p.tabs)
+            .collect();
+        self.panes = vec![Pane {
+            tabs,
+            current: self.active,
+        }];
+        self.active = 0;
+        self.split = 0.5;
+        self.dock.ratio = None;
+        self.dock.height = None;
+        self.inspector_width = None;
+        if self.dock.current().is_some() {
+            self.dock.panes = vec![self.dock.active]
+        }
+        self.settings.terminal_side = Side::Bottom;
+        self.settings.preview_side = Side::Right;
+        self.settings.split_below = false;
+        self.focus.focus(w, cx);
+        self.watch_visible();
+        self.persist(cx)
+    }
+    fn return_surface(&mut self, id: WindowId, cx: &mut Context<Self>) {
+        if id == self.workspace.main {
+            return;
+        }
+        self.workspace.groups.remove(&id);
+        if let Some(n) = self.workspace.roots.remove(&id) {
+            if let Some(root) = self.workspace.roots.get_mut(&self.workspace.main) {
+                root.split(n, Side::Right, 0.4)
+            } else {
+                self.workspace.roots.insert(self.workspace.main, n);
+            }
+        }
+        if self.workspace.full_window == Some(id) {
+            self.full = false;
+            self.workspace.full_window = None
+        }
+        self.workspace.cancel();
+        cx.notify();
+    }
+    pub fn window_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let id = w.window_handle().window_id();
+        if id == self.workspace.main {
+            return self.can_close(cx);
+        }
+        self.return_surface(id, cx);
+        true
+    }
+    fn detach_tile(&mut self, item: Item, cx: &mut Context<Self>) {
+        let Some(owner) = self.workspace.owner(item) else {
+            return;
+        };
+        let entity = cx.entity();
+        let bounds = Bounds::centered(None, size(px(820.), px(610.)), cx);
+        let task = gpui::open_window(
+            WindowOptions {
+                window_decorations: Some(WindowDecorations::Client),
+                app_id: Some("newfm".into()),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(280.), px(180.))),
+                ..Default::default()
+            },
+            cx,
+            move |w, cx| {
+                w.set_window_title(match item {
+                    Preview => "NewFM — Preview",
+                    Shell(_) => "NewFM — Terminal",
+                    _ => "NewFM — Files",
+                });
+                let weak = entity.downgrade();
+                w.on_window_should_close(cx, move |w, cx| {
+                    weak.update(cx, |s, cx| s.window_close(w, cx))
+                        .unwrap_or(true)
+                });
+                entity.update(cx, |s, cx| {
+                    if s.workspace.owner(item) != Some(owner) {
+                        w.remove_window();
+                        return;
+                    }
+                    s.workspace.discard(|v| v != item, cx);
+                    s.workspace
+                        .roots
+                        .insert(w.window_handle().window_id(), Node::one(item));
+                    s.layout_select(item, w, cx);
+                });
+                entity
+            },
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = task.await {
+                let _ = this.update(cx, |s, cx| {
+                    s.message = err.to_string();
+                    cx.notify()
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+impl Browser {
+    pub fn source_tab(&self) -> &Tab {
+        self.workspace
+            .follow
+            .and_then(|n| self.panes.get(n))
+            .map(Pane::tab)
+            .unwrap_or_else(|| self.tab())
+    }
+    pub fn tiled(&self, w: &Window) -> bool {
+        self.workspace.custom() && self.workspace.full_window != Some(w.window_handle().window_id())
+    }
+    pub(super) fn arrange(&mut self, w: &Window) -> Vec<Divider> {
+        let id = w.window_handle().window_id();
+        let b = content_bounds(w);
+        let x = self.side_width(w);
+        let mut groups = vec![];
+        let mut divs = vec![];
+        if let Some(root) = self.workspace.roots.get(&id) {
+            let mut projected;
+            let root = if !self.dock.visible {
+                projected = root.clone();
+                if projected.retain(&|i| !matches!(i, Shell(_))) {
+                    &projected
+                } else {
+                    root
+                }
+            } else {
+                root
+            };
+            root.arrange(
+                Rect {
+                    x,
+                    y: 0.,
+                    w: (f32::from(b.size.width) - x).max(1.),
+                    h: f32::from(b.size.height).max(1.),
+                },
+                &mut vec![],
+                &mut groups,
+                &mut divs,
+            );
+            self.workspace.groups.insert(id, groups);
+        }
+        divs
+    }
+    fn tile_name(&self, item: Item) -> String {
+        match item {
+            Files(i) => label(&self.panes[i].tab().path),
+            Shell(id) => self
+                .dock
+                .sessions
+                .get(&id)
+                .map(|sh| sh.title())
+                .unwrap_or_default(),
+            Preview => self
+                .pinned
+                .as_ref()
+                .or_else(|| self.source_tab().inspected())
+                .map(|e| e.name.to_string())
+                .unwrap_or_else(|| "Preview".into()),
+        }
+    }
+    fn tile_tabs(&self, g: &Group, k: usize, w: &Window, cx: &Context<Self>) -> Div {
+        let item = g.active;
+        let mut tabs = row()
+            .id(("tile-tabs", k))
+            .h_full()
+            .flex_1()
+            .overflow_x_scroll()
+            .gap(px(2.));
+        for (j, &tab) in g.tabs.iter().enumerate() {
+            let glyph = match tab {
+                Files(i) => folder_for(&self.places, &self.mounts, &self.panes[i].tab().path, 15.),
+                Shell(_) => icon("terminal", 16., 0x74c7ef).into_any_element(),
+                Preview => icon("eye", 16., 0x73ceab).into_any_element(),
+            };
+            let active = tab == item;
+            let width = (g.rect.w - 128.).clamp(74., 158.);
+            let name = self.tile_name(tab);
+            let hint = match tab {
+                Files(i) => self.panes[i].tab().path.display().to_string(),
+                Preview => format!("Preview · {name}"),
+                _ => name.clone(),
+            };
+            let mut button_tab = row()
+                .id(("workspace-tab", k * 100000 + j))
+                .w(px(width))
+                .flex_shrink_0()
+                .h(px(29.))
+                .rounded_t_md()
+                .gap_1()
+                .pl_2()
+                .pr_1()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(HOVER)))
+                .when(active, |d| {
+                    d.bg(rgb(BG)).border_t_2().border_color(rgb(self.accent()))
+                })
+                .tooltip(move |w, cx| {
+                    gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                })
+                .child(glyph)
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(rgb(if active { TEXT } else { SOFT }))
+                        .child(name),
+                )
+                .child(
+                    button(("tile-close", k * 100000 + j))
+                        .size(px(20.))
+                        .child(icon("x", 13., SOFT))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.layout_close(tab, w, cx)
+                            }),
+                        ),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.layout_select(tab, w, cx);
+                        s.workspace.begin(tab, e.position)
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |s, _, w, cx| s.layout_close(tab, w, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        s.workspace.popup(tab, e.position, w);
+                        cx.notify()
+                    }),
+                );
+            let dest = match tab {
+                Files(i) => Some(Destination::Folder(self.panes[i].tab().path.clone())),
+                Shell(id) => Some(Destination::Terminal(id)),
+                Preview => None,
+            };
+            if let Some(dest) = dest {
+                button_tab = drag::target(button_tab, cx.weak_entity(), dest, self.tint())
+            }
+            tabs = tabs.child(button_tab);
+        }
+        let right = if g.rect.y == 0.
+            && g.rect.x + g.rect.w >= f32::from(content_bounds(w).size.width) - 1.
+        {
+            chrome::space(w, cx, false)
+        } else {
+            0.
+        };
+        let left = if g.rect.x == 0. && g.rect.y == 0. {
+            chrome::space(w, cx, true)
+        } else {
+            0.
+        };
+        let mut bar = strip()
+            .pt(px(4.))
+            .pl(px(4. + left))
+            .pr(px(4. + right))
+            .child(tabs)
+            .child(chrome::drag_area(div().w(px(16.)), w, cx));
+        let space = g.rect.w - right - left;
+        match item {
+            Files(i) => {
+                if space > 215. {
+                    bar = bar.child(self.tool(NewTab, i, cx))
+                }
+                if space > 305. {
+                    bar = bar
+                        .child(self.tool(Palette, i, cx))
+                        .child(self.tool(Info, i, cx))
+                }
+                if space > 380. {
+                    bar = bar.child(self.tool(Settings, i, cx))
+                }
+            }
+            Shell(_) => {
+                if space > 210. {
+                    bar = bar.child(
+                        button(("tile-add-shell", k))
+                            .child(icon("plus", 16., TEXT))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, w, cx| {
+                                    s.layout_shell(item, Side::Tab, w, cx)
+                                }),
+                            ),
+                    );
+                }
+            }
+            Preview => {
+                if space > 230. {
+                    bar = bar
+                        .child(
+                            button("tile-pin")
+                                .child(icon("pin", 15., TEXT))
+                                .when(self.pinned.is_some(), |d| d.bg(self.tint()))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, _, cx| {
+                                        if s.pinned.take().is_none() {
+                                            s.pinned = s.source_tab().inspected().cloned()
+                                        }
+                                        cx.notify()
+                                    }),
+                                ),
+                        )
+                        .child(
+                            button("tile-full")
+                                .child(icon("fullscreen", 16., TEXT))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, w, cx| s.toggle_full(w, cx)),
+                                ),
+                        );
+                }
+            }
+        }
+        bar.child(self.layout_button(item, k, cx))
+    }
+    pub(super) fn layout_button(&self, item: Item, k: usize, cx: &Context<Self>) -> Stateful<Div> {
+        button(("panel-layout", k))
+            .child(icon("layers", 16., SOFT))
+            .tooltip(|w, cx| {
+                gpui::component::tooltip::Tooltip::new("Panel layout · drag a tab to dock")
+                    .build(w, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    s.workspace.popup(item, e.position, w);
+                    cx.notify()
+                }),
+            )
+    }
+    fn drag_target(
+        &self,
+        w: &Window,
+        point: Point<Pixels>,
+    ) -> Option<(Item, Side, Option<Item>, Rect)> {
+        let p = point - content_bounds(w).origin;
+        let (x, y) = (f32::from(p.x), f32::from(p.y));
+        let g = self
+            .workspace
+            .groups
+            .get(&w.window_handle().window_id())?
+            .iter()
+            .find(|g| g.rect.contains(x, y))?;
+        let r = g.rect;
+        let side = r.zone(x, y);
+        if y - r.y < 35. {
+            let width = (r.w - 128.).clamp(74., 158.) + 2.;
+            let index = ((x - r.x - 4. + width * 0.5) / width) as usize;
+            return Some((
+                g.active,
+                side,
+                g.tabs.get(index).copied(),
+                Rect {
+                    x: r.x + (4. + width * index.min(g.tabs.len()) as f32).min(r.w - 4.),
+                    y: r.y + 3.,
+                    w: 3.,
+                    h: 30.,
+                },
+            ));
+        }
+        Some((g.active, side, None, r.half(side)))
+    }
+    pub(super) fn tiles(
+        &self,
+        mut root: Div,
+        divs: Vec<Divider>,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let Some(groups) = self.workspace.groups.get(&w.window_handle().window_id()) else {
+            return root;
+        };
+        for (k, g) in groups.iter().enumerate() {
+            let r = g.rect;
+            let body = match g.active {
+                Files(i) => self.pane(i, w, cx),
+                Shell(id) => self
+                    .terminal_body(id, r.w, r.h - 35., false, w, cx)
+                    .size_full()
+                    .track_focus(&self.term_focus),
+                Preview => self.inspect(w, cx),
+            };
+            root = root.child(
+                col()
+                    .absolute()
+                    .left(px(r.x))
+                    .top(px(r.y))
+                    .w(px(r.w))
+                    .h(px(r.h))
+                    .overflow_hidden()
+                    .id(("tile", k))
+                    .child(self.tile_tabs(g, k, w, cx))
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(body)),
+            );
+        }
+        for (k, d) in divs.into_iter().enumerate() {
+            let r = d.bounds;
+            let (x, y, width, height, cursor) = if d.horizontal {
+                (d.at - 3., r.y, 6., r.h, CursorStyle::ResizeLeftRight)
+            } else {
+                (r.x, d.at - 3., r.w, 6., CursorStyle::ResizeUpDown)
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(width))
+                    .h(px(height))
+                    .occlude()
+                    .cursor(cursor)
+                    .id(("tile-divider", k))
+                    .hover(|d| d.bg(self.tint()))
+                    .child(
+                        div()
+                            .absolute()
+                            .bg(rgb(LINE))
+                            .when(d.horizontal, |a| a.left(px(3.)).w(px(1.)).h_full())
+                            .when(!d.horizontal, |a| a.top(px(3.)).h(px(1.)).w_full()),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            if e.click_count == 2 {
+                                if let Some(root) =
+                                    s.workspace.roots.get_mut(&w.window_handle().window_id())
+                                {
+                                    root.resize(&d.path, 0.5)
+                                }
+                            } else {
+                                s.workspace.sizing = Some(d.clone())
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        if let Some((_, _, true)) = self.workspace.moving
+            && let Some((_, _, _, r)) = self.drag_target(w, w.mouse_position())
+        {
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(r.x))
+                    .top(px(r.y))
+                    .w(px(r.w))
+                    .h(px(r.h))
+                    .rounded_sm()
+                    .bg(self.tint())
+                    .border_2()
+                    .border_color(rgb(self.accent())),
+            )
+        }
+        root
+    }
+    pub(super) fn layout_events(&self, root: Div, cx: &Context<Self>) -> Div {
+        root.on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+            if e.pressed_button != Some(MouseButton::Left) {
+                s.workspace.moving = None;
+                s.workspace.sizing = None;
+                return;
+            }
+            if let Some(d) = &s.workspace.sizing {
+                let p = e.position - content_bounds(w).origin;
+                let r = d.bounds;
+                let ratio = if d.horizontal {
+                    (f32::from(p.x) - r.x) / r.w
+                } else {
+                    (f32::from(p.y) - r.y) / r.h
+                };
+                if let Some(root) = s.workspace.roots.get_mut(&w.window_handle().window_id()) {
+                    root.resize(&d.path, ratio);
+                    cx.notify()
+                }
+            } else if let Some((item, start, dragging)) = s.workspace.moving {
+                if dragging
+                    || (e.position.x - start.x).abs() + (e.position.y - start.y).abs() > px(6.)
+                {
+                    s.customize(w);
+                    s.workspace.moving = Some((item, start, true));
+                    cx.notify();
+                }
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|s, e: &MouseUpEvent, w, cx| {
+                s.workspace.sizing = None;
+                if let Some((item, _, true)) = s.workspace.moving.take() {
+                    let id = w.window_handle().window_id();
+                    if let Some((target, side, before, _)) = s.drag_target(w, e.position) {
+                        if let Some(root) = s.workspace.roots.get_mut(&id) {
+                            root.relocate(item, target, side, before);
+                            s.layout_select(item, w, cx)
+                        }
+                    } else if !content_bounds(w).contains(&e.position) {
+                        s.detach_tile(item, cx)
+                    }
+                    cx.notify()
+                }
+            }),
+        )
+    }
+}
+impl Browser {
+    pub fn layout_menu_key(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let item = if self.term_focus.is_focused(w) && self.dock.visible {
+            Shell(self.dock.active)
+        } else if self.preview_focus.is_focused(w) && self.inspector_dir.is_some() {
+            Preview
+        } else {
+            Files(self.active)
+        };
+        self.workspace.popup(item, content_bounds(w).center(), w);
+        cx.notify();
+    }
+    pub(super) fn layout_menu(&self, root: Div, w: &Window, cx: &Context<Self>) -> Div {
+        let Some((id, item, pos)) = self.workspace.menu else {
+            return root;
+        };
+        if id != w.window_handle().window_id() {
+            return root;
+        }
+        let mut actions = vec![
+            ("plus", "New folder tab", Action::AddFile(Side::Tab)),
+            ("terminal", "New terminal tab", Action::AddShell(Side::Tab)),
+            ("columns-2", "Split right", Action::AddFile(Side::Right)),
+            ("arrow-down", "Split below", Action::AddFile(Side::Bottom)),
+            (
+                "terminal",
+                "Terminal to the right",
+                Action::AddShell(Side::Right),
+            ),
+            ("terminal", "Terminal below", Action::AddShell(Side::Bottom)),
+        ];
+        if item != Preview {
+            actions.push(("eye", "Show preview", Action::Inspector))
+        }
+        if let Files(i) = item {
+            actions.push((
+                "pin",
+                if self.workspace.follow == Some(i) {
+                    "Follow active file tab"
+                } else {
+                    "Link preview to this tab"
+                },
+                Action::Follow,
+            ))
+        }
+        if id == self.workspace.main
+            || self
+                .workspace
+                .groups
+                .get(&id)
+                .is_some_and(|g| g.iter().map(|a| a.tabs.len()).sum::<usize>() > 1)
+        {
+            actions.push(("window-restore", "Move to new window", Action::Float))
+        }
+        if id != self.workspace.main {
+            actions.push(("panels-top-left", "Dock window back", Action::Return))
+        }
+        if self.workspace.custom() {
+            actions.push(("layers", "Reset layout", Action::Reset))
+        }
+        actions.push(("x", "Close tab", Action::Close));
+        let b = content_bounds(w);
+        let p = pos - b.origin;
+        let height = actions.len() as f32 * 28. + 10.;
+        let mut menu = col()
+            .absolute()
+            .w(px(236.))
+            .max_h(b.size.height - px(8.))
+            .left(px(f32::from(p.x)
+                .min(f32::from(b.size.width) - 241.)
+                .max(4.)))
+            .top(px(f32::from(p.y)
+                .min(f32::from(b.size.height) - height - 4.)
+                .max(4.)))
+            .id("panels-menu")
+            .overflow_y_scroll()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(LINE))
+            .shadow_lg()
+            .bg(rgb(SIDE))
+            .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                s.workspace.menu = None;
+                cx.notify()
+            }));
+        for (glyph, name, action) in actions {
+            menu = menu.child(
+                row()
+                    .id(name)
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .h(px(28.))
+                    .gap_2()
+                    .px_2()
+                    .rounded_sm()
+                    .hover(|d| d.bg(rgb(self.accent())))
+                    .child(icon(glyph, 15., TEXT))
+                    .child(name)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.workspace.menu = None;
+                            if let Files(i) = item {
+                                s.active = i
+                            }
+                            if !s.workspace.custom() && matches!(action, Action::Close) {
+                                match item {
+                                    Files(_) => s.run(Close, w, cx),
+                                    _ => s.layout_close(item, w, cx),
+                                }
+                                return;
+                            }
+                            s.customize(w);
+                            match action {
+                                Action::AddFile(side) => {
+                                    s.layout_file(item, s.tab().path.clone(), side, cx);
+                                    s.focus.focus(w, cx)
+                                }
+                                Action::AddShell(side) => s.layout_shell(item, side, w, cx),
+                                Action::Close => s.layout_close(item, w, cx),
+                                Action::Float => s.detach_tile(item, cx),
+                                Action::Return => {
+                                    s.return_surface(id, cx);
+                                    w.remove_window()
+                                }
+                                Action::Reset => s.reset_layout(w, cx),
+                                Action::Inspector | Action::Follow => {
+                                    if let Files(i) = item
+                                        && matches!(action, Action::Follow)
+                                    {
+                                        s.workspace.follow =
+                                            (s.workspace.follow != Some(i)).then_some(i);
+                                    }
+                                    s.pinned = None;
+                                    s.inspector_dir = Some(s.source_tab().path.clone());
+                                    s.workspace.select(Preview);
+                                }
+                            }
+                            cx.notify()
+                        }),
+                    ),
+            )
+        }
+        root.child(div().absolute().inset_0().occlude().child(menu))
+    }
+    pub(super) fn side_setting(&self, preview: bool, cx: &Context<Self>) -> Div {
+        let selected = if preview {
+            self.settings.preview_side
+        } else {
+            self.settings.terminal_side
+        };
+        let mut r = row()
+            .h(px(40.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_1()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(icon(if preview { "eye" } else { "terminal" }, 16., SOFT))
+            .child(div().flex_1().child(if preview {
+                "New previews"
+            } else {
+                "New terminals"
+            }));
+        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom, Side::Tab] {
+            r = r.child(
+                button((side.name(), preview as usize))
+                    .w_auto()
+                    .px_2()
+                    .child(side.name())
+                    .when(side == selected, |d| d.bg(self.tint()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            if preview {
+                                s.settings.preview_side = side
+                            } else {
+                                s.settings.terminal_side = side
+                            }
+                            s.persist(cx)
+                        }),
+                    ),
+            )
+        }
+        r
+    }
+}

@@ -417,7 +417,8 @@ impl Dock {
                                 dock.select(id);
                             }
                             cx.notify();
-                        } else if dock.visible && dock.panes.contains(&id) {
+                        } else if dock.visible && (s.workspace.custom() || dock.panes.contains(&id))
+                        {
                             cx.notify();
                         }
                         true

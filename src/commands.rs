@@ -1,4 +1,5 @@
 use super::*;
+use crate::layout::{Item, Side};
 use nucleo_matcher::{
     Config, Matcher,
     pattern::{CaseMatching, Normalization, Pattern},
@@ -19,6 +20,8 @@ commands! {
  WithTerminal,"Open with terminal","terminal","";
  WithoutTerminal,"Open without terminal","play-circle","";
  NewTab,"New tab","plus","ctrl-t";
+ PanelLayout,"Panel layout","layers","ctrl-shift-l";
+ ResetLayout,"Reset panel layout","panels-top-left","";
  Split,"Toggle split view","columns-2","f3";
  Filter,"Search this folder","search","ctrl-f";
  Location,"Go to path","corner-down-right","ctrl-l";
@@ -59,6 +62,10 @@ commands! {
 use Cmd::*;
 impl Browser {
     pub fn new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.workspace.custom() {
+            self.layout_file(Item::Files(self.active), path, Side::Tab, cx);
+            return;
+        }
         let grid = self.settings.grid_for(&path);
         let pane = &mut self.panes[self.active];
         pane.tabs.push(Tab::new(path, grid));
@@ -163,6 +170,7 @@ impl Browser {
         cx.notify()
     }
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.input_window = Some(w.window_handle().window_id());
         self.dialog = Some(a);
         self.index_names(cx);
         self.search_moved = false;
@@ -371,6 +379,7 @@ impl Browser {
     }
     pub fn run(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
         self.dismiss(w, cx);
+        self.workspace.input_window = Some(w.window_handle().window_id());
         self.message.clear();
         let dir = self.tab().path.clone();
         let idx = self.active;
@@ -439,6 +448,10 @@ impl Browser {
                         self.message = "Select a folder".into();
                         return;
                     }
+                    if self.workspace.custom() {
+                        self.layout_file(Item::Files(idx), p, Side::Right, cx);
+                        return;
+                    }
                     if self.panes.len() == 1 {
                         self.panes
                             .push(Pane::new(p.clone(), self.settings.grid_for(&p)));
@@ -479,6 +492,21 @@ impl Browser {
                     self.go(p.to_owned(), true, cx)
                 }
             }
+            PanelLayout => self.layout_menu_key(w, cx),
+            ResetLayout => self.reset_layout(w, cx),
+            Split if self.workspace.custom() || self.settings.split_below => {
+                self.customize(w);
+                self.layout_file(
+                    Item::Files(idx),
+                    dir,
+                    if self.settings.split_below {
+                        Side::Bottom
+                    } else {
+                        Side::Right
+                    },
+                    cx,
+                );
+            }
             Split => {
                 if self.panes.len() == 2 {
                     self.panes.remove(1 - idx);
@@ -491,12 +519,24 @@ impl Browser {
                     self.load(1, true, cx)
                 }
             }
+            Switch if self.workspace.custom() => {
+                let n = self.panes.len();
+                if let Some(next) = (1..=n)
+                    .map(|j| (idx + j) % n)
+                    .find(|&i| self.workspace.visible(w, i))
+                {
+                    self.active = next;
+                    cx.notify()
+                }
+            }
             Switch => {
                 if self.panes.len() == 2 {
                     self.active = 1 - idx
                 }
             }
             NewTab => self.new_tab(dir, cx),
+            Close if self.workspace.custom() => self.layout_close(Item::Files(idx), w, cx),
+            Next if self.workspace.custom() => self.layout_cycle(Item::Files(idx), false, w, cx),
             Close => {
                 let pane = &mut self.panes[idx];
                 if pane.tabs.len() > 1 {
@@ -647,6 +687,12 @@ impl Browser {
         self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if key == "escape" && self.workspace.cancel() {
+            cx.stop_propagation();
+            w.prevent_default();
+            cx.notify();
+            return;
+        }
         if self.dock.prompt.is_some() {
             if key == "escape" {
                 self.dock.prompt = None;
@@ -677,6 +723,25 @@ impl Browser {
                 }
                 _ => return,
             }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.dialog.is_none() && m.control && key == "l" && m.shift {
+            self.layout_menu_key(w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.dialog.is_none() && self.workspace.custom() && m.control && key == "tab" {
+            let item = if self.term_focus.is_focused(w) {
+                Item::Shell(self.dock.active)
+            } else if self.preview_focus.is_focused(w) {
+                Item::Preview
+            } else {
+                Item::Files(self.active)
+            };
+            self.layout_cycle(item, m.shift, w, cx);
             cx.stop_propagation();
             w.prevent_default();
             return;
@@ -748,6 +813,12 @@ impl Browser {
         if self.dialog.is_none() && self.term_focus.is_focused(w) && self.dock.visible {
             match (m.control, m.shift, key) {
                 (true, _, "+" | "=" | "-" | "0") => self.dock.zoom(key),
+                (true, true, "t" | "d") if self.workspace.custom() => self.layout_shell(
+                    Item::Shell(self.dock.active),
+                    if key == "t" { Side::Tab } else { Side::Right },
+                    w,
+                    cx,
+                ),
                 (true, true, "t") => self.add_terminal(false, w, cx),
                 (true, true, "d") => self.add_terminal(true, w, cx),
                 (true, true, "w") => self.close_terminal(self.dock.active, w, cx),
@@ -952,6 +1023,8 @@ impl Cmd {
             WithoutTerminal => ("File", "Run once without a terminal or output capture."),
             Open => ("File", "Open the selected file or folder."),
             NewTab => ("Tabs", "Open a new tab in the current folder."),
+            PanelLayout => ("View", "Dock, split or detach a panel."),
+            ResetLayout => ("View", "Return all panels to the main window."),
             Split => (
                 "View",
                 "Show two folders side by side or keep the active pane.",
@@ -1021,7 +1094,7 @@ impl Browser {
             Back => !t.back.is_empty(),
             Forward => !t.forward.is_empty(),
             Switch => self.panes.len() > 1,
-            Next => self.panes[self.active].tabs.len() > 1,
+            Next => self.workspace.custom() || self.panes[self.active].tabs.len() > 1,
             Up => t.path.parent().is_some(),
             _ => true,
         }
@@ -1088,6 +1161,10 @@ impl Browser {
     pub fn choose_dir(&mut self, p: PathBuf, other: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.dismiss(w, cx);
         if other {
+            if self.workspace.custom() {
+                self.layout_file(Item::Files(self.active), p, Side::Right, cx);
+                return;
+            }
             if self.panes.len() == 1 {
                 self.panes
                     .push(Pane::new(p.clone(), self.settings.grid_for(&p)))

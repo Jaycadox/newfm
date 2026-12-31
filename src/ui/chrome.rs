@@ -94,7 +94,7 @@ fn control(b: WindowButton, w: &Window, cx: &Context<Browser>) -> Stateful<Div> 
             WindowButton::Minimize => w.minimize_window(),
             WindowButton::Maximize => w.zoom_window(),
             WindowButton::Close => {
-                if s.can_close(cx) {
+                if s.window_close(w, cx) {
                     w.remove_window()
                 }
             }
