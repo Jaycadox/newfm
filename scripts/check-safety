@@ -9,7 +9,7 @@ pid=$!
 sleep .95
 click_at 289 78
 wtype -k Shift_L -s 100 -M ctrl -k x -m ctrl -s 150
-click_at 85 202
+click_at 85 172
 wtype -k Shift_L -s 100 -M ctrl -k v -m ctrl -s 300
 grim safety-confirm.png
 wtype -k Shift_L -s 100 -k Return -s 150 -k Escape -s 250

@@ -12,13 +12,13 @@ drag_side() {
     echo "${3:-82} $2 0" >&3; sleep .25
 }
 grim side-before.png
-drag_side 202 220 500
+drag_side 172 220 500
 test ! -e "$HOME/Alpha/Documents"
-drag_side 202 112
-drag_side 412 442
-drag_side 476 80
+drag_side 172 82
+drag_side 382 412
+drag_side 446 50
 grim side-after.png
-drag_side 112 140
+drag_side 82 110
 grim side-drives.png
 python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PYTHON'
 import json,sys

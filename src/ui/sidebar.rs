@@ -287,7 +287,7 @@ impl Browser {
     }
     pub(super) fn sidebar(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let tile = self.workspace.rect(w, Item::Places);
-        let mut side = col()
+        let side = col()
             .id("sidebar")
             .w(px(tile.map_or_else(|| self.side_width(w), |r| r.w)))
             .h_full()
@@ -327,21 +327,7 @@ impl Browser {
                         .child(chrome::drag_area(div().flex_1(), w, cx))
                         .child(self.tool(Sidebar, self.active, cx)),
                 )
-            })
-            .child(
-                navigation()
-                    .px_3()
-                    .gap_2()
-                    .cursor_pointer()
-                    .id("sidebar-command")
-                    .hover(|s| s.bg(rgb(palette().hover)))
-                    .child(icon("search", 14., palette().soft))
-                    .child(small("Command palette…"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.run(Palette, w, cx)),
-                    ),
-            );
+            });
         let mut places = col()
             .id("places")
             .on_drag_move(cx.listener(|s, e: &DragMoveEvent<SidebarDrag>, w, cx| {
@@ -473,22 +459,7 @@ impl Browser {
                 );
             }
         }
-        side = side.child(self.viewport(Surface::Places, Some(&self.scrolls.places), places, cx));
-        side.child(
-            footer()
-                .px_4()
-                .gap_3()
-                .cursor_pointer()
-                .id("sidebar-settings")
-                .hover(|s| s.bg(rgb(palette().hover)))
-                .child(icon("settings", 16., palette().soft))
-                .child("Settings")
-                .child(div().flex_1())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| s.run(Settings, w, cx)),
-                ),
-        )
+        side.child(self.viewport(Surface::Places, Some(&self.scrolls.places), places, cx))
     }
     fn storage_rows(
         &self,

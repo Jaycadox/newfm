@@ -1,4 +1,4 @@
-"""Check every shared edge on the 1x headless output, including intersections."""
+"""Check the shared tab strip and file pane edges on the 1x headless output, including intersections."""
 import sys
 from PIL import Image
 
@@ -7,11 +7,15 @@ for name in sys.argv[1:]:
     width, height = image.size
     line = (52, 55, 56)
     for y in (34, 64, height - 29):
-        for x in range(width):
+        # Only the tab strip spans the full window. Places scrolls to the bottom.
+        start = 0 if y == 34 else 195
+        if start:
+            assert image.getpixel((12, y)) != line, f"{name}: redundant sidebar divider at {y}"
+        for x in range(start, width):
             if image.getpixel((x, y)) != line:
                 raise AssertionError(f"{name}: horizontal divider breaks at ({x}, {y})")
         for near in (y - 1, y + 1):
-            pixels = sum(image.getpixel((x, near)) == line for x in range(width))
+            pixels = sum(image.getpixel((x, near)) == line for x in range(start, width))
             if pixels > width // 15:
                 raise AssertionError(f"{name}: double divider at y={near}")
     # Sidebar and pane boundaries have exactly one owner each.

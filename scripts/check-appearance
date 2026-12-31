@@ -50,7 +50,8 @@ def check(name, ui, output):
     x=196*ui*output
     assert any(im.getpixel((i,im.height//2))==line for i in range(round(x)-3,round(x)+2)), name
     for y in (35*ui*output,65*ui*output):
-        assert any(all(im.getpixel((i,j))==line for i in (45,im.width//2,im.width-110))
+        xs = (45,im.width//2,im.width-110) if y == 35*ui*output else (im.width//2,im.width-110)
+        assert any(all(im.getpixel((i,j))==line for i in xs)
                    for j in range(round(y)-3,round(y)+2)), (name,y)
 check('oled',1,1)
 for name,output in [('scaled',1),('scaled-restart',1),('scale-150',1.5),('scale-125',1.25),('scale-return',1)]:
