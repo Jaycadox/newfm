@@ -128,7 +128,9 @@ impl Browser {
                 );
                 s.set_value(value, w, cx);
                 s.focus(w, cx);
-                s.select_all(w, cx)
+                if a != Location {
+                    s.select_all(w, cx)
+                }
             });
         } else {
             self.focus.focus(w, cx)
