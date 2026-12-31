@@ -283,3 +283,17 @@ fn text_detection() {
     assert!(sample("large.txt", &vec![b'x'; 200000]).unwrap().partial);
     println!("{} languages", SYNTAXES.syntaxes().len());
 }
+pub fn warm(e: &Entry, live: impl Fn() -> bool) -> Option<Arc<Document>> {
+    read(&(e.path.clone(), e.stamp, e.size), live, |_| {}).map(Arc::new)
+}
+impl Preview {
+    pub fn cached(&self, e: &Entry) -> bool {
+        let k = (e.path.clone(), e.stamp, e.size);
+        self.current.as_ref() == Some(&k) || self.ready.contains(&k)
+    }
+    pub fn store(&mut self, e: &Entry, doc: Arc<Document>) {
+        if !self.cached(e) {
+            self.ready.put((e.path.clone(), e.stamp, e.size), Some(doc));
+        }
+    }
+}

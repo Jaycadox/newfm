@@ -683,6 +683,8 @@ impl Browser {
                 })
                 .border_color(rgba((self.accent() << 8) | 0xb0))
             });
+        let hover = entity.clone();
+        let hover_path = e.path.clone();
         let middle = entity.clone();
         let target = entity.clone();
         let dest = if e.dir { Some(e.path.clone()) } else { None };
@@ -821,6 +823,18 @@ impl Browser {
         wrapper.child(
             content
                 .id((if i == 0 { "left-entry" } else { "right-entry" }, j))
+                .on_hover(move |inside, _, cx| {
+                    let _ = hover.update(cx, |s, cx| {
+                        if *inside {
+                            if s.warm.hover.as_ref() != Some(&hover_path) {
+                                s.warm.hover = Some(hover_path.clone());
+                                s.anticipate(i, j, cx)
+                            }
+                        } else if s.warm.hover.as_ref() == Some(&hover_path) {
+                            s.warm.hover = None
+                        }
+                    });
+                })
                 .on_drag(payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
                 .external_drag_payload(|drag: &Dragged, _, _| {
                     Some(ExternalDragPayload::Files(FileDragPaths::new([(
@@ -1086,6 +1100,13 @@ impl Tab {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.tab().inspected().map(|e| (e.path.clone(), e.stamp));
+        if selected != self.warm.selected {
+            self.warm.selected = selected;
+            if let Some(j) = self.tab().cursor {
+                self.anticipate(self.active, j, cx)
+            }
+        }
         let mut root = row()
             .relative()
             .size_full()

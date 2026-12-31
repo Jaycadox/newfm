@@ -2,6 +2,7 @@ mod commands;
 mod files;
 mod icons;
 mod motion;
+mod prefetch;
 mod terminal;
 mod text;
 mod thumbs;
@@ -152,6 +153,7 @@ fn standard_places() -> Vec<(String, &'static str, PathBuf)> {
     ]
 }
 struct Browser {
+    warm: prefetch::Warm,
     player: video::Player,
     text: text::Preview,
     motion: motion::Motion,
@@ -349,6 +351,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            warm: Default::default(),
             player: Default::default(),
             text: Default::default(),
             motion: Default::default(),
