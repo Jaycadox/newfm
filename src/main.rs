@@ -41,6 +41,7 @@ struct Tab {
     zoom: [f32; 2],
     data: Snapshot,
     ids: Arc<Vec<usize>>,
+    pins: HashSet<PathBuf>,
     selection: HashSet<PathBuf>,
     anchor: usize,
     cursor: Option<usize>,
@@ -63,6 +64,7 @@ impl Tab {
             forward: vec![],
             data: Arc::default(),
             ids: Arc::default(),
+            pins: Default::default(),
             selection: Default::default(),
             anchor: 0,
             cursor: None,
@@ -135,6 +137,19 @@ struct CachedDirectory {
     data: Snapshot,
     ids: Arc<Vec<usize>>,
     options: (bool, Sort, bool, String, Vec<PathBuf>),
+}
+fn standard_places() -> Vec<(String, &'static str, PathBuf)> {
+    let home = home();
+    vec![
+        ("Home".to_string(), "house", home.clone()),
+        ("Downloads".into(), "download", home.join("Downloads")),
+        ("Documents".into(), "files", home.join("Documents")),
+        ("Pictures".into(), "image", home.join("Pictures")),
+        ("Music".into(), "music", home.join("Music")),
+        ("Videos".into(), "film", home.join("Videos")),
+        ("Desktop".into(), "monitor", home.join("Desktop")),
+        ("Projects".into(), "folder-code", home.join("Projects")),
+    ]
 }
 struct Browser {
     player: video::Player,
@@ -376,16 +391,7 @@ impl Browser {
         };
         let task = cx.background_executor().spawn(async move {
             let home = home();
-            let mut list = vec![
-                ("Home".to_string(), "house", home.clone()),
-                ("Downloads".into(), "download", home.join("Downloads")),
-                ("Documents".into(), "files", home.join("Documents")),
-                ("Pictures".into(), "image", home.join("Pictures")),
-                ("Music".into(), "music", home.join("Music")),
-                ("Videos".into(), "film", home.join("Videos")),
-                ("Desktop".into(), "monitor", home.join("Desktop")),
-                ("Projects".into(), "folder-code", home.join("Projects")),
-            ];
+            let mut list = standard_places();
             list.retain(|(_, _, p)| p == &home || p.is_dir());
             list
         });
@@ -437,7 +443,7 @@ impl Browser {
         let filter = t.filter.clone();
         let s = &self.settings;
         let (hidden, sort, reverse) = (s.hidden, s.sort, s.reverse);
-        let pins = if target.is_some() && filter.is_empty() {
+        let mut pins = if target.is_some() && filter.is_empty() {
             s.bookmarks
                 .iter()
                 .filter(|p| p.parent() == Some(&path))
@@ -446,7 +452,12 @@ impl Browser {
         } else {
             vec![]
         };
+        if target.is_some() && filter.is_empty() && path == home() {
+            pins.extend(standard_places().into_iter().skip(1).map(|(_, _, p)| p));
+        }
         let options = (hidden, sort, reverse, filter.clone(), pins.clone());
+        t.pins = pins.into_iter().collect();
+        let pins = t.pins.clone();
         if rescan
             && t.data.is_empty()
             && let Some(cached) = self

@@ -2349,7 +2349,15 @@ impl Browser {
                             .child(icon(if playing { "pause" } else { "play" }, 17., TEXT))
                             .on_mouse_down(MouseButton::Left, toggle(Control::Play)),
                     )
-                    .child(small(format!("{} / {}", time(p.time), time(p.duration))).flex_1())
+                    .when_else(
+                        p.duration > 0.,
+                        |d| {
+                            d.child(
+                                small(format!("{} / {}", time(p.time), time(p.duration))).flex_1(),
+                            )
+                        },
+                        |d| d.child(div().flex_1()),
+                    )
                     .child(small(e.bytes()))
                     .child(
                         button("mute")
@@ -2396,7 +2404,7 @@ impl Browser {
         };
         let pins = t.ids[..dirs]
             .iter()
-            .take_while(|&&id| self.settings.bookmarks.contains(&t.data[id].path))
+            .take_while(|&&id| t.pins.contains(&t.data[id].path))
             .count();
         if pins > 0 && available > 160. {
             let h = (pins.div_ceil(self.columns(w, i)) as f32 * height)
@@ -2442,7 +2450,13 @@ impl Browser {
         } else if start < n {
             sections.push(Section {
                 key: "files",
-                title: if start > 0 { "Other items" } else { "" },
+                title: if start == 0 {
+                    ""
+                } else if folder_count == 0 {
+                    "Files"
+                } else {
+                    "Other items"
+                },
                 start,
                 end: n,
                 height: None,
