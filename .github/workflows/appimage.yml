@@ -54,13 +54,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          notes="Built from $GITHUB_SHA. Download the AppImage, run chmod +x NewFM-x86_64.AppImage and launch it."
-          if gh release view preview >/dev/null 2>&1; then
+          notes="Built from $GITHUB_SHA. [Matching source](https://github.com/$GH_REPO/archive/$GITHUB_SHA.tar.gz). The preview tag is fixed. Download the AppImage, run chmod +x NewFM-x86_64.AppImage and launch it."
+          if body=$(gh release view preview --json body --jq .body); then
             # Keep publishing successful builds while newer ones are compiling.
-            status=$(gh api "repos/$GH_REPO/compare/preview...$GITHUB_SHA" --jq .status)
+            # The Actions token cannot always move tags across workflow changes.
+            [[ $body =~ ^Built\ from\ ([0-9a-f]{40}) ]] || exit 1
+            previous=${BASH_REMATCH[1]}
+            status=$(gh api "repos/$GH_REPO/compare/$previous...$GITHUB_SHA" --jq .status)
             [[ $status == ahead || $status == identical ]] || exit 0
             gh release upload preview dist/* --clobber
-            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/preview" -f sha="$GITHUB_SHA" -F force=true
             gh release edit preview --notes "$notes" --prerelease
           else
             gh release create preview dist/* --target "$GITHUB_SHA" --prerelease --title "NewFM preview" --notes "$notes"
