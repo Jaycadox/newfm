@@ -236,6 +236,10 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = usize::MAX;
 struct Browser {
+    picker_history: Vec<PickerPage>,
+    font_preview: Option<typefaces::Fonts>,
+    font_scroll: bool,
+    font_options: Arc<Vec<SharedString>>,
     families: Option<Vec<typefaces::Family>>,
     doctor: Vec<doctor::Check>,
     doctor_task: Option<Task<()>>,
@@ -417,7 +421,15 @@ impl Browser {
         let input = cx.new(|cx| InputState::new(w, cx));
         cx.subscribe_in(&input, w, |this, input, event, w, cx| match event {
             EditEvent::Change => {
-                this.query = input.read(cx).value().to_string();
+                let value = input.read(cx).value().to_string();
+                // Restoring a parent picker already reinstated its selection and scroll.
+                if this.query == value
+                    && (matches!(this.dialog, Some(Cmd::Palette | Cmd::Settings))
+                        || this.dialog.is_some_and(Cmd::is_font))
+                {
+                    return;
+                }
+                this.query = value;
                 if matches!(this.dialog, Some(Cmd::File | Cmd::Folder)) {
                     this.update_creation(cx);
                 }
@@ -431,6 +443,11 @@ impl Browser {
                     this.scrolls.settings.set_offset(Default::default());
                 }
                 this.highlight = 0;
+                if this.dialog.is_some_and(Cmd::is_font) {
+                    this.font_scroll = false;
+                    this.filter_fonts();
+                    this.preview_highlight(cx);
+                }
                 this.menu_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify()
             }
@@ -566,6 +583,10 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            picker_history: Vec::new(),
+            font_preview: None,
+            font_scroll: false,
+            font_options: Arc::default(),
             families: None,
             doctor: vec![],
             doctor_task: None,
@@ -594,7 +615,7 @@ impl Browser {
             grid_lock: None,
             search_moved: false,
             scrolls: Default::default(),
-            dock: terminal::Dock::new(settings.fonts.console.clone().into()),
+            dock: terminal::Dock::new(settings.fonts.monospace.clone().into()),
             term_focus: cx.focus_handle(),
             places: standard_places(&home()),
             panes,

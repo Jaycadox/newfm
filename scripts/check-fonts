@@ -1,0 +1,36 @@
+# Preview a fixed-width family as the UI font. Escape twice should restore
+# both parent pickers, including their searches, without committing anything.
+export XDG_CONFIG_HOME="$tmp/font-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm"
+printf '{"fonts":{"interface":"","monospace":""}}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+cp "$XDG_CONFIG_HOME/newfm/settings.json" "$tmp/font-original"
+"$app" "$HOME/Documents" >"$tmp/font-log" 2>&1 &
+pid=$!
+sleep 1
+font_keys() { wtype -k Shift_L -s 100 "$@" -s 300; }
+font_keys -M ctrl -k p -m ctrl -s 250 -d 20 settings
+grim font-root.png
+font_keys -k Return -s 200 -d 15 fonts
+grim font-settings.png
+click_at 650 425
+sleep .5
+grim font-ui.png
+font_keys -d 15 'DejaVu Sans Mono'
+grim font-preview.png
+font_keys -k Escape
+grim font-back.png
+font_keys -k Escape
+grim font-parent.png
+cmp "$tmp/font-original" "$XDG_CONFIG_HOME/newfm/settings.json"
+python - <<'PY'
+from PIL import Image
+def crop(name, area):
+    return Image.open('font-'+name+'.png').convert('RGB').crop(area).tobytes()
+sidebar = (8,55,168,235)
+assert crop('ui',sidebar) != crop('preview',sidebar), 'font did not preview live'
+assert crop('ui',sidebar) == crop('back',sidebar), 'font preview leaked through Escape'
+for before,after,area in [('settings','back',(424,410,570,479)),('root','parent',(360,200,830,327))]:
+    assert crop(before,area) == crop(after,area), 'picker did not restore '+before
+PY
+kill "$pid"; wait "$pid" || true
+pid=

@@ -1040,16 +1040,12 @@ fn font_choices_survive_presets_and_relaunch() {
     let mut settings: Settings = serde_json::from_str("{}").unwrap();
     assert!(settings.fonts.interface.is_empty());
     settings.fonts.interface = "UI".into();
-    settings.fonts.text = "Serif".into();
-    settings.fonts.code = "Code".into();
-    settings.fonts.console = "Shell".into();
+    settings.fonts.monospace = "Code".into();
     for preset in [Preset::Advanced, Preset::Default] {
         settings.apply_preset(preset);
         settings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(settings.fonts.interface, "UI");
-        assert_eq!(settings.fonts.text, "Serif");
-        assert_eq!(settings.fonts.code, "Code");
-        assert_eq!(settings.fonts.console, "Shell");
+        assert_eq!(settings.fonts.monospace, "Code");
     }
 }
 

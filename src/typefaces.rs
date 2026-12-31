@@ -1,4 +1,4 @@
-use super::*;
+use super::{Arc, Browser, Cmd, Context, HashSet, SharedString, Theme, Window, mono, ui};
 use std::path::Path;
 
 // Shared by SVG rendering and font discovery. Only initialize on a worker.
@@ -29,13 +29,12 @@ pub fn database() -> Arc<resvg::usvg::fontdb::Database> {
         .clone()
 }
 
-#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Fonts {
     pub interface: String,
-    pub text: String,
-    pub code: String,
-    pub console: String,
+    #[serde(alias = "code")]
+    pub monospace: String,
 }
 
 impl Fonts {
@@ -47,17 +46,10 @@ impl Fonts {
         }
     }
     pub fn mono(&self, w: &Window) -> SharedString {
-        if self.code.is_empty() {
+        if self.monospace.is_empty() {
             mono(w).into()
         } else {
-            self.code.clone().into()
-        }
-    }
-    pub fn preview(&self, doc: &text::Document, w: &Window) -> SharedString {
-        if doc.language == "Plain Text" && !self.text.is_empty() {
-            self.text.clone().into()
-        } else {
-            self.mono(w)
+            self.monospace.clone().into()
         }
     }
 }
@@ -91,17 +83,12 @@ pub fn catalog(names: Vec<String>) -> Vec<Family> {
 
 impl Cmd {
     pub fn is_font(self) -> bool {
-        matches!(
-            self,
-            Self::InterfaceFont | Self::TextFont | Self::CodeFont | Self::ConsoleFont
-        )
+        matches!(self, Self::InterfaceFont | Self::MonoFont)
     }
     pub fn font_sample(self) -> &'static str {
         match self {
             Self::InterfaceFont => "Documents    24 items    1.8 GB",
-            Self::TextFont => "The quick brown fox jumps over 42 lazy dogs.",
-            Self::CodeFont => "fn main() { let x = [0, 1, 2]; }",
-            Self::ConsoleFont => "~/src $ git status  •  0O 1Il |",
+            Self::MonoFont => "$ fn main() { let x = 0; }   0O 1Il |",
             _ => unreachable!(),
         }
     }
@@ -109,6 +96,7 @@ impl Cmd {
 
 impl Browser {
     pub fn prepare_fonts(&mut self, cx: &mut Context<Self>) {
+        self.filter_fonts();
         if self.families.is_some() {
             return;
         }
@@ -120,40 +108,71 @@ impl Browser {
             let list = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.families = Some(list);
+                s.filter_fonts();
+                if !s.query.is_empty() {
+                    s.preview_highlight(cx);
+                }
                 cx.notify();
             });
         })
         .detach();
     }
-    pub fn font_options(&self, a: Cmd) -> Vec<SharedString> {
-        let fixed = matches!(a, Cmd::ConsoleFont | Cmd::CodeFont);
-        let query = self.query.trim().to_lowercase();
-        let mut options = vec![];
-        if "automatic default".contains(&query) {
-            options.push(SharedString::default());
-        }
-        if let Some(families) = &self.families {
-            options.extend(
-                families
-                    .iter()
-                    .filter(|f| {
-                        (!fixed || f.fixed)
-                            && query.split_whitespace().all(|term| f.search.contains(term))
-                    })
-                    .map(|f| f.name.clone()),
-            );
-        }
-        options
+    // Rebuild only for a new search or a newly available catalog. Scrolling
+    // and hover reuse the visible choices without rescanning every family.
+    pub fn filter_fonts(&mut self) {
+        let Some(role) = self.dialog.filter(|a| a.is_font()) else {
+            return;
+        };
+        let families = self.families.as_deref().unwrap_or_default();
+        self.font_options = Arc::new(filtered(families, role, &self.query));
     }
     pub fn current_font(&self, a: Cmd) -> &str {
         let f = &self.settings.fonts;
         match a {
             Cmd::InterfaceFont => &f.interface,
-            Cmd::TextFont => &f.text,
-            Cmd::CodeFont => &f.code,
-            Cmd::ConsoleFont => &f.console,
+            Cmd::MonoFont => &f.monospace,
             _ => unreachable!(),
         }
+    }
+    pub fn fonts(&self) -> &Fonts {
+        self.font_preview.as_ref().unwrap_or(&self.settings.fonts)
+    }
+    fn candidate(&self, a: Cmd, name: &str) -> Fonts {
+        let mut f = self.settings.fonts.clone();
+        match a {
+            Cmd::InterfaceFont => f.interface = name.into(),
+            Cmd::MonoFont => f.monospace = name.into(),
+            _ => unreachable!(),
+        }
+        f
+    }
+    // Keep prospective choices separate from settings. An unrelated save in
+    // another pane must never commit a hovered font.
+    fn set_font_preview(&mut self, preview: Option<Fonts>, cx: &mut Context<Self>) {
+        if self.font_preview == preview {
+            return;
+        }
+        self.font_preview = preview;
+        self.dock.family = self.fonts().monospace.clone().into();
+        let family = self.fonts().ui();
+        if Theme::global(cx).font_family != family {
+            Theme::update(cx, |theme| theme.font_family = family);
+        }
+        cx.notify();
+    }
+    pub fn clear_font_preview(&mut self, cx: &mut Context<Self>) {
+        self.font_scroll = false;
+        self.set_font_preview(None, cx);
+    }
+    pub fn preview_highlight(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.dialog.filter(|a| a.is_font()) else {
+            return;
+        };
+        let preview = self
+            .font_options
+            .get(self.highlight)
+            .map(|name| self.candidate(a, name));
+        self.set_font_preview(preview, cx);
     }
     pub fn choose_font(
         &mut self,
@@ -162,19 +181,46 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let f = &mut self.settings.fonts;
-        match a {
-            Cmd::InterfaceFont => f.interface = name.to_string(),
-            Cmd::TextFont => f.text = name.to_string(),
-            Cmd::CodeFont => f.code = name.to_string(),
-            Cmd::ConsoleFont => {
-                f.console = name.to_string();
-                self.dock.family = name;
-            }
-            _ => unreachable!(),
-        }
+        self.settings.fonts = self.candidate(a, &name);
+        self.dock.family = self.settings.fonts.monospace.clone().into();
         ui::appearance::apply(&self.settings, cx);
         self.persist(cx);
         self.dismiss(w, cx);
+    }
+}
+
+fn filtered(families: &[Family], role: Cmd, query: &str) -> Vec<SharedString> {
+    let query = query.trim().to_lowercase();
+    let mut options = vec![];
+    if query.is_empty() || query == "default" {
+        options.push(SharedString::default());
+    }
+    options.extend(
+        families
+            .iter()
+            .filter(|f| {
+                (role == Cmd::InterfaceFont || f.fixed)
+                    && query.split_whitespace().all(|term| f.search.contains(term))
+            })
+            .map(|f| f.name.clone()),
+    );
+    options
+}
+
+#[test]
+fn only_the_interface_accepts_proportional_fonts() {
+    let families = [("Sans", false), ("Example Mono", true)].map(|(name, fixed)| Family {
+        name: name.into(),
+        fixed,
+        search: name.to_lowercase(),
+    });
+    assert_eq!(filtered(&families, Cmd::InterfaceFont, "").len(), 3);
+    assert_eq!(filtered(&families, Cmd::MonoFont, "").len(), 2);
+    assert!(filtered(&families, Cmd::MonoFont, "sans").is_empty());
+    for role in [Cmd::InterfaceFont, Cmd::MonoFont] {
+        assert_eq!(
+            filtered(&families, role, "MONO ex")[0].as_ref(),
+            "Example Mono"
+        );
     }
 }

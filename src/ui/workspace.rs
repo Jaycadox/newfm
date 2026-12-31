@@ -437,6 +437,8 @@ impl Browser {
             self.workspace.full_window = None
         }
         if self.workspace.input_window == Some(id) {
+            self.picker_history.clear();
+            self.clear_font_preview(cx);
             if self.dialog.take() == Some(Doctor) {
                 self.refresh_doctor(cx);
             }

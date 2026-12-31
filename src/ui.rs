@@ -1340,7 +1340,7 @@ impl Browser {
             div()
                 .truncate()
                 .when(executable, |d| {
-                    d.when(self.settings.fonts.interface.is_empty(), |d| {
+                    d.when(self.fonts().interface.is_empty(), |d| {
                         d.font_family(executable_font(w))
                     })
                     .font_weight(FontWeight::BOLD)
@@ -2329,6 +2329,18 @@ impl Render for Browser {
         let tiled = self.tiled(w);
         let divs = if tiled { self.arrange(w) } else { vec![] };
         if self.workspace.input_window == Some(w.window_handle().window_id()) {
+            if self.font_scroll && self.dialog.is_some_and(Cmd::is_font) {
+                let h = self.menu_scroll.0.borrow().base_handle.clone();
+                let at = w.mouse_position();
+                if h.bounds().contains(&at) {
+                    let j = (f32::from(at.y - h.bounds().origin.y - h.offset().y) / units(39.))
+                        as usize;
+                    if j != self.highlight && j < self.font_options.len() {
+                        self.highlight = j;
+                        self.preview_highlight(cx);
+                    }
+                }
+            }
             if let Some(d) = &mut self.creation {
                 if std::mem::take(&mut d.reveal)
                     && let Some(row) = d.row
@@ -2383,7 +2395,7 @@ impl Render for Browser {
             .overflow_hidden()
             .bg(rgb(palette().bg))
             .text_color(rgb(palette().text))
-            .font_family(self.settings.fonts.ui())
+            .font_family(self.fonts().ui())
             .text_size(dp(12.5))
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
@@ -2555,7 +2567,7 @@ impl Render for Browser {
             .size_full()
             .relative()
             .text_color(rgb(palette().text))
-            .font_family(self.settings.fonts.ui())
+            .font_family(self.fonts().ui())
             .text_size(dp(12.5))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 if s.dock.sizing_height {
@@ -2798,14 +2810,9 @@ impl Browser {
                 InterfaceFont,
                 "interface font ui font file names typography",
             ),
-            (TextFont, "text preview font plain text markdown typography"),
             (
-                CodeFont,
-                "monospace font code editor preview font typography",
-            ),
-            (
-                ConsoleFont,
-                "console font terminal font monospace typography",
+                MonoFont,
+                "monospace font code editor text preview font console font terminal font fixed width typography",
             ),
         ] {
             if !keywords.contains(&query) && query != "fonts" {
@@ -2820,8 +2827,6 @@ impl Browser {
             };
             let sample = match action {
                 InterfaceFont => s.fonts.ui(),
-                ConsoleFont => self.dock.font_family(w),
-                TextFont if !current.is_empty() => current.to_owned().into(),
                 _ => s.fonts.mono(w),
             };
             body = body.child(
@@ -3352,7 +3357,19 @@ impl Browser {
             .border_b_1()
             .border_color(rgb(palette().line))
             .bg(rgb(palette().side));
-        top = if location {
+        top = if !self.picker_history.is_empty() {
+            top.child(
+                button("picker-back")
+                    .child(icon("arrow-left", 16., palette().soft))
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Back    Esc").build(w, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| s.picker_back(w, cx)),
+                    ),
+            )
+        } else if location {
             top.child(folder_for(
                 &self.places,
                 &self.mounts,
@@ -3496,12 +3513,8 @@ impl Browser {
             vec![]
         };
         let current = text::scheme(&self.settings.syntax_theme).0;
-        let family = self.settings.fonts.mono(w);
-        let fonts = if a.is_font() {
-            self.font_options(a)
-        } else {
-            vec![]
-        };
+        let family = self.fonts().mono(w);
+        let fonts = self.font_options.clone();
         let selected = if a.is_font() {
             self.current_font(a).to_string()
         } else {
@@ -3509,7 +3522,6 @@ impl Browser {
         };
         let automatic: SharedString = match a {
             InterfaceFont => "Inter".into(),
-            TextFont => family.clone(),
             _ => mono(w).into(),
         };
         let actions = if location || themes || a.is_font() {
@@ -3568,8 +3580,22 @@ impl Browser {
                             } else {
                                 name.to_string()
                             };
+                            let hover = view.clone();
                             return line
                                 .h(dp(39.))
+                                .on_mouse_move(move |e, _, cx| {
+                                    if e.pressed_button.is_none() {
+                                        let _ = hover.update(cx, |s, cx| {
+                                            if s.dialog == Some(a)
+                                                && (s.highlight != i || s.font_preview.is_none())
+                                            {
+                                                s.highlight = i;
+                                                s.preview_highlight(cx);
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
+                                })
                                 .child(div().w(dp(17.)).when(
                                     name.as_ref() == selected.as_str(),
                                     |d| {
@@ -3682,7 +3708,10 @@ impl Browser {
                             .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))));
                         if enabled {
                             line = line.on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                                let _ = view.update(cx, |s, cx| s.run(act, w, cx));
+                                let _ = view.update(cx, |s, cx| {
+                                    s.highlight = i;
+                                    s.run(act, w, cx)
+                                });
                             })
                         }
                         line
@@ -3742,7 +3771,14 @@ impl Browser {
             ),
             ("Tab", "Expand"),
             ("Ctrl+Enter", "Other pane"),
-            ("Esc", "Dismiss"),
+            (
+                "Esc",
+                if self.picker_history.is_empty() {
+                    "Dismiss"
+                } else {
+                    "Back"
+                },
+            ),
         ] {
             if (!location || width < units(535.)) && matches!(key, "Tab" | "Ctrl+Enter") {
                 continue;
@@ -3878,9 +3914,6 @@ impl Browser {
                     .w_full();
                     let content = div()
                         .id("markdown-content")
-                        .when(!self.settings.fonts.text.is_empty(), |d| {
-                            d.font_family(self.settings.fonts.text.clone())
-                        })
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(scroll)
@@ -3895,7 +3928,7 @@ impl Browser {
                             .child(Scrollbar::vertical(scroll).id("md-scroll")),
                     );
                 }
-                let preview_font = self.settings.fonts.preview(&doc, w);
+                let preview_font = self.fonts().mono(w);
                 let palette = doc.palette;
                 let widest = doc.widest;
                 let selection = self.text.selection;
@@ -5090,7 +5123,7 @@ impl Browser {
         let i = ((f32::from(at.y - origin.y) / units(18.)) as usize).min(doc.lines.len() - 1);
         let content = &doc.lines[i].content;
         let mut run = w.text_style().to_run(content.len());
-        run.font = font(self.settings.fonts.preview(&doc, w));
+        run.font = font(self.fonts().mono(w));
         let line = w
             .text_system()
             .shape_line(content.clone().into(), dp(12.), &[run], None);
@@ -5245,7 +5278,7 @@ impl Browser {
                                 })
                                 .child(
                                     small(hash.clone())
-                                        .font_family(self.settings.fonts.mono(w))
+                                        .font_family(self.fonts().mono(w))
                                         .text_color(rgb(0x87c5ef))
                                         .w(dp(82.)),
                                 )
@@ -5695,7 +5728,7 @@ impl Browser {
         col()
             .size_full()
             .bg(rgb(palette().bg))
-            .font_family(self.settings.fonts.ui())
+            .font_family(self.fonts().ui())
             .text_size(dp(12.5))
             .text_color(rgb(palette().text))
             .track_focus(&self.focus)

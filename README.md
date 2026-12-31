@@ -53,7 +53,7 @@ A fresh process still pays for driver and display initialization. Directory scan
 
 Open Settings with Ctrl+, and select **Interface theme** to browse 20 palettes. Type a name such as “OLED Black” into the settings search to narrow the gallery. Graphite is the default. The first **Accent** swatch follows the theme. The other swatches keep your choice when you switch themes. Code previews have a separate **Syntax theme**.
 
-Search Settings for **fonts** to choose independent families for the interface, plain text and Markdown previews, code and editing, and the console. Each row in the picker renders a sample in that font. Code and console pickers show fixed-width families. Click a sample or press Enter to apply it, or choose **Default** to clear just that override.
+Search Settings for **fonts**. **Interface font** accepts any installed family, including monospace. **Monospace font** lists fixed-width families for the terminal, code editor and text previews. Search, hover, scroll or use the arrow keys to preview a font live. Click or press Enter to save. Choose **Default** to clear an override. Escape cancels the preview and returns to the previous picker with its search and scroll position intact.
 
 Drag **UI scale** for live adjustments from 75% to 175%. The minus and plus buttons change it by five percentage points. Click the percentage or double-click the track to restore 100%. This applies to all panels in the current session and persists across restarts. Folder zoom and terminal font zoom remain independent.
 

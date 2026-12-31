@@ -39,9 +39,7 @@ commands! {
  Doctor,"Doctor","pulse","";
  Settings,"Settings","settings","ctrl-,";
  InterfaceFont,"Interface font","format-text","";
- TextFont,"Text preview font","file-text","";
- CodeFont,"Monospace font","code-json","";
- ConsoleFont,"Console font","terminal","";
+ MonoFont,"Monospace font","code-json","";
  SyntaxTheme,"Syntax theme","code-json","";
  Properties,"Properties","file-cog","alt-enter";
  Rename,"Rename","pencil","f2";
@@ -71,6 +69,15 @@ commands! {
  Palette,"Command palette","command","ctrl-p";
 }
 use Cmd::*;
+
+pub struct PickerPage {
+    command: Cmd,
+    query: String,
+    highlight: usize,
+    menu: UniformListScrollHandle,
+    settings: ScrollHandle,
+    gallery: bool,
+}
 
 pub struct ActionMenu {
     pub position: Point<Pixels>,
@@ -262,8 +269,37 @@ impl Browser {
         self.reveal(next, w);
         cx.notify();
     }
+    fn picker_page(&self) -> Option<PickerPage> {
+        let command = self.dialog?;
+        if !matches!(command, Palette | Settings) || self.context_menu.is_some() {
+            return None;
+        }
+        Some(PickerPage {
+            command,
+            query: self.query.clone(),
+            highlight: self.highlight,
+            menu: self.menu_scroll.clone(),
+            settings: self.scrolls.settings.clone(),
+            gallery: self.theme_gallery,
+        })
+    }
+    pub fn picker_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let mut stack = std::mem::take(&mut self.picker_history);
+        let page = stack.pop();
+        self.dismiss(w, cx);
+        if let Some(page) = page {
+            self.popup(page.command, page.query, w, cx);
+            self.highlight = page.highlight;
+            self.menu_scroll = page.menu;
+            self.scrolls.settings = page.settings;
+            self.theme_gallery = page.gallery;
+            self.picker_history = stack;
+        }
+    }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.motion.stop();
+        self.picker_history.clear();
+        self.clear_font_preview(cx);
         self.edit_names = Default::default();
         let doctor = self.dialog == Some(Doctor);
         self.dialog = None;
@@ -284,10 +320,15 @@ impl Browser {
         cx.notify()
     }
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
+        if a == SyntaxTheme
+            && let Some(parent) = self.picker_page()
+        {
+            self.picker_history.push(parent);
+        }
         self.workspace.input_window = Some(w.window_handle().window_id());
         self.dialog = Some(a);
         if matches!(a, Settings | Doctor) {
-            self.scrolls.settings.set_offset(Default::default());
+            self.scrolls.settings = ScrollHandle::new();
         }
         if a == Doctor {
             self.refresh_doctor(cx);
@@ -336,9 +377,7 @@ impl Browser {
                         Settings => "Search settings…",
                         Doctor => "Doctor · Search features and helpers…",
                         InterfaceFont => "Interface font…",
-                        TextFont => "Text preview font…",
-                        CodeFont => "Monospace font…",
-                        ConsoleFont => "Console font…",
+                        MonoFont => "Monospace font…",
                         SyntaxTheme => "Search syntax themes…",
                         Palette if self.context_menu.is_some() => "Search actions…",
                         Palette => "Command palette…",
@@ -468,7 +507,7 @@ impl Browser {
             return;
         }
         if a.is_font() {
-            if let Some(name) = self.font_options(a).get(self.highlight) {
+            if let Some(name) = self.font_options.get(self.highlight) {
                 self.choose_font(a, name.clone(), w, cx);
             }
             return;
@@ -574,6 +613,17 @@ impl Browser {
         }
     }
     pub fn run(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.picker_page();
+        let mut stack = std::mem::take(&mut self.picker_history);
+        self.dispatch_command(a, w, cx);
+        if let Some(parent) = parent
+            && self.dialog.is_some_and(|child| child != parent.command)
+        {
+            stack.push(parent);
+            self.picker_history = stack;
+        }
+    }
+    fn dispatch_command(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
         if self.code.is_some() && matches!(a, Info | PinPreview | EditImage) {
             self.workspace.select(Item::Preview);
             cx.notify();
@@ -1223,9 +1273,9 @@ impl Browser {
             if self.dialog == Some(Filter) {
                 self.tab_mut().filter.clear();
                 self.load(self.active, false, cx);
-                self.dismiss(w, cx)
+                self.picker_back(w, cx)
             } else if self.dialog.is_some() {
-                self.dismiss(w, cx)
+                self.picker_back(w, cx)
             } else if !self.tab().filter.is_empty() {
                 self.tab_mut().filter.clear();
                 self.reproject(cx)
@@ -1311,7 +1361,7 @@ impl Browser {
                 && matches!(key, "up" | "down")
             {
                 let n = if a.is_font() {
-                    self.font_options(a).len()
+                    self.font_options.len()
                 } else if a == SyntaxTheme {
                     text::matches(&self.query).len()
                 } else if a == Storage {
@@ -1323,6 +1373,10 @@ impl Browser {
                 }
                 .max(1);
                 self.highlight = (self.highlight + if key == "down" { 1 } else { n - 1 }) % n;
+                if a.is_font() {
+                    self.font_scroll = false;
+                    self.preview_highlight(cx);
+                }
                 self.menu_scroll
                     .scroll_to_item(self.highlight, ScrollStrategy::Nearest);
                 cx.stop_propagation();
@@ -1443,17 +1497,12 @@ impl Cmd {
             Hidden => ("View", "Show or hide files beginning with a dot."),
             InterfaceFont => (
                 "Appearance",
-                "Choose the font for file names, menus and controls.",
+                "File names, menus, controls and rendered Markdown. All fonts are available.",
             ),
-            TextFont => (
+            MonoFont => (
                 "Appearance",
-                "Choose the font for plain text and Markdown previews.",
+                "Fixed-width fonts only. Used for the terminal, code editor and text previews.",
             ),
-            CodeFont => (
-                "Appearance",
-                "Choose a fixed-width font for code previews and editing.",
-            ),
-            ConsoleFont => ("Appearance", "Choose a fixed-width terminal font."),
             SyntaxTheme => (
                 "View",
                 "Change syntax highlighting colors for code and text previews.",
