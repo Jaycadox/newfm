@@ -14,7 +14,7 @@ use std::{
     process::Stdio,
 };
 
-const IDLE: Duration = Duration::from_secs(180);
+pub(crate) const IDLE: Duration = Duration::from_secs(180);
 fn endpoint() -> Option<SocketAddr> {
     activation::endpoint(std::path::Path::new("/proc/self/exe"))
 }

@@ -2901,6 +2901,11 @@ impl Browser {
             }
             found = true;
             let label = marked(title, &self.query, false);
+            let timed = i == 12
+                && on
+                && !self.prewarm.enabled
+                && !self.prewarm.busy
+                && !standby::persistent();
             let line = if i == 2 {
                 dependent_setting(label)
             } else {
@@ -2912,7 +2917,13 @@ impl Browser {
                     .border_t_1()
                     .border_color(rgb(palette().line))
                     .child(icon(glyph, 16., palette().soft))
-                    .child(div().flex_1().child(label))
+                    .child(row().flex_1().gap_1().child(label).when(timed, |d| {
+                        d.child(icon(
+                            "alert",
+                            15.,
+                            if palette().light { 0x995300 } else { 0xe9ae6d },
+                        ))
+                    }))
             };
             let forced = i == 12 && self.prewarm.enabled;
             let locked = forced || (i == 12 && self.prewarm.busy);
@@ -2926,6 +2937,12 @@ impl Browser {
                     .id(("preference", i))
                     .when(i == 12, |d| {
                         d.tooltip(move |w, cx| {
+                            if timed {
+                                return gpui::component::tooltip::Tooltip::new(format!(
+                                    "Without the background service, Fast startup only works for {} minutes after closing NewFM.",
+                                    standby::IDLE.as_secs() / 60
+                                )).build(w, cx);
+                            }
                             let hint = if forced {
                                 "Always on while the background service is enabled."
                             } else if standby::persistent() {

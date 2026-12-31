@@ -10,6 +10,7 @@ impl AssetSource for Icons {
             "icons/window-maximize.svg" => include_bytes!("../assets/mdi/window-maximize.svg"),
             "icons/window-minimize.svg" => include_bytes!("../assets/mdi/window-minimize.svg"),
             "icons/account-group.svg" => include_bytes!("../assets/mdi/account-group.svg"),
+            "icons/alert.svg" => include_bytes!("../assets/mdi/alert.svg"),
             "icons/rocket-launch.svg" => include_bytes!("../assets/mdi/rocket-launch.svg"),
             "icons/harddisk-plus.svg" => include_bytes!("../assets/mdi/harddisk-plus.svg"),
             "icons/package-variant-closed.svg" => {
