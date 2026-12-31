@@ -48,21 +48,29 @@ pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
         PathBuf::from(format!("/tmp/.X11-unix/X{number}"))
     };
     let mut digest = blake3::Hasher::new();
-    for f in [fs::metadata(exe).ok()?, fs::metadata(display).ok()?] {
-        digest
-            .update(&f.dev().to_le_bytes())
-            .update(&f.ino().to_le_bytes())
-            .update(&f.ctime().to_le_bytes())
-            .update(&f.ctime_nsec().to_le_bytes());
-    }
-    // Never hand launches between different sessions, environments, GPU
-    // choices, shells, configuration roots or builds.
+    let binary = fs::metadata(exe).ok()?;
+    let display = fs::metadata(display).ok()?;
+    // The compositor may adjust X socket permissions while clients connect.
+    // A chmod changes ctime but does not replace the display.
+    digest
+        .update(&binary.dev().to_le_bytes())
+        .update(&binary.ino().to_le_bytes())
+        .update(&binary.ctime().to_le_bytes())
+        .update(&binary.ctime_nsec().to_le_bytes())
+        .update(&display.dev().to_le_bytes())
+        .update(&display.ino().to_le_bytes());
+    // Isolate sessions, GPU overrides, shells and configuration roots.
     for key in [
         "HOME",
         "XDG_RUNTIME_DIR",
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME",
+        "XDG_DATA_DIRS",
+        "XDG_CONFIG_DIRS",
+        "SSH_AUTH_SOCK",
+        "FONTCONFIG_FILE",
+        "GPUI_X11_SCALE_FACTOR",
         "WAYLAND_DISPLAY",
         "DISPLAY",
         "XAUTHORITY",
@@ -121,5 +129,10 @@ pub fn activate(exe: &Path, paths: &[PathBuf]) -> bool {
         stream.read_exact(&mut ack)?;
         Ok(ack == [1])
     };
-    send().unwrap_or(false)
+    send().unwrap_or_else(|err| {
+        if env::var_os("NEWFM_TIMING").is_some() {
+            eprintln!("NewFM direct launch: {err}");
+        }
+        false
+    })
 }

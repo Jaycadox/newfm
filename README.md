@@ -29,6 +29,14 @@ The launcher uses the build in `target/release`. On hybrid laptops with a connec
 
 NewFM runs executable ELF files and scripts with a shebang directly. Other files open with xdg-open. Trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv git fontconfig` plus a working graphics driver.
 
+## Fast reopening
+
+With **Fast reopening** enabled (the default), closing the main window starts a fresh renderer for up to three minutes. It prepares fonts, icons and graphics pipelines offscreen. It holds no directory listings or file monitors. The next compatible launch transfers one or two absolute paths to it over a same-user Linux socket, then the launcher exits. The renderer reads current settings and permissions and becomes the interactive window. Requests for a different display, GPU, build or configuration root launch independently.
+
+For a warm first window, run `./newfm --prewarm` from the graphical session at login. This explicitly keeps the renderer available between windows for the session while **Fast reopening** is enabled. It consumes memory and may keep a discrete GPU awake. No login entry is installed automatically. Set `NEWFM_NO_STANDBY=1` for a standalone launch without handoff or background preparation. AppImages use standalone launches because their temporary mounts are per process.
+
+A fresh process still pays for driver and display initialization. Directory scanning and sorting overlap that work. During a warm activation, the background worker gives the two scans a shared two milliseconds to finish. Slow folders continue loading asynchronously. The window never displays a previous session's directory contents.
+
 ## Appearance
 
 Open Settings with Ctrl+, and select **Interface theme** to browse 20 palettes. Type a name such as “OLED Black” into the settings search to narrow the gallery. Graphite is the default. The first **Accent** swatch follows the theme. The other swatches keep your choice when you switch themes. Code previews have a separate **Syntax theme**.
@@ -215,9 +223,20 @@ scripts/desktop test
 scripts/desktop smoke
 ```
 
-The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. Successful builds return the release executable. The builder and client need compatible Linux architectures and libraries.
+The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. Successful builds return both the release executable and its small launcher. The builder and client need compatible Linux architectures and libraries.
 
 The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with Pillow, LibreOffice, Bubblewrap, bsdtar and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
+
+### Startup benchmark
+
+```sh
+scripts/check-startup ./newfm --gpu radeon --runs 20 --strict
+scripts/check-startup ./newfm --gpu nvidia --runs 20 --strict
+```
+
+This uses isolated temporary homes and displays. It requires Python 3, dbus-run-session, Sway, Hyprland with Lua configuration, kwin_wayland for the nested Hyprland display, XWayland and the selected Vulkan driver. Use `--session sway sway-x11` to run only Sway. The X11 cases use each compositor's own XWayland server. Use `--node` to select the headless Sway renderer, `--files` to change the folder size and `--idle` for the delay in seconds between standby readiness and activation.
+
+The timer starts before spawning the launcher. It stops once WGPU submits the first visible frame and the compositor reports the new window. This excludes physical monitor scanout. The script verifies the GPU, row count and sidebar, and reports three fresh launches separately from warm launches. Each warm sample prepares its own renderer. With `--strict`, a warm sample with incomplete content or a time of 16 ms or more fails the run.
 
 The EXE and DLL fallback images in `assets/windows` are Microsoft Windows 11 shell resources 3 and 154, respectively, from [Windows11-all-icons](https://github.com/FengZhen77/Windows11-all-icons/tree/main/shell32). Microsoft retains the rights to these images.
 

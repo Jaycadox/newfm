@@ -287,6 +287,7 @@ pub(crate) struct X11WindowState {
     maximized_horizontal: bool,
     // NewFM: keep show=false windows offscreen until activation.
     unmapped: bool,
+    map_on_draw: bool,
     hidden: bool,
     active: bool,
     /// Owned by the client's `WindowRef`, which combines the mapped state with
@@ -872,6 +873,7 @@ impl X11WindowState {
                 maximized_vertical: false,
                 maximized_horizontal: false,
                 unmapped: !params.show,
+                map_on_draw: false,
                 hidden: false,
                 appearance,
                 handle,
@@ -944,6 +946,16 @@ enum WmHintPropertyState {
 }
 
 impl X11Window {
+    fn request_initial_frame(&self) {
+        let window = self.0.clone();
+        self.0.state.borrow().executor.spawn(async move {
+            window.refresh(RequestFrameOptions {
+                require_presentation: true,
+                ..Default::default()
+            });
+        }).detach();
+    }
+
     pub(crate) fn new(
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
@@ -1583,16 +1595,10 @@ impl PlatformWindow for X11Window {
 
     fn activate(&self) {
         if std::mem::take(&mut self.0.state.borrow_mut().unmapped) {
-            self.0.xcb.map_window(self.0.x_window).log_err();
-            xcb_flush(&self.0.xcb);
-            // Do not wait for an Expose event or the next refresh timer.
-            let window = self.0.clone();
-            self.0.state.borrow().executor.spawn(async move {
-                window.refresh(RequestFrameOptions {
-                    require_presentation: true,
-                    ..Default::default()
-                });
-            }).detach();
+            // Let GPUI finish layout before exposing the client to the WM.
+            // Otherwise a ConfigureNotify can rebuild the swapchain mid-frame.
+            self.0.state.borrow_mut().map_on_draw = true;
+            self.request_initial_frame();
             return;
         }
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
@@ -1683,13 +1689,7 @@ impl PlatformWindow for X11Window {
 
     fn map_window(&mut self) -> anyhow::Result<()> {
         if self.0.state.borrow().unmapped {
-            let window = self.0.clone();
-            self.0.state.borrow().executor.spawn(async move {
-                window.refresh(RequestFrameOptions {
-                    require_presentation: true,
-                    ..Default::default()
-                });
-            }).detach();
+            self.request_initial_frame();
             return Ok(());
         }
         check_reply(
@@ -1855,6 +1855,10 @@ impl PlatformWindow for X11Window {
         if inner.unmapped {
             renderer.prepare_frame(scene);
             return;
+        }
+        if std::mem::take(&mut inner.map_on_draw) {
+            self.0.xcb.map_window(self.0.x_window).log_err();
+            xcb_flush(&self.0.xcb);
         }
         renderer.draw(scene);
 

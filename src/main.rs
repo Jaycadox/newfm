@@ -1165,14 +1165,14 @@ fn main() {
     let paths = activation::paths();
     let standby = std::env::args_os()
         .nth(1)
-        .is_some_and(|arg| arg == "--prewarm");
-    if standby && !standby::available() {
+        .is_some_and(|arg| arg == "--prewarm" || arg == "--standby");
+    if !standby::available() && standby {
         return;
     }
     if !standby && activation::activate(std::path::Path::new("/proc/self/exe"), &paths) {
         return;
     }
-    let launch = (!standby).then(|| startup::Launch::start(paths));
+    let launch = (!standby).then(|| startup::Launch::start(paths, false));
     gpui::application()
         .with_assets(icons::Icons)
         .run(move |cx| {
@@ -1228,6 +1228,7 @@ fn main() {
                     eprintln!("Window: {:?}", start.elapsed());
                 }
                 on_open(w, cx);
+                standby::rearm(launch.settings.fast_reopen);
                 let browser = cx.new(|cx| Browser::new(launch, w, cx));
                 let view = browser.downgrade();
                 w.on_window_should_close(cx, move |_, cx| {

@@ -1,11 +1,12 @@
 //! A single-use renderer for an unmapped window. The next compatible
 //! invocation takes ownership of the process after a local handshake.
-//! No browser, user files, settings or filesystem monitors live in standby.
+//! No browser, file listings or filesystem monitors live in standby.
 use super::*;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     env,
     io::{self, Read, Write},
+    os::linux::net::SocketAddrExt,
     os::unix::{
         ffi::OsStrExt,
         net::{SocketAddr, UnixListener, UnixStream},
@@ -35,19 +36,30 @@ fn receive(stream: &UnixStream) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+// Only a process that actually displayed a browser can prime its successor.
+// In particular, an expired or duplicate standby must never respawn itself.
+static REARM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn rearm(enabled: bool) {
+    REARM.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn prepare() {
-    if cfg!(feature = "ui-test")
-        || endpoint().is_none()
-        || fs::read(config())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
-            .is_some_and(|s| !s.fast_reopen)
+    if !REARM.load(std::sync::atomic::Ordering::Relaxed)
+        || cfg!(feature = "ui-test")
+        || !available()
     {
         return;
     }
     if let Ok(exe) = env::current_exe() {
         let _ = Command::new(exe)
-            .arg("--prewarm")
+            .arg(if persistent() {
+                "--prewarm"
+            } else {
+                "--standby"
+            })
+            // Do not hold a directory on a removable drive open after exit.
+            .current_dir("/")
             .env_remove("DESKTOP_STARTUP_ID")
             .env_remove("XDG_ACTIVATION_TOKEN")
             .stdin(Stdio::null())
@@ -73,16 +85,30 @@ impl Render for Slot {
             .font_family("Inter")
             .flex()
             .flex_col()
-            .children([11., 12., 12.5, 13.].into_iter().flat_map(|size| {
-                // The atlas distinguishes four horizontal subpixel positions.
-                [0., 0.25, 0.5, 0.75].map(move |x| {
-                    div()
-                        .pl(px(x / scale))
-                        .truncate()
-                        .text_size(px(size))
-                        .child(glyphs)
-                })
-            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, cx| {
+                        for (row, size) in [11., 12., 12.5, 13.].into_iter().enumerate() {
+                            let line = w.text_system().shape_line(
+                                glyphs.into(),
+                                px(ui::appearance::units(size)),
+                                &[w.text_style().to_run(glyphs.len())],
+                                None,
+                            );
+                            // Flex layout snaps padding to whole pixels. Paint at
+                            // each physical subpixel origin directly instead.
+                            for step in 0..4 {
+                                let pos = bounds.origin
+                                    + point(px(step as f32 / (4. * scale)), px(row as f32 * 24.));
+                                let _ = line.paint(pos, px(24.), TextAlign::Left, None, w, cx);
+                            }
+                        }
+                    },
+                )
+                .w_full()
+                .h(px(100.)),
+            )
             .child(
                 div()
                     .text_size(px(12.5))
@@ -111,6 +137,14 @@ impl Render for Slot {
             .child(
                 div().flex().flex_wrap().children(
                     [
+                        "panels-top-left",
+                        "chevron-left",
+                        "layers",
+                        "eject",
+                        "command",
+                        "arrow-down",
+                        "folder-plus",
+                        "file-document",
                         "house",
                         "download",
                         "file-text",
@@ -132,7 +166,8 @@ impl Render for Slot {
                     ]
                     .into_iter()
                     .flat_map(|name| {
-                        [11., 12., 13., 14., 15., 18., 19.].map(|n| ui::icon(name, n, 0xffffff))
+                        [11., 12., 13., 14., 15., 16., 18., 19.]
+                            .map(|n| ui::icon(name, n, 0xffffff))
                     }),
                 ),
             )
@@ -141,11 +176,24 @@ impl Render for Slot {
 }
 
 pub fn available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| endpoint().is_some())
+    initial_endpoint().is_some()
+}
+
+// Resolve before GPUI and the driver have a chance to change the environment.
+fn initial_endpoint() -> Option<&'static SocketAddr> {
+    static ADDRESS: std::sync::OnceLock<Option<SocketAddr>> = std::sync::OnceLock::new();
+    ADDRESS.get_or_init(endpoint).as_ref()
 }
 
 pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
+    // Match the saved UI scale when warming the atlas. Re-read settings
+    // on activation, since the user can still change them while we wait.
+    if let Ok(bytes) = fs::read(config())
+        && let Ok(mut settings) = serde_json::from_slice::<Settings>(&bytes)
+    {
+        settings.ui_scale = settings.ui_scale.clamp(75, 175);
+        ui::appearance::apply(&settings, cx);
+    }
     let slot = cx.new(|_| Slot(None));
     let view = slot.downgrade();
     w.on_window_should_close(cx, move |_, cx| {
@@ -181,6 +229,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
                     cx.quit();
                     return;
                 }
+                rearm(browser.read(cx).settings.fast_reopen);
                 root.update(cx, |s, cx| {
                     s.0 = Some(browser);
                     cx.notify()
@@ -194,23 +243,43 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     slot
 }
 
+pub fn persistent() -> bool {
+    env::args_os().nth(1).is_some_and(|arg| arg == "--prewarm")
+}
+
 fn wait_for_launch() -> Option<(UnixStream, startup::Launch, Instant)> {
-    let listener = UnixListener::bind_addr(&endpoint()?).ok()?;
+    let address = initial_endpoint()?;
+    let listener = UnixListener::bind_addr(address).ok()?;
     let start = Instant::now();
+    let session = persistent();
     if env::var_os("NEWFM_TIMING").is_some() {
         eprintln!("NewFM standby ready");
     }
     loop {
-        let left = IDLE.checked_sub(start.elapsed())?;
+        let left = if session {
+            IDLE
+        } else {
+            IDLE.checked_sub(start.elapsed())?
+        };
         let timeout = Timespec::try_from(left).ok()?;
-        if poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout)).ok()? == 0 {
-            return None;
+        let mut fds = [PollFd::new(&listener, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Err(rustix::io::Errno::INTR) => continue,
+            // Drop an obsolete session renderer after a binary or display replacement.
+            Ok(0) if session && endpoint()?.as_abstract_name() == address.as_abstract_name() => {
+                continue;
+            }
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
         }
         let (stream, _) = listener.accept().ok()?;
         if let Ok(paths) = receive(&stream) {
             drop(listener);
             let activated = Instant::now();
-            return Some((stream, startup::Launch::start(paths), activated));
+            if env::var_os("NEWFM_TIMING").is_some() {
+                eprintln!("NewFM launch accepted");
+            }
+            return Some((stream, startup::Launch::start(paths, true), activated));
         }
     }
 }

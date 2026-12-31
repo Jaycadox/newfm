@@ -2844,6 +2844,16 @@ impl Browser {
             body = body.child(
                 line.cursor_pointer()
                     .id(("preference", i))
+                    .when(i == 12, |d| {
+                        d.tooltip(|w, cx| {
+                            let hint = if standby::persistent() {
+                                "Keep a renderer ready between windows for this session."
+                            } else {
+                                "Keep a renderer ready for three minutes after closing."
+                            };
+                            gpui::component::tooltip::Tooltip::new(hint).build(w,cx)
+                        })
+                    })
                     .when(i == 9, |d| {
                         d.tooltip(|w, cx| {
                             let hint = "Protect Home and system folders. Confirm risky changes before writing.";
@@ -2879,7 +2889,10 @@ impl Browser {
                                 9 => s.common_sense = !on,
                                 10 => s.mounts_first = !on,
                                 11 => s.vim = !on,
-                                _=> s.fast_reopen = !on,
+                                _=> {
+                                    s.fast_reopen = !on;
+                                    standby::rearm(s.fast_reopen);
+                                },
                             }
                             b.persist(cx);
                             if i == 11 {b.refresh_code_mode(cx)} else if i == 3 {

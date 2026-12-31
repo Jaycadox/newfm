@@ -4,6 +4,11 @@ use super::{
     Arc, HashSet, PathBuf, Settings, Snapshot, config, fs, project, scan, storage, watch_dirs,
 };
 
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
 pub type Listing = anyhow::Result<(Snapshot, Vec<usize>)>;
 pub struct Scan {
     pub result: async_channel::Receiver<Listing>,
@@ -21,7 +26,8 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn start(paths: Vec<PathBuf>) -> Self {
+    pub fn start(paths: Vec<PathBuf>, warm: bool) -> Self {
+        let started = Instant::now();
         let sidebar = storage::Sidebar::start();
         let (watch, events) = watch_dirs();
         let _ = watch.send(paths.iter().cloned().collect());
@@ -29,10 +35,19 @@ impl Launch {
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
             .unwrap_or_default();
+        let (done, finished) = mpsc::channel();
         let scans = paths
             .iter()
-            .map(|path| Scan::start(path.clone(), &settings))
+            .map(|path| Scan::start(path.clone(), &settings, done.clone()))
             .collect();
+        // On a warm launch the renderer can beat even a local directory
+        // scan. Give both panes a single, shared budget on the IPC worker.
+        // When the last scan drops its sender, recv_timeout wakes immediately.
+        drop(done);
+        if warm {
+            let _ =
+                finished.recv_timeout(Duration::from_millis(2).saturating_sub(started.elapsed()));
+        }
         Self {
             settings,
             sidebar,
@@ -45,7 +60,7 @@ impl Launch {
 }
 
 impl Scan {
-    fn start(path: PathBuf, settings: &Settings) -> Self {
+    fn start(path: PathBuf, settings: &Settings, done: mpsc::Sender<()>) -> Self {
         let (tx, result) = async_channel::bounded(1);
         let (batch, preview) = async_channel::bounded(1);
         let token = Arc::new(());
@@ -63,6 +78,7 @@ impl Scan {
                 let ids = project(&data, hidden, "", sort, reverse);
                 (data, ids)
             }));
+            drop(done);
         });
         Self {
             result,
@@ -89,7 +105,7 @@ mod tests {
             reverse: false,
             ..Settings::default()
         };
-        let job = Scan::start(dir.path().to_owned(), &settings);
+        let job = Scan::start(dir.path().to_owned(), &settings, mpsc::channel().0);
         let (data, ids) = job.result.recv_blocking().unwrap().unwrap();
         assert_eq!(data.len(), 301);
         assert_eq!(ids.len(), 300);
@@ -100,7 +116,11 @@ mod tests {
     #[test]
     fn startup_does_not_replace_read_errors_with_empty_folders() {
         let dir = tempfile::tempdir().unwrap();
-        let job = Scan::start(dir.path().join("missing"), &Settings::default());
+        let job = Scan::start(
+            dir.path().join("missing"),
+            &Settings::default(),
+            mpsc::channel().0,
+        );
         assert!(job.result.recv_blocking().unwrap().is_err());
     }
 }

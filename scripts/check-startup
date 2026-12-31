@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Time launch to both WGPU submission and compositor window creation."""
+
+import argparse
+import json
+import math
+import os
+import select
+import signal
+import socket
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("app", type=Path)
+parser.add_argument("--gpu", choices=["radeon", "nvidia"], required=True)
+parser.add_argument("--runs", type=int, default=12)
+parser.add_argument(
+    "--idle",
+    type=float,
+    default=0.1,
+    help="seconds to leave the prepared renderer idle",
+)
+parser.add_argument(
+    "--strict",
+    action="store_true",
+    help="fail for any warm launch over budget or incomplete",
+)
+parser.add_argument("--node", default="/dev/dri/renderD128")
+parser.add_argument(
+    "--session",
+    nargs="+",
+    choices=["sway", "hyprland", "sway-x11", "hyprland-x11", "xvfb"],
+    default=["sway", "sway-x11", "hyprland", "hyprland-x11"],
+)
+parser.add_argument("--files", type=int, default=48)
+args = parser.parse_args()
+if args.runs < 1 or args.files < 0 or args.idle < 0:
+    parser.error("choose positive runs and nonnegative files and idle time")
+if not os.environ.get("NEWFM_TEST_BUS"):
+    os.environ["NEWFM_TEST_BUS"] = "1"
+    os.execvp("dbus-run-session", ["dbus-run-session", "--", sys.executable, *sys.argv])
+app = args.app.resolve(strict=True)
+
+
+@contextmanager
+def process(command, env, output=subprocess.DEVNULL, error=subprocess.DEVNULL):
+    p = subprocess.Popen(
+        command, env=env, stdout=output, stderr=error, start_new_session=True
+    )
+    try:
+        yield p
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+            p.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        except ProcessLookupError:
+            pass
+
+
+def lines(p, timeout=8):
+    end = time.monotonic() + timeout
+    data = b""
+    while select.select([p.stderr], [], [], max(0, end - time.monotonic()))[0]:
+        chunk = os.read(p.stderr.fileno(), 65536)
+        if not chunk:
+            break
+        data += chunk
+        while b"\n" in data:
+            line, data = data.split(b"\n", 1)
+            yield line.decode(errors="replace")
+
+
+def map_observer(stack, directory):
+    """Wait for the compositor to manage a new window on the private display."""
+    sway = next(directory.glob("sway-ipc.*.sock"), None)
+    hypr = next(directory.glob("hypr/*/.socket2.sock"), None)
+    if not (sway or hypr):  # Xvfb has no window manager.
+        return None
+    client = stack.enter_context(socket.socket(socket.AF_UNIX))
+    client.settimeout(2)
+    client.connect(str(sway or hypr))
+    reader = stack.enter_context(client.makefile("rb"))
+
+    if sway:
+
+        def event():
+            magic, length, _ = struct.unpack("<6sII", reader.read(14))
+            if magic != b"i3-ipc":
+                raise RuntimeError("bad Sway IPC response")
+            return json.loads(reader.read(length))
+
+        data = b'["window"]'
+        client.sendall(struct.pack("<6sII", b"i3-ipc", len(data), 2) + data)
+        if not event()["success"]:
+            raise RuntimeError("Sway refused window subscription")
+
+        def mapped():
+            while event().get("change") != "new":
+                pass
+    else:
+
+        def mapped():
+            while line := reader.readline():
+                if line.startswith(b"openwindow>>"):
+                    return
+            raise RuntimeError("Hyprland IPC closed")
+
+    return mapped
+
+
+def run(env, warm, session):
+    with ExitStack() as stack:
+        log = []
+        mapped = map_observer(stack, Path(env["XDG_RUNTIME_DIR"]))
+        if not mapped and session != "xvfb":
+            raise RuntimeError("missing compositor IPC socket")
+        start = time.perf_counter_ns()
+        p = stack.enter_context(
+            process([app, "--prewarm"] if warm else [app], env, error=subprocess.PIPE)
+        )
+        stream = lines(p, 8 + args.idle)
+        if warm:
+            for line in stream:
+                log.append(line)
+                if "frame submitted" in line:
+                    raise RuntimeError("standby presented a window")
+                if "standby ready" in line:
+                    break
+            else:
+                raise RuntimeError(f"standby failed {log[-6:]}")
+            time.sleep(args.idle)
+            start = time.perf_counter_ns()
+            launcher = stack.enter_context(process([app], env, error=subprocess.PIPE))
+        for line in stream:
+            log.append(line)
+            if "frame submitted" in line:
+                if mapped:
+                    mapped()
+                elapsed = (time.perf_counter_ns() - start) / 1e6
+                break
+        else:
+            if warm:
+                log.extend(lines(launcher, 0.1))
+            raise RuntimeError(f"no presentation (exit {p.poll()}) {log[-8:]}")
+        if warm and (
+            launcher.wait(timeout=1) != 0
+            or not any("warm activation" in v for v in log)
+        ):
+            raise RuntimeError("activation failed")
+        gpu = next((v for v in log if v.startswith("GPU:")), "unknown")
+        expected = len(os.listdir(env["HOME"]))
+        ready = any(v.endswith(f"ready=true rows={expected}") for v in log)
+        sidebar = any(
+            v.startswith("Initial sidebar: 8 places,") and ", 0 volumes" not in v
+            for v in log
+        )
+        if not ready:
+            print("listing", [line for line in log if "rows=" in line], flush=True)
+        return gpu, elapsed, ready, sidebar
+
+
+def display(stack, env, session, temp, log):
+    if session != "xvfb":
+        path = temp / "sway.conf"
+        path.write_text(
+            "output HEADLESS-1 mode 1360x850\ndefault_border none\nseat seat0 fallback true\nxwayland disable\n"
+        )
+        if session == "sway-x11":
+            path.write_text(
+                path.read_text().replace("xwayland disable", "xwayland force")
+                + f"exec printenv DISPLAY > {temp}/x-display\n"
+            )
+        swayenv = dict(
+            env,
+            WLR_RENDERER="gles2",
+            WLR_BACKENDS="headless",
+            WLR_RENDER_DRM_DEVICE=args.node,
+        )
+        if session.startswith("hyprland"):
+            stack.enter_context(
+                process(
+                    [
+                        "kwin_wayland",
+                        "--virtual",
+                        "--width",
+                        "1360",
+                        "--height",
+                        "850",
+                        "--no-lockscreen",
+                        "--no-global-shortcuts",
+                        "--no-kactivities",
+                        "--socket",
+                        "wayland-1",
+                    ],
+                    env,
+                    log,
+                    log,
+                )
+            )
+        else:
+            stack.enter_context(
+                process(["sway", "--unsupported-gpu", "-c", path], swayenv, log, log)
+            )
+        wait_for(temp / "wayland-1")
+        env["WAYLAND_DISPLAY"] = "wayland-1"
+        if session.startswith("hyprland"):
+            cfg = temp / "hyprland.lua"
+            cfg.write_text(
+                'hl.monitor({output="", mode="preferred", position="auto", scale=1})\n'
+            )
+            if session == "hyprland-x11":
+                with cfg.open("a") as f:
+                    f.write(
+                        'hl.on("hyprland.start", function() hl.exec_cmd("printenv DISPLAY > '
+                        + str(temp)
+                        + '/x-display") end)\n'
+                    )
+            hyprenv = dict(
+                env,
+                AQ_DRM_DEVICES="/dev/null",
+                HYPRLAND_NO_SD_NOTIFY="1",
+                HYPRLAND_NO_RT="1",
+                HYPRLAND_NO_SD_VARS="1",
+            )
+            stack.enter_context(process(["Hyprland", "-c", cfg], hyprenv, log, log))
+            for _ in range(200):
+                sockets = [
+                    p.name
+                    for p in temp.glob("wayland-*")
+                    if p.is_socket() and p.name != "wayland-1"
+                ]
+                if sockets:
+                    env["WAYLAND_DISPLAY"] = sockets[0]
+                    break
+                time.sleep(0.02)
+            else:
+                raise RuntimeError("missing Hyprland display")
+        time.sleep(0.4)
+    if session.endswith("-x11"):
+        display_file = temp / "x-display"
+        for _ in range(100):
+            if display_file.is_file() and display_file.read_text().strip():
+                break
+            time.sleep(0.025)
+        env["DISPLAY"] = display_file.read_text().strip()
+        if not env["DISPLAY"].startswith(":"):
+            raise RuntimeError("missing compositor XWayland")
+        env.pop("WAYLAND_DISPLAY", None)
+    if session == "xvfb":
+        x = ["Xvfb", "-screen", "0", "1360x850x24"]
+        server = stack.enter_context(
+            process(
+                x + ["-displayfd", "1", "-nolisten", "tcp", "-noreset"],
+                env,
+                subprocess.PIPE,
+                log,
+            )
+        )
+        if not select.select([server.stdout], [], [], 5)[0] or not (
+            number := server.stdout.readline().strip()
+        ):
+            raise RuntimeError("X display failed")
+        env.pop("WAYLAND_DISPLAY", None)
+        env["DISPLAY"] = ":" + number.decode()
+        time.sleep(0.25)
+
+
+def wait_for(path):
+    for _ in range(150):
+        if path.is_socket():
+            return
+        time.sleep(0.02)
+    raise RuntimeError(f"missing display {path.name}")
+
+
+def bench(session):
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+        temp = Path(directory)
+        home = temp / "Home"
+        home.mkdir()
+        for name in [
+            "Downloads",
+            "Documents",
+            "Pictures",
+            "Music",
+            "Videos",
+            "Desktop",
+            "Projects",
+            "Public",
+        ]:
+            (home / name).mkdir()
+        for i in range(args.files):
+            (home / f"Document {i:04}.txt").touch()
+        env = dict(
+            os.environ,
+            HOME=str(home),
+            XDG_RUNTIME_DIR=directory,
+            XDG_CACHE_HOME=str(temp / "cache"),
+            XDG_CONFIG_HOME=str(temp / "config"),
+            XDG_DATA_HOME=str(temp / "data"),
+        )
+        for key in [
+            "DISPLAY",
+            "SWAYSOCK",
+            "WAYLAND_DISPLAY",
+            "WAYLAND_SOCKET",
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "XAUTHORITY",
+            "XDG_ACTIVATION_TOKEN",
+            "DESKTOP_STARTUP_ID",
+            "NEWFM_NO_STANDBY",
+        ]:
+            env.pop(key, None)
+        log = stack.enter_context((temp / "server.log").open("w+"))
+        try:
+            # On hybrid machines the nested compositor may otherwise choose
+            # NVIDIA for XWayland even when testing an AMD client.
+            compositor_env = env.copy()
+            if args.gpu == "radeon":
+                mesa = Path("/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+                if mesa.exists():
+                    compositor_env["__EGL_VENDOR_LIBRARY_FILENAMES"] = str(mesa)
+            display(stack, compositor_env, session, temp, log)
+            for key in ("WAYLAND_DISPLAY", "DISPLAY"):
+                if key in compositor_env:
+                    env[key] = compositor_env[key]
+            env.update(
+                NEWFM_TIMING="1",
+                VK_DRIVER_FILES=f"/usr/share/vulkan/icd.d/{args.gpu}_icd.json",
+            )
+            cold = [run(env, False, session) for _ in range(3)]
+            print(
+                session,
+                cold[0][0],
+                "fresh ms",
+                [round(item[1], 2) for item in cold],
+                flush=True,
+            )
+            warm = [run(env, True, session) for _ in range(args.runs)]
+            devices = {v[0] for v in warm + cold}
+            if (
+                len(devices) != 1
+                or ("NVIDIA" if args.gpu == "nvidia" else "AMD") not in cold[0][0]
+            ):
+                raise RuntimeError(f"requested GPU was not used consistently {devices}")
+            times = sorted(t for _, t, _, _ in warm)
+            hits = sum(t < 16 and ready and sidebar for _, t, ready, sidebar in warm)
+            print(
+                f"{session} warm ms median {statistics.median(times):.2f} p95 {times[math.ceil(0.95 * len(times)) - 1]:.2f} max {max(times):.2f} populated under 16ms {hits}/{len(times)}",
+                flush=True,
+            )
+            if hits != len(times):
+                print(
+                    "misses (ms, listing, sidebar)",
+                    [
+                        (round(t, 2), r, s)
+                        for _, t, r, s in warm
+                        if t >= 16 or not r or not s
+                    ],
+                    flush=True,
+                )
+                if args.strict:
+                    raise RuntimeError("warm launch budget exceeded or incomplete")
+        except Exception:
+            print((temp / "server.log").read_text(errors="replace")[-900:])
+            raise
+
+
+failed = False
+for session in args.session:
+    try:
+        bench(session)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        print(session, e, flush=True)
+        failed = True
+raise SystemExit(failed)
