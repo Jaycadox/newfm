@@ -157,11 +157,11 @@ impl Browser {
     }
     pub(super) fn appearance(
         &self,
-        mut body: Stateful<Div>,
+        body: &mut SettingRows,
         query: &str,
         w: &Window,
         cx: &Context<Self>,
-    ) -> (Stateful<Div>, bool) {
+    ) {
         let p = palette();
         let compact = content_bounds(w).size.width < dp(460.);
         let all = "interface ui theme appearance colors colours".contains(query);
@@ -170,10 +170,9 @@ impl Browser {
             .enumerate()
             .filter(|(_, t)| all || t.name.to_lowercase().contains(query))
             .collect();
-        let mut found = !matches.is_empty();
-        if found {
+        if !matches.is_empty() {
             let expanded = self.theme_gallery || !query.is_empty();
-            body = body.child(
+            body.add(
                 row()
                     .id("ui-theme")
                     .h(dp(40.))
@@ -264,16 +263,14 @@ impl Browser {
                                 ),
                         );
                     }
-                    body = body.child(line);
+                    body.add(line);
                 }
             }
         }
         if "ui scale zoom size density scaling interface size".contains(query) {
-            found = true;
-            body = body.child(self.scale_slider(compact, cx));
+            body.add(self.scale_slider(compact, cx));
         }
         if "accent color colour".contains(query) {
-            found = true;
             let mut colors = row()
                 .h(dp(40.))
                 .flex_shrink_0()
@@ -298,9 +295,8 @@ impl Browser {
                     cx,
                 ));
             }
-            body = body.child(colors);
+            body.add(colors);
         }
-        (body, found)
     }
 }
 
@@ -426,7 +422,13 @@ impl Browser {
                 row()
                     .gap_1()
                     .when(self.scale_drag.is_none(), |d| {
-                        d.w(dp(if compact { 106. } else { 130. }))
+                        d.w(
+                            dp(if compact { 106. } else { 130. }).max(text_dp(if compact {
+                                98.
+                            } else {
+                                119.
+                            })),
+                        )
                     })
                     .when(self.scale_drag.is_some(), |d| d.flex_1())
                     .when(!compact, |d| d.child(icon("monitor", 16., p.soft)))

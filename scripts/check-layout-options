@@ -32,7 +32,7 @@ grim options-auto-horizontal.png
 rm "$HOME/Options/overflow"
 sleep .5
 grim options-auto-shrunk.png
-toggle_layout_setting 'folders and files' 781 466
+toggle_layout_setting 'folders and files' 720 466
 grim options-horizontal.png
 move_cursor 550 457
 echo "550 457 1" >&3

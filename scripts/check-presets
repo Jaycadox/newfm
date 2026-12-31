@@ -22,7 +22,7 @@ pid=$!
 sleep .9
 grim preset-restart.png
 wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 250 -d 15 preset -s 200
-click_at 825 446
+click_at 720 446
 wtype -k Shift_L -s 100 -k Escape -s 240
 grim preset-reset.png
 grep -q '"ui_theme": "Graphite"' "$settings"

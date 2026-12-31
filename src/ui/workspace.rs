@@ -1684,7 +1684,12 @@ impl Browser {
                 ))),
         )
     }
-    pub(super) fn side_setting(&self, preview: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn side_setting(
+        &self,
+        preview: bool,
+        groups: ChoiceLayout,
+        cx: &Context<Self>,
+    ) -> Div {
         let selected = if preview {
             self.settings.preview_side
         } else {
@@ -1701,48 +1706,33 @@ impl Browser {
         } else {
             defaults.terminal_side
         };
-        let mut r = row()
-            .h(dp(40.))
-            .flex_shrink_0()
-            .px_2()
-            .gap_1()
-            .border_t_1()
-            .border_color(rgb(palette().line))
-            .child(icon(
-                if preview { "eye" } else { "terminal" },
-                16.,
-                palette().soft,
-            ))
-            .child(
-                self.setting_label(title, selected != default, cx, move |s, _, cx| {
-                    if preview {
-                        s.settings.preview_side = default
-                    } else {
-                        s.settings.terminal_side = default
-                    }
-                    s.persist(cx)
-                }),
-            );
-        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom, Side::Tab] {
-            r = r.child(
-                button((side.name(), preview as usize))
-                    .w_auto()
-                    .px_2()
-                    .child(side.name())
-                    .when(side == selected, |d| d.bg(self.tint()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            if preview {
-                                s.settings.preview_side = side
-                            } else {
-                                s.settings.terminal_side = side
-                            }
-                            s.persist(cx)
-                        }),
-                    ),
-            )
-        }
-        r
+        let label = self.setting_label(title, selected != default, cx, move |s, _, cx| {
+            if preview {
+                s.settings.preview_side = default
+            } else {
+                s.settings.terminal_side = default
+            }
+            s.persist(cx)
+        });
+        let choices = [Side::Left, Side::Right, Side::Top, Side::Bottom, Side::Tab].map(|side| {
+            segment((side.name(), preview as usize), side.name())
+                .when(side == selected, |d| d.bg(self.tint()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, _, cx| {
+                        if preview {
+                            s.settings.preview_side = side
+                        } else {
+                            s.settings.terminal_side = side
+                        }
+                        s.persist(cx)
+                    }),
+                )
+        });
+        groups.line(
+            Some(if preview { "eye" } else { "terminal" }),
+            label,
+            choices,
+        )
     }
 }

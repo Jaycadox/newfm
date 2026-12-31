@@ -312,39 +312,26 @@ impl Browser {
             )
     }
 
-    fn program_row(label: Div) -> Div {
-        row()
-            .h(dp(40.))
-            .flex_shrink_0()
-            .px_2()
-            .gap_2()
-            .border_t_1()
-            .border_color(rgb(palette().line))
-            .child(icon("terminal", 16., palette().soft))
-            .child(label)
-    }
-    pub(super) fn program_launch_setting(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn program_launch_setting(&self, groups: ChoiceLayout, cx: &Context<Self>) -> Div {
         use terminal::ProgramTerminal::*;
-        Self::program_row(self.setting_label(
-            "Terminal when launching programs",
-            self.settings.program_terminal != Default::default(),
-            cx,
-            |s, _, cx| {
-                s.settings.program_terminal = Default::default();
-                s.persist(cx)
-            },
-        ))
-        .children(
+        groups.line(
+            Some("terminal"),
+            self.setting_label(
+                "Terminal on launch",
+                self.settings.program_terminal != Default::default(),
+                cx,
+                |s, _, cx| {
+                    s.settings.program_terminal = Default::default();
+                    s.persist(cx)
+                },
+            ),
             [
                 (OnOutput, "On output"),
                 (Always, "Always"),
                 (Never, "Don’t open"),
             ]
             .map(|(mode, name)| {
-                button(name)
-                    .w_auto()
-                    .px_2()
-                    .child(name)
+                segment(name, name)
                     .when(self.settings.program_terminal == mode, |d| {
                         d.bg(self.tint())
                     })
@@ -358,22 +345,20 @@ impl Browser {
             }),
         )
     }
-    pub(super) fn program_setting(&self, cx: &Context<Self>) -> Div {
-        dependent_setting(self.setting_label(
-            "Closing a program tab",
-            self.settings.close_program != Default::default(),
-            cx,
-            |s, _, cx| {
-                s.settings.close_program = Default::default();
-                s.persist(cx)
-            },
-        ))
-        .children(
+    pub(super) fn program_setting(&self, groups: ChoiceLayout, cx: &Context<Self>) -> Div {
+        groups.line(
+            None,
+            self.setting_label(
+                "Closing a program tab",
+                self.settings.close_program != Default::default(),
+                cx,
+                |s, _, cx| {
+                    s.settings.close_program = Default::default();
+                    s.persist(cx)
+                },
+            ),
             [(Ask, "Ask"), (Detach, "Detach"), (Terminate, "Terminate")].map(|(action, name)| {
-                button(name)
-                    .w_auto()
-                    .px_2()
-                    .child(name)
+                segment(name, name)
                     .when(self.settings.close_program == action, |d| d.bg(self.tint()))
                     .on_mouse_down(
                         MouseButton::Left,

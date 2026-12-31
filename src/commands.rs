@@ -19,54 +19,64 @@ commands! {
  Open,"Open","folder-open","enter";
  WithTerminal,"Open with terminal","terminal","";
  WithoutTerminal,"Open without terminal","play-circle","";
- OpenTab,"Open in new tab","plus","";
- OpenPane,"Open in new pane","columns-2","";
- OpenWindow,"Open in new window","window-restore","";
- ShellHere,"Open terminal here","terminal","";
- NewTab,"New tab","plus","ctrl-t";
- PanelLayout,"Panel layout","layers","ctrl-shift-l";
- ResetLayout,"Reset panel layout","panels-top-left","";
- Split,"Toggle split view","columns-2","f3";
- Filter,"Search this folder","search","ctrl-f";
- Location,"Go to path","corner-down-right","ctrl-l";
- Folder,"New folder","folder-plus","ctrl-shift-n";
  File,"New file","file-plus","ctrl-n";
- Pin,"Toggle bookmark","bookmark","ctrl-d";
- SortBy,"Sort by","arrow-down","ctrl-shift-o";
- Grid,"Thumbnail grid","grid-2x2","ctrl-2";
- List,"Details view","list","ctrl-1";
- Hidden,"Toggle hidden files","eye","ctrl-h";
- Doctor,"Doctor","pulse","";
- Settings,"Settings","settings","ctrl-,";
- InterfaceFont,"Interface font","format-text","";
- MonoFont,"Monospace font","code-json","";
- SyntaxTheme,"Syntax theme","code-json","";
- Properties,"Properties","file-cog","alt-enter";
  Rename,"Rename","pencil","f2";
+ Properties,"Properties","file-cog","alt-enter";
+ Trash,"Move to trash","trash-2","delete";
+ Info,"Toggle inspector","panel-right","space";
+ PinPreview,"Pin preview","pin","shift-space";
+
  Copy,"Copy","copy","ctrl-c";
  Cut,"Cut","scissors","ctrl-x";
  Paste,"Paste here","clipboard-paste","ctrl-v";
  CopyPath,"Copy path","link","ctrl-shift-c";
- Trash,"Move to trash","trash-2","delete";
- PinPreview,"Pin preview","pin","shift-space";
- EditImage,"Edit image","pencil","ctrl-e";
- Storage,"Storage","hard-drive","ctrl-shift-d";
- Git,"Git changes and history","source-branch","ctrl-g";
- Info,"Toggle inspector","panel-right","space";
  Select,"Select all","check-check","ctrl-a";
+
+ Filter,"Search this folder","search","ctrl-f";
+ Location,"Go to path","corner-down-right","ctrl-l";
+ Folder,"New folder","folder-plus","ctrl-shift-n";
  Other,"Open folder in other pane","columns-2","ctrl-enter";
- Dock,"Toggle terminal","terminal","ctrl-`";
- Terminal,"Open external terminal","terminal","ctrl-shift-t";
- Sidebar,"Toggle sidebar","panel-left","ctrl-b";
  Refresh,"Refresh","refresh-cw","f5";
  Up,"Parent folder","arrow-up","alt-up";
+
  Back,"Back","arrow-left","alt-left";
  Forward,"Forward","arrow-right","alt-right";
+
  Home,"Home folder","house","alt-home";
- Switch,"Focus other pane","arrow-left-right","tab";
+ Pin,"Toggle bookmark","bookmark","ctrl-d";
+ Storage,"Storage","hard-drive","ctrl-shift-d";
+
+ OpenTab,"Open in new tab","plus","";
+ NewTab,"New tab","plus","ctrl-t";
  Next,"Next tab","chevron-right","ctrl-tab";
  Close,"Close tab","x","ctrl-w";
+
+ OpenPane,"Open in new pane","columns-2","";
+ OpenWindow,"Open in new window","window-restore","";
+ Split,"Toggle split view","columns-2","f3";
+ Switch,"Focus other pane","arrow-left-right","tab";
+ PanelLayout,"Panel layout","layers","ctrl-shift-l";
+ ResetLayout,"Reset panel layout","panels-top-left","";
+ Sidebar,"Toggle sidebar","panel-left","ctrl-b";
+
+ SortBy,"Sort by","arrow-down","ctrl-shift-o";
+ Grid,"Thumbnail grid","grid-2x2","ctrl-2";
+ List,"Details view","list","ctrl-1";
+ Hidden,"Toggle hidden files","eye","ctrl-h";
+
+ ShellHere,"Open terminal here","terminal","";
+ Dock,"Toggle terminal","terminal","ctrl-`";
+ Terminal,"Open external terminal","terminal","ctrl-shift-t";
+
+ Settings,"Settings","settings","ctrl-,";
+ Doctor,"Doctor","pulse","";
+ Git,"Git changes and history","source-branch","ctrl-g";
+ EditImage,"Edit image","pencil","ctrl-e";
  Palette,"Command palette","command","ctrl-p";
+
+ InterfaceFont,"Interface font","format-text","";
+ MonoFont,"Monospace font","code-json","";
+ SyntaxTheme,"Syntax theme","code-json","";
 }
 use Cmd::*;
 
@@ -1478,13 +1488,13 @@ impl Cmd {
             Open => ("File", "Open the selected file or folder."),
             OpenTab => ("Tabs", "Open the folder in a new tab."),
             OpenPane => ("Panels", "Open the folder in a new split pane."),
-            OpenWindow => ("Windows", "Open the folder in a separate window."),
+            OpenWindow => ("Panels", "Open the folder in a separate window."),
             ShellHere => ("Terminal", "Start a terminal in this folder."),
             NewTab => ("Tabs", "Open a new tab in the current folder."),
-            PanelLayout => ("View", "Dock, split or detach a panel."),
-            ResetLayout => ("View", "Return all panels to the main window."),
+            PanelLayout => ("Panels", "Dock, split or detach a panel."),
+            ResetLayout => ("Panels", "Return all panels to the main window."),
             Split => (
-                "View",
+                "Panels",
                 "Show two folders side by side or keep the active pane.",
             ),
             Filter => ("Folder", "Fuzzy search by name in the current folder."),
@@ -1504,7 +1514,7 @@ impl Cmd {
                 "Fixed-width fonts only. Used for the terminal, code editor and text previews.",
             ),
             SyntaxTheme => (
-                "View",
+                "Appearance",
                 "Change syntax highlighting colors for code and text previews.",
             ),
             Doctor => ("Tools", "Check installed programs and services."),
@@ -1523,15 +1533,15 @@ impl Cmd {
             Info => ("File", "Show the preview, location and metadata."),
             Select => ("Edit", "Select every visible entry."),
             Other => ("Folder", "Open the selected folder in the opposite pane."),
-            Dock => ("Tools", "Toggle the embedded shell for this folder."),
-            Terminal => ("Tools", "Open a terminal in this folder."),
-            Sidebar => ("View", "Show or hide the navigation sidebar."),
+            Dock => ("Terminal", "Toggle the embedded shell for this folder."),
+            Terminal => ("Terminal", "Open a terminal in this folder."),
+            Sidebar => ("Panels", "Show or hide the navigation sidebar."),
             Refresh => ("Folder", "Read this directory again from disk."),
             Up => ("Folder", "Go up one directory."),
             Back => ("History", "Return to the previous location."),
             Forward => ("History", "Go forward in this tab’s history."),
             Home => ("Places", "Open your home directory."),
-            Switch => ("View", "Move keyboard focus to the other pane."),
+            Switch => ("Panels", "Move keyboard focus to the other pane."),
             Next => ("Tabs", "Switch to the next tab in this pane."),
             Close => ("Tabs", "Close the active tab, pane or window."),
             Palette => ("Tools", "Search all commands and keyboard shortcuts."),

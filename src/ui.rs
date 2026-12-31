@@ -222,6 +222,82 @@ impl Browser {
             }))
     }
 }
+#[derive(Default)]
+struct SettingRows(Vec<AnyElement>);
+
+impl SettingRows {
+    fn add(&mut self, row: impl IntoElement) {
+        self.0.push(row.into_any_element());
+    }
+}
+
+// Every segmented setting shares the same control column. When the
+// labels no longer fit beside it, stack the entire column consistently.
+#[derive(Clone, Copy)]
+struct ChoiceLayout {
+    stacked: bool,
+    width: Pixels,
+}
+
+impl ChoiceLayout {
+    fn new(w: &Window) -> Self {
+        let width = dp(306.).max(text_dp(280.));
+        let available = (content_bounds(w).size.width * 0.94).min(dp(560.));
+        Self {
+            width,
+            stacked: available < width + dp(90.) + text_dp(150.),
+        }
+    }
+
+    fn line(
+        self,
+        glyph: Option<&'static str>,
+        label: Div,
+        choices: impl IntoIterator<Item = Stateful<Div>>,
+    ) -> Div {
+        let p = palette();
+        let title = row()
+            .gap_2()
+            .when(self.stacked, |d| d.w_full().h(dp(26.)))
+            .when(!self.stacked, |d| d.flex_1())
+            .when_some(glyph, |d, g| d.child(icon(g, 16., p.soft)))
+            .when(glyph.is_none(), |d| d.pl(dp(24.)).text_color(rgb(p.soft)))
+            .child(label);
+        let group = row()
+            .h(dp(29.))
+            .flex_shrink_0()
+            .when(self.stacked, |d| d.w_full())
+            .when(!self.stacked, |d| d.w(self.width))
+            .rounded(dp(5.))
+            .bg(rgb(p.bg))
+            .border_1()
+            .border_color(rgb(p.line))
+            .p(dp(1.))
+            .gap(dp(1.))
+            .children(choices);
+        row()
+            .flex_shrink_0()
+            .px_2()
+            .when(self.stacked, |d| d.flex_col().py_1().gap_1())
+            .when(!self.stacked, |d| {
+                d.h(dp(if glyph.is_some() { 40. } else { 36. })).gap_2()
+            })
+            .child(title)
+            .child(group)
+    }
+}
+
+fn segment(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
+    button(id)
+        .w_auto()
+        .h_full()
+        .flex_1()
+        .min_w_0()
+        .rounded(dp(3.))
+        .text_size(text_dp(12.))
+        .child(div().truncate().child(label))
+}
+
 fn dependent_setting(label: Div) -> Div {
     row()
         .h(dp(36.))
@@ -2724,21 +2800,13 @@ impl Browser {
         self.persist(cx);
     }
 
-    fn preset_row(&self, cx: &Context<Self>) -> Div {
-        let mut line = row()
-            .h(dp(40.))
-            .flex_shrink_0()
-            .px_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(rgb(palette().line))
-            .child(icon("layers", 16., palette().soft))
-            .child(self.setting_label(
-                "Preset",
-                !self.settings.matches_preset(Preset::Default),
-                cx,
-                |s, _, cx| s.select_preset(Preset::Default, cx),
-            ));
+    fn preset_row(&self, layout: ChoiceLayout, cx: &Context<Self>) -> Div {
+        let title = self.setting_label(
+            "Preset",
+            !self.settings.matches_preset(Preset::Default),
+            cx,
+            |s, _, cx| s.select_preset(Preset::Default, cx),
+        );
         let mut matched = false;
         let choices = [
             (
@@ -2755,10 +2823,7 @@ impl Browser {
         let choices = choices.map(|(preset, label, hint)| {
             let active = self.settings.matches_preset(preset);
             matched |= active;
-            button(("preset", preset as usize))
-                .w_auto()
-                .px_2()
-                .child(label)
+            segment(("preset", preset as usize), label)
                 .when(active, |d| d.bg(self.tint()))
                 .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
                 .on_mouse_down(
@@ -2771,10 +2836,11 @@ impl Browser {
                     }),
                 )
         });
-        if !matched {
-            line = line.child(small("Custom"));
-        }
-        line.children(choices)
+        let label = row()
+            .flex_1()
+            .child(title)
+            .when(!matched, |d| d.child(small("Custom")));
+        layout.line(Some("layers"), label, choices)
     }
 
     pub(crate) fn service_action(&mut self, action: service::Action, cx: &mut Context<Self>) {
@@ -2827,8 +2893,6 @@ impl Browser {
             .flex_shrink_0()
             .px_2()
             .gap_2()
-            .border_t_1()
-            .border_color(rgb(palette().line))
             .child(icon("rocket-launch", 16., palette().soft))
             .child(self.setting_label(
                 "Background service",
@@ -2865,9 +2929,20 @@ impl Browser {
         let query = self.query.to_lowercase();
         let defaults = setting_defaults();
         let presets = "presets default advanced custom".contains(&query);
-        let body = body.when(presets, |d| d.child(self.preset_row(cx)));
-        let (mut body, mut found) = self.appearance(body, &query, w, cx);
-        found |= presets;
+        let groups = ChoiceLayout::new(w);
+        let mut appearance = SettingRows::default();
+        let mut fonts = SettingRows::default();
+        let mut listing = SettingRows::default();
+        let mut sorting = SettingRows::default();
+        let mut opening = SettingRows::default();
+        let mut layout = SettingRows::default();
+        let mut programs = SettingRows::default();
+        let mut startup = SettingRows::default();
+        let mut support = SettingRows::default();
+        if presets {
+            appearance.add(self.preset_row(groups, cx));
+        }
+        self.appearance(&mut appearance, &query, w, cx);
         for (action, keywords) in [
             (
                 InterfaceFont,
@@ -2881,7 +2956,6 @@ impl Browser {
             if !keywords.contains(&query) && query != "fonts" {
                 continue;
             }
-            found = true;
             let current = self.current_font(action);
             let name = if current.is_empty() {
                 "Default"
@@ -2969,12 +3043,10 @@ impl Browser {
                     }),
                 )
             };
-            body = body.child(
+            fonts.add(
                 row()
                     .h(dp(40.))
                     .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(rgb(palette().line))
                     .child(family)
                     .child(div().h(dp(18.)).w(px(1.)).bg(rgb(palette().line)))
                     .child(adjust("font-minus", -0.5).child(icon("minus", 14., palette().soft)))
@@ -2995,21 +3067,18 @@ impl Browser {
         }
         let filter_by_name = !"syntax theme highlighting code colors text preview".contains(&query);
         if !filter_by_name || !text::matches(&query).is_empty() {
-            found = true;
             let filter = if filter_by_name {
                 query.clone()
             } else {
                 String::new()
             };
-            body = body.child(
+            fonts.add(
                 row()
                     .id("syntax-theme")
                     .h(dp(40.))
                     .flex_shrink_0()
                     .px_2()
                     .gap_2()
-                    .border_t_1()
-                    .border_color(rgb(palette().line))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(palette().hover)))
                     .child(icon("code-json", 16., palette().soft))
@@ -3129,7 +3198,6 @@ impl Browser {
             if !visible || (i == 12 && !standby::available()) {
                 continue;
             }
-            found = true;
             let forced = i == 12 && self.prewarm.enabled;
             let locked = forced || (i == 12 && self.prewarm.busy);
             let on = forced || on;
@@ -3181,8 +3249,6 @@ impl Browser {
                     .px_2()
                     .gap_2()
                     .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(rgb(palette().line))
                     .child(icon(glyph, 16., palette().soft))
                     .child(label.when(timed, |d| {
                         d.child(icon(
@@ -3197,7 +3263,15 @@ impl Browser {
             } else {
                 self.accent()
             };
-            body = body.child(
+            let section = match i {
+                0..=3 => &mut listing,
+                4 | 5 | 9 => &mut opening,
+                6..=8 => &mut layout,
+                10 => &mut sorting,
+                11 => &mut fonts,
+                _ => &mut startup,
+            };
+            section.add(
                 line.when(!locked, |d| d.cursor_pointer().hover(|d| d.bg(rgb(palette().hover))))
                     .id(("preference", i))
                     .when(i == 12, |d| {
@@ -3238,7 +3312,7 @@ impl Browser {
                     .when(!locked, |d| d.on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |b, _, _, cx| {
-                            toggle(b,cx);
+                            toggle(b, cx);
                         }),
                     )),
             );
@@ -3247,125 +3321,188 @@ impl Browser {
             && "background service prewarm at login user service startup fast startup fast reopening systemd runit openrc autostart"
                 .contains(&query)
         {
-            found = true;
-            body = body.child(self.service_controls(cx));
+            startup.add(self.service_controls(cx));
         }
         if "quick setup checklist first launch getting started places onboarding".contains(&query) {
-            found = true;
-            body = body.child(self.setup_setting(cx));
+            support.add(self.setup_setting(cx));
         }
         if "doctor dependencies helpers diagnostics".contains(&query) {
-            found = true;
-            body = body.child(self.doctor_setting(cx));
+            support.add(self.doctor_setting(cx));
         }
-        if "pinned folders keep pinned folders visible always on top scroll with list scroll past pins sort normally icon only".contains(&query) {
-            found = true;
+        let pin_keywords = "pinned folders keep pinned folders visible always on top scroll with list scroll past pins sort normally icon only";
+        if pin_keywords.contains(&query) {
             let choices = [
-                (PinMode::Sticky, "Always on top", "Keep pinned folders visible while scrolling"),
-                (PinMode::Scroll, "Scroll with list", "Show pinned folders first, then let them scroll out of view"),
-                (PinMode::IconOnly, "Icon only", "Sort pinned folders normally and keep the pin icon"),
-            ].map(|(mode, label, hint)| {
-                button(label).w_auto().px_2().child(label)
+                (
+                    PinMode::Sticky,
+                    "Always on top",
+                    "Keep pinned folders visible while scrolling",
+                ),
+                (
+                    PinMode::Scroll,
+                    "Scroll with list",
+                    "Show pinned folders first, then let them scroll out of view",
+                ),
+                (
+                    PinMode::IconOnly,
+                    "Icon only",
+                    "Sort pinned folders normally and keep the pin icon",
+                ),
+            ]
+            .map(|(mode, label, hint)| {
+                segment(label, label)
                     .when(s.pin_mode == mode, |d| d.bg(self.tint()))
-                    .tooltip(move |w,cx| gpui::component::tooltip::Tooltip::new(hint).build(w,cx))
-                    .on_mouse_down(MouseButton::Left,cx.listener(move |b,_,_,cx|{
-                        if b.settings.pin_mode != mode {
-                            b.settings.pin_mode = mode;
-                            b.persist(cx);
-                            b.refresh_folder_order(cx);
-                        }
-                    }))
+                    .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |b, _, _, cx| {
+                            if b.settings.pin_mode != mode {
+                                b.settings.pin_mode = mode;
+                                b.persist(cx);
+                                b.refresh_folder_order(cx);
+                            }
+                        }),
+                    )
             });
-            body = body.child(
-                row().h(dp(40.)).flex_shrink_0().px_2().gap_2()
-                    .border_t_1().border_color(rgb(palette().line))
-                    .child(icon("pin", 16., palette().soft))
-                    .child(self.setting_label("Pinned folders", s.pin_mode != defaults.pin_mode, cx, |b, _, cx| {
+            sorting.add(groups.line(
+                Some("pin"),
+                self.setting_label(
+                    "Pinned folders",
+                    s.pin_mode != defaults.pin_mode,
+                    cx,
+                    |b, _, cx| {
                         b.settings.pin_mode = setting_defaults().pin_mode;
                         b.persist(cx);
                         b.refresh_folder_order(cx);
-                    }))
-                    .children(choices),
-            );
+                    },
+                ),
+                choices,
+            ));
         }
-        if "folders and files folder layout side-by-side split vertically split horizontally stacked none split when always only when needed automatic overflow".contains(&query) {
-            found = true;
+        let layout_keywords = "folders and files folder/file split folder layout side-by-side split vertically split horizontally stacked none split when always only when needed automatic overflow";
+        if layout_keywords.contains(&query) {
             let modes = [
                 (FolderLayout::None, "None"),
-                (FolderLayout::Vertical, "Split vertically"),
-                (FolderLayout::Horizontal, "Split horizontally"),
+                (FolderLayout::Vertical, "Vertical"),
+                (FolderLayout::Horizontal, "Horizontal"),
             ];
             let choices = modes.map(|(layout, label)| {
-                button(label)
-                    .w_auto()
-                    .px_2()
-                    .child(label)
+                segment(label, label)
                     .when(s.folder_layout == layout, |r| r.bg(self.tint()))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |b, _, w, cx| {
-                        b.settings.folder_layout = layout;
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |b, _, w, cx| {
+                            b.settings.folder_layout = layout;
+                            b.persist(cx);
+                            if let Some(j) = b.tab().cursor {
+                                b.reveal(j, w);
+                            }
+                        }),
+                    )
+            });
+            sorting.add(groups.line(
+                Some("columns-2"),
+                self.setting_label(
+                    "Folder/file split",
+                    s.folder_layout != defaults.folder_layout,
+                    cx,
+                    |b, w, cx| {
+                        b.settings.folder_layout = setting_defaults().folder_layout;
                         b.persist(cx);
                         if let Some(j) = b.tab().cursor {
                             b.reveal(j, w);
                         }
-                    }))
-            });
-            body = body.child(
-                row().h(dp(40.)).flex_shrink_0().px_2().gap_2()
-                    .border_t_1().border_color(rgb(palette().line))
-                    .child(icon("columns-2", 16., palette().soft))
-                    .child(self.setting_label("Folders and files", s.folder_layout != defaults.folder_layout, cx, |b, w, cx| {
-                        b.settings.folder_layout = setting_defaults().folder_layout;
-                        b.persist(cx);
-                        if let Some(j) = b.tab().cursor { b.reveal(j, w); }
-                    }))
-                    .children(choices),
-            );
+                    },
+                ),
+                choices,
+            ));
             if s.folder_layout != FolderLayout::None {
                 let choices = [
-                    (false, "Always", "Keep the split even when one side is empty"),
-                    (true, "Only when needed", "Split when the list needs scrolling and contains both folders and files"),
-                ].map(|(automatic, label, hint)| {
-                    button(("split-when", automatic as usize))
-                        .w_auto().px_2().child(label)
+                    (
+                        false,
+                        "Always",
+                        "Keep the split even when one side is empty",
+                    ),
+                    (
+                        true,
+                        "Only when needed",
+                        "Split when the list needs scrolling and contains both folders and files",
+                    ),
+                ]
+                .map(|(automatic, label, hint)| {
+                    segment(("split-when", automatic as usize), label)
                         .when(s.split_on_overflow == automatic, |r| r.bg(self.tint()))
-                        .tooltip(move |w,cx| gpui::component::tooltip::Tooltip::new(hint).build(w,cx))
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |b, _, w, cx| {
-                            b.settings.split_on_overflow = automatic;
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |b, _, w, cx| {
+                                b.settings.split_on_overflow = automatic;
+                                b.persist(cx);
+                                if let Some(j) = b.tab().cursor {
+                                    b.reveal(j, w);
+                                }
+                            }),
+                        )
+                });
+                sorting.add(groups.line(
+                    None,
+                    self.setting_label(
+                        "Split when",
+                        s.split_on_overflow != defaults.split_on_overflow,
+                        cx,
+                        |b, w, cx| {
+                            b.settings.split_on_overflow = setting_defaults().split_on_overflow;
                             b.persist(cx);
                             if let Some(j) = b.tab().cursor {
-                                b.reveal(j,w);
+                                b.reveal(j, w);
                             }
-                        }))
-                });
-                body = body.child(dependent_setting(self.setting_label("Split when", s.split_on_overflow != defaults.split_on_overflow, cx, |b, w, cx| {
-                        b.settings.split_on_overflow = setting_defaults().split_on_overflow;
-                        b.persist(cx);
-                        if let Some(j) = b.tab().cursor { b.reveal(j, w); }
-                    })).children(choices));
+                        },
+                    ),
+                    choices,
+                ));
             }
         }
         if "new terminals dock layout position".contains(&query) {
-            found = true;
-            body = body.child(self.side_setting(false, cx))
+            layout.add(self.side_setting(false, groups, cx))
         }
         if "new previews inspector dock layout position".contains(&query) {
-            found = true;
-            body = body.child(self.side_setting(true, cx))
+            layout.add(self.side_setting(true, groups, cx))
         }
-        let launch_match = "terminal when launching programs always open terminal on output open terminal on program output don't open don’t open dont open without terminal executable".contains(&query);
+        let launch_match = "terminal when launching programs terminal on launch always open terminal on output open terminal on program output don't open don’t open dont open without terminal executable".contains(&query);
         let close_match =
             "terminal close closing a program tab detach terminate ask".contains(&query);
         if launch_match || close_match {
-            found = true;
-            body = body.child(self.program_launch_setting(cx));
+            programs.add(self.program_launch_setting(groups, cx));
             // Manual and per-file terminal launches can override Never.
             if s.program_terminal != terminal::ProgramTerminal::Never
                 || (close_match && !launch_match)
             {
-                body = body.child(self.program_setting(cx));
+                programs.add(self.program_setting(groups, cx));
             }
         }
-        if !found {
+        // Filter before inserting separators so search results have no empty groups.
+        let mut body = body;
+        let mut first = true;
+        for section in [
+            appearance, fonts, listing, sorting, opening, layout, programs, startup, support,
+        ] {
+            if section.0.is_empty() {
+                continue;
+            }
+            if !first {
+                body = body.child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(1.))
+                        .my_1()
+                        .bg(rgb(palette().line)),
+                );
+            }
+            body = body.children(section.0);
+            first = false;
+        }
+        if first {
             body = body.child(small("No matching settings").p_2())
         }
         self.viewport(Surface::Settings, Some(&self.scrolls.settings), body, cx)
@@ -3723,6 +3860,7 @@ impl Browser {
         let tint = self.tint();
         if n > 0 {
             let list = uniform_list("picker", n, move |range, _, _| {
+                let first = range.start;
                 range
                     .map(|i| {
                         let view = entity.clone();
@@ -3731,9 +3869,11 @@ impl Browser {
                             .w(px(width - units(20.)))
                             .px_2()
                             .gap_2()
-                            .h(dp(if location { 28. } else { 45. }))
-                            .border_b_1()
-                            .border_color(rgb(palette().side))
+                            .h(if location {
+                                dp(28.)
+                            } else {
+                                dp(45.).max(text_dp(43.))
+                            })
                             .cursor_pointer()
                             .when(on, |d| {
                                 d.bg(rgb(accent)).rounded(dp(3.)).text_color(rgb(0xffffff))
@@ -3853,17 +3993,22 @@ impl Browser {
                         }
                         let (act, enabled) = actions[i];
                         let (group, detail) = act.details();
+                        let boundary = i > 0 && actions[i - 1].0.details().0 != group;
+                        if query.is_empty() && boundary {
+                            line = line.border_t_1().border_color(rgb(palette().line));
+                        }
                         let fg = if on { 0xe3f6ff } else { palette().soft };
                         line = line
                             .when(!enabled, |d| d.opacity(0.43).cursor_default())
                             .child(
-                                row()
-                                    .w(dp(104.))
-                                    .gap_2()
-                                    .child(icon(act.icon(), 15., fg))
-                                    .child(small(group).text_color(rgb(fg)).flex_1())
-                                    .child(icon("chevron-right", 13., fg)),
+                                div()
+                                    .w(text_dp(80.))
+                                    .flex_shrink_0()
+                                    .when(i == first || boundary || !query.is_empty(), |d| {
+                                        d.child(small(group).text_color(rgb(fg)))
+                                    }),
                             )
+                            .child(icon(act.icon(), 15., fg))
                             .child(
                                 col()
                                     .flex_1()
