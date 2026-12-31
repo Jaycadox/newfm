@@ -432,8 +432,8 @@ impl Browser {
             _ => {}
         })
         .detach();
-        let (thumbs, rx) = thumbs::Thumbs::new(320, 256, 3);
-        let (preview, images) = thumbs::Thumbs::new(1280, 6, 1);
+        let (thumbs, rx) = thumbs::Thumbs::new(320, 256, 3, cx);
+        let (preview, images) = thumbs::Thumbs::new(1280, 6, 1, cx);
         cx.spawn(async move |this, cx| {
             while let Ok(image) = images.recv().await {
                 if this

@@ -87,19 +87,27 @@ pub fn format(ext: &str) -> Option<&'static str> {
     })
 }
 impl Thumbs {
-    pub fn new(edge: u32, capacity: usize, workers: usize) -> (Self, Receiver<ResultItem>) {
+    pub fn new(
+        edge: u32,
+        capacity: usize,
+        workers: usize,
+        cx: &App,
+    ) -> (Self, Receiver<ResultItem>) {
         let (tx, rx) = async_channel::bounded::<Job>(64);
         let (slow, heavy) = async_channel::bounded::<Job>(if edge == 320 { 5 } else { 4 });
         let (done, results) = async_channel::bounded(16);
         let root = xdg("XDG_CACHE_HOME", ".cache").join("thumbs-v1");
         if edge == 320 {
             let path = root.clone();
-            std::thread::spawn(move || {
-                // Cache housekeeping can walk thousands of files. Give the
-                // visible rows and their first thumbnail reads priority.
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                prune(&path)
-            });
+            let delay = cx
+                .background_executor()
+                .timer(std::time::Duration::from_secs(5));
+            cx.background_executor()
+                .spawn(async move {
+                    delay.await;
+                    prune(&path)
+                })
+                .detach();
         }
         // Keep document conversion and audio decoding off the fast image queue.
         for i in 0..=workers + usize::from(edge > 320) {
@@ -109,33 +117,45 @@ impl Thumbs {
                 rx.clone()
             };
             let (done, root) = (done.clone(), root.clone());
-            std::thread::spawn(move || {
-                let _ = fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(&root);
-                while let Ok(job) = rx.recv_blocking() {
-                    // Discard queued work for rows that have scrolled away.
-                    // A skipped item must never become a cached decoder failure.
-                    if job.seen.lock().unwrap().elapsed().as_millis() > 650 {
-                        if done.send_blocking((job.key, None)).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    let result = if job.format == "model" {
-                        match normal_map(&root, &job) {
-                            Some(map) => (Some(model::initial(&map)), Some(Arc::new(map))),
-                            None => (None, None),
-                        }
-                    } else {
-                        (load(&root, &job, edge), None)
+            // An unopened inspector or a text-only folder needs no decoder
+            // threads. Await the first job cheaply, then dedicate a worker to
+            // the blocking codec so it cannot tie up the shared executor.
+            cx.background_executor()
+                .spawn(async move {
+                    let Ok(first) = rx.recv().await else {
+                        return;
                     };
-                    if done.send_blocking((job.key, Some(result))).is_err() {
-                        break;
-                    }
-                }
-            });
+                    std::thread::spawn(move || {
+                        let _ = fs::DirBuilder::new()
+                            .recursive(true)
+                            .mode(0o700)
+                            .create(&root);
+                        for job in std::iter::once(first)
+                            .chain(std::iter::from_fn(|| rx.recv_blocking().ok()))
+                        {
+                            // Discard queued work for rows that have scrolled away.
+                            // A skipped item must never become a cached decoder failure.
+                            if job.seen.lock().unwrap().elapsed().as_millis() > 650 {
+                                if done.send_blocking((job.key, None)).is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                            let result = if job.format == "model" {
+                                match normal_map(&root, &job) {
+                                    Some(map) => (Some(model::initial(&map)), Some(Arc::new(map))),
+                                    None => (None, None),
+                                }
+                            } else {
+                                (load(&root, &job, edge), None)
+                            };
+                            if done.send_blocking((job.key, Some(result))).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                })
+                .detach();
         }
         (
             Self {

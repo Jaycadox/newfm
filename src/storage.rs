@@ -570,6 +570,9 @@ fn monitor(
     if tx.send_blocking(Update::Volumes(previous.clone())).is_err() {
         return;
     }
+    // The live mount table and cached capacities are already queued.
+    // Let the first paint finish before launching lsblk and share probes.
+    thread::sleep(Duration::from_millis(32));
     let mut pending = HashSet::new();
     let mut applications = HashMap::<String, appimage::Metadata>::new();
     let mut cached: HashMap<_, _> = previous
