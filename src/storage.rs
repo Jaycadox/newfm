@@ -19,7 +19,31 @@ pub struct Volume {
     pub gvfs: bool,
     id: String,
 }
+// Index the same snapshot as Storage. Never stat a visible path on the UI thread.
+pub type Mounts = Arc<HashMap<PathBuf, Volume>>;
+
+fn mount_index(volumes: &[Volume]) -> Mounts {
+    Arc::new(
+        volumes
+            .iter()
+            .filter_map(|v| Some((v.path.clone()?, v.clone())))
+            .collect(),
+    )
+}
+
 impl Volume {
+    pub fn kind(&self) -> &'static str {
+        ["Local disk", "Removable", "Network"][self.group()]
+    }
+    pub fn icon_color(&self) -> u32 {
+        [0xb0b6bc, 0x79caaa, 0x77c8e9][self.group()]
+    }
+    pub fn available(&self) -> Option<String> {
+        self.free
+            .filter(|_| self.total > 0)
+            .map(|n| format!("{} free", bytes(n).replace(".0 ", " ")))
+    }
+
     fn rank(&self) -> u8 {
         if self.path.as_deref() == Some(Path::new("/")) {
             return 0;
@@ -430,6 +454,7 @@ impl Browser {
             while let Ok(volumes) = events.recv().await {
                 if view
                     .update(cx, |s, cx| {
+                        s.mounts = mount_index(&volumes);
                         s.volumes = volumes;
                         cx.notify()
                     })
@@ -541,7 +566,34 @@ impl Browser {
 }
 #[cfg(test)]
 mod tests {
-    use super::volumes;
+    use super::{mount_index, volumes};
+    use std::path::Path;
+
+    #[test]
+    fn mount_icons_follow_exact_paths_and_live_capacity() {
+        let info = "1 0 0:1 / /home/me/Team\\040share rw - nfs4 host:/data rw\n2 0 8:1 / /work/photos rw - exfat /dev/sdb1 rw\n3 0 8:2 / /boot rw - vfat /dev/root rw";
+        let json = serde_json::json!({"blockdevices":[{"name":"/dev/sdb1","tran":"usb","fstype":"exfat","size":4096},{"name":"/dev/sdc1","fstype":"ext4"}]});
+        let mut all = volumes(info, &json);
+        let index = mount_index(&all);
+        assert_eq!(index.len(), 3);
+        let share = Path::new("/home/me/Team share");
+        assert_eq!(index[share].glyph(), "folder-network");
+        assert!(!index.contains_key(&share.join("child")));
+        assert!(!index.contains_key(Path::new("/mnt/Team share")));
+        assert_eq!(index[Path::new("/boot")].glyph(), "hard-drive");
+        let usb = Path::new("/work/photos");
+        assert_eq!(index[usb].glyph(), "usb-flash-drive");
+        assert_eq!(index[usb].fraction(), None);
+        assert_eq!(index[usb].available(), None);
+        all.iter_mut().find(|v| v.network).unwrap().total = 102400;
+        all.iter_mut().find(|v| v.network).unwrap().free = Some(1024);
+        let updated = mount_index(&all);
+        assert_eq!(updated[share].available().as_deref(), Some("1 KB free"));
+        assert_eq!(updated[share].color(), 0xff646a);
+        all.retain(|v| !v.network);
+        assert!(!mount_index(&all).contains_key(share));
+    }
+
     #[test]
     fn promote_mounted_boot_and_keep_offline_partitions_collapsed() {
         let json = serde_json::json!({"blockdevices":[{"name":"/dev/nvme0n1p5","label":"ISO_USB","fstype":"vfat"},{"name":"/dev/sdb","tran":"usb","fstype":"exfat"}]});

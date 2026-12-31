@@ -169,7 +169,15 @@ fn system_glyph(path: &std::path::Path) -> Option<&'static str> {
         _ => return None,
     })
 }
-fn folder_for(places: &[Place], path: &std::path::Path, n: f32) -> AnyElement {
+fn folder_for(
+    places: &[Place],
+    mounts: &storage::Mounts,
+    path: &std::path::Path,
+    n: f32,
+) -> AnyElement {
+    if let Some(v) = mounts.get(path) {
+        return icon(v.glyph(), n, v.icon_color()).into_any_element();
+    }
     if let Some((_, glyph, _)) = places.iter().find(|(_, _, p)| p == path) {
         place_icon(glyph, n)
     } else if let Some(glyph) = system_glyph(path) {
@@ -181,7 +189,7 @@ fn folder_for(places: &[Place], path: &std::path::Path, n: f32) -> AnyElement {
 impl Browser {
     fn file_icon(&self, e: &Entry, n: f32) -> AnyElement {
         if e.dir {
-            return folder_for(&self.places, &e.path, n);
+            return folder_for(&self.places, &self.mounts, &e.path, n);
         }
         if thumbs::video(&e.ext) && n > 24. {
             return row()
@@ -450,7 +458,21 @@ impl Browser {
                         .on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
                         .hover(|s| s.bg(rgb(HOVER)))
                         .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
-                        .child(if section == "Bookmarks" {
+                        .when_some(self.mounts.get(&path), |d, v| {
+                            d.when_some(v.fraction(), |d, f| {
+                                d.relative().child(
+                                    div()
+                                        .absolute()
+                                        .left(px(58.))
+                                        .right(px(9.))
+                                        .bottom(px(1.))
+                                        .child(meter(f, v.color(), 2.)),
+                                )
+                            })
+                        })
+                        .child(if let Some(v) = self.mounts.get(&path) {
+                            icon(v.glyph(), 19., v.icon_color()).into_any_element()
+                        } else if section == "Bookmarks" {
                             system_glyph(&path)
                                 .map_or_else(|| place_icon(glyph, 19.), |g| place_icon(g, 19.))
                         } else {
@@ -620,7 +642,7 @@ impl Browser {
                             self.tint(),
                         )
                     })
-                    .child(folder_for(&self.places, &t.path, 16.))
+                    .child(folder_for(&self.places, &self.mounts, &t.path, 16.))
                     .child(if merged && on {
                         self.breadcrumb(
                             i,
@@ -1133,6 +1155,11 @@ impl Browser {
                 })
                 .map(|d| drag::target(d, target, Destination::Folder(path), tint));
         }
+        let mount = if e.dir {
+            self.mounts.get(&e.path)
+        } else {
+            None
+        };
         let active_scrub = self.scrub.path.as_ref() == Some(&e.path) && self.scrub.frame.is_some();
         let thumb = if active_scrub {
             self.scrub.frame.clone()
@@ -1165,7 +1192,27 @@ impl Browser {
                         .child(visual),
                 )
                 .child(div().w_full().truncate().text_center().child(filename))
-                .child(small(if e.dir { "Folder".into() } else { e.bytes() }))
+                .child(
+                    small(match mount {
+                        Some(v) => v.available().unwrap_or_else(|| v.kind().into()),
+                        None if e.dir => "Folder".into(),
+                        None => e.bytes(),
+                    })
+                    .max_w_full()
+                    .when(selected, |d| d.text_color(rgb(TEXT))),
+                )
+                .when_some(mount, |d, v| {
+                    d.when_some(v.fraction(), |d, f| {
+                        d.relative().child(
+                            div()
+                                .absolute()
+                                .bottom(px(3.))
+                                .left(px(14.))
+                                .right(px(14.))
+                                .child(meter(f, v.color(), 3.)),
+                        )
+                    })
+                })
         } else {
             let visual = match thumb {
                 Some(data) => img(data)
@@ -1174,6 +1221,7 @@ impl Browser {
                     .into_any_element(),
                 None => self.file_icon(e, 18. * scale),
             };
+            let layout = self.settings.layout(width);
             let mut line = cell.flex().items_center().px(px(10.));
             let mut name = Some(
                 row()
@@ -1190,9 +1238,18 @@ impl Browser {
                     .child(div().truncate().child(filename))
                     .when(e.dir && t.pins.contains(&e.path), |d| {
                         d.child(icon("pin", 13., SOFT))
+                    })
+                    .when_some(mount, |d, v| {
+                        let room = width
+                            - layout
+                                .iter()
+                                .filter(|c| c.show && c.field != Field::Name)
+                                .map(|c| c.width as f32)
+                                .sum::<f32>();
+                        mount_usage(d, v, room, scale, selected)
                     }),
             );
-            for c in self.settings.layout(width).into_iter().filter(|c| c.show) {
+            for c in layout.into_iter().filter(|c| c.show) {
                 let text = match c.field {
                     Field::Name => {
                         if let Some(n) = name.take() {
@@ -1200,8 +1257,10 @@ impl Browser {
                         }
                         continue;
                     }
-                    Field::Kind => e.kind(),
-                    Field::Size => e.bytes(),
+                    Field::Kind => mount.map_or_else(|| e.kind(), |v| v.kind().into()),
+                    Field::Size => mount
+                        .filter(|v| v.total > 0 && v.free.is_some())
+                        .map_or_else(|| e.bytes(), |v| bytes(v.total)),
                     Field::Modified => e.date(),
                     Field::Extension => e.ext.clone(),
                     Field::Permissions => format!("{:04o}", e.mode & 0o7777),
@@ -1298,7 +1357,16 @@ impl Browser {
                             }
                         })
                 })
-                .when_some(git, |d, g| {
+                .when_some(mount, |d, v| {
+                    let mut tip = format!("{} · {} · {}", v.kind(), v.fs, v.capacity());
+                    if let Some(g) = git {
+                        tip.push_str(&format!(" · {}", g.label()));
+                    }
+                    d.tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    })
+                })
+                .when_some(git.filter(|_| mount.is_none()), |d, g| {
                     d.tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(g.label()).build(w, cx)
                     })
@@ -2216,7 +2284,12 @@ impl Browser {
             .border_color(rgb(LINE))
             .bg(rgb(0x1b1d1e));
         top = if location {
-            top.child(folder_for(&self.places, &self.tab().path, 16.))
+            top.child(folder_for(
+                &self.places,
+                &self.mounts,
+                &self.tab().path,
+                16.,
+            ))
         } else {
             top.child(icon("search", 16., SOFT))
         };
@@ -2334,6 +2407,7 @@ impl Browser {
         };
         let dirs = self.suggestions.clone();
         let places = self.places.clone();
+        let mounts = self.mounts.clone();
         let n = if location { dirs.len() } else { actions.len() };
         let active = self.highlight;
         let entity = cx.weak_entity();
@@ -2363,7 +2437,7 @@ impl Browser {
                             let p = dirs[i].clone();
                             return line
                                 .on_hover(prefetch::hover(view.clone(), p.clone(), None))
-                                .child(folder_for(&places, &p, 16.))
+                                .child(folder_for(&places, &mounts, &p, 16.))
                                 .child(div().flex_1().truncate().child(label(&p)))
                                 .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
                                     let _ = view.update(cx, |s, cx| {
@@ -4021,6 +4095,42 @@ impl Render for FieldDrag {
     }
 }
 
+// Fit inside the Name column even when it has been moved or narrowed.
+fn mount_usage(name: Div, v: &storage::Volume, room: f32, scale: f32, selected: bool) -> Div {
+    let Some(used) = v.fraction() else {
+        return name;
+    };
+    if room < 270. {
+        return name.relative().h_full().child(
+            div()
+                .absolute()
+                .bottom(px(1.))
+                .left(px(20. * scale + 12.))
+                .right(px(12.))
+                .child(meter(used, v.color(), 2.)),
+        );
+    }
+    name.child(div().flex_1())
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px((room * 0.15).min(100.)))
+                .child(meter(used, v.color(), 4.)),
+        )
+        .when(room >= 420., |d| {
+            d.when_some(v.available(), |d, free| {
+                d.child(
+                    small(free)
+                        .flex_shrink_0()
+                        .w(px(92.))
+                        .pr_2()
+                        .text_right()
+                        .when(selected, |d| d.text_color(rgb(TEXT))),
+                )
+            })
+        })
+}
+
 fn meter(fraction: f32, color: u32, height: f32) -> Div {
     div()
         .w_full()
@@ -4082,17 +4192,7 @@ impl Browser {
             .tooltip(move |w, cx| {
                 gpui::component::tooltip::Tooltip::new(caption.clone()).build(w, cx)
             })
-            .child(icon(
-                v.glyph(),
-                16.,
-                if v.network {
-                    0x77c8e9
-                } else if v.removable {
-                    0x79caaa
-                } else {
-                    0xb0b6bc
-                },
-            ))
+            .child(icon(v.glyph(), 16., v.icon_color()))
             .child(info)
             .on_mouse_down(
                 MouseButton::Left,
