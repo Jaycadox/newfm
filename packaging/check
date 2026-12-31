@@ -21,6 +21,9 @@ if grep -E "not found|undefined symbol" linkage; then exit 1; fi
 ldd "$root/bin/ffmpeg" > linkage
 grep -F "libpulsecommon-" linkage | grep -F "$root/"
 pdftoppm -v
+ldd -r "$root/lib/ui/libpoppler-glib.so.8" > linkage
+if grep -E "not found|undefined symbol" linkage; then exit 1; fi
+grep -F "libpoppler.so" linkage | grep -F "$root/"
 ffmpeg -nostdin -loglevel error -f lavfi -i color=blue:s=32x32 -frames:v 1 -threads 1 test.png
 magick 'png:-[0]' -thumbnail '16x16>' thumb.png < test.png
 ffmpeg -nostdin -loglevel error -loop 1 -i test.png -t 1 -c:v mpeg4 test.mp4

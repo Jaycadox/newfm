@@ -43,7 +43,7 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
         .checked_duration_since(Instant::now())
         .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
-fn ready(fd: &impl AsFd, deadline: Instant) -> io::Result<()> {
+pub(crate) fn ready(fd: &impl AsFd, deadline: Instant) -> io::Result<()> {
     loop {
         let wait = Timespec::try_from(remaining(deadline)?).unwrap();
         match poll(&mut [PollFd::new(fd, PollFlags::IN)], Some(&wait)) {

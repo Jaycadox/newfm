@@ -338,6 +338,16 @@ fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
 // Poppler writes RGB directly into a bounded pipe. Don't encode a PNG in
 // Poppler and then open and decode it again before the first paint.
 fn pdf_page(pdf: &Path, page: u32, edge: u32, dst: &Path) -> Thumb {
+    // One-shot grid jobs should not evict an open inspector document.
+    let rgba = if edge > 320 {
+        media::pdf::render(pdf, page, edge).or_else(|| pdf_once(pdf, page, edge))
+    } else {
+        pdf_once(pdf, page, edge).or_else(|| media::pdf::render(pdf, page, edge))
+    }?;
+    native::cache(dst, &rgba);
+    render(rgba)
+}
+fn pdf_once(pdf: &Path, page: u32, edge: u32) -> Option<image::RgbaImage> {
     let data = crate::helper::output(
         Command::new("pdftoppm")
             .args([
@@ -354,9 +364,7 @@ fn pdf_page(pdf: &Path, page: u32, edge: u32, dst: &Path) -> Thumb {
     let rgb = image::load_from_memory_with_format(&data, image::ImageFormat::Pnm)
         .ok()?
         .into_rgb8();
-    let rgba = image::DynamicImage::ImageRgb8(rgb).into_rgba8();
-    native::cache(dst, &rgba);
-    render(rgba)
+    Some(image::DynamicImage::ImageRgb8(rgb).into_rgba8())
 }
 
 fn load(root: &Path, j: &Job, edge: u32) -> Thumb {

@@ -1215,6 +1215,15 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--newfm-pdf")
+    {
+        let ok = std::env::args_os()
+            .nth(2)
+            .and_then(|path| media::pdf::worker(std::path::Path::new(&path)));
+        std::process::exit(if ok.is_some() { 0 } else { 1 });
+    }
     if let Some(arg) = std::env::args_os().nth(1)
         && let Some(result) = service::dispatch(&arg)
     {

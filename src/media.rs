@@ -1,6 +1,7 @@
 //! Helpers used only by preview workers. Do not launch external tools from render().
 mod archive;
 mod audio;
+pub(crate) mod pdf;
 use super::*;
 use crate::helper::output;
 pub(crate) use archive::{cover, embedded, listing};
@@ -209,6 +210,9 @@ impl Inspector {
                     ))
                 } else {
                     let pdf = document(&path, stamp, &ext)?;
+                    if let Some((n, ratio)) = pdf::info(&pdf) {
+                        return Some(((n, String::new(), 0.), ratio));
+                    }
                     let data = output(
                         Command::new("pdfinfo").env("LC_ALL", "C").arg(pdf),
                         5,

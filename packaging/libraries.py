@@ -41,9 +41,10 @@ for binary in list((root / "usr").rglob("*")):
                         "$ORIGIN/../lib/ui" if binary.name == "newfm" else "$ORIGIN/../lib",
                         binary], check=True)
 
-# NewFM opens libmpv by soname only when playback starts.
-mpv = (lib / "libmpv.so.2").rename(ui / "libmpv.so.2")
-subprocess.run(["patchelf", "--force-rpath", "--set-rpath", "$ORIGIN/..", mpv], check=True)
+# Load playback and PDF libraries by soname only in their respective consumers.
+for name in ("libmpv.so.2", "libpoppler-glib.so.8"):
+    plugin = (lib / name).rename(ui / name)
+    subprocess.run(["patchelf", "--force-rpath", "--set-rpath", "$ORIGIN/..", plugin], check=True)
 
 # Retain package notices without copying whole documentation trees.
 files = {str(Path(path).resolve()) for path in sources}

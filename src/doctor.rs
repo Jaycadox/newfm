@@ -66,8 +66,6 @@ fn tools(dirs: &[PathBuf]) -> Vec<Check> {
         ("Video thumbnails", "ffmpegthumbnailer"),
         ("Extra audio codecs and frame previews", "ffmpeg"),
         ("Extra audio metadata", "ffprobe"),
-        ("PDF pages", "pdftoppm"),
-        ("PDF metadata", "pdfinfo"),
         ("Extra archives (7z, RAR and others)", "bsdtar"),
         ("Office documents", "/usr/bin/libreoffice"),
         ("CAD models", "/usr/bin/DRAWEXE"),
@@ -117,28 +115,21 @@ pub fn scan() -> Vec<Check> {
     let dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
     let mut rows = tools(&dirs);
     let library = "libmpv.so.2";
-    let paths = env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
-    let bundled = env::var_os("NEWFM_HOST_PATH").is_some()
-        && env::current_exe().is_ok_and(|exe| {
-            exe.with_file_name("..")
-                .join("lib/ui")
-                .join(library)
-                .is_file()
-        });
-    let found = bundled
-        || env::split_paths(&paths)
-            .filter(|p| !p.as_os_str().is_empty())
-            .chain(
-                [
-                    "/usr/lib",
-                    "/usr/lib64",
-                    "/usr/local/lib",
-                    "/usr/lib/x86_64-linux-gnu",
-                    "/usr/lib/aarch64-linux-gnu",
-                ]
-                .map(PathBuf::from),
-            )
-            .any(|dir| dir.join(library).is_file());
+    let found = library_present(library);
+    let sessions = library_present("libpoppler-glib.so.8");
+    rows.push(Check {
+        feature: "PDF previews",
+        helper: if sessions {
+            "libpoppler-glib.so.8"
+        } else {
+            "poppler-glib or poppler-utils"
+        }
+        .into(),
+        found: sessions
+            || ["pdfinfo", "pdftoppm"]
+                .iter()
+                .all(|name| dirs.iter().any(|dir| executable(&dir.join(name)))),
+    });
     rows.push(Check {
         feature: "Audio and video playback",
         helper: library.into(),
@@ -175,6 +166,32 @@ pub fn scan() -> Vec<Check> {
     }
     rows.sort_by_key(|r| r.found);
     rows
+}
+
+fn library_present(library: &str) -> bool {
+    let paths = env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+    let bundled = env::var_os("NEWFM_HOST_PATH").is_some()
+        && env::current_exe().is_ok_and(|exe| {
+            exe.with_file_name("..")
+                .join("lib/ui")
+                .join(library)
+                .is_file()
+        });
+    let found = bundled
+        || env::split_paths(&paths)
+            .filter(|p| !p.as_os_str().is_empty())
+            .chain(
+                [
+                    "/usr/lib",
+                    "/usr/lib64",
+                    "/usr/local/lib",
+                    "/usr/lib/x86_64-linux-gnu",
+                    "/usr/lib/aarch64-linux-gnu",
+                ]
+                .map(PathBuf::from),
+            )
+            .any(|dir| dir.join(library).is_file());
+    found
 }
 
 #[cfg(test)]
