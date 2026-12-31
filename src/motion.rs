@@ -155,7 +155,7 @@ impl Motion {
 }
 impl Browser {
     pub fn row_height(&self, i: usize) -> f32 {
-        let t = self.panes[i].tab();
+        let t = self.view_tab(i);
         let base = if t.grid {
             if self.settings.large { 202. } else { 158. }
         } else if self.settings.compact {
@@ -204,7 +204,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.motion.stop();
-        let t = self.panes[i].tab();
+        let t = self.view_tab(i);
         let at_handle = self
             .sections(i, w)
             .into_iter()
@@ -267,7 +267,7 @@ impl Browser {
                         let hit = |h: &UniformListScrollHandle| {
                             h.0.borrow().base_handle.bounds().contains(&e.position)
                         };
-                        let pane = (0..s.panes.len()).find_map(|i| {
+                        let pane = (0..if s.full { 0 } else { s.panes.len() }).find_map(|i| {
                             s.sections(i, w)
                                 .into_iter()
                                 .find(|sec| hit(sec.handle))
@@ -276,7 +276,12 @@ impl Browser {
                         let inspector = || {
                             s.folder_preview
                                 .as_ref()
-                                .map(|t| &t.scroll)
+                                .and_then(|_| {
+                                    s.sections(PREVIEW, w)
+                                        .into_iter()
+                                        .find(|sec| hit(sec.handle))
+                                        .map(|sec| sec.handle)
+                                })
                                 .or_else(|| s.text.document().map(|_| &s.text.scroll))
                                 .filter(|h| hit(h))
                                 .map(|h| (None, h.clone()))

@@ -517,6 +517,43 @@ impl Browser {
         self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if self.dialog.is_none() && !self.term_focus.is_focused(w) {
+            if m.control
+                && key == "c"
+                && let Some(text) = self.text.selected()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+            if key == "f11" || self.full {
+                match key {
+                    "f11" | "escape" => self.toggle_full(w, cx),
+                    "left" | "right" => self.cycle(if key == "left" { -1 } else { 1 }, cx),
+                    "k" | "m" | "j" | "l" => {}
+                    "space" if self.full => {
+                        if let Some(e) = self.pinned.as_ref().or_else(|| self.tab().inspected())
+                            && thumbs::video(&e.ext)
+                        {
+                            self.player
+                                .control(e.path.clone(), video::Control::Play, cx)
+                        } else {
+                            self.toggle_full(w, cx)
+                        }
+                    }
+                    _ => {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                if !matches!(key, "k" | "m" | "j" | "l") {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    return;
+                }
+            }
+        }
         if self.dialog.is_none() && m.control && matches!(key, "`" | "grave" | "backtick") {
             self.run(Dock, w, cx);
             cx.stop_propagation();
@@ -565,6 +602,10 @@ impl Browser {
                 w.prevent_default();
                 return;
             }
+        }
+        if self.full {
+            cx.stop_propagation();
+            return;
         }
         if key == "escape" {
             if self.dialog == Some(Filter) {

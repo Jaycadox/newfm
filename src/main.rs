@@ -152,7 +152,11 @@ fn standard_places() -> Vec<(String, &'static str, PathBuf)> {
         ("Projects".into(), "folder-code", home.join("Projects")),
     ]
 }
+const PREVIEW: usize = 2;
 struct Browser {
+    full: bool,
+    restore_full: bool,
+    strip_visible: bool,
     warm: prefetch::Warm,
     player: video::Player,
     text: text::Preview,
@@ -351,6 +355,9 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            full: false,
+            restore_full: false,
+            strip_visible: false,
             warm: Default::default(),
             player: Default::default(),
             text: Default::default(),
@@ -411,6 +418,13 @@ impl Browser {
         }
         b
     }
+    fn view_tab(&self, i: usize) -> &Tab {
+        if i == PREVIEW {
+            self.folder_preview.as_ref().unwrap()
+        } else {
+            self.panes[i].tab()
+        }
+    }
     fn tab(&self) -> &Tab {
         self.panes[self.active].tab()
     }
@@ -446,7 +460,7 @@ impl Browser {
         let filter = t.filter.clone();
         let s = &self.settings;
         let (hidden, sort, reverse) = (s.hidden, s.sort, s.reverse);
-        let mut pins = if target.is_some() && filter.is_empty() {
+        let mut pins = if filter.is_empty() {
             s.bookmarks
                 .iter()
                 .filter(|p| p.parent() == Some(&path))
@@ -455,7 +469,7 @@ impl Browser {
         } else {
             vec![]
         };
-        if target.is_some() && filter.is_empty() && path == home() {
+        if filter.is_empty() && path == home() {
             pins.extend(standard_places().into_iter().skip(1).map(|(_, _, p)| p));
         }
         let options = (hidden, sort, reverse, filter.clone(), pins.clone());

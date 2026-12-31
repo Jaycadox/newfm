@@ -18,7 +18,9 @@ pub struct Document {
     pub partial: bool,
 }
 type Key = (PathBuf, i64, u64);
+pub type Position = (usize, usize);
 pub struct Preview {
+    pub selection: Option<(Position, Position)>,
     current: Option<Key>,
     first: Option<Arc<Document>>,
     ready: lru::LruCache<Key, Option<Arc<Document>>>,
@@ -28,6 +30,7 @@ pub struct Preview {
 impl Default for Preview {
     fn default() -> Self {
         Self {
+            selection: None,
             current: None,
             first: None,
             ready: lru::LruCache::new(8.try_into().unwrap()),
@@ -44,6 +47,7 @@ impl Preview {
         if key == self.current {
             return;
         }
+        self.selection = None;
         self.current = key.clone();
         self.first = None;
         self.token = Arc::new(());
@@ -295,5 +299,27 @@ impl Preview {
         if !self.cached(e) {
             self.ready.put((e.path.clone(), e.stamp, e.size), Some(doc));
         }
+    }
+}
+
+impl Preview {
+    pub fn selected(&self) -> Option<String> {
+        let doc = self.document()?;
+        let (a, b) = self.selection?;
+        if a == b {
+            return None;
+        }
+        let ((first, start), (last, end)) = (a.min(b), a.max(b));
+        let mut out = String::new();
+        for i in first..=last {
+            let line = &doc.lines.get(i)?.content;
+            if i != first {
+                out.push('\n')
+            }
+            out.push_str(line.get(
+                (if i == first { start } else { 0 })..(if i == last { end } else { line.len() }),
+            )?);
+        }
+        Some(out)
     }
 }

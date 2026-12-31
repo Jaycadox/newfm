@@ -206,6 +206,9 @@ impl Browser {
         rgba((self.accent() << 8) | 0x58)
     }
     fn inspect_width(&self, w: &Window) -> f32 {
+        if self.full {
+            return f32::from(w.viewport_size().width);
+        }
         if !self.inspector {
             return 0.;
         }
@@ -230,6 +233,9 @@ impl Browser {
         f32::from(w.viewport_size().width) - self.side_width(w) - self.inspect_width(w)
     }
     pub fn pane_width(&self, w: &Window, i: usize) -> f32 {
+        if i == PREVIEW {
+            return self.inspect_width(w);
+        }
         let full = self.available_width(w);
         if self.panes.len() == 1 {
             return full;
@@ -239,7 +245,7 @@ impl Browser {
         if i == 0 { left } else { full - left }
     }
     pub fn columns(&self, w: &Window, i: usize) -> usize {
-        if !self.panes[i].tab().grid {
+        if !self.view_tab(i).grid {
             return 1;
         }
         if let Some((pane, cols)) = self.grid_lock
@@ -248,12 +254,12 @@ impl Browser {
             return cols;
         }
         ((self.pane_width(w, i)
-            / self.panes[i].tab().scale()
+            / self.view_tab(i).scale()
             / if self.settings.large { 210. } else { 154. }) as usize)
             .max(1)
     }
     fn tool(&self, a: Cmd, i: usize, cx: &Context<Self>) -> Stateful<Div> {
-        let t = self.panes[i].tab();
+        let t = self.view_tab(i);
         let on = match a {
             Info => self.inspector,
             Dock => self.dock.visible.is_some(),
@@ -497,7 +503,7 @@ impl Browser {
         strip
     }
     fn toolbar(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
-        let t = self.panes[i].tab();
+        let t = self.view_tab(i);
         let wide = self.pane_width(w, i) > 460.;
         let mut crumbs = row()
             .flex_1()
@@ -635,7 +641,7 @@ impl Browser {
             .child(Input::new(&self.input).appearance(false))
     }
     fn item(&self, i: usize, j: usize, width: f32, entity: WeakEntity<Self>) -> Div {
-        let t = self.panes[i].tab();
+        let t = self.view_tab(i);
         let e = t.entry(j);
         let selected = t.selection.contains(&e.path);
         let edit = if self.active == i {
@@ -698,6 +704,18 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
                 cx.stop_propagation();
                 let _ = entity.update(cx, |s, cx| {
+                    if i == PREVIEW {
+                        s.folder_focus.focus(w, cx);
+                        if let Some(t) = s.folder_preview.as_mut() {
+                            t.pick(j, ev.modifiers.control, ev.modifiers.shift);
+                            if ev.click_count == 2 {
+                                s.pinned = Some(t.entry(j).clone());
+                                s.focus.focus(w, cx)
+                            }
+                        }
+                        cx.notify();
+                        return;
+                    }
                     s.focus.focus(w, cx);
                     s.active = i;
                     s.message.clear();
@@ -712,6 +730,9 @@ impl Browser {
             .on_mouse_down(MouseButton::Right, move |ev, w, cx| {
                 cx.stop_propagation();
                 let _ = right.update(cx, |s, cx| {
+                    if i == PREVIEW {
+                        return;
+                    }
                     s.active = i;
                     if !s.tab().selection.contains(&s.tab().entry(j).path) {
                         s.tab_mut().pick(j, false, false)
@@ -726,7 +747,9 @@ impl Browser {
                 .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
                     cx.stop_propagation();
                     let _ = middle.update(cx, |s, cx| {
-                        s.active = i;
+                        if i != PREVIEW {
+                            s.active = i;
+                        }
                         s.new_tab(open.clone(), cx)
                     });
                 })
@@ -734,7 +757,9 @@ impl Browser {
                 .on_drop(move |drag: &Dragged, _, cx| {
                     cx.stop_propagation();
                     let _ = target.update(cx, |s, cx| {
-                        s.active = i;
+                        if i != PREVIEW {
+                            s.active = i;
+                        }
                         s.operate(
                             Operation::Paste(vec![drag.0.clone()], path.clone(), false),
                             cx,
@@ -822,7 +847,14 @@ impl Browser {
         };
         wrapper.child(
             content
-                .id((if i == 0 { "left-entry" } else { "right-entry" }, j))
+                .id((
+                    match i {
+                        0 => "left-entry",
+                        PREVIEW => "preview-entry",
+                        _ => "right-entry",
+                    },
+                    j,
+                ))
                 .on_hover(move |inside, _, cx| {
                     let _ = hover.update(cx, |s, cx| {
                         if *inside {
@@ -844,96 +876,11 @@ impl Browser {
                 }),
         )
     }
-    fn pane(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
-        let t = self.panes[i].tab();
-        let cols = self.columns(w, i);
-        let width = self.pane_width(w, i);
+    fn file_area(&self, mut d: Div, i: usize, w: &Window, cx: &Context<Self>) -> Div {
+        let t = self.view_tab(i);
         let n = t.ids.len();
-        let mut d = col()
-            .w(px(width))
-            .on_pinch(cx.listener(move |s, e: &PinchEvent, w, cx| {
-                if s.dialog.is_none() {
-                    s.pinch_event(i, e, w, cx);
-                    cx.stop_propagation()
-                }
-            }))
-            .flex_shrink_0()
-            .h_full()
-            .overflow_hidden()
-            .when(i == 1, |d| d.border_l_1().border_color(rgb(LINE)))
-            .on_drop(cx.listener(move |s, drag: &Dragged, _, cx| {
-                s.active = i;
-                s.operate(
-                    Operation::Paste(vec![drag.0.clone()], s.tab().path.clone(), false),
-                    cx,
-                )
-            }))
-            .on_drop(cx.listener(move |s, drag: &ExternalPaths, _, cx| {
-                s.active = i;
-                s.operate(
-                    Operation::Paste(drag.paths().to_vec(), s.tab().path.clone(), false),
-                    cx,
-                )
-            }))
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(move |s, _, w, cx| {
-                    s.active = i;
-                    s.run(Back, w, cx)
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Forward),
-                cx.listener(move |s, _, w, cx| {
-                    s.active = i;
-                    s.run(Forward, w, cx)
-                }),
-            )
-            .child(self.tabs(i, w, cx))
-            .child(self.toolbar(i, w, cx))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, w, cx| {
-                    s.active = i;
-                    s.focus.focus(w, cx);
-                    s.tab_mut().selection.clear();
-                    cx.notify()
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                    s.active = i;
-                    s.tab_mut().selection.clear();
-                    s.context(ev.position, w, cx)
-                }),
-            );
-        if !t.grid {
-            d = d.child(self.header(i, w, cx))
-        }
-        if self.active == i
-            && (matches!(self.dialog, Some(File | Folder)) || self.rename_items.len() > 1)
-        {
-            let action = self.dialog.unwrap();
-            d = d.child(
-                row()
-                    .h(px(34.))
-                    .flex_shrink_0()
-                    .px_2()
-                    .gap_2()
-                    .bg(self.tint())
-                    .child(if action == Folder {
-                        folder(18.).into_any_element()
-                    } else {
-                        icon(if action == Rename { "pencil" } else { "file" }, 17., SOFT)
-                            .into_any_element()
-                    })
-                    .child(self.name_editor(cx.weak_entity()))
-                    .when(action == Rename && width > 440., |d| {
-                        d.child(small("{n} number   {name} stem"))
-                    }),
-            );
-        }
+        let width = self.pane_width(w, i);
+        let cols = self.columns(w, i);
         if n == 0 {
             let msg = t.error.clone().unwrap_or_else(|| {
                 if t.loading {
@@ -1028,6 +975,98 @@ impl Browser {
                 );
             }
         }
+        d
+    }
+    fn pane(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
+        let t = self.view_tab(i);
+        let width = self.pane_width(w, i);
+        let n = t.ids.len();
+        let mut d = col()
+            .w(px(width))
+            .on_pinch(cx.listener(move |s, e: &PinchEvent, w, cx| {
+                if s.dialog.is_none() {
+                    s.pinch_event(i, e, w, cx);
+                    cx.stop_propagation()
+                }
+            }))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_hidden()
+            .when(i == 1, |d| d.border_l_1().border_color(rgb(LINE)))
+            .on_drop(cx.listener(move |s, drag: &Dragged, _, cx| {
+                s.active = i;
+                s.operate(
+                    Operation::Paste(vec![drag.0.clone()], s.tab().path.clone(), false),
+                    cx,
+                )
+            }))
+            .on_drop(cx.listener(move |s, drag: &ExternalPaths, _, cx| {
+                s.active = i;
+                s.operate(
+                    Operation::Paste(drag.paths().to_vec(), s.tab().path.clone(), false),
+                    cx,
+                )
+            }))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(move |s, _, w, cx| {
+                    s.active = i;
+                    s.run(Back, w, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(move |s, _, w, cx| {
+                    s.active = i;
+                    s.run(Forward, w, cx)
+                }),
+            )
+            .child(self.tabs(i, w, cx))
+            .child(self.toolbar(i, w, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, w, cx| {
+                    s.active = i;
+                    s.focus.focus(w, cx);
+                    s.tab_mut().selection.clear();
+                    cx.notify()
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                    s.active = i;
+                    s.tab_mut().selection.clear();
+                    s.context(ev.position, w, cx)
+                }),
+            );
+        if !t.grid {
+            d = d.child(self.header(i, w, cx))
+        }
+        if self.active == i
+            && (matches!(self.dialog, Some(File | Folder)) || self.rename_items.len() > 1)
+        {
+            let action = self.dialog.unwrap();
+            d = d.child(
+                row()
+                    .h(px(34.))
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_2()
+                    .bg(self.tint())
+                    .child(if action == Folder {
+                        folder(18.).into_any_element()
+                    } else {
+                        icon(if action == Rename { "pencil" } else { "file" }, 17., SOFT)
+                            .into_any_element()
+                    })
+                    .child(self.name_editor(cx.weak_entity()))
+                    .when(action == Rename && width > 440., |d| {
+                        d.child(small("{n} number   {name} stem"))
+                    }),
+            );
+        }
+        d = self.file_area(d, i, w, cx);
         let count = t.selection.len();
         let status = if i == self.active && !self.message.is_empty() {
             self.message.clone()
@@ -1117,7 +1156,12 @@ impl Render for Browser {
             .text_size(px(12.5))
             .track_focus(&self.focus)
             .child(self.gestures(cx))
-            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.motion.stop()))
+            .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
+                s.motion.stop();
+                if s.text.selection.take().is_some() {
+                    cx.notify()
+                }
+            }))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 if s.resizing_preview {
                     s.resizing_preview = e.pressed_button == Some(MouseButton::Left);
@@ -1144,13 +1188,13 @@ impl Render for Browser {
                     cx.notify()
                 }),
             );
-        if self.side_width(w) > 0. {
+        if !self.full && self.side_width(w) > 0. {
             root = root.child(self.sidebar(w, cx))
         }
-        for i in 0..self.panes.len() {
+        for i in 0..if self.full { 0 } else { self.panes.len() } {
             root = root.child(self.pane(i, w, cx))
         }
-        if self.panes.len() == 2 {
+        if !self.full && self.panes.len() == 2 {
             let left = self.side_width(w) + self.pane_width(w, 0);
             root = root.child(
                 div()
@@ -1188,14 +1232,31 @@ impl Render for Browser {
         self.text.request(entry, cx);
         let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
         if self.folder_preview.as_ref().map(|t| &t.path) != folder.as_ref() {
-            self.folder_preview = folder.map(|p| Tab::new(p, false));
+            self.folder_preview = folder.map(|p| {
+                let grid = self.settings.grid_for(&p);
+                Tab::new(p, grid)
+            });
             if self.folder_preview.is_some() {
                 self.load_target(None, true, cx)
             } else {
                 self.watch_visible()
             }
         }
-        if self.inspector {
+        if self.full {
+            root = root.child(self.inspect(w, cx)).on_mouse_move(cx.listener(
+                |s, e: &MouseMoveEvent, w, cx| {
+                    let show = e.position.y
+                        > w.viewport_size().height - px(if s.strip_visible { 154. } else { 76. });
+                    if show != s.strip_visible {
+                        s.strip_visible = show;
+                        cx.notify()
+                    }
+                },
+            ));
+            if self.strip_visible {
+                root = root.child(self.carousel(w, cx))
+            }
+        } else if self.inspector {
             root = root.child(self.inspect(w, cx)).child(
                 div()
                     .absolute()
@@ -1227,7 +1288,9 @@ impl Render for Browser {
             .font_family("Inter")
             .text_size(px(12.5))
             .child(root.flex_1().min_h_0());
-        if let (Some(path), Some(sh)) = (&self.dock.visible, self.dock.current()) {
+        if !self.full
+            && let (Some(path), Some(sh)) = (&self.dock.visible, self.dock.current())
+        {
             let lines = sh.lines(w, self.term_focus.is_focused(w));
             root = root.child(
                 col()
@@ -1806,6 +1869,9 @@ impl Browser {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|s, _, w, cx| {
+                                if s.full {
+                                    s.toggle_full(w, cx)
+                                }
                                 s.pinned = None;
                                 s.run(Info, w, cx)
                             }),
@@ -1818,6 +1884,26 @@ impl Browser {
                 )
                 .when(entry.is_some(), |d| {
                     d.child(
+                        button("expand-preview")
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new("Fullscreen preview    F11")
+                                    .build(w, cx)
+                            })
+                            .child(icon(
+                                if self.full {
+                                    "fullscreen-exit"
+                                } else {
+                                    "fullscreen"
+                                },
+                                17.,
+                                TEXT,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, w, cx| s.toggle_full(w, cx)),
+                            ),
+                    )
+                    .child(
                         button("pin-preview")
                             .tooltip(|w, cx| {
                                 gpui::component::tooltip::Tooltip::new("Pin preview    Shift+Space")
@@ -1858,21 +1944,56 @@ impl Browser {
                     if doc.partial { " · partial" } else { "" }
                 );
                 let widest = doc.widest;
+                let selection = self.text.selection;
                 let list = uniform_list("code", doc.lines.len(), move |range, _, _| {
                     range
                         .map(|i| {
                             let line = &doc.lines[i];
-                            let text = StyledText::new(line.content.clone()).with_highlights(
-                                line.colors.iter().map(|(r, c)| {
-                                    (
-                                        r.clone(),
-                                        HighlightStyle {
-                                            color: Some(rgb(*c).into()),
-                                            ..Default::default()
-                                        },
-                                    )
-                                }),
-                            );
+                            let mut highlights = vec![];
+                            let mut add = |range: std::ops::Range<usize>, color: u32| {
+                                let mut style = HighlightStyle {
+                                    color: Some(rgb(color).into()),
+                                    ..Default::default()
+                                };
+                                if let Some((a, b)) = selection {
+                                    let (start, end) = (a.min(b), a.max(b));
+                                    if i >= start.0 && i <= end.0 {
+                                        let x = if i == start.0 {
+                                            range.start.max(start.1)
+                                        } else {
+                                            range.start
+                                        };
+                                        let y = if i == end.0 {
+                                            range.end.min(end.1)
+                                        } else {
+                                            range.end
+                                        };
+                                        if x < y {
+                                            if x > range.start {
+                                                highlights.push((range.start..x, style))
+                                            }
+                                            if y < range.end {
+                                                highlights.push((y..range.end, style))
+                                            }
+                                            style.background_color = Some(rgb(0x126788).into());
+                                            style.color = Some(rgb(0xffffff).into());
+                                            highlights.push((x..y, style));
+                                            return;
+                                        }
+                                    }
+                                }
+                                highlights.push((range, style));
+                            };
+                            if line.colors.is_empty() {
+                                add(0..line.content.len(), TEXT)
+                            } else {
+                                for (r, c) in &line.colors {
+                                    add(r.clone(), *c)
+                                }
+                            }
+                            highlights.sort_by_key(|(r, _)| r.start);
+                            let text =
+                                StyledText::new(line.content.clone()).with_highlights(highlights);
                             row()
                                 .h(px(18.))
                                 .whitespace_nowrap()
@@ -1901,6 +2022,34 @@ impl Browser {
                             .overflow_hidden()
                             .relative()
                             .font_family(mono(w))
+                            .cursor(CursorStyle::IBeam)
+                            .id("code-area")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                                    s.focus.focus(w, cx);
+                                    let pos = s.text_point(e.position, w);
+                                    if let Some(doc) = s.text.document() {
+                                        s.text.selection = Some(if e.click_count > 1 {
+                                            ((pos.0, 0), (pos.0, doc.lines[pos.0].content.len()))
+                                        } else {
+                                            (pos, pos)
+                                        });
+                                        cx.notify()
+                                    }
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                                if e.pressed_button == Some(MouseButton::Left)
+                                    && let Some((a, b)) = s.text.selection
+                                {
+                                    let pos = s.text_point(e.position, w);
+                                    if b != pos {
+                                        s.text.selection = Some((a, pos));
+                                        cx.notify()
+                                    }
+                                }
+                            }))
                             .text_size(px(12.))
                             .line_height(px(18.))
                             .child(
@@ -2144,63 +2293,8 @@ impl Browser {
         true
     }
     fn folder_panel(&self, panel: Div, t: &Tab, w: &Window, cx: &Context<Self>) -> Div {
-        let entity = cx.weak_entity();
         let n = t.ids.len();
-        let list = uniform_list("preview-folder", n, move |range, _, cx| {
-            let Some(view) = entity.upgrade() else {
-                return vec![];
-            };
-            let s = view.read(cx);
-            let Some(t) = &s.folder_preview else {
-                return vec![];
-            };
-            range
-                .map(|j| {
-                    let e = t.entry(j);
-                    let target = entity.clone();
-                    let visual = if !s.settings.no_previews
-                        && let Some(data) = s.thumbs.get(e)
-                    {
-                        img(data)
-                            .size(px(18.))
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element()
-                    } else {
-                        s.file_icon(e, 18.)
-                    };
-                    row()
-                        .id(("preview-file", j))
-                        .w_full()
-                        .h(px(27.))
-                        .px_2()
-                        .gap_2()
-                        .when(t.selection.contains(&e.path), |d| d.bg(s.tint()))
-                        .hover(|d| d.bg(rgb(HOVER)))
-                        .child(visual)
-                        .child(div().flex_1().truncate().child(e.name.clone()))
-                        .child(small(e.bytes()))
-                        .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
-                            cx.stop_propagation();
-                            let _ = target.update(cx, |s, cx| {
-                                s.folder_focus.focus(w, cx);
-                                if let Some(t) = s.folder_preview.as_mut() {
-                                    t.pick(j, ev.modifiers.control, ev.modifiers.shift);
-                                    if ev.click_count == 2 {
-                                        s.pinned = Some(t.entry(j).clone());
-                                        s.focus.focus(w, cx)
-                                    }
-                                }
-                                cx.notify()
-                            });
-                        })
-                        .on_drag(Dragged(e.path.clone(), e.dir), |drag, _, _, cx| {
-                            cx.new(|_| drag.clone())
-                        })
-                })
-                .collect()
-        })
-        .track_scroll(&t.scroll)
-        .size_full();
+        let area = self.file_area(col().flex_1(), PREVIEW, w, cx);
         let status = if let Some(err) = &t.error {
             err.clone()
         } else if t.loading {
@@ -2220,28 +2314,13 @@ impl Browser {
                     )
                 }
             }))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| {
-                            s.folder_focus.focus(w, cx);
-                            cx.notify()
-                        }),
-                    )
-                    .child(
-                        div()
-                            .size_full()
-                            .relative()
-                            .top(px(self.motion.displacement(&t.scroll)))
-                            .child(list),
-                    )
-                    .child(Scrollbar::vertical(&t.scroll)),
-            )
+            .child(area.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, w, cx| {
+                    s.folder_focus.focus(w, cx);
+                    cx.notify()
+                }),
+            ))
             .child(
                 footer()
                     .px_2()
@@ -2420,11 +2499,11 @@ pub struct Section<'a> {
 }
 impl Browser {
     pub fn sections(&self, i: usize, w: &Window) -> Vec<Section<'_>> {
-        let t = self.panes[i].tab();
+        let t = self.view_tab(i);
         let n = t.ids.len();
         let mut sections = Vec::with_capacity(3);
         let height = self.row_height(i);
-        let terminal = if self.dock.visible.is_some() {
+        let terminal = if !self.full && self.dock.visible.is_some() {
             (f32::from(w.viewport_size().height) * 0.32 / 17.)
                 .clamp(4., 28.)
                 .floor()
@@ -2513,5 +2592,152 @@ impl Browser {
                 break;
             }
         }
+    }
+}
+impl Browser {
+    pub fn toggle_full(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.full {
+            if self.pinned.is_none() && self.tab().inspected().is_none() {
+                return;
+            }
+            self.inspector = true;
+            self.restore_full = !w.is_fullscreen();
+            self.focus.focus(w, cx);
+        }
+        if self.restore_full {
+            w.toggle_fullscreen()
+        }
+        self.strip_visible = false;
+        self.full = !self.full;
+        cx.notify()
+    }
+    fn preview_index(&self) -> usize {
+        let t = self.tab();
+        self.pinned
+            .as_ref()
+            .and_then(|p| t.ids.iter().position(|&id| t.data[id].path == p.path))
+            .or(t.cursor)
+            .unwrap_or(0)
+    }
+    fn show_index(&mut self, j: usize, cx: &mut Context<Self>) {
+        if j >= self.tab().ids.len() {
+            return;
+        }
+        if self.pinned.is_some() {
+            self.pinned = Some(self.tab().entry(j).clone())
+        } else {
+            self.tab_mut().pick(j, false, false)
+        }
+        cx.notify()
+    }
+    pub fn cycle(&mut self, step: isize, cx: &mut Context<Self>) {
+        let n = self.tab().ids.len();
+        if n == 0 {
+            return;
+        }
+        let current = self.preview_index();
+        let media = self
+            .pinned
+            .as_ref()
+            .or_else(|| self.tab().inspected())
+            .is_some_and(|e| thumbs::format(&e.ext).is_some());
+        for k in 1..=n {
+            let j = (current as isize + step * k as isize).rem_euclid(n as isize) as usize;
+            if !media || thumbs::format(&self.tab().entry(j).ext).is_some() {
+                self.show_index(j, cx);
+                return;
+            }
+        }
+    }
+    fn carousel(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let n = self.tab().ids.len();
+        let current = self.preview_index();
+        let count = ((f32::from(w.viewport_size().width) - 100.) / 72.) as usize;
+        let start = current
+            .saturating_sub(count / 2)
+            .min(n.saturating_sub(count));
+        let arrow = |step: isize, name| {
+            button(name).child(icon(name, 18., TEXT)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, cx| s.cycle(step, cx)),
+            )
+        };
+        row()
+            .absolute()
+            .bottom(px(48.))
+            .w_full()
+            .justify_center()
+            .child(
+                row()
+                    .occlude()
+                    .rounded(px(7.))
+                    .bg(rgba(0x16191af5))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .p_1()
+                    .gap_1()
+                    .child(arrow(-1, "chevron-left"))
+                    .children((start..(start + count).min(n)).map(|j| {
+                        let e = self.tab().entry(j);
+                        let visual = self
+                            .thumbs
+                            .get(e)
+                            .map(|im| {
+                                img(im)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element()
+                            })
+                            .unwrap_or_else(|| self.file_icon(e, 28.));
+                        let title = e.name.clone();
+                        row()
+                            .id(("carousel", j))
+                            .tooltip(move |w, cx| {
+                                gpui::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
+                            })
+                            .w(px(68.))
+                            .h(px(58.))
+                            .justify_center()
+                            .rounded(px(4.))
+                            .border_2()
+                            .border_color(if j == current {
+                                rgb(self.accent())
+                            } else {
+                                rgb(BAR)
+                            })
+                            .hover(|d| d.bg(rgb(HOVER)))
+                            .child(visual)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, _, cx| s.show_index(j, cx)),
+                            )
+                    }))
+                    .child(arrow(1, "chevron-right")),
+            )
+    }
+}
+
+impl Browser {
+    fn text_point(&self, at: Point<Pixels>, w: &Window) -> text::Position {
+        let Some(doc) = self.text.document() else {
+            return (0, 0);
+        };
+        let h = self.text.scroll.0.borrow().base_handle.clone();
+        let origin = h.bounds().origin + h.offset();
+        let i = ((f32::from(at.y - origin.y) / 18.) as usize).min(doc.lines.len() - 1);
+        let fonts = w.text_system();
+        let width = fonts
+            .advance(fonts.resolve_font(&font(mono(w))), px(12.), '0')
+            .map(|s| f32::from(s.width))
+            .unwrap_or(7.);
+        let col = ((f32::from(at.x - origin.x) - 42.) / width).round() as usize;
+        let content = &doc.lines[i].content;
+        (
+            i,
+            content
+                .char_indices()
+                .nth(col)
+                .map_or(content.len(), |p| p.0),
+        )
     }
 }
