@@ -21,7 +21,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libglib2.0-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libssl-dev \
             build-essential nasm meson ninja-build python3-jinja2 libass-dev libdav1d-dev libopus-dev \
-            libpipewire-0.3-dev libpulse-dev libasound2-dev libdrm-dev libva-dev libffmpeg-nvenc-dev \
+            libpipewire-0.3-dev libpulse-dev libasound2-dev libdrm-dev libvulkan-dev libva-dev libffmpeg-nvenc-dev \
             liblzma-dev zlib1g-dev patchelf squashfs-tools desktop-file-utils \
             fonts-inter fonts-dejavu-core fontconfig xdg-utils libglib2.0-bin \
             git coreutils util-linux mount udisks2 imagemagick libheif-plugin-libde265 \
