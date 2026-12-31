@@ -7,6 +7,8 @@ use crate::layout::Item;
 use Cmd::*;
 use drag::Destination;
 use motion::Surface;
+const SIDEBAR_INDENT: f32 = 31.;
+const SIDEBAR_LABEL: f32 = SIDEBAR_INDENT + 19. + 8.;
 const BG: u32 = 0x151718;
 const SIDE: u32 = 0x1d2021;
 const BAR: u32 = 0x222526;
@@ -465,7 +467,9 @@ impl Browser {
             .flex_1()
             .px_1()
             .pt_1();
-        let list = self.places.clone();
+        let mut list = self.places.clone();
+        // Root is always available, independently of home-directory discovery.
+        list.insert(1, ("Root".into(), "hard-drive", PathBuf::from("/")));
         for (section, items) in [
             ("Places", list),
             (
@@ -502,11 +506,16 @@ impl Browser {
             );
             for (index, (name, glyph, path)) in items.into_iter().enumerate() {
                 let current = path == self.tab().path;
+                // The File system row already carries the root drive's capacity.
+                let mount = self
+                    .mounts
+                    .get(&path)
+                    .filter(|_| path != std::path::Path::new("/"));
                 places = places.child(
                     row()
                         .h(px(30.))
                         .rounded(px(3.))
-                        .pl(px(31.))
+                        .pl(px(SIDEBAR_INDENT))
                         .pr_2()
                         .gap_2()
                         .cursor_pointer()
@@ -514,19 +523,19 @@ impl Browser {
                         .on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
                         .hover(|s| s.bg(rgb(HOVER)))
                         .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
-                        .when_some(self.mounts.get(&path), |d, v| {
+                        .when_some(mount, |d, v| {
                             d.when_some(v.fraction(), |d, f| {
                                 d.relative().child(
                                     div()
                                         .absolute()
-                                        .left(px(58.))
+                                        .left(px(SIDEBAR_LABEL))
                                         .right(px(9.))
                                         .bottom(px(1.))
                                         .child(meter(f, v.color(), 2.)),
                                 )
                             })
                         })
-                        .child(if let Some(v) = self.mounts.get(&path) {
+                        .child(if let Some(v) = mount {
                             icon(v.glyph(), 19., v.icon_color()).into_any_element()
                         } else if section == "Bookmarks" {
                             system_glyph(&path)
@@ -579,7 +588,8 @@ impl Browser {
                         .id("more-volumes")
                         .h(px(26.))
                         .flex_shrink_0()
-                        .px_2()
+                        .pl(px(SIDEBAR_INDENT))
+                        .pr_2()
                         .gap_2()
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(HOVER)))
@@ -589,7 +599,7 @@ impl Browser {
                             } else {
                                 "chevron-right"
                             },
-                            15.,
+                            19.,
                             SOFT,
                         ))
                         .child(small("More volumes"))
@@ -4572,7 +4582,11 @@ impl Browser {
         );
         let active = !side && idx == self.highlight;
         let fg = if active { 0xe1f4fd } else { SOFT };
-        let info = div().flex_1().truncate().child(v.name.clone());
+        let info = div()
+            .flex_1()
+            .truncate()
+            .when(side, |d| d.text_size(px(12.)))
+            .child(v.name.clone());
         let mut r = row()
             .id((if side { "drive" } else { "volume" }, idx))
             .when_some(v.path.as_ref(), |d, path| {
@@ -4585,6 +4599,7 @@ impl Browser {
             })
             .gap_2()
             .px_2()
+            .when(side, |r| r.pl(px(SIDEBAR_INDENT)).gap_1())
             .rounded(px(3.))
             .cursor_pointer()
             .flex_shrink_0()
@@ -4592,13 +4607,18 @@ impl Browser {
             .relative()
             .when(active, |d| d.bg(rgb(self.accent())))
             .hover(|d| d.bg(rgb(HOVER)))
-            .when(side && v.path.as_ref() == Some(&self.tab().path), |d| {
-                d.bg(self.tint())
-            })
+            .when(
+                side && self.tab().path != std::path::Path::new("/")
+                    && v.path.as_ref() == Some(&self.tab().path),
+                |d| d.bg(self.tint()),
+            )
             .tooltip(move |w, cx| {
                 gpui::component::tooltip::Tooltip::new(caption.clone()).build(w, cx)
             })
-            .child(icon(v.glyph(), 16., v.icon_color()))
+            .child(
+                icon(v.glyph(), if side { 19. } else { 16. }, v.icon_color())
+                    .when(side, |d| d.mr_1()),
+            )
             .child(info)
             .on_mouse_down(
                 MouseButton::Left,
@@ -4628,7 +4648,7 @@ impl Browser {
                         div()
                             .absolute()
                             .bottom(px(1.))
-                            .left(px(32.))
+                            .left(px(SIDEBAR_LABEL))
                             .right(px(9.))
                             .child(meter(f, v.color(), 2.)),
                     )
@@ -4653,7 +4673,8 @@ impl Browser {
         if !side {
             end = end.w(px(78.))
         }
-        if v.detachable() || v.mountable() {
+        let actionable = v.detachable() || v.mountable();
+        if actionable {
             let (glyph, txt) = if v.path.is_some() {
                 ("eject", "Unmount")
             } else {
@@ -4676,7 +4697,7 @@ impl Browser {
                     ),
             );
         }
-        r.child(end)
+        r.when(!side || actionable, |r| r.child(end))
     }
 }
 impl Browser {
