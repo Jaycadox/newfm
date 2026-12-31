@@ -27,11 +27,17 @@ PY
 wtype -k Shift_L -s 100 -k Escape -s 300
 click_at 89 831
 grep -q '"accent": 5' "$settings"
+click_at 142 716
+grep -q '"folder_layout": "Auto"' "$settings"
+grep -q '"accent": 5' "$settings"
+click_at 54 716
+grep -q '"folder_layout": "None"' "$settings"
+grep -q '"accent": 5' "$settings"
 click_at 90 802
 sleep .2
 grim setup-theme.png
 wtype -k Shift_L -s 100 -k Escape -s 300
-click_at 174 719
+click_at 174 686
 grep -q '"setup_dismissed": true' "$settings"
 kill "$pid"; wait "$pid" || true
 "$app" "$HOME/Setup" >"$tmp/setup-log" 2>&1 &

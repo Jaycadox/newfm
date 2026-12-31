@@ -14,7 +14,7 @@ click_at 892 446
 sleep .25
 grim preset-advanced.png
 grep -q '"folder_layout": "Auto"' "$settings"
-grep -q '"ui_theme": "OLED Black"' "$settings"
+grep -q '"ui_theme": "Graphite"' "$settings"
 grep -q '"program_terminal": "Never"' "$settings"
 grep -q '"close_program": "Detach"' "$settings"
 kill "$pid"; wait "$pid" || true

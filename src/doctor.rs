@@ -234,6 +234,10 @@ fn features(has: impl Fn(&str) -> bool) -> Vec<Check> {
     rows
 }
 
+pub fn needs_attention(checks: &[Check]) -> bool {
+    checks.iter().any(|check| check.status != Status::Ready)
+}
+
 pub fn scan() -> Vec<Check> {
     let dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
     let system = services(gio::BusType::System);
@@ -291,6 +295,14 @@ mod tests {
             .find(|r| r.feature == feature)
             .unwrap()
     }
+    #[test]
+    fn quick_setup_only_flags_incomplete_features() {
+        assert!(!needs_attention(&[]));
+        assert!(!needs_attention(&features(|_| true)));
+        assert!(needs_attention(&features(|id| id != "lsblk")));
+        assert!(needs_attention(&features(|id| id != "git")));
+    }
+
     #[test]
     fn builtins_do_not_require_fallbacks() {
         for title in [

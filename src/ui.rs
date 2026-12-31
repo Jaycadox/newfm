@@ -269,18 +269,9 @@ impl ChoiceLayout {
             .when_some(glyph, |d, g| d.child(icon(g, 16., p.soft)))
             .when(glyph.is_none(), |d| d.pl(dp(24.)).text_color(rgb(p.soft)))
             .child(label);
-        let group = row()
-            .h(dp(29.))
-            .flex_shrink_0()
+        let group = segment_group(choices)
             .when(self.stacked, |d| d.w_full())
-            .when(!self.stacked, |d| d.w(self.width))
-            .rounded(dp(5.))
-            .bg(rgb(p.bg))
-            .border_1()
-            .border_color(rgb(p.line))
-            .p(dp(1.))
-            .gap(dp(1.))
-            .children(choices);
+            .when(!self.stacked, |d| d.w(self.width));
         row()
             .flex_shrink_0()
             .px_2()
@@ -291,6 +282,20 @@ impl ChoiceLayout {
             .child(title)
             .child(group)
     }
+}
+
+fn segment_group(choices: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+    let p = palette();
+    row()
+        .h(dp(29.))
+        .flex_shrink_0()
+        .rounded(dp(5.))
+        .bg(rgb(p.bg))
+        .border_1()
+        .border_color(rgb(p.line))
+        .p(dp(1.))
+        .gap(dp(1.))
+        .children(choices)
 }
 
 fn segment(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
@@ -2969,9 +2974,6 @@ impl Browser {
         self.settings.apply_preset(preset);
         self.theme_gallery = false;
         self.scale_drag = None;
-        appearance::apply(&self.settings, cx);
-        self.refresh_code_mode(cx);
-        self.color_code(cx);
         if hidden != self.settings.hidden {
             self.reproject(cx);
         } else {
@@ -2987,23 +2989,32 @@ impl Browser {
             cx,
             |s, _, cx| s.select_preset(Preset::Default, cx),
         );
+        let (choices, matched) = self.preset_choices("preset", cx);
+        let label = row()
+            .flex_1()
+            .child(title)
+            .when(!matched, |d| d.child(small("Custom")));
+        layout.line(Some("layers"), label, choices)
+    }
+
+    fn preset_choices(&self, id: &'static str, cx: &Context<Self>) -> ([Stateful<Div>; 2], bool) {
         let mut matched = false;
         let choices = [
             (
                 Preset::Default,
                 "Default",
-                "Graphite · Double-click folders · One list · Terminal on output",
+                "Double-click folders · One list · Terminal on output",
             ),
             (
                 Preset::Advanced,
                 "Advanced",
-                "OLED Black · Compact rows · Single-click folders · Vertical split · No automatic terminal · Detach on close",
+                "Compact rows · Single-click folders · Auto split · No automatic terminal · Detach on close",
             ),
         ];
         let choices = choices.map(|(preset, label, hint)| {
             let active = self.settings.matches_preset(preset);
             matched |= active;
-            segment(("preset", preset as usize), label)
+            segment((id, preset as usize), label)
                 .when(active, |d| d.bg(self.tint()))
                 .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
                 .on_mouse_down(
@@ -3016,11 +3027,7 @@ impl Browser {
                     }),
                 )
         });
-        let label = row()
-            .flex_1()
-            .child(title)
-            .when(!matched, |d| d.child(small("Custom")));
-        layout.line(Some("layers"), label, choices)
+        (choices, matched)
     }
 
     pub(crate) fn service_action(&mut self, action: service::Action, cx: &mut Context<Self>) {

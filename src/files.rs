@@ -768,7 +768,6 @@ impl Preset {
         match self {
             Self::Default => Settings::default(),
             Self::Advanced => Settings {
-                ui_theme: "OLED Black".into(),
                 compact: true,
                 single_click_folders: true,
                 combine_toolbar: true,
@@ -783,9 +782,14 @@ impl Preset {
 }
 
 impl Settings {
-    // Only preferences exposed in the settings panel belong to a preset.
+    // Presets change browser behavior while preserving appearance and editor preferences.
     pub fn apply_preset(&mut self, preset: Preset) {
         *self = Self {
+            ui_theme: std::mem::take(&mut self.ui_theme),
+            ui_scale: self.ui_scale,
+            accent: self.accent,
+            syntax_theme: std::mem::take(&mut self.syntax_theme),
+            vim: self.vim,
             fonts: self.fonts.clone(),
             setup_dismissed: self.setup_dismissed,
             fast_reopen: self.fast_reopen,
@@ -803,11 +807,7 @@ impl Settings {
     // leaves a stale preset selected, even after a restart.
     pub fn matches_preset(&self, preset: Preset) -> bool {
         let p = preset.settings();
-        self.ui_theme == p.ui_theme
-            && self.ui_scale == p.ui_scale
-            && self.accent == p.accent
-            && self.syntax_theme == p.syntax_theme
-            && self.compact == p.compact
+        self.compact == p.compact
             && self.no_previews == p.no_previews
             && self.large == p.large
             && self.hidden == p.hidden
@@ -820,7 +820,6 @@ impl Settings {
             && self.common_sense == p.common_sense
             && self.mounts_first == p.mounts_first
             && self.pin_mode == p.pin_mode
-            && self.vim == p.vim
             && self.folder_layout == p.folder_layout
             && (self.folder_layout == FolderLayout::None
                 || self.split_on_overflow == p.split_on_overflow)
@@ -842,9 +841,13 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
     s.reverse = false;
     s.columns[1].width = 143;
     s.sidebar = serde_json::from_str(r#"{"categories":["Storage","Places","Bookmarks"]}"#).unwrap();
-    let original = serde_json::to_value(&s).unwrap();
+    s.ui_theme = "OLED Black".into();
+    s.syntax_theme = "Catppuccin Latte".into();
+    s.accent = 2;
     s.vim = true;
     s.ui_scale = 125;
+    assert!(s.matches_preset(Preset::Default));
+    let original = serde_json::to_value(&s).unwrap();
     s.hidden = false;
     s.no_sidebar = true;
     assert!(!s.matches_preset(Preset::Default));
@@ -858,7 +861,7 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
     assert_eq!(s.close_program, crate::terminal::CloseAction::Detach);
     let mut restored: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
     assert!(restored.matches_preset(Preset::Advanced));
-    restored.accent = 2;
+    restored.compact = false;
     assert!(!restored.matches_preset(Preset::Advanced));
     restored.apply_preset(Preset::Default);
     assert_eq!(serde_json::to_value(restored).unwrap(), original);

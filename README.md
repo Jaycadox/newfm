@@ -41,9 +41,9 @@ For additional formats and integrations on Arch Linux, install the packages you 
 
 ## Quick setup
 
-At the bottom of Places, choose a theme, pick an accent, or enable the background service. Dismiss the tile with **×** and bring it back from **Settings → Quick setup → Show**.
+At the bottom of Places, switch presets, choose a theme, pick an accent, or enable the background service. Dismiss the tile with **×** and bring it back from **Settings → Quick setup → Show**.
 
-Open **Doctor** from the tile, Settings or the command palette. The score counts fully available features. The report groups features into **Limited**, **Unavailable** and **Available** and refreshes every two seconds while open. Search by feature, provider or status. Hover for details or click an incomplete feature to copy its missing requirements. Optional fallbacks do not lower the score. Checks cover availability only. A detected tool can still lack codecs, permissions or a working desktop session.
+**Doctor** appears in Quick setup only when a feature is limited or unavailable. You can always open it from Settings or the command palette. The score counts fully available features. The report groups features into **Limited**, **Unavailable** and **Available** and refreshes every two seconds while open. Search by feature, provider or status. Hover for details or click an incomplete feature to copy its missing requirements. Optional fallbacks do not lower the score. Checks cover availability only. A detected tool can still lack codecs, permissions or a working desktop session.
 
 ## Fast startup
 
@@ -115,7 +115,7 @@ Start typing, press **/** or click the folder and file counts in the toolbar to 
 
 Entering a directory with one visible item selects it automatically. Press Enter to open it or Space to preview it.
 
-Choose **Default** or **Advanced** at the top of **Settings** (Ctrl+,). Default uses Graphite, double-click navigation and one list. Advanced uses OLED Black, compact rows, single-click folders, combined tabs and toolbar, sticky pins and automatic folder/file splitting. Advanced also disables automatic terminals and detaches running programs when you close their tabs. Both presets reset the visible preferences, including UI scale, accent, syntax theme and Vim mode. They preserve fonts, bookmarks, sidebar ordering, columns, sorting and saved folder views. **Custom** appears when your preferences differ from both presets.
+Choose **Default** or **Advanced** in Quick setup or at the top of **Settings** (Ctrl+,). Default uses double-click navigation and one list. Advanced uses compact rows, single-click folders, combined tabs and toolbar, sticky pins and automatic folder/file splitting. Advanced also disables automatic terminals and detaches running programs when you close their tabs. Both presets preserve your theme, UI scale, accent, fonts, smoothing, syntax theme, Vim mode, bookmarks, sidebar ordering, columns, sorting and saved folder views. Settings shows **Custom** when browser behavior differs from both presets.
 
 In Settings, **Single-click to open folders** and **Single-click to open files** work independently in Details and Grid. Both are off on a fresh install. If you previously enabled single-click opening, it carries over to folders only. Double-click or press Enter to open a file.
 

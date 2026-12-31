@@ -104,7 +104,8 @@ impl Browser {
                             })
                             .on_click(cx.listener(|s, _, w, cx| s.toggle_setup(w, cx))),
                     ),
-            );
+            )
+            .child(segment_group(self.preset_choices("setup-preset", cx).0).my(dp(2.)));
         if standby::available() {
             let enabled = self.prewarm.enabled;
             let error = self.prewarm.error.clone();
@@ -139,25 +140,24 @@ impl Browser {
                     })),
             );
         }
-        tile = tile
-            .child(
+        if doctor::needs_attention(&self.doctor) {
+            tile = tile.child(
                 line("setup-doctor")
                     .child(icon("pulse", 15., p.soft))
                     .child(div().flex_1().truncate().child("Doctor"))
                     .child(small(self.score()).text_color(rgb(p.text)))
                     .child(icon("chevron-right", 12., p.soft))
                     .on_click(cx.listener(|s, _, w, cx| s.run(Doctor, w, cx))),
-            )
-            .child(
-                line("setup-theme")
-                    .child(icon("monitor", 15., p.soft))
-                    .child(div().flex_1().truncate().child("Theme"))
-                    .child(small(p.name))
-                    .child(icon("chevron-right", 12., p.soft))
-                    .on_click(
-                        cx.listener(|s, _, w, cx| s.popup(Settings, "ui theme".into(), w, cx)),
-                    ),
             );
+        }
+        tile = tile.child(
+            line("setup-theme")
+                .child(icon("monitor", 15., p.soft))
+                .child(div().flex_1().truncate().child("Theme"))
+                .child(small(p.name))
+                .child(icon("chevron-right", 12., p.soft))
+                .on_click(cx.listener(|s, _, w, cx| s.popup(Settings, "ui theme".into(), w, cx))),
+        );
         let mut swatches = [0, 1, 4, 5, 6, 7, 8, 9];
         if self.settings.accent < 12 && !swatches.contains(&self.settings.accent) {
             swatches[7] = self.settings.accent;
