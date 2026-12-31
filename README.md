@@ -29,11 +29,11 @@ The launcher uses the build in `target/release`. On hybrid laptops with a connec
 
 NewFM runs executable ELF files and scripts with a shebang directly. Other files open with xdg-open. Trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv git fontconfig` plus a working graphics driver.
 
-## Fast reopening
+## Fast startup
 
-With **Fast reopening** enabled (the default), closing the main window starts a fresh renderer for up to three minutes. It prepares fonts, icons and graphics pipelines offscreen. It holds no directory listings or file monitors. The next compatible launch transfers one or two absolute paths to it over a same-user Linux socket, then the launcher exits. The renderer reads current settings and permissions and becomes the interactive window. Requests for a different display, GPU, build or configuration root launch independently.
+With **Fast startup** enabled (the default), closing the main window starts a fresh renderer for up to three minutes. It prepares fonts, icons and graphics pipelines offscreen. It holds no directory listings or file monitors. The next compatible launch transfers one or two absolute paths to it over a same-user Linux socket, then the launcher exits. The renderer reads current settings and permissions and becomes the interactive window. Requests for a different display, GPU, build or configuration root launch independently.
 
-For a warm first window, open **Settings → Prewarm at login → Install & enable**. This is optional and needs no administrator access. Hover the label to see the manager and status. **Stop** pauses the service until the next login, **Start** resumes it immediately, and **Disable** keeps it off across launches and updates. Choose **Remove** after disabling to delete the service definition. None of these actions close open windows. **Fast reopening** controls the separate three-minute fallback.
+Choose **Settings → Background service → Enable** to prepare the first window at login. No administrator access is required. **Fast startup** stays checked and locked while the service is enabled. **Disable** stops the service, removes its login registration and restores your previous Fast startup preference. Open windows stay usable.
 
 After seven days without opening a window the service disables itself. The next normal launch restores it. Logging in and preparing an offscreen renderer do not reset this timer. The service uses memory and can keep a discrete GPU awake.
 

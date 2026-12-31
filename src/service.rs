@@ -84,14 +84,6 @@ impl Manager {
             Self::Desktop
         }
     }
-    fn label(self) -> &'static str {
-        match self {
-            Self::Systemd => "systemd",
-            Self::Runit => "runit",
-            Self::OpenRC => "OpenRC",
-            Self::Desktop => "Desktop login",
-        }
-    }
 }
 
 fn root() -> PathBuf {
@@ -282,7 +274,7 @@ fn login_file() -> PathBuf {
 }
 fn login(plan: &Plan, on: bool) -> Result<()> {
     let text = format!(
-        "{MARK}\n[Desktop Entry]\nType=Application\nName=NewFM prewarm\nExec={} --prewarm-login\nNoDisplay=true\nTerminal=false\n",
+        "{MARK}\n[Desktop Entry]\nType=Application\nName=NewFM background service\nExec={} --prewarm-login\nNoDisplay=true\nTerminal=false\n",
         quote(&plan.exe, true)?
     );
     managed(&login_file(), on.then_some(&text), 0o600)
@@ -293,7 +285,7 @@ impl Plan {
         let shell = shell_words::quote(self.exe.to_str().context("Invalid application path")?);
         let text = match self.manager {
             Manager::Systemd => format!(
-                "{MARK}\n[Unit]\nDescription=NewFM prewarm\nPartOf=graphical-session.target\n[Service]\nType=exec\nExecStart={} --prewarm-service\n[Install]\nWantedBy=default.target\n",
+                "{MARK}\n[Unit]\nDescription=NewFM background service\nPartOf=graphical-session.target\n[Service]\nType=exec\nExecStart={} --prewarm-service\n[Install]\nWantedBy=default.target\n",
                 quote(&self.exe, false)?
             ),
             Manager::Runit => format!("#!/bin/sh\n{MARK}\nexec {shell} --prewarm-service\n"),
@@ -327,7 +319,6 @@ impl Plan {
         Ok(())
     }
     fn start(&self) -> Result<()> {
-        let _ = fs::remove_file(runtime().join("stopped"));
         let session_changed = capture_display()?;
         if active() {
             if session_changed {
@@ -611,8 +602,7 @@ pub fn dispatch(arg: &std::ffi::OsStr) -> Option<Result<()>> {
     })())
 }
 
-// Executed off the first-frame path. A stopped service stays stopped until
-// login. Only an automatic seven-day suspension is undone by opening a window.
+// Only an automatic seven-day suspension is undone by opening a window.
 pub fn opened() -> Result<()> {
     if !state().exists() {
         return Ok(());
@@ -637,7 +627,7 @@ pub fn opened() -> Result<()> {
         plan.enable()?;
     }
     save(&plan)?;
-    if wake || (!active() && !runtime().join("stopped").exists()) {
+    if wake || !active() {
         plan.start()?;
     } else {
         let session_changed = capture_display()?;
@@ -654,18 +644,12 @@ pub fn opened() -> Result<()> {
 pub enum Action {
     Inspect,
     Enable,
-    Start,
-    Stop,
     Disable,
-    Remove,
 }
 #[derive(Default)]
 pub struct Panel {
     pub busy: bool,
-    pub label: String,
     pub enabled: bool,
-    pub installed: bool,
-    pub running: bool,
     pub error: Option<String>,
 }
 fn change(action: Action) -> Result<()> {
@@ -674,7 +658,9 @@ fn change(action: Action) -> Result<()> {
     }
     let _lock = lock()?;
     let existing = load()?;
-    let installed = existing.is_some();
+    if action == Action::Disable && existing.is_none() {
+        return Ok(());
+    }
     let mut plan = if let Some(plan) = existing {
         plan
     } else {
@@ -696,30 +682,24 @@ fn change(action: Action) -> Result<()> {
             save(&plan)?;
             plan.start()?;
         }
-        Action::Start if plan.mode == Mode::Enabled => plan.start()?,
-        Action::Stop => {
-            write(&runtime().join("stopped"), b"", 0o600)?;
-            plan.stop(false)?;
-        }
-        Action::Disable | Action::Remove if installed => {
+        Action::Disable => {
             let was_enabled = plan.mode == Mode::Enabled;
             plan.mode = Mode::Disabled;
             save(&plan)?;
-            if was_enabled || action == Action::Disable {
+            if was_enabled {
                 plan.disable(false)?;
             } else if active() {
                 plan.stop(false)?;
             }
             let _ = fs::remove_file(runtime().join("session.json"));
-            if action == Action::Remove {
+            if unit(plan.manager).try_exists()? {
                 managed(&unit(plan.manager), None, 0o600)?;
                 if plan.manager == Manager::Systemd {
                     systemctl(&["daemon-reload"])?;
                 }
-                fs::remove_file(state())?;
             }
         }
-        _ => bail!("Refresh settings and try again"),
+        Action::Inspect => unreachable!(),
     }
     Ok(())
 }
@@ -728,7 +708,7 @@ pub fn update(action: Action) -> Panel {
         if action == Action::Inspect {
             return Ok(());
         }
-        let starting = matches!(action, Action::Enable | Action::Start);
+        let starting = action == Action::Enable;
         for _ in 0..100 {
             if active() == starting {
                 return Ok(());
@@ -736,7 +716,7 @@ pub fn update(action: Action) -> Panel {
             std::thread::sleep(Duration::from_millis(20));
         }
         bail!(
-            "The prewarm service did not {}. Check the user service log.",
+            "The background service did not {}. Check the user service log.",
             if starting { "start" } else { "stop" }
         )
     });
@@ -746,24 +726,9 @@ pub fn update(action: Action) -> Panel {
         .or_else(|| plan.as_ref().err().map(|e| anyhow::anyhow!("{e:#}")))
         .map(|e| format!("{e:#}"));
     let plan = plan.unwrap_or_default();
-    let enabled = plan.as_ref().is_some_and(|p| p.mode == Mode::Enabled);
-    let running = active();
-    let manager = plan.as_ref().map_or_else(Manager::detect, |p| p.manager);
-    let status = if running {
-        "Running"
-    } else if enabled {
-        "Stopped"
-    } else if plan.is_some() {
-        "Disabled"
-    } else {
-        "Not installed"
-    };
     Panel {
         busy: false,
-        label: format!("{} · {status}", manager.label()),
-        enabled,
-        installed: plan.is_some(),
-        running,
+        enabled: plan.is_some_and(|p| p.mode != Mode::Disabled),
         error,
     }
 }
@@ -877,8 +842,13 @@ mod tests {
             plan.start()?;
             let guard = fs::File::create(runtime().join("running"))?;
             guard.lock()?;
-            plan.disable(false)?;
+            save(&plan)?;
+            change(Action::Disable)?;
             assert!(!login_file().exists());
+            assert!(!unit(manager).exists());
+            assert_eq!(load()?.unwrap().mode, Mode::Disabled);
+            opened()?;
+            assert!(!update(Action::Inspect).enabled);
         }
         let calls = fs::read_to_string(crate::files::home().join("calls"))?;
         for arg in [

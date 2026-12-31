@@ -2712,8 +2712,30 @@ impl Browser {
     fn service_controls(&self, cx: &Context<Self>) -> Div {
         use service::Action;
         let p = &self.prewarm;
-        let status = p.label.clone();
-        let mut line = row()
+        let action = if p.enabled {
+            Action::Disable
+        } else {
+            Action::Enable
+        };
+        let toggle = button("background-service")
+            .w_auto()
+            .min_w(dp(70.))
+            .px_2()
+            .child(if p.enabled { "Disable" } else { "Enable" })
+            .when(p.enabled, |d| {
+                d.bg(rgba(0xe74c4226))
+                    .text_color(rgb(if palette().light { 0xb62020 } else { 0xff8982 }))
+                    .hover(|d| d.bg(rgba(0xe74c4240)))
+            })
+            .when(!p.enabled, |d| d.bg(self.tint()))
+            .when(p.busy, |d| d.opacity(0.5))
+            .when(!p.busy, |d| {
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, _, cx| s.service_action(action, cx)),
+                )
+            });
+        let line = row()
             .h(dp(40.))
             .flex_shrink_0()
             .px_2()
@@ -2721,61 +2743,12 @@ impl Browser {
             .border_t_1()
             .border_color(rgb(palette().line))
             .child(icon("rocket-launch", 16., palette().soft))
-            .child(
-                div()
-                    .id("prewarm-status")
-                    .flex_1()
-                    .truncate()
-                    .child("Prewarm at login")
-                    .tooltip(move |w, cx| {
-                        gpui::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
-                    }),
-            )
-            .when(p.busy, |d| d.child(small("Working…")));
-        let action = |label: &'static str, a: Action| {
-            button(label).w_auto().px_2().child(label).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, _, cx| s.service_action(a, cx)),
-            )
-        };
-        if !p.busy {
-            if p.enabled {
-                line = line
-                    .child(if p.running {
-                        action("Stop", Action::Stop)
-                            .bg(rgba(0xe74c4226))
-                            .text_color(rgb(if palette().light { 0xb62020 } else { 0xff8982 }))
-                            .hover(|d| d.bg(rgba(0xe74c4240)))
-                    } else {
-                        action("Start", Action::Start)
-                    })
-                    .child(action("Disable", Action::Disable));
-            } else {
-                line = line.child(
-                    action(
-                        if p.installed {
-                            "Enable"
-                        } else {
-                            "Install & enable"
-                        },
-                        Action::Enable,
-                    )
-                    .bg(self.tint()),
-                );
-                if p.installed {
-                    line = line.child(action("Remove", Action::Remove));
-                }
-            }
-        }
-        let hint = if p.enabled && !p.running {
-            "Stopped until next login."
-        } else {
-            "Pauses after 7 days unused."
-        };
+            .child(div().flex_1().truncate().child("Background service"))
+            .child(toggle);
         let mut body = col()
             .flex_shrink_0()
             .child(line)
-            .child(small(hint).pl(dp(32.)).pb_2());
+            .child(small("Pauses after 7 days unused.").pl(dp(32.)).pb_2());
         if let Some(e) = &p.error {
             body = body.child(
                 div()
@@ -2906,9 +2879,9 @@ impl Browser {
             ),
             (
                 "flash",
-                "Fast reopening",
-                "Keep a graphics process ready for three minutes after closing for faster startup",
-                s.fast_reopen,
+                "Fast startup",
+                "Fast reopening after closing",
+                self.prewarm.enabled || s.fast_reopen,
             ),
         ];
         let matches = toggles.map(|(_, title, detail, _)| {
@@ -2940,12 +2913,21 @@ impl Browser {
                     .child(icon(glyph, 16., palette().soft))
                     .child(div().flex_1().child(label))
             };
+            let forced = i == 12 && self.prewarm.enabled;
+            let locked = forced || (i == 12 && self.prewarm.busy);
+            let tick = if forced {
+                palette().soft
+            } else {
+                self.accent()
+            };
             body = body.child(
-                line.cursor_pointer()
+                line.when(!locked, |d| d.cursor_pointer().hover(|d| d.bg(rgb(palette().hover))))
                     .id(("preference", i))
                     .when(i == 12, |d| {
-                        d.tooltip(|w, cx| {
-                            let hint = if standby::persistent() {
+                        d.tooltip(move |w, cx| {
+                            let hint = if forced {
+                                "Always on while the background service is enabled."
+                            } else if standby::persistent() {
                                 "Keep a renderer ready between windows for this session."
                             } else {
                                 "Keep a renderer ready for three minutes after closing."
@@ -2959,19 +2941,18 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new(hint).build(w,cx)
                         })
                     })
-                    .hover(|d| d.bg(rgb(palette().hover)))
                     .child(
                         row()
                             .size(dp(16.))
                             .justify_center()
                             .rounded(dp(3.))
                             .border_1()
-                            .border_color(rgb(if on { self.accent() } else { palette().soft }))
+                            .border_color(rgb(if on { tick } else { palette().soft }))
                             .when(on, |d| {
-                                d.bg(rgb(self.accent())).child(icon("check", 14., 0xffffff))
+                                d.bg(rgb(tick)).child(icon("check", 14., 0xffffff))
                             }),
                     )
-                    .on_mouse_down(
+                    .when(!locked, |d| d.on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |b, _, _, cx| {
                             let s = &mut b.settings;
@@ -3000,11 +2981,11 @@ impl Browser {
                                 b.refresh_folder_order(cx)
                             }
                         }),
-                    ),
+                    )),
             );
         }
         if standby::available()
-            && "prewarm at login user service startup fast reopening systemd runit openrc autostart"
+            && "background service prewarm at login user service startup fast startup fast reopening systemd runit openrc autostart"
                 .contains(&query)
         {
             found = true;

@@ -48,7 +48,6 @@ pub fn prepare() {
     if !REARM.load(std::sync::atomic::Ordering::Relaxed)
         || cfg!(feature = "ui-test")
         || !available()
-        || managed()
         || service::active()
     {
         return;
