@@ -360,6 +360,14 @@ impl Browser {
             self.prepare_fonts(cx);
         }
         if a == SyntaxTheme {
+            if let Some(index) = text::matches(&self.query)
+                .iter()
+                .position(|&i| text::SCHEMES[i].0 == text::scheme(&self.settings.syntax_theme).0)
+            {
+                self.highlight = index;
+                self.menu_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest);
+            }
             text::prepare_samples(cx)
         }
         if a == Location {
@@ -1383,8 +1391,9 @@ impl Browser {
                 }
                 .max(1);
                 self.highlight = (self.highlight + if key == "down" { 1 } else { n - 1 }) % n;
-                if a.is_font() {
+                if a.is_font() || a == SyntaxTheme {
                     self.font_scroll = false;
+                    self.font_held = false;
                     self.preview_highlight(cx);
                 }
                 self.menu_scroll

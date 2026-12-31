@@ -29,12 +29,48 @@ pub fn database() -> Arc<resvg::usvg::fontdb::Database> {
         .clone()
 }
 
+#[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Face {
+    pub weight: Weight,
+    pub italic: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Weight {
+    Light,
+    #[default]
+    Regular,
+    Medium,
+    Semibold,
+    Bold,
+    Black,
+}
+
+impl Face {
+    pub fn font(self, family: SharedString) -> gpui::Font {
+        use Weight::*;
+        let mut f = gpui::font(family);
+        f.weight = gpui::FontWeight(match self.weight {
+            Light => 300.,
+            Regular => 400.,
+            Medium => 500.,
+            Semibold => 600.,
+            Bold => 700.,
+            Black => 900.,
+        });
+        if self.italic { f.italic() } else { f }
+    }
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Fonts {
     pub interface: String,
     #[serde(alias = "code")]
     pub monospace: String,
+    pub interface_face: Face,
+    pub monospace_face: Face,
     pub interface_size: f32,
     pub monospace_size: f32,
 }
@@ -47,6 +83,8 @@ impl Default for Fonts {
         Self {
             interface: String::new(),
             monospace: String::new(),
+            interface_face: Face::default(),
+            monospace_face: Face::default(),
             interface_size: UI_SIZE,
             monospace_size: MONO_SIZE,
         }
@@ -54,6 +92,19 @@ impl Default for Fonts {
 }
 
 impl Fonts {
+    pub fn ui_font(&self) -> gpui::Font {
+        self.interface_face.font(self.ui())
+    }
+    pub fn mono_font(&self, w: &Window) -> gpui::Font {
+        self.monospace_face.font(self.mono(w))
+    }
+    pub fn face(&self, role: Cmd) -> Face {
+        if role == Cmd::InterfaceFont {
+            self.interface_face
+        } else {
+            self.monospace_face
+        }
+    }
     pub fn clamp_sizes(&mut self) {
         self.interface_size = self.interface_size.clamp(9., 18.);
         self.monospace_size = self.monospace_size.clamp(8., 28.);
@@ -108,6 +159,13 @@ pub fn catalog(names: Vec<String>) -> Vec<Family> {
 }
 
 impl Cmd {
+    pub fn size_range(self) -> (f32, f32) {
+        match self {
+            Self::InterfaceFont => (9., 18.),
+            Self::MonoFont => (8., 28.),
+            _ => unreachable!(),
+        }
+    }
     pub fn is_font(self) -> bool {
         matches!(self, Self::InterfaceFont | Self::MonoFont)
     }
@@ -123,6 +181,7 @@ impl Cmd {
 impl Browser {
     pub fn prepare_fonts(&mut self, cx: &mut Context<Self>) {
         self.filter_fonts();
+        self.select_saved_font();
         if self.families.is_some() {
             return;
         }
@@ -135,8 +194,12 @@ impl Browser {
             let _ = this.update(cx, |s, cx| {
                 s.families = Some(list);
                 s.filter_fonts();
-                if !s.query.is_empty() {
-                    s.preview_highlight(cx);
+                if s.dialog.is_some_and(Cmd::is_font) {
+                    if !s.query.is_empty() {
+                        s.preview_highlight(cx);
+                    } else {
+                        s.select_saved_font();
+                    }
                 }
                 cx.notify();
             });
@@ -150,7 +213,26 @@ impl Browser {
             return;
         };
         let families = self.families.as_deref().unwrap_or_default();
-        self.font_options = Arc::new(filtered(families, role, &self.query));
+        let mut choices = filtered(families, role, &self.query);
+        if self.families.is_none() && self.query.is_empty() && !self.current_font(role).is_empty() {
+            choices.push(self.current_font(role).to_owned().into());
+        }
+        self.font_options = Arc::new(choices);
+    }
+    fn select_saved_font(&mut self) {
+        let Some(role) = self.dialog.filter(|a| a.is_font()) else {
+            return;
+        };
+        let name = if role == Cmd::InterfaceFont {
+            &self.fonts().interface
+        } else {
+            &self.fonts().monospace
+        };
+        if let Some(index) = self.font_options.iter().position(|f| f.as_ref() == name) {
+            self.highlight = index;
+            self.menu_scroll
+                .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+        }
     }
     pub fn current_font(&self, a: Cmd) -> &str {
         let f = &self.settings.fonts;
@@ -164,7 +246,7 @@ impl Browser {
         self.font_preview.as_ref().unwrap_or(&self.settings.fonts)
     }
     fn candidate(&self, a: Cmd, name: &str) -> Fonts {
-        let mut f = self.settings.fonts.clone();
+        let mut f = self.fonts().clone();
         match a {
             Cmd::InterfaceFont => f.interface = name.into(),
             Cmd::MonoFont => f.monospace = name.into(),
@@ -174,12 +256,12 @@ impl Browser {
     }
     // Keep prospective choices separate from settings. An unrelated save in
     // another pane must never commit a hovered font.
-    fn set_font_preview(&mut self, preview: Option<Fonts>, cx: &mut Context<Self>) {
+    pub fn set_font_preview(&mut self, preview: Option<Fonts>, cx: &mut Context<Self>) {
         if self.font_preview == preview {
             return;
         }
         self.font_preview = preview;
-        self.dock.family = self.fonts().monospace.clone().into();
+        ui::appearance::set_text_scale(self.fonts().interface_size);
         let family = self.fonts().ui();
         if Theme::global(cx).font_family != family {
             Theme::update(cx, |theme| theme.font_family = family);
@@ -187,6 +269,8 @@ impl Browser {
         cx.notify();
     }
     pub fn clear_font_preview(&mut self, cx: &mut Context<Self>) {
+        self.font_held = false;
+        self.font_drag = None;
         self.font_scroll = false;
         self.set_font_preview(None, cx);
     }
@@ -194,11 +278,9 @@ impl Browser {
         let Some(a) = self.dialog.filter(|a| a.is_font()) else {
             return;
         };
-        let preview = self
-            .font_options
-            .get(self.highlight)
-            .map(|name| self.candidate(a, name));
-        self.set_font_preview(preview, cx);
+        if let Some(name) = self.font_options.get(self.highlight) {
+            self.set_font_preview(Some(self.candidate(a, name)), cx);
+        }
     }
     pub fn choose_font(
         &mut self,
@@ -207,7 +289,13 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings.fonts = self.candidate(a, &name);
+        let next = self.candidate(a, &name);
+        if next.monospace_size != self.settings.fonts.monospace_size {
+            self.dock.base_size = Some(next.monospace_size);
+            self.dock.font = None;
+        }
+        self.settings.fonts = next;
+        self.dock.face = self.settings.fonts.monospace_face;
         self.dock.family = self.settings.fonts.monospace.clone().into();
         ui::appearance::apply(&self.settings, cx);
         self.persist(cx);

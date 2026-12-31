@@ -239,6 +239,8 @@ struct Browser {
     picker_history: Vec<PickerPage>,
     font_preview: Option<typefaces::Fonts>,
     font_scroll: bool,
+    font_held: bool,
+    font_drag: Option<Bounds<Pixels>>,
     font_options: Arc<Vec<SharedString>>,
     families: Option<Vec<typefaces::Family>>,
     doctor: Vec<doctor::Check>,
@@ -425,8 +427,10 @@ impl Browser {
                 let value = input.read(cx).value().to_string();
                 // Restoring a parent picker already reinstated its selection and scroll.
                 if this.query == value
-                    && (matches!(this.dialog, Some(Cmd::Palette | Cmd::Settings))
-                        || this.dialog.is_some_and(Cmd::is_font))
+                    && (matches!(
+                        this.dialog,
+                        Some(Cmd::Palette | Cmd::Settings | Cmd::SyntaxTheme)
+                    ) || this.dialog.is_some_and(Cmd::is_font))
                 {
                     return;
                 }
@@ -444,8 +448,9 @@ impl Browser {
                     this.scrolls.settings.set_offset(Default::default());
                 }
                 this.highlight = 0;
+                this.font_scroll = false;
+                this.font_held = false;
                 if this.dialog.is_some_and(Cmd::is_font) {
-                    this.font_scroll = false;
                     this.filter_fonts();
                     this.preview_highlight(cx);
                 }
@@ -587,6 +592,8 @@ impl Browser {
             picker_history: Vec::new(),
             font_preview: None,
             font_scroll: false,
+            font_held: false,
+            font_drag: None,
             font_options: Arc::default(),
             families: None,
             doctor: vec![],

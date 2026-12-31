@@ -85,7 +85,9 @@ impl Palette {
     }
 }
 pub const SAMPLE: &str = r#"fn greet() { print!("Hi"); }  // 42"#;
+pub const DEMO: &str = include_str!("../assets/syntax-sample.rs");
 pub struct Sample {
+    pub code: Vec<Line>,
     pub palette: Palette,
     pub spans: Vec<(Range<usize>, u32)>,
 }
@@ -107,7 +109,16 @@ fn samples() -> Vec<Sample> {
                     (start..pos, color(style.foreground))
                 })
                 .collect();
+            let code = read(
+                &("catalog.rs".into(), 0, DEMO.len() as u64, s),
+                Some(DEMO.into()),
+                || true,
+                |_| {},
+            )
+            .expect("in-memory syntax sample")
+            .lines;
             Sample {
+                code,
                 palette: Palette::new(s),
                 spans,
             }
@@ -522,6 +533,7 @@ fn syntax_palette_catalog() {
     assert_eq!(previews.len(), 29);
     for (&(id, name), sample) in SCHEMES.iter().zip(&previews) {
         assert_eq!(scheme(id.as_name()), (id, name));
+        assert!(sample.code.len() > 60 && sample.code[1].colors.len() > 3);
         assert_ne!(sample.palette.bg, sample.palette.fg, "{name}");
         assert!(
             sample.spans.iter().any(|(_, c)| *c != sample.palette.fg),

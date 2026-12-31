@@ -297,7 +297,7 @@ impl Browser {
                         .size_full()
                         .px(dp(10.))
                         .py(dp(5.))
-                        .font_family(dock.font_family(w))
+                        .font(dock.face.font(dock.font_family(w)))
                         .text_size(dp(dock.font_size()))
                         .line_height(px(line_height))
                         .children(lines.into_iter().map(|line| {

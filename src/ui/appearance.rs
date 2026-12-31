@@ -77,6 +77,10 @@ pub(super) fn palette() -> PaletteColors {
     CURRENT.get()
 }
 
+pub(crate) fn set_text_scale(size: f32) {
+    TEXT_SCALE.set(size / typefaces::UI_SIZE);
+}
+
 pub(super) fn text_dp(size: f32) -> Pixels {
     dp(size * TEXT_SCALE.get())
 }
@@ -91,7 +95,7 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
         p.accent = color;
     }
     CURRENT.set(p);
-    TEXT_SCALE.set(settings.fonts.interface_size / typefaces::UI_SIZE);
+    set_text_scale(settings.fonts.interface_size);
     SCALE.set(settings.ui_scale as f32 / 100.);
     let mode = if p.light {
         ThemeMode::Light

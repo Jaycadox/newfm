@@ -352,8 +352,13 @@ impl Browser {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
-        if key == Surface::Picker && self.dialog.is_some_and(Cmd::is_font) {
+        if key == Surface::Picker
+            && self
+                .dialog
+                .is_some_and(|a| a.is_font() || a == Cmd::SyntaxTheme)
+        {
             self.font_scroll = true;
+            self.font_held = false;
         }
         if e.modifiers.control
             && let Surface::Files(i, _) = key

@@ -357,7 +357,7 @@ impl Browser {
             };
             shell = shell.child(
                 tabs.child(div().flex_1())
-                    .child(small(mode).pr_2().font_family(self.fonts().mono(w))),
+                    .child(small(mode).pr_2().font(self.fonts().mono_font(w))),
             );
             let mut body = col()
                 .id("property-body")

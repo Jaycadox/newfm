@@ -55,5 +55,56 @@ click_at 930 445
 grep -q '"compact": true' "$XDG_CONFIG_HOME/newfm/settings.json"
 click_at 541 445
 grep -q '"compact": false' "$XDG_CONFIG_HOME/newfm/settings.json"
+# Preview the terminal, drag the size slider, hold a family and style it.
+font_keys -M ctrl -k a -m ctrl -d 15 fonts
+click_at 650 465
+sleep .35
+grim font-terminal.png
+font_keys -d 12 'DejaVu Sans Mono'
+click_at 970 278
+move_cursor 950 205
+echo "950 205 1" >&3
+move_cursor 1000 205
+echo "1000 205 0" >&3
+click_at 1175 233
+click_at 1300 233
+grim font-styled.png
+check_sizes 12.5 12
+font_keys -k Escape
+check_sizes 12.5 12
+# Previewing a different syntax palette should not recolor the saved theme.
+font_keys -M ctrl -k a -m ctrl -d 12 syntax
+click_at 680 446
+sleep .6
+grim font-code.png
+font_keys -d 15 latte
+grim font-latte.png
+font_keys -k Escape
+python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
+from PIL import Image
+import json, sys
+def bg(name):
+    return Image.open('font-'+name+'.png').convert('RGB').crop((0,0,680,500))
+assert bg('terminal').getpixel((0,0)) == (17,20,25)
+assert bg('terminal').tobytes() != bg('styled').tobytes()
+assert sum(bg('code').getpixel((0,0))) < 270
+assert sum(bg('latte').getpixel((0,0))) > 620
+assert 'latte' not in json.load(open(sys.argv[1]))['syntax_theme'].lower()
+PY
+font_keys -M ctrl -k a -m ctrl -d 15 fonts
+click_at 650 465
+font_keys -d 12 'DejaVu Sans Mono'
+click_at 1000 205
+click_at 1175 233
+click_at 1300 233
+click_at 1295 205
+python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))['fonts']
+assert f['monospace'] == 'DejaVu Sans Mono', f
+assert f['monospace_size'] > 15 and f['interface_size'] == 12.5, f
+assert f['monospace_face'] == {'weight':'Bold','italic':True}, f
+assert f['interface_face'] == {'weight':'Regular','italic':False}, f
+PY
 kill "$pid"; wait "$pid" || true
 pid=

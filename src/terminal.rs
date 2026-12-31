@@ -33,6 +33,7 @@ pub struct Dock {
     pub font: Option<f32>,
     pub base_size: Option<f32>,
     pub family: SharedString,
+    pub face: typefaces::Face,
     pub panes: Vec<usize>,
     pub sessions: std::collections::BTreeMap<usize, Shell>,
     pub prompt: Option<Prompt>,
@@ -135,6 +136,7 @@ impl Dock {
     pub fn new(fonts: &typefaces::Fonts) -> Self {
         Self {
             family: fonts.monospace.clone().into(),
+            face: fonts.monospace_face,
             base_size: Some(fonts.monospace_size),
             ..Default::default()
         }
@@ -178,7 +180,7 @@ impl Dock {
         let fonts = w.text_system();
         let advance = fonts
             .advance(
-                fonts.resolve_font(&font(self.font_family(w))),
+                fonts.resolve_font(&self.face.font(self.font_family(w))),
                 px(units(self.font_size())),
                 '0',
             )
