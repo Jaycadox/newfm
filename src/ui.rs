@@ -2202,6 +2202,21 @@ impl Browser {
                 );
             }
         }
+        if let Some(start) = t.refreshed {
+            let progress = start.elapsed().as_secs_f32() / 0.17;
+            if progress < 1. {
+                w.request_animation_frame();
+                let wash = if palette().light {
+                    0x00000000
+                } else {
+                    0xffffff00
+                };
+                let alpha = (18. * (1. - progress).powi(2)) as u32;
+                d = d
+                    .relative()
+                    .child(div().absolute().inset_0().bg(rgba(wash | alpha)));
+            }
+        }
         d
     }
     fn pane(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
@@ -4072,6 +4087,13 @@ impl Browser {
         } else {
             return false;
         };
+        if key == "f5" {
+            self.reload_folder(PREVIEW, cx);
+            return true;
+        }
+        if self.cross_split(PREVIEW, key, m, w, cx) {
+            return true;
+        }
         let Some(t) = self.folder_preview.as_mut() else {
             return false;
         };
@@ -4681,6 +4703,78 @@ impl Browser {
             });
         }
         (sections, layout, available - 1.)
+    }
+    pub(crate) fn reload_folder(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(t) = self.view_tab_mut(i) else {
+            return;
+        };
+        if t.access == admin::Access::Requesting {
+            return;
+        }
+        t.refreshing = Some(t.path.clone());
+        if t.access == admin::Access::Listing {
+            self.request_access(i, cx)
+        } else {
+            self.load_target((i != PREVIEW).then_some(i), true, cx)
+        }
+    }
+
+    // Use actual screen coordinates: the two lists can scroll independently,
+    // and a sticky pin group has its own origin and offset on the left.
+    pub(crate) fn cross_split(
+        &mut self,
+        i: usize,
+        key: &str,
+        m: Modifiers,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(key, "left" | "right") {
+            return false;
+        }
+        let (sections, layout, _) = self.sections(i, w);
+        if layout != FolderLayout::Vertical {
+            return false;
+        }
+        let right = key == "right";
+        let height = self.row_height(i);
+        let t = self.view_tab(i);
+        let current = t.cursor.filter(|_| !t.selection.is_empty());
+        let mut y = None;
+        if let Some(j) = current
+            && let Some(source) = sections.iter().find(|s| (s.start..s.end).contains(&j))
+        {
+            if (source.key == "documents") == right {
+                return true;
+            }
+            let h = source.handle.0.borrow().base_handle.clone();
+            let top = f32::from(h.bounds().origin.y);
+            let bottom = top + f32::from(h.bounds().size.height);
+            y = Some(
+                (top + f32::from(h.offset().y) + (j - source.start) as f32 * height + height * 0.5)
+                    .clamp(top, bottom.max(top)),
+            );
+        }
+        let target = sections
+            .iter()
+            .filter(|s| (s.key == "documents") == right && s.start < s.end)
+            .map(|s| {
+                let h = s.handle.0.borrow().base_handle.clone();
+                let top = f32::from(h.bounds().origin.y);
+                let extent = f32::from(h.bounds().size.height);
+                let pos = y.unwrap_or(top + height * 0.5);
+                let local = (pos - top).clamp(0., (extent - 0.01).max(0.));
+                let row = ((local - f32::from(h.offset().y)) / height).floor() as usize;
+                ((pos - top - local).abs(), (s.start + row).min(s.end - 1))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, j)) = target {
+            self.motion.stop();
+            self.view_tab_mut(i).unwrap().pick(j, m.control, m.shift);
+            self.reveal_in(i, j, w);
+            cx.notify();
+        }
+        true
     }
     pub fn reveal(&self, j: usize, w: &Window) {
         self.reveal_in(self.active, j, w)

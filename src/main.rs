@@ -86,6 +86,8 @@ struct Tab {
     cursor: Option<usize>,
     last_click: Option<PathBuf>,
     opening: Option<(PathBuf, Instant)>,
+    refreshing: Option<PathBuf>,
+    refreshed: Option<Instant>,
     entering: bool,
     scroll: UniformListScrollHandle,
     pin_scroll: UniformListScrollHandle,
@@ -120,6 +122,8 @@ impl Tab {
             cursor: None,
             last_click: None,
             opening: None,
+            refreshing: None,
+            refreshed: None,
             entering: true,
             scroll: UniformListScrollHandle::new(),
             pin_scroll: UniformListScrollHandle::new(),
@@ -815,6 +819,9 @@ impl Browser {
             };
             t.loading = false;
             t.scanning = false;
+            if t.refreshing.take().is_some_and(|path| path == t.path) && result.is_ok() {
+                t.refreshed = Some(Instant::now());
+            }
             t.error = None;
             match result {
                 Ok((data, ids)) => {

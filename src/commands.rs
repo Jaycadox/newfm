@@ -831,8 +831,7 @@ impl Browser {
                 self.persist(cx);
                 self.reproject(cx)
             }
-            Refresh if self.tab().access == admin::Access::Listing => self.request_access(idx, cx),
-            Refresh => self.load(idx, true, cx),
+            Refresh => self.reload_folder(idx, cx),
             Grid | List => {
                 self.settings.set_grid(&dir, a == Grid);
                 for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {
@@ -1341,6 +1340,11 @@ impl Browser {
         } else if key == "backspace" {
             self.run(Up, w, cx)
         } else if matches!(key, "down" | "up" | "right" | "left" | "home" | "end") {
+            if self.cross_split(self.active, key, m, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
             let cols = self.columns(w, self.active);
             let pins = if cols > 1 {
                 self.sticky_count(self.active)
