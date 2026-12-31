@@ -215,7 +215,8 @@ impl Browser {
             None
         };
         let weak = token.clone();
-        let cached = file.as_ref().is_some_and(|e| self.text.cached(e));
+        let scheme = text::scheme(&self.settings.syntax_theme).0;
+        let cached = file.as_ref().is_some_and(|e| self.text.cached(e, scheme));
         let task = cx.background_executor().spawn(async move {
             if weak.strong_count() == 0 || !local(&path) || weak.strong_count() == 0 {
                 return None;
@@ -249,7 +250,7 @@ impl Browser {
                 && e.size <= 512 * 1024
                 && thumbs::format(&e.ext).is_none()
             {
-                text = text::warm(e, || weak.strong_count() != 0);
+                text = text::warm(e, scheme, || weak.strong_count() != 0);
             }
             let neighbors = neighbors
                 .into_iter()

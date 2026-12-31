@@ -73,6 +73,8 @@ Click the current sort in the path bar. Select a field again to reverse its orde
 
 Drag the inspector’s left edge to resize it or double-click to reset. Select a folder and press Shift+Space to keep its contents open. Click inside the preview to give it keyboard focus. Ctrl+C and Ctrl+V work in either direction, as do drag and drop and the preview footer buttons. Tab returns focus to the file list. Double-click a preview entry to inspect it.
 
+Code and text previews use **Gruvbox Dark** by default. Open **Settings → Syntax theme** or search for **Syntax theme** in the command palette. The picker shows the same code sample in each of 29 themes. Type to filter, then click a theme or use the arrow keys and Enter. Your choice applies to open previews across windows and persists across launches.
+
 Drag over highlighted text and press Ctrl+C to copy. In fullscreen preview, move the pointer to the bottom to reveal the thumbnail strip. In the grid, hover over a video thumbnail and move horizontally to sample frames without sound on supported local SSDs.
 
 Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon show the Windows 11 application window for EXEs or the document with gears for DLLs.

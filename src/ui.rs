@@ -2030,7 +2030,8 @@ impl Render for Browser {
         if !tiled || video_width > 0. || entry.is_none() {
             self.player.sync(entry, video_width, cx);
         }
-        self.text.request(entry, cx);
+        self.text
+            .request(entry, text::scheme(&self.settings.syntax_theme).0, cx);
         let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
         if self.folder_preview.as_ref().map(|t| &t.path) != folder.as_ref() {
             self.folder_preview = folder.map(|p| {
@@ -2205,6 +2206,35 @@ impl Browser {
         let mut found = "accent color".contains(&query);
         if found {
             body = body.child(colors)
+        }
+        let filter_by_name = !"syntax theme highlighting code colors text preview".contains(&query);
+        if !filter_by_name || !text::matches(&query).is_empty() {
+            found = true;
+            let filter = if filter_by_name {
+                query.clone()
+            } else {
+                String::new()
+            };
+            body = body.child(
+                row()
+                    .id("syntax-theme")
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .child(icon("code-json", 16., SOFT))
+                    .child(div().flex_1().child("Syntax theme"))
+                    .child(small(text::scheme(&s.syntax_theme).1).text_color(rgb(TEXT)))
+                    .child(icon("chevron-right", 15., SOFT))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| s.popup(SyntaxTheme, filter.clone(), w, cx)),
+                    ),
+            );
         }
         for (i, (glyph, title, detail, on)) in [
             (
@@ -2381,7 +2411,7 @@ impl Browser {
                     ),
             );
         }
-        if matches!(a, Palette | Location | Settings) {
+        if matches!(a, Palette | Location | Settings | SyntaxTheme) {
             return self.picker(a, w, cx);
         }
         let n = self.tab().selection.len();
@@ -2574,7 +2604,15 @@ impl Browser {
                 .justify_center()
                 .child(panel.w(px(width.min(560.))).child(self.preferences(w, cx)));
         }
-        let actions = if location {
+        let themes = a == SyntaxTheme;
+        let options = if themes {
+            text::matches(&self.query)
+        } else {
+            vec![]
+        };
+        let current = text::scheme(&self.settings.syntax_theme).0;
+        let family = mono(w);
+        let actions = if location || themes {
             vec![]
         } else {
             self.matches()
@@ -2585,7 +2623,13 @@ impl Browser {
         let dirs = self.suggestions.clone();
         let places = self.places.clone();
         let mounts = self.mounts.clone();
-        let n = if location { dirs.len() } else { actions.len() };
+        let n = if themes {
+            options.len()
+        } else if location {
+            dirs.len()
+        } else {
+            actions.len()
+        };
         let active = self.highlight;
         let entity = cx.weak_entity();
         let query = self.query.clone();
@@ -2610,6 +2654,55 @@ impl Browser {
                             })
                             .id(("match", i))
                             .when(!on, |d| d.hover(|d| d.bg(tint).rounded(px(3.))));
+                        if themes {
+                            let index = options[i];
+                            let (id, name) = text::SCHEMES[index];
+                            line = line
+                                .h(px(36.))
+                                .child(
+                                    div()
+                                        .w(px(18.))
+                                        .when(id == current, |d| d.child(icon("check", 16., TEXT))),
+                                )
+                                .child(div().flex_1().truncate().child(name));
+                            if let Some(sample) =
+                                text::SAMPLES.get().and_then(|samples| samples.get(index))
+                            {
+                                let highlights = sample
+                                    .spans
+                                    .iter()
+                                    .map(|(r, c)| {
+                                        (
+                                            r.clone(),
+                                            HighlightStyle {
+                                                color: Some(rgb(*c).into()),
+                                                ..Default::default()
+                                            },
+                                        )
+                                    })
+                                    .collect::<Vec<_>>();
+                                line = line.child(
+                                    row()
+                                        .w(px((width * 0.5).min(304.)))
+                                        .h(px(26.))
+                                        .rounded_sm()
+                                        .px_2()
+                                        .bg(rgb(sample.palette.bg))
+                                        .text_color(rgb(sample.palette.fg))
+                                        .font_family(family)
+                                        .text_size(px(12.))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(
+                                            StyledText::new(text::SAMPLE)
+                                                .with_highlights(highlights),
+                                        ),
+                                );
+                            }
+                            return line.on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                                let _ = view.update(cx, |s, cx| s.choose_scheme(index, w, cx));
+                            });
+                        }
                         if location {
                             let p = dirs[i].clone();
                             return line
@@ -2670,7 +2763,9 @@ impl Browser {
                     .child(Scrollbar::vertical(&self.menu_scroll)),
             );
         } else {
-            panel = panel.child(div().p_4().child(small(if location {
+            panel = panel.child(div().p_4().child(small(if themes {
+                "No matching themes"
+            } else if location {
                 "No matching folders"
             } else {
                 "No matching commands"
@@ -2684,7 +2779,16 @@ impl Browser {
             .gap_1();
         for (key, desc) in [
             ("↑ ↓", "Navigate"),
-            ("Enter", if location { "Open" } else { "Run" }),
+            (
+                "Enter",
+                if themes {
+                    "Apply"
+                } else if location {
+                    "Open"
+                } else {
+                    "Run"
+                },
+            ),
             ("Tab", "Expand"),
             ("Ctrl+Enter", "Other pane"),
             ("Esc", "Dismiss"),
@@ -2855,6 +2959,7 @@ impl Browser {
                     doc.language,
                     if doc.partial { " · partial" } else { "" }
                 );
+                let palette = doc.palette;
                 let widest = doc.widest;
                 let selection = self.text.selection;
                 let list = uniform_list("code", doc.lines.len(), move |range, _, _| {
@@ -2897,7 +3002,7 @@ impl Browser {
                                 highlights.push((range, style));
                             };
                             if line.colors.is_empty() {
-                                add(0..line.content.len(), TEXT)
+                                add(0..line.content.len(), palette.fg)
                             } else {
                                 for (r, c) in &line.colors {
                                     add(r.clone(), *c)
@@ -2915,7 +3020,7 @@ impl Browser {
                                         .flex_shrink_0()
                                         .pr_2()
                                         .text_right()
-                                        .text_color(rgb(0x777f86))
+                                        .text_color(rgb(palette.gutter))
                                         .child((i + 1).to_string()),
                                 )
                                 .child(text)
@@ -2936,6 +3041,8 @@ impl Browser {
                             .font_family(mono(w))
                             .cursor(CursorStyle::IBeam)
                             .id("code-area")
+                            .bg(rgb(palette.bg))
+                            .text_color(rgb(palette.fg))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|s, e: &MouseDownEvent, w, cx| {

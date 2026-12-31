@@ -33,6 +33,7 @@ commands! {
  List,"Details view","list","ctrl-1";
  Hidden,"Toggle hidden files","eye","ctrl-h";
  Settings,"Settings","settings","ctrl-,";
+ SyntaxTheme,"Syntax theme","code-json","";
  Rename,"Rename","pencil","f2";
  Copy,"Copy","copy","ctrl-c";
  Cut,"Cut","scissors","ctrl-x";
@@ -178,18 +179,22 @@ impl Browser {
         self.highlight = 0;
         self.menu_scroll = UniformListScrollHandle::new();
         self.query = value.clone();
+        if a == SyntaxTheme {
+            text::prepare_samples(cx)
+        }
         if a == Location {
             self.suggest(cx)
         }
         if matches!(
             a,
-            Storage | Settings | Palette | Location | Filter | Rename | File | Folder
+            Storage | Settings | SyntaxTheme | Palette | Location | Filter | Rename | File | Folder
         ) {
             self.input.update(cx, |s, cx| {
                 s.set_placeholder(
                     match a {
                         Storage => "Search drives, mounts and shares…",
                         Settings => "Search settings…",
+                        SyntaxTheme => "Search syntax themes…",
                         Palette if self.context_at.is_some() => "Search actions…",
                         Palette => "Command palette…",
                         Filter => "Search this folder…",
@@ -259,6 +264,11 @@ impl Browser {
         }
         None
     }
+    pub fn choose_scheme(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.settings.syntax_theme = text::SCHEMES[index].0.as_name().into();
+        self.persist(cx);
+        self.dismiss(w, cx);
+    }
     pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = self.dialog else { return };
         let text = self.query.clone();
@@ -283,6 +293,12 @@ impl Browser {
                 && self.available(act)
             {
                 self.run(act, w, cx)
+            }
+            return;
+        }
+        if a == SyntaxTheme {
+            if let Some(&i) = text::matches(&self.query).get(self.highlight) {
+                self.choose_scheme(i, w, cx)
             }
             return;
         }
@@ -987,8 +1003,12 @@ impl Browser {
                 w.prevent_default();
                 return;
             }
-            if matches!(a, Palette | Location | Storage) && matches!(key, "up" | "down") {
-                let n = if a == Storage {
+            if matches!(a, Palette | Location | Storage | SyntaxTheme)
+                && matches!(key, "up" | "down")
+            {
+                let n = if a == SyntaxTheme {
+                    text::matches(&self.query).len()
+                } else if a == Storage {
                     self.storage_matches().len()
                 } else if a == Location {
                     self.suggestions.len()
@@ -1092,6 +1112,10 @@ impl Cmd {
             Grid => ("View", "Browse files as a grid of previews."),
             List => ("View", "Show a sortable table with type, date and size."),
             Hidden => ("View", "Show or hide files beginning with a dot."),
+            SyntaxTheme => (
+                "View",
+                "Change syntax highlighting colors for code and text previews.",
+            ),
             Settings => ("Tools", "Open appearance and behavior preferences."),
             Rename => ("File", "Rename one item or preview a batch pattern."),
             Copy => ("Edit", "Copy selected items to the NewFM clipboard."),

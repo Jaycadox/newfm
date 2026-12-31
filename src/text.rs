@@ -1,23 +1,147 @@
 use super::{Arc, Browser, Context, Entry, PathBuf, UniformListScrollHandle, fs, thumbs};
 use std::{io::Read, ops::Range, sync::LazyLock};
 use syntect::{easy::HighlightLines, parsing::SyntaxSet};
-use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
+use two_face::theme::EmbeddedLazyThemeSet;
+pub use two_face::theme::EmbeddedThemeName as Scheme;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::extra);
 
+// ANSI, base16 and base16-256 use terminal palette indices rather than RGB.
+pub const SCHEMES: &[(Scheme, &str)] = {
+    use Scheme::*;
+    &[
+        (GruvboxDark, "Gruvbox Dark"),
+        (GruvboxLight, "Gruvbox Light"),
+        (CatppuccinFrappe, "Catppuccin Frappe"),
+        (CatppuccinLatte, "Catppuccin Latte"),
+        (CatppuccinMacchiato, "Catppuccin Macchiato"),
+        (CatppuccinMocha, "Catppuccin Mocha"),
+        (ColdarkCold, "Coldark Cold"),
+        (ColdarkDark, "Coldark Dark"),
+        (DarkNeon, "Dark Neon"),
+        (Dracula, "Dracula"),
+        (Github, "GitHub"),
+        (InspiredGithub, "Inspired GitHub"),
+        (Leet, "1337"),
+        (MonokaiExtended, "Monokai Extended"),
+        (MonokaiExtendedBright, "Monokai Extended Bright"),
+        (MonokaiExtendedLight, "Monokai Extended Light"),
+        (MonokaiExtendedOrigin, "Monokai Extended Origin"),
+        (Nord, "Nord"),
+        (OneHalfDark, "One Half Dark"),
+        (OneHalfLight, "One Half Light"),
+        (SolarizedDark, "Solarized Dark"),
+        (SolarizedLight, "Solarized Light"),
+        (SublimeSnazzy, "Sublime Snazzy"),
+        (TwoDark, "Two Dark"),
+        (Zenburn, "Zenburn"),
+        (Base16EightiesDark, "Base16 Eighties Dark"),
+        (Base16MochaDark, "Base16 Mocha Dark"),
+        (Base16OceanDark, "Base16 Ocean Dark"),
+        (Base16OceanLight, "Base16 Ocean Light"),
+    ]
+};
+pub fn scheme(name: &str) -> (Scheme, &'static str) {
+    SCHEMES
+        .iter()
+        .copied()
+        .find(|(s, _)| s.as_name() == name)
+        .unwrap_or(SCHEMES[0])
+}
+pub fn matches(query: &str) -> Vec<usize> {
+    let query = query.to_lowercase();
+    SCHEMES
+        .iter()
+        .enumerate()
+        .filter(|(_, (id, name))| {
+            let name = name.to_lowercase();
+            query
+                .split_whitespace()
+                .all(|word| name.contains(word) || id.as_name().to_lowercase().contains(word))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+fn color(c: syntect::highlighting::Color) -> u32 {
+    u32::from_be_bytes([0, c.r, c.g, c.b])
+}
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub fg: u32,
+    pub bg: u32,
+    pub gutter: u32,
+}
+impl Palette {
+    fn new(s: Scheme) -> Self {
+        let settings = &THEMES.get(s).settings;
+        let fg = settings.foreground.map(color).unwrap_or(0xe0e2e3);
+        let bg = settings.background.map(color).unwrap_or(0x151718);
+        let gutter = [0, 8, 16]
+            .into_iter()
+            .map(|n| ((((fg >> n) & 255) * 3 + ((bg >> n) & 255) * 2) / 5) << n)
+            .sum();
+        Self { fg, bg, gutter }
+    }
+}
+pub const SAMPLE: &str = r#"fn greet() { print!("Hi"); }  // 42"#;
+pub struct Sample {
+    pub palette: Palette,
+    pub spans: Vec<(Range<usize>, u32)>,
+}
+pub static SAMPLES: std::sync::OnceLock<Vec<Sample>> = std::sync::OnceLock::new();
+fn samples() -> Vec<Sample> {
+    let rust = SYNTAXES.find_syntax_by_extension("rs").unwrap();
+    SCHEMES
+        .iter()
+        .map(|&(s, _)| {
+            let mut painter = HighlightLines::new(rust, THEMES.get(s));
+            let mut pos = 0;
+            let spans = painter
+                .highlight_line(SAMPLE, &SYNTAXES)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(style, part)| {
+                    let start = pos;
+                    pos += part.len();
+                    (start..pos, color(style.foreground))
+                })
+                .collect();
+            Sample {
+                palette: Palette::new(s),
+                spans,
+            }
+        })
+        .collect()
+}
+pub fn prepare_samples(cx: &mut Context<Browser>) {
+    if SAMPLES.get().is_some() {
+        return;
+    }
+    let job = cx.background_executor().spawn(async {
+        SAMPLES.get_or_init(samples);
+    });
+    cx.spawn(async move |view, cx| {
+        job.await;
+        let _ = view.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+}
 #[derive(Clone)]
 pub struct Line {
     pub content: String,
     pub colors: Vec<(Range<usize>, u32)>,
 }
 pub struct Document {
+    pub palette: Palette,
+    scheme: Scheme,
+    source: Arc<str>,
     pub widest: Option<usize>,
     pub language: String,
     pub lines: Vec<Line>,
     pub partial: bool,
 }
-type Key = (PathBuf, i64, u64);
+type Key = (PathBuf, i64, u64, Scheme);
 pub type Position = (usize, usize);
 pub struct Preview {
     pub selection: Option<(Position, Position)>,
@@ -40,22 +164,35 @@ impl Default for Preview {
     }
 }
 impl Preview {
-    pub fn request(&mut self, entry: Option<&Entry>, cx: &mut Context<Browser>) {
+    pub fn request(&mut self, entry: Option<&Entry>, scheme: Scheme, cx: &mut Context<Browser>) {
         let key = entry
             .filter(|e| (e.regular || (e.link && !e.dir)) && thumbs::format(&e.ext).is_none())
-            .map(|e| (e.path.clone(), e.stamp, e.size));
+            .map(|e| (e.path.clone(), e.stamp, e.size, scheme));
         if key == self.current {
             return;
         }
-        self.selection = None;
+        let recolor = self
+            .current
+            .as_ref()
+            .zip(key.as_ref())
+            .is_some_and(|(a, b)| a.0 == b.0 && a.1 == b.1 && a.2 == b.2);
+        let previous = if recolor {
+            self.document()
+        } else {
+            self.selection = None;
+            self.scroll = UniformListScrollHandle::new();
+            None
+        };
         self.current = key.clone();
         self.first = None;
         self.token = Arc::new(());
-        self.scroll = UniformListScrollHandle::new();
         let Some(key) = key else { return };
         if self.ready.get(&key).is_some() {
             return;
         }
+        // Keep the complete old preview and its scroll position until recoloring finishes.
+        let source = previous.as_ref().map(|d| d.source.clone());
+        self.first = previous;
         let pending = Arc::downgrade(&self.token);
         let request = key.clone();
         let (tx, rx) = async_channel::bounded(1);
@@ -65,9 +202,12 @@ impl Preview {
             }
             read(
                 &request,
+                source,
                 || pending.strong_count() != 0,
                 |doc| {
-                    let _ = tx.try_send(Arc::new(doc));
+                    if !recolor {
+                        let _ = tx.try_send(Arc::new(doc));
+                    }
                 },
             )
             .map(Arc::new)
@@ -99,13 +239,10 @@ impl Preview {
             .or_else(|| self.ready.peek(self.current.as_ref()?)?.clone())
     }
 }
-fn read(
-    (path, _, size): &Key,
-    live: impl Fn() -> bool,
-    first: impl Fn(Document),
-) -> Option<Document> {
+const LIMIT: usize = 128 * 1024;
+fn source(path: &std::path::Path) -> Option<Arc<str>> {
     use std::os::unix::fs::OpenOptionsExt;
-    const LIMIT: usize = 128 * 1024;
+
     if !path.is_file() {
         return None;
     }
@@ -119,7 +256,7 @@ fn read(
     }
     let mut bytes = Vec::new();
     file.take(LIMIT as u64).read_to_end(&mut bytes).ok()?;
-    let mut partial = *size > bytes.len() as u64;
+
     let data = if bytes.starts_with(&[255, 254]) || bytes.starts_with(&[254, 255]) {
         let little = bytes[0] == 255;
         String::from_utf16_lossy(
@@ -150,6 +287,19 @@ fn read(
         }
         text.trim_start_matches('\u{feff}').to_owned()
     };
+    Some(data.into())
+}
+fn read(
+    (path, _, size, scheme): &Key,
+    cached: Option<Arc<str>>,
+    live: impl Fn() -> bool,
+    first: impl Fn(Document),
+) -> Option<Document> {
+    let data = match cached {
+        Some(text) => text,
+        None => source(path)?,
+    };
+    let mut partial = *size > LIMIT as u64;
     if !live() {
         return None;
     }
@@ -180,7 +330,7 @@ fn read(
             set.find_syntax_by_first_line(&line[..line.floor_char_boundary(512)])
         })
         .unwrap_or_else(|| set.find_syntax_plain_text());
-    let mut painter = HighlightLines::new(syntax, THEMES.get(EmbeddedThemeName::Dracula));
+    let mut painter = HighlightLines::new(syntax, THEMES.get(*scheme));
     let mut lines = vec![];
     let mut spans = 0;
     for raw in data.split_inclusive('\n') {
@@ -189,6 +339,9 @@ fn read(
         }
         if lines.len() == 72 {
             first(Document {
+                palette: Palette::new(*scheme),
+                scheme: *scheme,
+                source: data.clone(),
                 widest: None,
                 language: syntax.name.clone(),
                 lines: lines.clone(),
@@ -211,9 +364,9 @@ fn read(
                 let mut pos = 0;
                 for (style, part) in parts {
                     let end = (pos + part.len()).min(content.len() - 1);
-                    let c = style.foreground;
+                    let c = color(style.foreground);
                     if end > pos {
-                        colors.push((pos..end, u32::from_be_bytes([0, c.r, c.g, c.b])));
+                        colors.push((pos..end, c));
                     }
                     pos = end;
                 }
@@ -235,6 +388,9 @@ fn read(
         .max_by_key(|(_, l)| l.content.len())
         .map(|(i, _)| i);
     Some(Document {
+        palette: Palette::new(*scheme),
+        scheme: *scheme,
+        source: data,
         widest,
         language: syntax.name.clone(),
         lines,
@@ -248,7 +404,12 @@ fn text_detection() {
     let sample = |name: &str, body: &[u8]| {
         let path = dir.path().join(name);
         fs::write(&path, body).unwrap();
-        read(&(path, 0, body.len() as u64), || true, |_| {})
+        read(
+            &(path, 0, body.len() as u64, Scheme::GruvboxDark),
+            None,
+            || true,
+            |_| {},
+        )
     };
     let rust = sample("hello.rs", b"fn main() { println!(\"hello\"); }").unwrap();
     assert_eq!(rust.language, "Rust");
@@ -287,17 +448,24 @@ fn text_detection() {
     assert!(sample("large.txt", &vec![b'x'; 200000]).unwrap().partial);
     println!("{} languages", SYNTAXES.syntaxes().len());
 }
-pub fn warm(e: &Entry, live: impl Fn() -> bool) -> Option<Arc<Document>> {
-    read(&(e.path.clone(), e.stamp, e.size), live, |_| {}).map(Arc::new)
+pub fn warm(e: &Entry, scheme: Scheme, live: impl Fn() -> bool) -> Option<Arc<Document>> {
+    read(
+        &(e.path.clone(), e.stamp, e.size, scheme),
+        None,
+        live,
+        |_| {},
+    )
+    .map(Arc::new)
 }
 impl Preview {
-    pub fn cached(&self, e: &Entry) -> bool {
-        let k = (e.path.clone(), e.stamp, e.size);
+    pub fn cached(&self, e: &Entry, scheme: Scheme) -> bool {
+        let k = (e.path.clone(), e.stamp, e.size, scheme);
         self.current.as_ref() == Some(&k) || self.ready.contains(&k)
     }
     pub fn store(&mut self, e: &Entry, doc: Arc<Document>) {
-        if !self.cached(e) {
-            self.ready.put((e.path.clone(), e.stamp, e.size), Some(doc));
+        if !self.cached(e, doc.scheme) {
+            self.ready
+                .put((e.path.clone(), e.stamp, e.size, doc.scheme), Some(doc));
         }
     }
 }
@@ -322,4 +490,44 @@ impl Preview {
         }
         Some(out)
     }
+}
+
+#[test]
+fn syntax_palette_catalog() {
+    let settings: super::Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(scheme(&settings.syntax_theme).0, Scheme::GruvboxDark);
+    assert_eq!(scheme("missing").0, Scheme::GruvboxDark);
+    assert_eq!(matches("catppuccin").len(), 4);
+    assert_eq!(matches("dark gruv"), [0]);
+    let previews = samples();
+    assert_eq!(previews.len(), 29);
+    for (&(id, name), sample) in SCHEMES.iter().zip(&previews) {
+        assert_eq!(scheme(id.as_name()), (id, name));
+        assert_ne!(sample.palette.bg, sample.palette.fg, "{name}");
+        assert!(
+            sample.spans.iter().any(|(_, c)| *c != sample.palette.fg),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn recolor_without_reopening_file() {
+    let path = PathBuf::from("absent.rs");
+    let source: Arc<str> = SAMPLE.into();
+    let render = |s| {
+        read(
+            &(path.clone(), 0, source.len() as u64, s),
+            Some(source.clone()),
+            || true,
+            |_| {},
+        )
+        .unwrap()
+    };
+    let dark = render(Scheme::GruvboxDark);
+    let light = render(Scheme::CatppuccinLatte);
+    assert_eq!(dark.palette.bg, 0x282828);
+    assert_eq!(light.palette.bg, 0xeff1f5);
+    assert_eq!(dark.lines[0].content, light.lines[0].content);
+    assert_ne!(dark.lines[0].colors, light.lines[0].colors);
 }

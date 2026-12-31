@@ -92,6 +92,7 @@ impl Settings {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
+    pub syntax_theme: String,
     pub terminal_side: crate::layout::Side,
     pub preview_side: crate::layout::Side,
     pub split_below: bool,
@@ -533,6 +534,7 @@ mod tests {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            syntax_theme: crate::text::Scheme::GruvboxDark.as_name().into(),
             terminal_side: crate::layout::Side::Bottom,
             preview_side: crate::layout::Side::Right,
             split_below: false,
