@@ -81,7 +81,7 @@ pub(crate) fn set_text_scale(size: f32) {
     TEXT_SCALE.set(size / typefaces::UI_SIZE);
 }
 
-pub(super) fn text_dp(size: f32) -> Pixels {
+pub(crate) fn text_dp(size: f32) -> Pixels {
     dp(size * TEXT_SCALE.get())
 }
 

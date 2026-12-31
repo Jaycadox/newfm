@@ -34,6 +34,69 @@ pub fn database() -> Arc<resvg::usvg::fontdb::Database> {
 pub struct Face {
     pub weight: Weight,
     pub italic: bool,
+    #[serde(skip_serializing_if = "Typography::is_default")]
+    pub typography: Typography,
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Typography {
+    pub kerning: bool,
+    pub ligatures: bool,
+    pub slashed_zero: bool,
+    pub tabular: bool,
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        Self {
+            kerning: true,
+            ligatures: true,
+            slashed_zero: false,
+            tabular: false,
+        }
+    }
+}
+
+impl Typography {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn features(self) -> gpui::FontFeatures {
+        use gpui::{FontFeatureTag, FontFeatures};
+        use std::sync::OnceLock;
+        // Share immutable lists across all the rows and text runs in a frame.
+        static SETS: [OnceLock<FontFeatures>; 16] = [const { OnceLock::new() }; 16];
+        let key = self.kerning as usize
+            | (self.ligatures as usize) << 1
+            | (self.slashed_zero as usize) << 2
+            | (self.tabular as usize) << 3;
+        SETS[key]
+            .get_or_init(|| {
+                let mut tags = vec![];
+                let mut add = |tag, value| tags.push((FontFeatureTag::expect_valid(tag), value));
+                // Preserve script-specific shaping defaults, including required
+                // ligatures and mark positioning. Only emit explicit overrides.
+                if !self.kerning {
+                    add(*b"kern", 0);
+                }
+                if !self.ligatures {
+                    for tag in [*b"liga", *b"clig", *b"calt"] {
+                        add(tag, 0);
+                    }
+                }
+                if self.slashed_zero {
+                    add(*b"zero", 1);
+                }
+                if self.tabular {
+                    add(*b"tnum", 1);
+                    add(*b"pnum", 0);
+                }
+                FontFeatures::new(tags)
+            })
+            .clone()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -51,6 +114,9 @@ impl Face {
     pub fn font(self, family: SharedString) -> gpui::Font {
         use Weight::*;
         let mut f = gpui::font(family);
+        if !self.typography.is_default() {
+            f.features = self.typography.features();
+        }
         f.weight = gpui::FontWeight(match self.weight {
             Light => 300.,
             Regular => 400.,
@@ -197,7 +263,7 @@ impl Cmd {
     }
     pub fn font_sample(self) -> &'static str {
         match self {
-            Self::InterfaceFont => "Documents    24 items    1.8 GB",
+            Self::InterfaceFont => "Office AV    01:28    10.8 GB",
             Self::MonoFont => "$ fn main() { let x = 0; }   0O 1Il |",
             _ => unreachable!(),
         }
@@ -426,4 +492,35 @@ fn physical_glyph_phase_and_rgb_order() {
             }
         }
     }
+}
+
+#[test]
+fn opentype_overrides_reach_the_shaper() {
+    use gpui::{FontRun, PlatformTextSystem, px};
+    let system = gpui_renderer_wgpu::CosmicTextSystem::new("sans-serif");
+    let mut face = Face::default();
+    let resolve = |face: Face| system.font_id(&face.font("DejaVu Sans".into()));
+    let Ok(default) = resolve(face) else { return };
+    face.typography.ligatures = false;
+    face.typography.kerning = false;
+    let plain = resolve(face).unwrap();
+    let layout = |font_id, text: &str| {
+        system.layout_line(
+            text,
+            px(14.),
+            &[FontRun {
+                font_id,
+                len: text.len(),
+            }],
+        )
+    };
+    let count = |id| {
+        layout(id, "ffi")
+            .runs
+            .iter()
+            .map(|r| r.glyphs.len())
+            .sum::<usize>()
+    };
+    assert!(count(default) < count(plain));
+    assert!(layout(default, "AV").width < layout(plain, "AV").width);
 }

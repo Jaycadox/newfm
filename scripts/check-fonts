@@ -12,7 +12,7 @@ font_keys -M ctrl -k p -m ctrl -s 250 -d 20 settings
 grim font-root.png
 font_keys -k Return -s 200 -d 15 fonts
 grim font-settings.png
-click_at 650 425
+click_at 650 405
 sleep .5
 grim font-ui.png
 font_keys -d 15 'DejaVu Sans Mono'
@@ -50,6 +50,11 @@ click_at 539 425
 check_sizes 12.5 11.5
 click_at 898 465
 check_sizes 12.5 12
+font_keys -M ctrl -k a -m ctrl -d 15 "font smoothing"
+for mode in Rgb:755 Bgr:835 Grayscale:910 Auto:677; do
+    click_at "${mode#*:}" 445
+    grep -Fq "\"smoothing\": \"${mode%:*}\"" "$XDG_CONFIG_HOME/newfm/settings.json"
+done
 font_keys -M ctrl -k a -m ctrl -d 15 "compact rows"
 click_at 930 445
 grep -q '"compact": true' "$XDG_CONFIG_HOME/newfm/settings.json"
@@ -57,11 +62,11 @@ click_at 541 445
 grep -q '"compact": false' "$XDG_CONFIG_HOME/newfm/settings.json"
 # Preview the terminal, drag the size slider, hold a family and style it.
 font_keys -M ctrl -k a -m ctrl -d 15 fonts
-click_at 650 465
+click_at 650 445
 sleep .35
 grim font-terminal.png
 font_keys -d 12 'DejaVu Sans Mono'
-click_at 970 278
+click_at 970 309
 move_cursor 950 205
 echo "950 205 1" >&3
 move_cursor 1000 205
@@ -92,17 +97,19 @@ assert sum(bg('latte').getpixel((0,0))) > 620
 assert 'latte' not in json.load(open(sys.argv[1]))['syntax_theme'].lower()
 PY
 font_keys -M ctrl -k a -m ctrl -d 15 fonts
-click_at 650 465
+click_at 650 445
 font_keys -d 12 'DejaVu Sans Mono'
 click_at 1000 205
 click_at 1175 233
 click_at 1300 233
+click_at 1140 266
 click_at 1295 205
 python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
 import json, sys
 f = json.load(open(sys.argv[1]))['fonts']
 assert f['monospace'] == 'DejaVu Sans Mono', f
 assert f['monospace_size'] > 15 and f['interface_size'] == 12.5, f
+assert f['monospace_face'].pop('typography')['slashed_zero'], f
 assert f['monospace_face'] == {'weight':'Bold','italic':True}, f
 assert f['interface_face'] == {'weight':'Regular','italic':False}, f
 PY

@@ -70,7 +70,7 @@ pub fn prepare() {
     }
 }
 
-pub struct Slot(Option<Entity<Browser>>);
+pub struct Slot(Option<Entity<Browser>>, gpui::Font);
 impl Render for Slot {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if let Some(browser) = &self.0 {
@@ -83,7 +83,7 @@ impl Render for Slot {
         div()
             .bg(rgb(0x171717))
             .rounded(px(4.))
-            .font_family("Inter")
+            .font(self.1.clone())
             .flex()
             .flex_col()
             .child(
@@ -93,7 +93,7 @@ impl Render for Slot {
                         for (row, size) in [11., 12., 12.5, 13.].into_iter().enumerate() {
                             let line = w.text_system().shape_line(
                                 glyphs.into(),
-                                px(ui::appearance::units(size)),
+                                ui::appearance::text_dp(size),
                                 &[w.text_style().to_run(glyphs.len())],
                                 None,
                             );
@@ -112,7 +112,7 @@ impl Render for Slot {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(ui::appearance::text_dp(12.5))
                     .font_weight(FontWeight::BOLD)
                     .child(glyphs),
             )
@@ -189,13 +189,17 @@ fn initial_endpoint() -> Option<&'static SocketAddr> {
 pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     // Match the saved UI scale when warming the atlas. Re-read settings
     // on activation, since the user can still change them while we wait.
-    if let Ok(bytes) = fs::read(config())
+    let font = if let Ok(bytes) = fs::read(config())
         && let Ok(mut settings) = serde_json::from_slice::<Settings>(&bytes)
     {
         settings.ui_scale = settings.ui_scale.clamp(75, 175);
+        settings.fonts.clamp_sizes();
         ui::appearance::apply(&settings, cx);
-    }
-    let slot = cx.new(|_| Slot(None));
+        settings.fonts.ui_font()
+    } else {
+        typefaces::Fonts::default().ui_font()
+    };
+    let slot = cx.new(|_| Slot(None, font));
     let view = slot.downgrade();
     w.on_window_should_close(cx, move |_, cx| {
         let browser = view.upgrade().and_then(|v| v.read(cx).0.clone());

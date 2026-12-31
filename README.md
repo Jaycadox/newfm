@@ -67,6 +67,10 @@ Modified settings show a reset arrow beside their name. Click it to restore the 
 
 Search Settings for **fonts**. **Interface font** accepts any installed family, including monospace. **Monospace font** lists fixed-width families for the terminal, code editor and text previews. Search, hover, scroll or use the arrow keys to preview a font live. Click a family to hold it while adjusting the size slider, weight and italic style. Press Enter, double-click a family or choose **Apply** to save. The renderer uses the closest installed face for unavailable weights or styles. The monospace picker shows a simulated terminal. The syntax theme picker previews a Rust file with the same highlighter used for files. Choose **Default** to clear a family override. Use − and + beside each family to adjust its size independently in half-pixel steps. Click the size to reset it. In the terminal, Ctrl+0 restores your selected monospace size after zooming. Escape cancels the preview and returns to the previous picker with its search and scroll position intact.
 
+The font picker also offers **Kerning**, **Ligatures**, **Slashed zero** and **Tabular digits** independently for each family. The first two preserve normal shaping by default. Turning ligatures off disables standard ligatures and contextual alternates, including common programming ligatures. Required shaping for complex scripts remains enabled. Optional alternates need support in the chosen font.
+
+**Font smoothing** changes immediately across windows. Auto follows horizontal RGB or BGR order on Wayland and Xft.rgba on X11, assuming RGB when unknown. Wayland falls back to gray on rotated, reflected or conflicting layouts. Both backends use gray for explicitly disabled or vertical stripes and when dual-source blending is unavailable. Select **Gray** for non-stripe OLED panels, remote desktops or displays that resample text. Use **RGB** or **BGR** to override incorrect display metadata.
+
 Drag **UI scale** for live adjustments from 75% to 175%. The minus and plus buttons change it by five percentage points. Click the percentage or double-click the track to restore 100%. This applies to all panels in the current session and persists across restarts. Folder zoom and terminal font zoom remain independent.
 
 On Wayland, each window follows its output’s scale, including fractional values on compositors supporting the fractional scale protocol. Keep UI scale at 100% to use the desktop’s sizing. X11 uses the display scale reported by GPUI, which can be shared across monitors.
@@ -257,6 +261,14 @@ scripts/desktop dist                 # Optimized pair in target/dist/
 The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. Successful builds return both the release executable and its small launcher. The builder and client need compatible Linux architectures and libraries.
 
 The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with JPEG 2000 support in Pillow, poppler-glib, LibreOffice, Bubblewrap, bsdtar and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
+
+### Font rendering internals
+
+GPUI uses cosmic-text and HarfRust for shaping. Swash uses Skrifa for hinting, including the TrueType instruction interpreter and automatic hinting fallback. Hinting runs at the physical pixels per em before the outline is stretched for LCD scan conversion. Fractional advances and mark offsets survive shaping. The final origin uses four horizontal phases per physical pixel and a snapped baseline.
+
+On an LCD cache miss the renderer rasterizes one three-times-wide alpha mask. A five-tap filter combines adjacent stripes, then mixes in 3/8 neutral coverage to limit colour fringes. Filtering adds up to one pixel of padding on each side of a glyph. GPUI stores the finished mask in its atlas. The WGPU shader selects channel order and applies contrast and gamma correction during blending. Grayscale, bitmap strikes and colour emoji keep their own paths.
+
+Run `cargo run --release --example font_raster -- "DejaVu Sans"` to measure rasterization of printable ASCII at 12.5 px across all four phases. It reports the median of 41 passes and raw mask bytes. This excludes font discovery, shaping, GPU uploads, atlas packing and presentation.
 
 ### Startup benchmark
 

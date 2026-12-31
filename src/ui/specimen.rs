@@ -183,7 +183,7 @@ impl Browser {
     pub(super) fn font_controls(&self, role: Cmd, cx: &Context<Self>) -> Div {
         use Weight::*;
         let p = palette();
-        let face = self.fonts().face(role);
+        let mut face = self.fonts().face(role);
         let (min, max) = role.size_range();
         let size = if role == InterfaceFont {
             self.fonts().interface_size
@@ -271,6 +271,48 @@ impl Browser {
                         }),
                     ),
             );
+        type Toggle = fn(&mut typefaces::Typography) -> &mut bool;
+        let toggles: [(&str, &str, Toggle); 4] = [
+            ("Kerning", "Use the font’s pair spacing, e.g. AV", |t| {
+                &mut t.kerning
+            }),
+            (
+                "Ligatures",
+                "Standard ligatures and contextual forms, e.g. ffi and =>",
+                |t| &mut t.ligatures,
+            ),
+            (
+                "Slashed zero",
+                "Distinguish 0 from O when the font supports it",
+                |t| &mut t.slashed_zero,
+            ),
+            (
+                "Tabular digits",
+                "Equal-width numbers for aligned columns, when supported",
+                |t| &mut t.tabular,
+            ),
+        ];
+        let typography =
+            row()
+                .w_full()
+                .gap_1()
+                .mt(dp(4.))
+                .children(toggles.map(|(name, hint, field)| {
+                    let enabled = *field(&mut face.typography);
+                    segment(name, name)
+                        .h(dp(26.))
+                        .text_size(dp(12.))
+                        .when(enabled, |d| d.bg(self.tint()))
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                s.edit_face(role, cx, |f, _| *field(&mut f.typography) = !enabled)
+                            }),
+                        )
+                }));
         col()
             .px_2()
             .pb_1()
@@ -316,5 +358,6 @@ impl Browser {
                     ),
             )
             .child(styles)
+            .child(typography)
     }
 }

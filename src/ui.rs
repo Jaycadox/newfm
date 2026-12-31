@@ -2966,7 +2966,10 @@ impl Browser {
                 "monospace font size code editor text preview font console font terminal font fixed width typography",
             ),
         ] {
-            if !keywords.contains(&query) && query != "fonts" {
+            if !keywords.contains(&query)
+                && query != "fonts"
+                && !"opentype kerning ligatures slashed zero tabular digits".contains(&query)
+            {
                 continue;
             }
             let current = self.current_font(action);
@@ -3083,7 +3086,10 @@ impl Browser {
                     .child(adjust("font-plus", 0.5).child(icon("plus", 14., palette().soft))),
             );
         }
-        if "font smoothing lcd subpixel rendering antialiasing rgb bgr grayscale".contains(&query) {
+        if query == "fonts"
+            || "font smoothing lcd subpixel rendering antialiasing rgb bgr grayscale"
+                .contains(&query)
+        {
             use typefaces::Smoothing::*;
             let select =
                 |b: &mut Browser, mode: typefaces::Smoothing, cx: &mut Context<Browser>| {
@@ -4151,7 +4157,7 @@ impl Browser {
                     .pl(dp(5.))
                     .py(dp(5.))
                     .h(px(
-                        (height - units(if a.is_font() { 139. } else { 73. })).max(units(39.))
+                        (height - units(if a.is_font() { 169. } else { 73. })).max(units(39.))
                     ))
                     .child(self.list_view(Surface::Picker, &self.menu_scroll, list, cx))
                     .child(Scrollbar::vertical(&self.menu_scroll)),
