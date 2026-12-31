@@ -27,6 +27,7 @@ pub(crate) struct Draft {
     busy: bool,
     check: Option<Check>,
     revision: u64,
+    modified: bool,
     coloring: Arc<()>,
     styles: TextDecorationCollection,
     language: String,
@@ -115,6 +116,7 @@ impl Browser {
                             && let Some(d) = s.code.as_mut().filter(|d| d.input == input)
                         {
                             d.revision += 1;
+                            d.modified = d.dirty(cx);
                             if !d.busy {
                                 d.note.clear();
                             }
@@ -143,6 +145,7 @@ impl Browser {
                         busy: false,
                         check,
                         revision: 0,
+                        modified: false,
                         coloring: Arc::new(()),
                         styles,
                         language,
@@ -155,6 +158,12 @@ impl Browser {
             });
         })
         .detach();
+    }
+    pub fn refresh_code_mode(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.code {
+            d.vim = self.settings.vim.then(vim::Vim::default);
+            cx.notify()
+        }
     }
     pub fn color_code(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &mut self.code else {
@@ -252,9 +261,20 @@ impl Browser {
                 .context_menu(false)
                 .masked(kind == Prompt::Password);
             if kind == Prompt::Path {
-                input.set_value(
+                let parent = if d.error {
                     home()
-                        .join(d.path.file_name().unwrap_or_default())
+                } else {
+                    d.path.parent().map(PathBuf::from).unwrap_or_else(home)
+                };
+                let name = d.path.file_stem().unwrap_or_default().to_string_lossy();
+                let ext = d
+                    .path
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+                    .unwrap_or_default();
+                input.set_value(
+                    parent
+                        .join(format!("{name} copy{ext}"))
                         .display()
                         .to_string(),
                     w,
@@ -297,6 +317,11 @@ impl Browser {
                 } else {
                     d.path.parent().unwrap().join(name.as_ref())
                 };
+                if path == d.path {
+                    d.notify("Choose a different file name", true);
+                    cx.notify();
+                    return;
+                }
                 self.save_code(Some(path), Method::Normal, w, cx);
             }
             Some(Prompt::Password) => {
@@ -364,10 +389,24 @@ impl Browser {
                         d.saved = snapshot;
                         d.path = entry.path.clone();
                         d.check = Check::detect(&d.path, &d.saved);
-                        d.notify("Saved", false);
+                        d.modified = d.dirty(cx);
+                        d.notify(
+                            if d.modified {
+                                "Saved earlier edits · New changes pending"
+                            } else {
+                                "Saved"
+                            },
+                            false,
+                        );
+                        let lang = &text::syntax(&d.path, &d.saved).name;
+                        let recolor = d.language != *lang;
+                        d.language.clone_from(lang);
                         s.pinned = Some(entry);
-                        let close = d.close_after && !d.dirty(cx);
+                        let close = d.close_after && !d.modified;
                         d.close_after = false;
+                        if recolor && !close {
+                            s.color_code(cx);
+                        }
                         if close {
                             let weak = cx.weak_entity();
                             cx.defer(move |cx| {
@@ -406,21 +445,20 @@ impl Browser {
         };
         let input = d.input.clone();
         let rev = d.revision;
+        let path = d.path.clone();
         let value = input.read(cx).value();
         d.notify("Checking…", false);
         d.focus(w, cx);
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { checks::run(check, &value) });
+            .spawn(async move { checks::draft(check, &path, &value) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |s, cx| {
-                if let Some(d) = s
-                    .code
-                    .as_mut()
-                    .filter(|d| d.input == input && d.revision == rev && !d.busy)
-                {
+                if let Some(d) = s.code.as_mut().filter(|d| {
+                    d.input == input && d.revision == rev && !d.busy && d.check == Some(check)
+                }) {
                     match result {
                         Ok(msg) => d.notify(msg, false),
                         Err(e) => d.notify(format!("{e:#}"), true),
@@ -442,8 +480,10 @@ impl Browser {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         if self.dialog.is_some()
-            || !self.workspace.active_here(w, Item::Preview)
-            || self.term_focus.is_focused(w)
+            || (!self.workspace.active_here(w, Item::Preview)
+                && self.workspace.full_window != Some(w.window_handle().window_id()))
+            || (self.term_focus.is_focused(w)
+                && !self.code.as_ref().is_some_and(|d| d.prompt.is_some()))
         {
             return false;
         }
@@ -467,13 +507,20 @@ impl Browser {
                 "enter" if d.prompt != Some(Prompt::Discard) || m.control => {
                     self.submit_code(w, cx)
                 }
-                _ if d.field.is_some() => return true,
+                _ if let Some(field) = &d.field => {
+                    if field.read(cx).focus_handle(cx).is_focused(w) {
+                        return true;
+                    }
+                    field.read(cx).focus_handle(cx).focus(w, cx);
+                }
                 _ => (),
             }
         } else if !d.input.read(cx).focus_handle(cx).is_focused(w)
             && !self.preview_focus.is_focused(w)
         {
             return false;
+        } else if m.control && key == "," {
+            self.run(Settings, w, cx)
         } else if m.control && key == "s" {
             if m.shift {
                 self.prompt_code(Prompt::Path, w, cx)
@@ -505,7 +552,7 @@ impl Browser {
     pub(super) fn code_panel(&self, panel: Div, w: &Window, cx: &Context<Self>) -> Div {
         let d = self.code.as_ref().unwrap();
         let p = palette();
-        let dirty = d.dirty(cx);
+        let dirty = d.modified;
         let mut header = navigation()
             .px_1()
             .gap_1()
@@ -616,7 +663,9 @@ impl Browser {
         let Some(prompt) = d.prompt else {
             return root;
         };
-        if !self.workspace.active_here(w, Item::Preview) {
+        if !self.workspace.active_here(w, Item::Preview)
+            && self.workspace.full_window != Some(w.window_handle().window_id())
+        {
             return root;
         }
         let (title, submit) = match prompt {

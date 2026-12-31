@@ -47,7 +47,7 @@ On Wayland, each window follows its output’s scale, including fractional value
 | Ctrl+G | Git changes, history and worktrees |
 | Ctrl+Shift+D | Search storage volumes, paths and filesystems |
 | Ctrl+Shift+O | Sort and configure details columns |
-| Ctrl+E | Edit the selected image |
+| Ctrl+E | Edit the text preview or selected image |
 | Alt+Enter | Properties for the selection |
 | F11 | Fullscreen preview. Left and Right cycle files |
 | Escape | Dismiss dialogs or exit fullscreen first. Close a temporary preview before going back. Pinned or linked previews stay open unless focused |
@@ -129,11 +129,23 @@ There is one preview across all windows. It follows the active file tab by defau
 
 Settings remembers where new terminal and preview panels open and whether to split folders below. The live arrangement lasts for the current session. **Reset layout** brings tabs back to the main window and restores the default panel positions.
 
+### Editing text in the preview
+
+Open a text preview with **Space**, then choose **Edit** or press **Ctrl+E**. The preview holds that file while you work. **Ctrl+S** saves, **Ctrl+Shift+S** creates a private copy and switches to it, and **Ctrl+W** or **Done** leaves the editor. Closing with unsaved changes offers Save, Discard and Cancel. Keep the app open until you save your draft.
+
+The editor loads the whole file, even when the preview shows only the beginning. It accepts regular files up to 8 MiB in UTF-8 or BOM-marked UTF-16 and preserves the original encoding and LF or CRLF endings. Open the target of a symbolic link directly. Mixed endings, binary data and invalid text are rejected. If the file changes on disk or has hard links or set-ID bits, save to a new name to keep both versions. Save As never overwrites an existing file.
+
+For a permission-denied save to a local file, NewFM first requests access through GVfs and Polkit. If that fails, the editor offers a masked password field for `sudoedit` or **Save as…**. The password goes to sudo over standard input. If sudoedit fails, Save As opens with a suggested path in Home. Cancelling returns to the draft. This fallback is specific to saving an existing document.
+
+**Settings → Vim mode** enables a subset of Vim in the editor. Use Escape for Normal mode, `i` or `a` to insert, `v` or `V` for visual selections, counts and motions with `d`, `c` or `y`, and `p` to paste. Search literal text with `/` or `?` and repeat with `n` or `N`. Commands include `:w`, `:wq`, `:saveas`, `:check`, `:q` and `:q!`. The last discards changes without confirmation.
+
+Use the footer **Check** button or **Ctrl+Enter** to check the unsaved draft. Click a diagnostic to copy it. NewFM recognizes fstab, hosts, mkinitcpio, GRUB, kernel command lines, system and user units, rEFInd, systemd-boot, shell scripts, Python, JSON, TOML, XML, INI and desktop entries. It uses Bash syntax mode, Python's AST parser and `grub-script-check` for their respective formats. Standalone units also use `systemd-analyze verify` when installed. Boot and mount checks cover common structural mistakes. They cannot guarantee a successful boot or mount. Checks never apply the configuration.
+
 ### Restricted folders
 
 Choose **Authorize** in a locked folder or folder preview to request an administrator listing. **Retry** checks your ordinary permissions again. Use the shield in the toolbar to return to normal access. NewFM keeps administrator listings out of its directory cache. Background scans, previews and launched programs run as your user.
 
-Administrator access requires the GVfs admin backend and a running desktop Polkit agent. The agent may show its own authentication window. NewFM never asks for your password.
+Administrator access requires the GVfs admin backend and a running desktop Polkit agent. The agent may show its own authentication window.
 
 A denied local create, rename, single-item move or single regular file copy can be reviewed and retried individually. Copies use private staging files and never replace an existing destination. NewFM skips administrator retries for known network shares, batch operations, recursive copies and trash.
 

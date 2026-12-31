@@ -2548,7 +2548,7 @@ impl Browser {
                                 _=> s.vim = !on,
                             }
                             b.persist(cx);
-                            if i == 3 {
+                            if i == 12 {b.refresh_code_mode(cx)} else if i == 3 {
                                 b.reproject(cx)
                             } else if i == 10 {
                                 b.refresh_mount_order(cx)
@@ -4264,7 +4264,7 @@ impl Browser {
             .unwrap_or(0)
     }
     pub(crate) fn show_index(&mut self, j: usize, cx: &mut Context<Self>) {
-        if j >= self.source_tab().ids.len() {
+        if self.code.is_some() || j >= self.source_tab().ids.len() {
             return;
         }
         if self.pinned.is_some() {

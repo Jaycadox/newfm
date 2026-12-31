@@ -584,6 +584,7 @@ PY
 
 kill "$pid"; wait "$pid" || true
 source scripts/check-properties
+source scripts/check-editor
 source scripts/check-terminals
 source scripts/check-clicks
 source scripts/check-single-entry

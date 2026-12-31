@@ -1,0 +1,63 @@
+# Source from the isolated, unprivileged Sway test. No real authorization.
+export XDG_CONFIG_HOME="$tmp/editor-config"
+mkdir -p "$HOME/Edit" "$XDG_CONFIG_HOME/newfm"
+file="$HOME/Edit/example.json"
+printf '{"before":true}\n' > "$file"
+GIO_USE_VFS=local "$app" "$HOME/Edit" >"$tmp/editor-log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -k space -s 550 -M ctrl -k e -m ctrl -s 450
+wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -s 100 -d 25 '{"other":123}' -s 200 -M ctrl -k Return -m ctrl -s 300
+grim code-check.png
+grep -q before "$file"
+wtype -k Shift_L -s 100 -M ctrl -k s -m ctrl -s 450
+test "$(cat "$file")" = '{"other":123}'
+# External modification must open Save As, even with write access.
+printf 'external\n' > "$file"
+wtype -k Shift_L -s 100 -M ctrl -k s -m ctrl -s 350
+grim code-conflict.png
+wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -d 10 "$HOME/Edit/copy.json" -k Return -s 450
+test "$(cat "$file")" = external
+test "$(cat "$HOME/Edit/copy.json")" = '{"other":123}'
+wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -s 100 -d 25 'draft' -s 150 -k Escape -s 250
+grim code-discard.png
+wtype -k Shift_L -s 100 -k Escape -s 120 -M ctrl -M shift -k s -m shift -m ctrl -s 250
+wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -d 10 "$HOME/Edit/new.txt" -k Return -s 450
+test "$(cat "$HOME/Edit/new.txt")" = draft
+kill "$pid"; wait "$pid" || true
+pid=
+mkdir "$HOME/Denied"
+printf 'protected' >"$HOME/Denied/locked"
+chmod 444 "$HOME/Denied/locked"
+chmod 555 "$HOME/Denied"
+GIO_USE_VFS=local "$app" "$HOME/Denied" >"$tmp/editor-denied-log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -k space -s 550 -M ctrl -k e -m ctrl -s 450
+wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -s 100 -d 25 'recovered' -s 150 -M ctrl -k s -m ctrl -s 450
+grim code-denied.png
+chmod 755 "$HOME/Denied"
+# Choose Save as instead of supplying a password.
+click_at 500 492
+wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -d 10 "$HOME/recovered" -k Return -s 450
+test "$(cat "$HOME/recovered")" = recovered
+test "$(cat "$HOME/Denied/locked")" = protected
+kill "$pid"; wait "$pid" || true
+pid=
+mkdir "$HOME/Vim"
+printf '{"vim":true}\n' > "$XDG_CONFIG_HOME/newfm/settings.json"
+file="$HOME/Vim/notes.txt"
+printf "first line\nsecond two\nlast\n" > "$file"
+"$app" "$HOME/Vim" >"$tmp/vim-log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -k space -s 550 -M ctrl -k e -m ctrl -s 450
+wtype -k Shift_L -s 100 -d 45 'ggwciwhello' -s 150 -k Escape -s 150 -d 50 ':w' -k Return -s 400
+printf "first hello\nsecond two\nlast\n" | cmp - "$file"
+wtype -k Shift_L -s 100 -d 50 'jdd' -s 180 -d 45 'p' -s 180 -M ctrl -k s -m ctrl -s 350
+printf "first hello\nlast\nsecond two\n" | cmp - "$file"
+wtype -k Shift_L -s 100 -d 55 'ggVjyGp' -s 180 -M ctrl -k s -m ctrl -s 350
+printf "first hello\nlast\nsecond two\nfirst hello\nlast\n" | cmp - "$file"
+grim code-vim.png
+kill "$pid"; wait "$pid" || true
+pid=

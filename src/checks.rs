@@ -11,6 +11,7 @@ pub enum Check {
     Shell,
     Mkinit,
     Grub,
+    GrubScript,
     Params,
     SystemUnit,
     UserUnit,
@@ -32,7 +33,7 @@ impl Check {
             Fstab => "fstab",
             Shell => "Shell",
             Mkinit => "mkinitcpio",
-            Grub => "GRUB",
+            Grub | GrubScript => "GRUB",
             Params => "Kernel options",
             SystemUnit => "System unit",
             UserUnit => "User unit",
@@ -54,6 +55,7 @@ impl Check {
             "fstab" => Fstab,
             "hosts" => Hosts,
             "grub" | "grub.default" => Grub,
+            "grub.cfg" | "custom.cfg" => GrubScript,
             "cmdline" | "cmdline.txt" => Params,
             "refind.conf" => Refind,
             "refind_linux.conf" => RefindLinux,
@@ -61,7 +63,7 @@ impl Check {
             _ if name.starts_with("mkinitcpio.conf")
                 || path.contains("/mkinitcpio.")
                 || path.contains("/initcpio/")
-                || ext == "preset" =>
+                || name == "mkinitcpio" =>
             {
                 Mkinit
             }
@@ -149,8 +151,69 @@ fn params(s: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Verify real units against the local systemd installation. Drop-ins are
+/// fragments, not standalone units. Keep the built-in checks for those.
+pub fn draft(kind: Check, path: &Path, text: &str) -> Result<&'static str> {
+    let status = run(kind, text)?;
+    if !matches!(kind, SystemUnit | UserUnit)
+        || path.extension().is_some_and(|x| x == "conf")
+        || !Path::new("/usr/bin/systemd-analyze").is_file()
+    {
+        return Ok(status);
+    }
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let unit = dir
+        .path()
+        .join(path.file_name().context("Missing unit name")?);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&unit)?;
+    file.write_all(text.as_bytes())?;
+    drop(file);
+    let scope = if kind == UserUnit {
+        "--user"
+    } else {
+        "--system"
+    };
+    let mut cmd = Command::new("/usr/bin/timeout");
+    crate::Browser::host_environment(&mut cmd);
+    let result = cmd
+        .args([
+            "6s",
+            "/usr/bin/systemd-analyze",
+            scope,
+            "--man=no",
+            "--generators=no",
+            "--recursive-errors=no",
+            "verify",
+        ])
+        .arg(&unit)
+        .env("SYSTEMD_COLORS", "0")
+        .env("SYSTEMD_PAGER", "cat")
+        .stdin(Stdio::null())
+        .output()?;
+    let error =
+        String::from_utf8_lossy(&result.stderr).replace(&format!("{}/", dir.path().display()), "");
+    ensure!(
+        result.status.success() && error.trim().is_empty(),
+        "{}",
+        if error.trim().is_empty() {
+            "systemd verification failed or timed out"
+        } else {
+            error.trim()
+        }
+    );
+    Ok("systemd verification passed")
+}
+
 pub fn run(kind: Check, text: &str) -> Result<&'static str> {
     match kind {
+        GrubScript => parse_with("/usr/bin/grub-script-check", &[], text)?,
         Json => {
             serde_json::from_str::<serde_json::Value>(text)?;
         }
@@ -289,6 +352,25 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                             );
                             params(&tokens[1])?;
                         } else {
+                            if let Some(key) = tokens.first() {
+                                match key.to_lowercase().as_str() {
+                                    "timeout" | "screensaver" => ensure!(
+                                        tokens.get(1).is_some_and(|v| v.parse::<i32>().is_ok()),
+                                        "Line {n} · Expected a number"
+                                    ),
+                                    "menuentry" | "submenuentry" => ensure!(
+                                        tokens.len() >= 3
+                                            && tokens.last().is_some_and(|v| v == "{"),
+                                        "Line {n} · Expected a menu title and opening brace"
+                                    ),
+                                    "options" | "add_options" => params(&tokens[1..].join(" "))
+                                        .with_context(|| format!("Line {n}"))?,
+                                    "loader" | "initrd" | "include" => {
+                                        ensure!(tokens.len() >= 2, "Line {n} · Missing path")
+                                    }
+                                    _ => (),
+                                }
+                            }
                             for t in tokens {
                                 match t.as_str() {
                                     "{" => braces += 1,

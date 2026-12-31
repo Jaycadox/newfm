@@ -702,6 +702,18 @@ impl Browser {
         if self.dialog != Some(Cmd::Storage) {
             self.run(Cmd::Storage, w, cx)
         }
+        if self.code.is_some()
+            && v.path.as_ref().is_some_and(|root| {
+                self.pinned
+                    .as_ref()
+                    .is_some_and(|e| e.path.starts_with(root))
+            })
+        {
+            self.storage_note =
+                "Finish editing the open document before unmounting this drive.".into();
+            cx.notify();
+            return;
+        }
         if self.busy {
             self.storage_note =
                 "File operation in progress. Wait for it to finish before changing drives.".into();

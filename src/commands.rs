@@ -368,6 +368,7 @@ impl Browser {
     }
     pub fn choose_scheme(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.settings.syntax_theme = text::SCHEMES[index].0.as_name().into();
+        self.color_code(cx);
         self.persist(cx);
         self.dismiss(w, cx);
     }

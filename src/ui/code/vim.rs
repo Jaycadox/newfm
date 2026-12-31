@@ -235,7 +235,10 @@ impl Browser {
         let data = v.cache.as_ref().unwrap().1.clone();
         let s = data.as_ref();
         let selected = input.read(cx).selected_range();
-        let mut p = input.read(cx).cursor().min(s.len());
+        let mut p = s.floor_char_boundary(input.read(cx).cursor().min(s.len()));
+        if let Some((anchor, _)) = &mut v.visual {
+            *anchor = s.floor_char_boundary((*anchor).min(s.len()));
+        }
         if v.visual.is_some() && p == selected.end && !selected.is_empty() {
             p = prev(s, p);
         }

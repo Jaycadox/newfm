@@ -289,28 +289,10 @@ fn source(path: &std::path::Path) -> Option<Arc<str>> {
     };
     Some(data.into())
 }
-fn read(
-    (path, _, size, scheme): &Key,
-    cached: Option<Arc<str>>,
-    live: impl Fn() -> bool,
-    first: impl Fn(Document),
-) -> Option<Document> {
-    let archive = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| crate::media::archive(&ext.to_ascii_lowercase()));
-    let data = match cached {
-        Some(text) => text,
-        None if archive => crate::media::listing(path)?.into(),
-        None => source(path)?,
-    };
-    let mut partial = !archive && *size > LIMIT as u64;
-    if !live() {
-        return None;
-    }
+pub fn syntax(path: &std::path::Path, data: &str) -> &'static syntect::parsing::SyntaxReference {
     let set = &*SYNTAXES;
-    let syntax = set
-        .find_syntax_by_extension(path.file_name()?.to_str()?)
+    path.file_name()
+        .and_then(|name| set.find_syntax_by_extension(name.to_str()?))
         .or_else(|| set.find_syntax_by_extension(&path.extension()?.to_str()?.to_ascii_lowercase()))
         .or_else(|| {
             let name = path.file_name()?.to_str()?.to_ascii_lowercase();
@@ -334,7 +316,28 @@ fn read(
             let line = data.lines().next()?;
             set.find_syntax_by_first_line(&line[..line.floor_char_boundary(512)])
         })
-        .unwrap_or_else(|| set.find_syntax_plain_text());
+        .unwrap_or_else(|| set.find_syntax_plain_text())
+}
+fn read(
+    (path, _, size, scheme): &Key,
+    cached: Option<Arc<str>>,
+    live: impl Fn() -> bool,
+    first: impl Fn(Document),
+) -> Option<Document> {
+    let archive = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| crate::media::archive(&ext.to_ascii_lowercase()));
+    let data = match cached {
+        Some(text) => text,
+        None if archive => crate::media::listing(path)?.into(),
+        None => source(path)?,
+    };
+    let mut partial = !archive && *size > LIMIT as u64;
+    if !live() {
+        return None;
+    }
+    let syntax = syntax(path, &data);
     let language = if archive {
         format!("Archive  ·  {} entries", data.lines().count())
     } else {
@@ -370,7 +373,7 @@ fn read(
             partial = true;
         } else if spans < 16000 && syntax.name != "Plain Text" {
             content.push('\n');
-            if let Ok(parts) = painter.highlight_line(&content, set) {
+            if let Ok(parts) = painter.highlight_line(&content, &SYNTAXES) {
                 let mut pos = 0;
                 for (style, part) in parts {
                     let end = (pos + part.len()).min(content.len() - 1);
