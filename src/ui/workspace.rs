@@ -598,19 +598,19 @@ impl Browser {
                 .unwrap_or_else(|| "Preview".into()),
         }
     }
-    // Active folders own a navigable path, while a process or preview needs
-    // only its title. Reserve room for adjacent tabs before expanding the path.
+    // In the combined layout only the active folder expands into a path.
     fn tab_content(
         &self,
         tab: Item,
         active: bool,
+        merged: bool,
         room: f32,
         cx: &Context<Self>,
     ) -> (f32, AnyElement) {
         let name = self.tile_name(tab);
         let title_width = 68. + name.chars().count() as f32 * 7.5;
         let (width, content) = match tab {
-            Files(i) if active => {
+            Files(i) if active && merged => {
                 let width = room.clamp(105., 540.);
                 (
                     width,
@@ -707,7 +707,7 @@ impl Browser {
             } else {
                 room.min(134.)
             };
-            let (width, content) = self.tab_content(tab, active, budget, cx);
+            let (width, content) = self.tab_content(tab, active, merged, budget, cx);
             let name = self.tile_name(tab);
             let hint = match tab {
                 Files(i) => self.panes[i].tab().path.display().to_string(),

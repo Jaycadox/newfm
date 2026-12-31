@@ -421,7 +421,7 @@ rm -rf -- "$local_dir"
 # Reproduce a slow write and flush on a disposable destination.
 kill "$pid"; wait "$pid" || true
 mkdir -p "$HOME/source" "$HOME/destination" "$XDG_CONFIG_HOME/newfm"
-printf '{"side_by_side":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+printf '{"side_by_side":true,"combine_toolbar":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
 truncate -s 32M "$HOME/source/video.bin"
 NEWFM_SLOW_COPY=1 "$app" "$HOME/source" "$HOME/destination" >"$tmp/log4" 2>&1 &
 pid=$!
@@ -567,5 +567,6 @@ kill "$pid"; wait "$pid" || true
 source scripts/check-terminals
 source scripts/check-single-entry
 source scripts/check-pins
+source scripts/check-layout-options
 source scripts/check-motion
 source scripts/check-workspace

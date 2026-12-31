@@ -60,9 +60,9 @@ start_layout
 wtype -k Shift_L -s 100 -M ctrl -k t -m ctrl -s 300
 drag_panel 428 16 600 790
 grim tabs-vertical.png
-click_at 545 443
+click_at 532 475
 sleep .3
-click_at 695 443
+click_at 532 475
 wtype -k Shift_L -s 120 -d 20 'Doc' -s 350
 grim path-type.png
 wtype -k Shift_L -s 120 -k Return -s 300

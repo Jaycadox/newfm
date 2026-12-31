@@ -689,6 +689,7 @@ impl Browser {
                         .w(px(if merged && on { 265. } else { 146. }))
                 })
                 .when(!overflow, |d| d.flex_1())
+                .when(merged && on && !overflow, |d| d.flex_basis(px(300.)))
                 .h(px(29.))
                 .gap_2()
                 .pl_3()
@@ -819,13 +820,9 @@ impl Browser {
         strip
     }
     fn combined(&self, i: usize, w: &Window) -> bool {
-        if self.workspace.custom() {
-            return i != PREVIEW && self.pane_width(w, i) >= 840.;
-        }
-        self.settings.side_by_side
-            && self.panes.len() == 1
-            && !self.view_tab(i).grid
-            && self.pane_width(w, i) >= 760.
+        self.settings.combine_toolbar
+            && i != PREVIEW
+            && self.pane_width(w, i) >= if self.workspace.custom() { 840. } else { 760. }
     }
     fn breadcrumb(&self, i: usize, space: f32, cx: &Context<Self>) -> Div {
         let t = self.view_tab(i);
@@ -875,7 +872,7 @@ impl Browser {
                             cx.stop_propagation();
                             s.active = i;
                             s.focus.focus(w, cx);
-                            if s.workspace.custom() || s.combined(i, w) {
+                            if s.combined(i, w) {
                                 s.workspace.begin(Item::Files(i), e.position)
                             }
                         }),
@@ -924,11 +921,8 @@ impl Browser {
                 |d| d.child(self.tool(Forward, i, cx)),
             )
             .child(self.tool(Up, i, cx))
-            .when(!self.workspace.custom(), |d| {
-                d.child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
-                    .child(self.breadcrumb(i, self.pane_width(w, i) - 280., cx))
-            })
-            .when(self.workspace.custom(), |d| d.child(div().flex_1()));
+            .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+            .child(self.breadcrumb(i, self.pane_width(w, i) - 280., cx));
         self.toolbar_end(bar, i, wide, cx)
     }
     fn toolbar_end(&self, bar: Div, i: usize, wide: bool, cx: &Context<Self>) -> Div {
@@ -2356,6 +2350,12 @@ impl Browser {
                 s.side_by_side,
             ),
             (
+                "panels-top-left",
+                "Combine tabs and toolbar",
+                "Ribbon navigation path bar breadcrumbs in the active tab on wide panes",
+                s.combine_toolbar,
+            ),
+            (
                 "arrow-down",
                 "Split folders below",
                 "Stack new file panes vertically",
@@ -2405,6 +2405,7 @@ impl Browser {
                                 4 => s.single = !on,
                                 5 => s.no_sidebar = on,
                                 6 => s.side_by_side = !on,
+                                7 => s.combine_toolbar = !on,
                                 _ => s.split_below = !on,
                             }
                             b.persist(cx);

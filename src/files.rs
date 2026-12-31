@@ -104,6 +104,7 @@ pub struct Settings {
     pub close_program: crate::terminal::CloseAction,
     pub columns: [Column; 7],
     pub side_by_side: bool,
+    pub combine_toolbar: bool,
     pub hidden: bool,
     pub views: Vec<(PathBuf, bool)>,
     pub compact: bool,
@@ -559,6 +560,7 @@ impl Default for Settings {
             close_program: Default::default(),
             columns: default_columns(),
             side_by_side: false,
+            combine_toolbar: false,
             hidden: true,
             views: vec![],
             compact: false,
@@ -720,6 +722,27 @@ fn ranked_search() {
     assert!(!hits.contains(&3));
     assert_eq!(project(&entries, true, "rs file", Sort::Name, false), [0]);
 }
+#[test]
+fn toolbar_and_folder_layout_are_independent() {
+    let old: Settings = serde_json::from_str(r#"{"side_by_side":true}"#).unwrap();
+    assert!(old.side_by_side && !old.combine_toolbar);
+    for side_by_side in [false, true] {
+        for combine_toolbar in [false, true] {
+            let settings = Settings {
+                side_by_side,
+                combine_toolbar,
+                ..Default::default()
+            };
+            let saved: Settings =
+                serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert_eq!(
+                (saved.side_by_side, saved.combine_toolbar),
+                (side_by_side, combine_toolbar)
+            );
+        }
+    }
+}
+
 #[test]
 fn saved_layout_survives_narrow_pane() {
     let mut s = Settings::default();

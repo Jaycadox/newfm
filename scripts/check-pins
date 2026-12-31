@@ -1,7 +1,7 @@
 # Shortcuts and ordinary rows refer to the same selection in sort order.
 export XDG_CONFIG_HOME="$tmp/pin-config"
 mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Grouped"/{Alpha,Beta,Gamma}
-printf '{"side_by_side":true,"bookmarks":["%s/Grouped/Beta"]}' "$HOME" >"$XDG_CONFIG_HOME/newfm/settings.json"
+printf '{"side_by_side":true,"combine_toolbar":true,"bookmarks":["%s/Grouped/Beta"]}' "$HOME" >"$XDG_CONFIG_HOME/newfm/settings.json"
 touch "$HOME/Grouped/file.txt"
 touch -d @2000000000 "$HOME/Grouped/Alpha"
 touch -d @1900000000 "$HOME/Grouped/Beta"

@@ -85,7 +85,7 @@ Click the video image to play or pause and click the timeline to seek. Playback 
 
 Drag a folder, terminal or preview tab to an edge to split a pane, to the middle to group tabs, or onto a tab strip to reorder them. Drag the icon at the top left of Places to move the sidebar. The highlighted area shows the drop target. Drag a divider to resize the panels or double-click it for equal sizes.
 
-The active folder tab in a custom layout expands into a path. Click an ancestor to navigate there, or click the current folder to edit the path. Drag the folder icon to move the tab. Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs in the current group.
+Tabs and the path bar use separate rows by default. Enable **Combine tabs and toolbar** in Settings to move the path and navigation controls into the tab row in wide panes. This works independently of **Side-by-side folders and files**, including in custom layouts. Click an ancestor to navigate there, or click the current folder to edit the path. Drag the folder icon to move the tab. Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs in the current group.
 
 Right-click a tab or use the layers button for **Panel layout**. **Move to new window** detaches the tab. Use the same menu to transfer a tab to another open window. Closing a secondary window docks its panels back into the main window. Closing the main window exits NewFM.
 

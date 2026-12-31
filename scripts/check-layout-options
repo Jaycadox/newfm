@@ -1,0 +1,28 @@
+# Toggle both options in the live UI, verifying the two axes independently.
+export XDG_CONFIG_HOME="$tmp/options-config"
+mkdir -p "$HOME/Options/Folder"
+touch "$HOME/Options/file.txt"
+"$app" "$HOME/Options" >"$tmp/options-log" 2>&1 &
+pid=$!
+sleep .9
+toggle_layout_setting() {
+    wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 230 -d 12 "$1" -s 220
+    click_at 658 446
+    wtype -k Shift_L -s 100 -k Escape -s 250
+}
+grim options-neither.png
+toggle_layout_setting 'side-by-side'
+grim options-split.png
+toggle_layout_setting 'combine tabs'
+grim options-both.png
+toggle_layout_setting 'side-by-side'
+grim options-combined.png
+kill "$pid"; wait "$pid" || true
+pid=
+python - <<'PY'
+from PIL import Image
+for name,split,combined in [('neither',False,False),('split',True,False),('both',True,True),('combined',False,True)]:
+    im=Image.open('options-'+name+'.png').convert('RGB')
+    assert (im.getpixel((662,275))==(52,55,56)) == split, name+' split'
+    assert (im.getpixel((325,64))!=(52,55,56)) == combined, name+' toolbar'
+PY
