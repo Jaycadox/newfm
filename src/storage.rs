@@ -1,0 +1,472 @@
+//! Device discovery uses kernel mount and udev metadata. Capacity probes are
+//! isolated per mount so a stalled share cannot hold up local devices.
+use super::*;
+use anyhow::{Context as _, Result, ensure};
+use serde_json::Value;
+use std::{collections::HashMap, path::Path, sync::mpsc, thread};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Volume {
+    pub name: String,
+    pub device: String,
+    pub fs: String,
+    pub model: String,
+    pub path: Option<PathBuf>,
+    pub total: u64,
+    pub free: Option<u64>,
+    pub removable: bool,
+    pub network: bool,
+    pub gvfs: bool,
+    id: String,
+}
+impl Volume {
+    pub fn group(&self) -> usize {
+        if self.network {
+            2
+        } else if self.removable {
+            1
+        } else {
+            0
+        }
+    }
+    pub fn glyph(&self) -> &'static str {
+        ["hard-drive", "usb-flash-drive", "folder-network"][self.group()]
+    }
+    pub fn fraction(&self) -> Option<f32> {
+        self.free
+            .filter(|_| self.total > 0)
+            .map(|n| 1. - (n.min(self.total) as f64 / self.total as f64) as f32)
+    }
+    pub fn color(&self) -> u32 {
+        match self.fraction().unwrap_or(0.) {
+            x if x >= 0.95 => 0xff646a,
+            x if x >= 0.90 => 0xff9459,
+            x if x >= 0.80 => 0xeab959,
+            _ => 0x54b9d6,
+        }
+    }
+    pub fn capacity(&self) -> String {
+        match (self.total, self.free) {
+            (0, _) => "Capacity unavailable".into(),
+            (t, None) => bytes(t),
+            (t, Some(n)) => format!("{} free of {}", bytes(n), bytes(t)),
+        }
+    }
+    pub fn mountable(&self) -> bool {
+        !self.device.is_empty()
+            && self.path.is_none()
+            && !matches!(
+                self.fs.as_str(),
+                "" | "crypto_LUKS" | "LVM2_member" | "linux_raid_member" | "BitLocker"
+            )
+    }
+    pub fn detachable(&self) -> bool {
+        self.path.as_ref().is_some_and(|p| {
+            !matches!(
+                p.to_str(),
+                Some("/" | "/boot" | "/boot/efi" | "/efi" | "/home" | "/usr" | "/var")
+            ) && !home().starts_with(p)
+        }) && (self.network
+            || self.removable
+            || self.path.as_ref().is_some_and(|p| {
+                p.starts_with("/media") || p.starts_with("/run/media") || p.starts_with("/mnt")
+            }))
+    }
+    pub fn state(&self) -> String {
+        if let Some(p) = &self.path {
+            return p.display().to_string();
+        }
+        if self.mountable() {
+            "Not mounted"
+        } else if self.fs.is_empty() {
+            "No filesystem"
+        } else {
+            "Unavailable"
+        }
+        .into()
+    }
+}
+fn decoded(s: &str) -> String {
+    s.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+fn volumes(info: &str, blocks: &Value) -> Vec<Volume> {
+    fn block(v: &Value, parent_usb: bool, model: &str, items: &mut Vec<Volume>) {
+        let get = |k: &str| v[k].as_str().unwrap_or("").trim();
+        let model = v["model"].as_str().unwrap_or(model).trim();
+        let removable =
+            parent_usb || get("tran") == "usb" || v["rm"] == true || v["hotplug"] == true;
+        let device = get("name");
+        let fs = get("fstype");
+        if matches!(get("type"),"loop"|"rom" if v["size"]==0)
+            || device.starts_with("/dev/zram")
+            || fs == "swap"
+            || get("type") == "loop"
+        {
+            return;
+        }
+        if let Some(children) = v["children"].as_array() {
+            for c in children {
+                block(c, removable, model, items)
+            }
+            if !children.is_empty() {
+                return;
+            }
+        }
+        if fs.is_empty() && !removable && get("type") == "part" {
+            return;
+        }
+        let name = if !get("label").is_empty() {
+            get("label").to_owned()
+        } else if !model.is_empty() {
+            model.to_owned()
+        } else {
+            label(Path::new(device))
+        };
+        items.push(Volume {
+            name,
+            device: device.into(),
+            fs: fs.into(),
+            model: model.into(),
+            removable,
+            id: format!("{}:{}:{}", get("maj:min"), device, get("uuid")),
+            total: v["size"].as_u64().unwrap_or(0),
+            ..Default::default()
+        });
+    }
+    let mut devices = vec![];
+    if let Some(list) = blocks["blockdevices"].as_array() {
+        for dev in list {
+            block(dev, false, "", &mut devices)
+        }
+    }
+    let mut out = vec![];
+    for line in info.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mut fields = left.split_whitespace();
+        let mount_id = fields.next().unwrap_or("");
+        let Some(number) = fields.nth(1) else {
+            continue;
+        };
+        let Some(path) = fields.nth(1).map(decoded).map(PathBuf::from) else {
+            continue;
+        };
+        let mut fields = right.split_whitespace();
+        let Some(fs) = fields.next() else { continue };
+        let source = decoded(fields.next().unwrap_or(""));
+        let network = matches!(
+            fs,
+            "nfs"
+                | "nfs4"
+                | "cifs"
+                | "smb3"
+                | "smbfs"
+                | "9p"
+                | "ceph"
+                | "davfs"
+                | "fuse.sshfs"
+                | "fuse.rclone"
+                | "fuse.davfs"
+                | "fuse.smbnetfs"
+                | "glusterfs"
+                | "afs"
+        ) || source.starts_with("//");
+        if path != Path::new("/")
+            && !network
+            && (matches!(
+                fs,
+                "tmpfs"
+                    | "rpc_pipefs"
+                    | "cgroup"
+                    | "cgroup2"
+                    | "securityfs"
+                    | "debugfs"
+                    | "tracefs"
+                    | "bpf"
+                    | "mqueue"
+                    | "configfs"
+                    | "hugetlbfs"
+                    | "devtmpfs"
+                    | "autofs"
+                    | "proc"
+                    | "overlay"
+                    | "squashfs"
+                    | "fuse.portal"
+                    | "fuse.gvfsd-fuse"
+                    | "ramfs"
+                    | "nsfs"
+            ) || path.starts_with("/sys")
+                || path.starts_with("/dev")
+                || path.starts_with("/proc")
+                || path.starts_with("/run/credentials")
+                || path.starts_with("/run/docker"))
+        {
+            continue;
+        }
+        let found = devices
+            .iter()
+            .find(|d| d.device == source || d.id.starts_with(&format!("{number}:")));
+        let mut v = found.cloned().unwrap_or_default();
+        v.name = if path == Path::new("/") {
+            "File system".into()
+        } else {
+            label(&path)
+        };
+        v.network = network;
+        v.fs = fs.into();
+        v.path = Some(path);
+        v.id = format!("mount:{mount_id}:{source}");
+        if v.device.is_empty() {
+            v.device = source
+        }
+        out.push(v);
+    }
+    devices.retain(|d| !out.iter().any(|m| m.device == d.device));
+    out.extend(devices);
+    out.sort_by_key(|v| {
+        (
+            v.group(),
+            v.path.is_none(),
+            v.path.as_deref() != Some(Path::new("/")),
+        )
+    });
+    out
+}
+fn discover() -> Vec<Volume> {
+    let blocks = Command::new("lsblk")
+        .args([
+            "--properties-by",
+            "udev",
+            "-Jbp",
+            "-o",
+            "NAME,TYPE,SIZE,FSTYPE,LABEL,TRAN,RM,HOTPLUG,MODEL,MAJ:MIN,UUID",
+        ])
+        .output()
+        .ok()
+        .and_then(|out| serde_json::from_slice(&out.stdout).ok())
+        .unwrap_or(Value::Null);
+    let mut list = volumes(
+        &fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
+        &blocks,
+    );
+    if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR")
+        && let Ok(entries) = fs::read_dir(PathBuf::from(run).join("gvfs"))
+    {
+        for entry in entries.flatten() {
+            let id = label(&entry.path());
+            let name = id
+                .split(',')
+                .find_map(|s| s.strip_prefix("share="))
+                .unwrap_or(&id)
+                .to_owned();
+            list.push(Volume {
+                name,
+                network: true,
+                gvfs: true,
+                path: Some(entry.path()),
+                fs: "GVfs".into(),
+                id,
+                ..Default::default()
+            });
+        }
+    }
+    list
+}
+type Probe = (String, Option<(u64, u64)>);
+fn monitor(rx: mpsc::Receiver<()>, tx: async_channel::Sender<Vec<Volume>>) {
+    let (reply, results) = mpsc::channel::<Probe>();
+    let mut pending = HashSet::new();
+    let mut cached = HashMap::new();
+    let mut previous = vec![];
+    let mut force = true;
+    let mut fingerprint = String::new();
+    let mut refresh = Instant::now();
+    let mut items = vec![];
+    loop {
+        while let Ok((id, value)) = results.try_recv() {
+            pending.remove(&id);
+            cached.insert(id, value);
+        }
+        let mut current = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        if let Ok(dev) = fs::read_dir("/sys/class/block") {
+            for d in dev.flatten() {
+                current.push_str(&d.file_name().to_string_lossy())
+            }
+        }
+        if force || fingerprint != current || Instant::now() >= refresh {
+            items = discover();
+            fingerprint = current;
+            cached.retain(|id, _| items.iter().any(|v| &v.id == id));
+            for v in &items {
+                let Some(path) = v.path.clone() else { continue };
+                if !pending.insert(v.id.clone()) {
+                    continue;
+                }
+                let id = v.id.clone();
+                let reply = reply.clone();
+                thread::spawn(move || {
+                    let space = rustix::fs::statvfs(path).ok().map(|s| {
+                        (
+                            s.f_blocks.saturating_mul(s.f_frsize),
+                            s.f_bavail.saturating_mul(s.f_frsize),
+                        )
+                    });
+                    let _ = reply.send((id, space));
+                });
+            }
+            refresh = Instant::now() + Duration::from_secs(12);
+        }
+        let mut list = items.clone();
+        for v in &mut list {
+            if let Some(Some((total, avail))) = cached.get(&v.id) {
+                v.total = *total;
+                v.free = Some(*avail)
+            }
+        }
+        if list != previous {
+            previous = list.clone();
+            if tx.send_blocking(list).is_err() {
+                break;
+            }
+        }
+        force = match rx.recv_timeout(Duration::from_millis(if pending.is_empty() {
+            1400
+        } else {
+            350
+        })) {
+            Ok(_) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+            Err(_) => break,
+        };
+    }
+}
+fn change(v: &Volume) -> Result<String> {
+    ensure!(
+        v.mountable() || v.detachable(),
+        "This volume cannot be changed"
+    );
+    ensure!(
+        discover()
+            .iter()
+            .any(|d| d.id == v.id && d.path == v.path && d.device == v.device),
+        "Device changed. Refresh storage."
+    );
+    let mut cmd = if v.network {
+        let p = v.path.as_ref().unwrap();
+        if v.gvfs {
+            let mut c = Command::new("gio");
+            c.args(["mount", "-u"]).arg(p);
+            c
+        } else {
+            let mut c = Command::new("umount");
+            c.arg("--").arg(p);
+            c
+        }
+    } else {
+        ensure!(v.device.starts_with("/dev/"), "No block device");
+        let mut c = Command::new("udisksctl");
+        c.args([
+            if v.path.is_none() { "mount" } else { "unmount" },
+            "-b",
+            &v.device,
+        ]);
+        c
+    };
+    let out = cmd
+        .output()
+        .context("Install UDisks2 or the required mount helper")?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(format!(
+        "{} {}",
+        if v.path.is_some() {
+            "Unmounted"
+        } else {
+            "Mounted"
+        },
+        v.name
+    ))
+}
+impl Browser {
+    pub fn watch_storage(cx: &mut Context<Self>) -> mpsc::Sender<()> {
+        let (force, rx) = mpsc::channel();
+        let (tx, events) = async_channel::bounded(2);
+        thread::spawn(move || monitor(rx, tx));
+        cx.spawn(async move |view, cx| {
+            while let Ok(volumes) = events.recv().await {
+                if view
+                    .update(cx, |s, cx| {
+                        s.volumes = volumes;
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        force
+    }
+    pub fn volume_action(&mut self, v: &Volume, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            self.storage_note =
+                "File operation in progress. Wait for it to finish before changing drives.".into();
+            self.dialog = Some(Cmd::Storage);
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.storage_note = format!(
+            "{} {}…",
+            if v.path.is_some() {
+                "Unmounting"
+            } else {
+                "Mounting"
+            },
+            v.name
+        );
+        self.message = self.storage_note.clone();
+        self.dialog = Some(Cmd::Storage);
+        self.focus.focus(w, cx);
+        cx.notify();
+        let v = v.clone();
+        let task = cx.background_executor().spawn(async move { change(&v) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |s, cx| {
+                s.busy = false;
+                s.storage_note = result.unwrap_or_else(|e| format!("{e:#}"));
+                s.message = s.storage_note.clone();
+                let _ = s.storage_refresh.send(());
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::volumes;
+    #[test]
+    fn devices_and_mounts() {
+        let json = serde_json::json!({"blockdevices":[{"name":"/dev/sdb","tran":"usb","children":[{"name":"/dev/sdb1","fstype":"exfat","size":8000,"label":"Camera"},{"name":"/dev/sdb2","fstype":"ext4","size":2000}]}]});
+        let v = volumes(
+            "1 0 1:2 / / rw - ext4 /dev/root rw\n2 0 0:1 / /mnt/Shared\\040data rw - nfs4 server:/dir rw\n3 0 8:1 / /media/Camera rw - exfat /dev/sdb1 rw\n4 0 0:2 / /tmp rw - tmpfs tmpfs rw",
+            &json,
+        );
+        assert_eq!(v.len(), 4);
+        assert!(!v[0].detachable());
+        assert!(v[1].detachable() && v[1].removable);
+        assert!(v[2].mountable());
+        assert_eq!(v[3].name, "Shared data");
+        assert!(v[3].network);
+    }
+}

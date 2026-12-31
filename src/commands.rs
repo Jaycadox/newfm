@@ -36,6 +36,7 @@ commands! {
  Trash,"Move to trash","trash-2","delete";
  PinPreview,"Pin preview","pin","shift-space";
  EditImage,"Edit image","pencil","ctrl-e";
+ Storage,"Storage","hard-drive","ctrl-shift-d";
  Git,"Git changes and history","source-branch","ctrl-g";
  Info,"Toggle inspector","panel-right","space";
  Select,"Select all","check-check","ctrl-a";
@@ -359,6 +360,10 @@ impl Browser {
                 {
                     self.start_edit(e, w, cx)
                 }
+            }
+            Storage => {
+                self.dialog = Some(Storage);
+                let _ = self.storage_refresh.send(());
             }
             Git => {
                 self.git_page = 0;
@@ -884,6 +889,7 @@ impl Cmd {
             PinPreview => ("File", "Keep this preview while browsing other items."),
             EditImage => ("Tools", "Crop, draw, label and filter a photo."),
             SortBy => ("View", "Order by name, type, modification time or size."),
+            Storage => ("Places", "Drives, USB devices, mounts and network shares."),
             Git => ("Tools", "Branch, staged changes, history and worktrees."),
             Info => ("File", "Show the preview, location and metadata."),
             Select => ("Edit", "Select every visible entry."),

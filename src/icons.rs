@@ -5,6 +5,9 @@ pub struct Icons;
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let bytes: &'static [u8] = match path {
+            "icons/folder-network.svg" => include_bytes!("../assets/mdi/folder-network.svg"),
+            "icons/usb-flash-drive.svg" => include_bytes!("../assets/mdi/usb-flash-drive.svg"),
+            "icons/eject.svg" => include_bytes!("../assets/mdi/eject.svg"),
             "icons/minus.svg" => include_bytes!("../assets/mdi/minus.svg"),
             "icons/eye-off.svg" => include_bytes!("../assets/mdi/eye-off.svg"),
             "icons/drag.svg" => include_bytes!("../assets/mdi/drag.svg"),

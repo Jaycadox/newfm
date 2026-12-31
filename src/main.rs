@@ -5,6 +5,7 @@ mod git;
 mod icons;
 mod motion;
 mod prefetch;
+mod storage;
 mod terminal;
 mod text;
 mod thumbs;
@@ -207,6 +208,9 @@ struct Browser {
     menu_scroll: UniformListScrollHandle,
     clipboard: Option<(Vec<PathBuf>, bool)>,
     message: String,
+    volumes: Vec<storage::Volume>,
+    storage_refresh: std::sync::mpsc::Sender<()>,
+    storage_note: String,
     busy: bool,
     thumbs: thumbs::Thumbs,
     cache: VecDeque<CachedDirectory>,
@@ -455,6 +459,9 @@ impl Browser {
             menu_scroll: UniformListScrollHandle::new(),
             clipboard: None,
             message: String::new(),
+            volumes: vec![],
+            storage_refresh: Self::watch_storage(cx),
+            storage_note: String::new(),
             busy: false,
             thumbs,
             cache: Default::default(),
