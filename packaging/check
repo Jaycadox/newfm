@@ -12,9 +12,11 @@ export PATH="$root/bin:$PATH"
 timeout 7 git --version
 gio version
 lsblk --properties-by udev -Jbp -o NAME,TYPE,SIZE >/dev/null
-udisksctl help >/dev/null
+# UDisks needs a system bus, so check linkage without contacting the daemon.
+ldd -r "$root/bin/udisksctl" > linkage
+if grep -E "not found|undefined symbol" linkage; then exit 1; fi
 pdftoppm -v
-magick -size 32x32 xc:blue test.png
+ffmpeg -loglevel error -f lavfi -i color=blue:s=32x32 -frames:v 1 -threads 1 test.png
 magick 'png:-[0]' -thumbnail '16x16>' thumb.png < test.png
 ffmpeg -loglevel error -loop 1 -i test.png -t 1 -c:v mpeg4 test.mp4
 ffmpegthumbnailer -i test.mp4 -o video.png -s 16

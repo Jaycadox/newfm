@@ -24,6 +24,8 @@ jobs:
             ffmpegthumbnailer ffmpeg poppler-utils libmpv2
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo build --locked --release
       - name: Package and smoke test
         run: packaging/build
@@ -51,10 +53,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # A slower build must never replace a newer commit's preview.
-          [[ $(gh api "repos/$GH_REPO/commits/main" --jq .sha) == "$GITHUB_SHA" ]] || exit 0
           notes="Built from $GITHUB_SHA. Download the AppImage, run chmod +x NewFM-x86_64.AppImage and launch it."
           if gh release view preview >/dev/null 2>&1; then
+            # Keep publishing successful builds while newer ones are compiling.
+            status=$(gh api "repos/$GH_REPO/compare/preview...$GITHUB_SHA" --jq .status)
+            [[ $status == ahead || $status == identical ]] || exit 0
             gh release upload preview dist/* --clobber
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/preview" -f sha="$GITHUB_SHA" -F force=true
             gh release edit preview --notes "$notes" --prerelease

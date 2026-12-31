@@ -2,7 +2,20 @@
 
 A native Linux file manager built with Rust, GPUI Fast and GPUI Kit. The interface runs in one window on Wayland or X11.
 
-## Run
+## Try the AppImage
+
+Download [NewFM-x86_64.AppImage](https://github.com/Jaycadox/newfm/releases/download/preview/NewFM-x86_64.AppImage) from the [rolling preview](https://github.com/Jaycadox/newfm/releases/tag/preview). In the download directory, run
+
+```sh
+chmod +x NewFM-x86_64.AppImage
+./NewFM-x86_64.AppImage
+```
+
+On systems without FUSE, run `./NewFM-x86_64.AppImage --appimage-extract-and-run`. The build targets x86-64 Linux with glibc 2.39 or newer (Ubuntu 24.04 or equivalent). It includes Inter and DejaVu fonts, Git, the preview and playback tools, GIO, xdg-open and storage utilities. Your desktop provides the graphics driver, default applications, shell, terminal and services such as UDisks and GVfs.
+
+Each push produces an [Actions artifact](https://github.com/Jaycadox/newfm/actions/workflows/appimage.yml). Successful main builds update the preview. Download the matching checksum alongside the AppImage and run `sha256sum -c NewFM-x86_64.AppImage.sha256` to verify it.
+
+## Run from source
 
 Build locally with `cargo build --release --locked`, or use the desktop builder below. From the project directory run
 

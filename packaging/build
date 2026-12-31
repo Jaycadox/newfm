@@ -21,7 +21,8 @@ cp /usr/bin/lsblk "$bin/lsblk.bin"
 cp -L /usr/bin/{git,timeout,gio,xdg-open,fc-match,ffmpeg,ffmpegthumbnailer,pdftoppm,convert-im6.q16,udisksctl,umount} "$bin/"
 chmod 755 "$bin/umount"
 cp -L "$system"/{libmpv.so.2,libwayland-client.so.0,libwayland-cursor.so.0,libX11.so.6,libXcursor.so.1} "$lib/"
-cp "$system"/ImageMagick-6*/modules-Q16/coders/{jpeg,png,webp,gif,heic,bmp,tiff,icon}.so "$lib/coders/"
+cp "$system"/ImageMagick-6*/modules-Q16/coders/{jpeg,png,webp,gif,heic,bmp,tiff,icon}.{so,la} "$lib/coders/"
+sed -i "s/^installed=yes/installed=no/" "$lib"/coders/*.la
 cp "$system"/libheif/plugins/*.so "$lib/heif/"
 cp -r /etc/ImageMagick-6 "$share/"
 cp packaging/fonts.conf "$share/"
@@ -34,10 +35,10 @@ for pkg in git coreutils libglib2.0-bin xdg-utils fontconfig ffmpeg ffmpegthumbn
 done
 python3 packaging/libraries.py "$app"
 
-# Static Type 2 runtime, followed by a single XZ-compressed SquashFS.
+# Static Type 2 runtime, followed by a single Zstandard-compressed SquashFS.
 curl -fLsS --retry 3 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o "$work/runtime"
 echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $work/runtime" | sha256sum -c -
-mksquashfs "$app" "$work/rootfs" -noappend -all-root -comp xz -b 1M -no-progress
+mksquashfs "$app" "$work/rootfs" -noappend -all-root -comp zstd -Xcompression-level 19 -b 1M -no-progress
 name=NewFM-x86_64.AppImage
 cat "$work/runtime" "$work/rootfs" > "dist/$name"
 chmod +x "dist/$name"
