@@ -12,7 +12,7 @@ async-channel = "2"
 notify = "8"
 chrono = "0.4"
 blake3 = "1"
-image = {version="0.25",default-features=false,features=["png","jpeg"]}
+image = {version="0.25",default-features=false,features=["png","jpeg","ico"]}
 lru="0.16"
 nucleo-matcher = "0.3"
 rustix = {version="1",features=["fs"]}
@@ -20,6 +20,8 @@ two-face = "0.5.3"
 syntect = {version="5.3", default-features=false, features=["parsing","regex-onig"]}
 portable-pty="0.9"
 vt100="0.18"
+pelite = "0.10"
+libloading = "0.8"
 [dev-dependencies]
 tempfile="3"
 [profile.dev]

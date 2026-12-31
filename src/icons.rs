@@ -102,6 +102,14 @@ impl AssetSource for Icons {
             "icons/docker.svg" => include_bytes!("../assets/mdi/docker.svg"),
             "icons/file-document.svg" => include_bytes!("../assets/mdi/file-document.svg"),
             "icons/console.svg" => include_bytes!("../assets/mdi/console.svg"),
+            "icons/microsoft-windows.svg" => include_bytes!("../assets/mdi/microsoft-windows.svg"),
+            "icons/pin.svg" => include_bytes!("../assets/mdi/pin.svg"),
+            "icons/pin-off.svg" => include_bytes!("../assets/mdi/pin-off.svg"),
+            "icons/pause.svg" => include_bytes!("../assets/mdi/pause.svg"),
+            "icons/play.svg" => include_bytes!("../assets/mdi/play.svg"),
+            "icons/volume-high.svg" => include_bytes!("../assets/mdi/volume-high.svg"),
+            "icons/volume-off.svg" => include_bytes!("../assets/mdi/volume-off.svg"),
+            "icons/replay.svg" => include_bytes!("../assets/mdi/replay.svg"),
             _ => return gpui::assets::Assets.load(path),
         };
         Ok(Some(Cow::Borrowed(bytes)))

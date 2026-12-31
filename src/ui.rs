@@ -142,6 +142,7 @@ impl Browser {
                 }
                 v if thumbs::video(v) => ("file-play", 0xc194f8),
                 "mp3" | "ogg" | "wav" | "flac" => ("file-music", 0xfb93b0),
+                "exe" | "dll" => ("microsoft-windows", 0x63b5ff),
                 "pdf" => ("file-text", 0xff826e),
                 "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => ("file-archive", 0xe6aa74),
                 "c" | "h" => ("language-c", 0x87bfff),

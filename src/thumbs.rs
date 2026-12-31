@@ -57,6 +57,8 @@ pub fn format(ext: &str) -> Option<&'static str> {
         "tiff" | "tif" => "tiff",
         v if video(v) => "video",
         "pdf" => "pdf",
+        "exe" | "dll" => "pe",
+        "ico" => "ico",
         _ => return None,
     })
 }
@@ -135,83 +137,89 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
     let dst = root.join(format!("{}.png", j.key));
     if !dst.exists() {
         let tmp = dst.with_extension(format!("{}.tmp.png", std::process::id()));
-        let mut cmd = Command::new("timeout");
-        cmd.arg("12s");
-        match j.format {
-            "video" => {
-                cmd.args(["ffmpegthumbnailer", "-s", &size, "-t", "15%", "-i"])
-                    .arg(&j.path)
-                    .arg("-o")
-                    .arg(&tmp);
+        if j.format == "pe" {
+            let icon = windows_icon(&j.path)?;
+            icon.save(&tmp).ok()?;
+            fs::rename(&tmp, &dst).ok()?;
+        } else {
+            let mut cmd = Command::new("timeout");
+            cmd.arg("12s");
+            match j.format {
+                "video" => {
+                    cmd.args(["ffmpegthumbnailer", "-s", &size, "-t", "15%", "-i"])
+                        .arg(&j.path)
+                        .arg("-o")
+                        .arg(&tmp);
+                }
+                "pdf" => {
+                    cmd.args(["pdftoppm", "-singlefile", "-scale-to", &size, "-png"])
+                        .arg(&j.path)
+                        .arg(tmp.with_extension(""));
+                }
+                fmt => {
+                    cmd.args([
+                        "magick",
+                        "-limit",
+                        "thread",
+                        "1",
+                        "-limit",
+                        "memory",
+                        "96MiB",
+                        "-limit",
+                        "disk",
+                        "0",
+                        &format!("{fmt}:-[0]"),
+                        "-auto-orient",
+                        "-thumbnail",
+                        &format!("{edge}x{edge}>"),
+                        "-strip",
+                        "-depth",
+                        "8",
+                    ])
+                    .arg(&tmp)
+                    .stdin(fs::File::open(&j.path).ok()?);
+                }
             }
-            "pdf" => {
-                cmd.args(["pdftoppm", "-singlefile", "-scale-to", &size, "-png"])
-                    .arg(&j.path)
-                    .arg(tmp.with_extension(""));
-            }
-            fmt => {
-                cmd.args([
-                    "magick",
-                    "-limit",
-                    "thread",
-                    "1",
-                    "-limit",
-                    "memory",
-                    "96MiB",
-                    "-limit",
-                    "disk",
-                    "0",
-                    &format!("{fmt}:-[0]"),
-                    "-auto-orient",
-                    "-thumbnail",
-                    &format!("{edge}x{edge}>"),
-                    "-strip",
-                    "-depth",
-                    "8",
-                ])
-                .arg(&tmp)
-                .stdin(fs::File::open(&j.path).ok()?);
-            }
-        }
-        let mut ok = cmd
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        // Short clips and unseekable containers can fail percentage seeks.
-        if !ok && j.format == "video" {
-            ok = Command::new("timeout")
-                .args([
-                    "10s",
-                    "ffmpeg",
-                    "-nostdin",
-                    "-loglevel",
-                    "error",
-                    "-threads",
-                    "1",
-                    "-protocol_whitelist",
-                    "file",
-                    "-i",
-                ])
-                .arg(&j.path)
-                .args([
-                    "-an",
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    &format!("scale={edge}:{edge}:force_original_aspect_ratio=decrease"),
-                    "-threads",
-                    "1",
-                    "-y",
-                ])
-                .arg(&tmp)
+            let mut ok = cmd
+                .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success());
-        }
-        if !ok || fs::rename(&tmp, &dst).is_err() {
-            let _ = fs::remove_file(tmp);
-            return None;
+            // Short clips and unseekable containers can fail percentage seeks.
+            if !ok && j.format == "video" {
+                ok = Command::new("timeout")
+                    .args([
+                        "10s",
+                        "ffmpeg",
+                        "-nostdin",
+                        "-loglevel",
+                        "error",
+                        "-threads",
+                        "1",
+                        "-protocol_whitelist",
+                        "file",
+                        "-i",
+                    ])
+                    .arg(&j.path)
+                    .args([
+                        "-an",
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        &format!("scale={edge}:{edge}:force_original_aspect_ratio=decrease"),
+                        "-threads",
+                        "1",
+                        "-y",
+                    ])
+                    .arg(&tmp)
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+            }
+            if !ok || fs::rename(&tmp, &dst).is_err() {
+                let _ = fs::remove_file(tmp);
+                return None;
+            }
         }
     }
     let mut rgba = match image::open(&dst) {
@@ -249,4 +257,98 @@ fn prune(root: &Path) {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+// Rebuild a single ICO entry, so a bad size or missing resource cannot
+// invalidate the other resolutions in the application icon.
+fn windows_icon(path: &Path) -> Option<image::DynamicImage> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(64 << 20)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let resources = pelite::PeFile::from_bytes(&buf).ok()?.resources().ok()?;
+    for (_, group) in resources.icons().take(8).flatten() {
+        let mut entries = group.entries().iter().take(64).collect::<Vec<_>>();
+        entries.sort_by_key(|e| {
+            std::cmp::Reverse((
+                if e.bWidth == 0 {
+                    256
+                } else {
+                    u16::from(e.bWidth)
+                },
+                e.wBitCount,
+            ))
+        });
+        for e in entries {
+            let Ok(raw) = group.image(e.nId) else {
+                continue;
+            };
+            if raw.len() > 4 << 20 {
+                continue;
+            }
+            let mut data = vec![0, 0, 1, 0, 1, 0, e.bWidth, e.bHeight, e.bColorCount, 0];
+            data.extend(e.wPlanes.to_le_bytes());
+            data.extend(e.wBitCount.to_le_bytes());
+            data.extend((raw.len() as u32).to_le_bytes());
+            data.extend(22u32.to_le_bytes());
+            data.extend_from_slice(raw);
+            let mut decoder = image::ImageReader::with_format(
+                std::io::Cursor::new(data),
+                image::ImageFormat::Ico,
+            );
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(512);
+            limits.max_image_height = Some(512);
+            limits.max_alloc = Some(8 << 20);
+            decoder.limits(limits);
+            if let Ok(icon) = decoder.decode() {
+                return Some(icon);
+            }
+        }
+    }
+    None
+}
+#[test]
+fn embedded_windows_icon() {
+    if std::process::Command::new("x86_64-w64-mingw32-windres")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path();
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([40, 150, 220, 255]))
+        .save(path.join("test.ico"))
+        .unwrap();
+    fs::write(path.join("test.rc"), "1 ICON \"test.ico\"\n").unwrap();
+    fs::write(path.join("test.c"), "int main(){return 0;}").unwrap();
+    assert!(
+        Command::new("x86_64-w64-mingw32-windres")
+            .current_dir(path)
+            .args(["test.rc", "test.o"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("x86_64-w64-mingw32-gcc")
+            .current_dir(path)
+            .args(["test.c", "test.o", "-o", "app.exe"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        windows_icon(&path.join("app.exe"))
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [40, 150, 220, 255]
+    );
 }
