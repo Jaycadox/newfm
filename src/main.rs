@@ -10,6 +10,7 @@ mod model;
 mod motion;
 mod paths;
 mod prefetch;
+mod safety;
 mod storage;
 mod terminal;
 mod text;
@@ -265,6 +266,7 @@ struct Browser {
     storage_refresh: std::sync::mpsc::Sender<storage::Request>,
     storage_note: String,
     transfer: Option<transfer::Transfer>,
+    pending: Option<safety::Pending>,
     busy: bool,
     thumbs: thumbs::Thumbs,
     cache: VecDeque<CachedDirectory>,
@@ -566,6 +568,7 @@ impl Browser {
             storage_refresh: sidebar.refresh.clone(),
             storage_note: String::new(),
             transfer: None,
+            pending: None,
             busy: false,
             thumbs,
             cache: Default::default(),
@@ -842,7 +845,7 @@ impl Browser {
         })
         .detach()
     }
-    fn operate(&mut self, op: Operation, cx: &mut Context<Self>) {
+    fn execute(&mut self, op: Operation, cx: &mut Context<Self>) {
         if self.busy {
             self.message = "Wait for the current operation to finish".into();
             return;
@@ -850,6 +853,10 @@ impl Browser {
         self.busy = true;
         self.message = "Working…".into();
         self.storage_note.clear();
+        let moved = match &op {
+            Operation::Paste(paths, _, true) => Some(paths.clone()),
+            _ => None,
+        };
         let copy = self.begin_transfer(&op, cx);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
@@ -865,6 +872,14 @@ impl Browser {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 let ok = result.is_ok();
+                if ok
+                    && let Some(paths) = moved
+                    && s.clipboard
+                        .as_ref()
+                        .is_some_and(|(items, cut)| *cut && *items == paths)
+                {
+                    s.clipboard = None;
+                }
                 s.message = match result {
                     Ok(msg) => msg,
                     Err(e) => format!("{e:#}"),

@@ -1,0 +1,43 @@
+# Only move disposable fixtures inside the isolated headless session.
+previous_home=$HOME
+export HOME="$tmp/safety/Personal" XDG_CONFIG_HOME="$tmp/safety-config" XDG_CACHE_HOME="$tmp/safety-cache"
+mkdir -p "$HOME"/{Downloads,Documents,Projects}
+touch "$HOME/Downloads/marker"
+touch -d @2050000000 "$HOME/Downloads"
+"$app" "$HOME" >"$tmp/safety-log" 2>&1 &
+pid=$!
+sleep .95
+click_at 289 78
+wtype -k Shift_L -s 100 -M ctrl -k x -m ctrl -s 150
+click_at 85 202
+wtype -k Shift_L -s 100 -M ctrl -k v -m ctrl -s 300
+grim safety-confirm.png
+wtype -k Shift_L -s 100 -k Return -s 150 -k Escape -s 250
+test -f "$HOME/Downloads/marker"
+test ! -e "$HOME/Documents/Downloads"
+wtype -k Shift_L -s 100 -M ctrl -k v -m ctrl -s 300
+click_at 880 479
+sleep .25
+test -f "$HOME/Documents/Downloads/marker"
+test ! -e "$HOME/Downloads"
+kill "$pid"; wait "$pid" || true
+"$app" "$tmp/safety" >"$tmp/block-log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -k F2 -s 250 -M ctrl -k a -m ctrl -s 100 -d 20 Changed -s 200 -k Return -s 300
+grim safety-blocked.png
+test -d "$HOME"
+test ! -e "$tmp/safety/Changed"
+wtype -k Shift_L -s 100 -k Escape -s 200 -M ctrl -k comma -m ctrl -s 250 -d 26 'common sense' -s 250
+click_at 640 446
+grep -q '"common_sense": false' "$XDG_CONFIG_HOME/newfm/settings.json"
+kill "$pid"; wait "$pid" || true
+# The preference must survive restart. This test only renames a disposable fixture.
+"$app" "$tmp/safety" >"$tmp/safety-disabled-log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -k F2 -s 250 -M ctrl -k a -m ctrl -s 100 -d 20 Changed -s 200 -k Return -s 400
+test -f "$tmp/safety/Changed/Documents/Downloads/marker"
+kill "$pid"; wait "$pid" || true
+pid=
+export HOME="$previous_home" XDG_CACHE_HOME="$tmp/cache"

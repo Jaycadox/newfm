@@ -756,9 +756,6 @@ impl Browser {
                 if let Some((paths, cut)) = self.clipboard.clone() {
                     if !self.busy {
                         self.operate(Operation::Paste(paths, explicit.unwrap_or(dir), cut), cx);
-                        if cut {
-                            self.clipboard = None
-                        }
                     }
                 } else {
                     self.message = "Copy or cut items in NewFM first".into()
@@ -853,6 +850,14 @@ impl Browser {
         self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if self.pending.is_some() {
+            if key == "escape" {
+                self.answer_review(false, cx);
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if key == "escape" && self.workspace.cancel() {
             cx.stop_propagation();
             w.prevent_default();

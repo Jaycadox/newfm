@@ -1872,7 +1872,7 @@ impl Render for Browser {
                 .input_window
                 .is_none_or(|id| id == w.window_handle().window_id())
         {
-            return self.with_program_prompt(chrome::decorate(self.edit_surface(w, cx), w, cx), cx);
+            return self.with_prompts(chrome::decorate(self.edit_surface(w, cx), w, cx), cx);
         }
         self.layout_sync(w, cx);
         let tiled = self.tiled(w);
@@ -2119,7 +2119,7 @@ impl Render for Browser {
         {
             root = root.child(self.overlay(a, w, cx))
         }
-        self.with_program_prompt(chrome::decorate(drag::platform(root, w, cx), w, cx), cx)
+        self.with_prompts(chrome::decorate(drag::platform(root, w, cx), w, cx), cx)
     }
 }
 fn key_label(a: Cmd) -> String {
@@ -2270,6 +2270,12 @@ impl Browser {
                 "Stack new file panes vertically",
                 s.split_below,
             ),
+            (
+                "shield-lock",
+                "Common sense",
+                "Safety checks for risky moves, renames, trash and system folders",
+                s.common_sense,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -2315,7 +2321,8 @@ impl Browser {
                                 5 => s.single_click_files = !on,
                                 6 => s.no_sidebar = on,
                                 7 => s.combine_toolbar = !on,
-                                _ => s.split_below = !on,
+                                8 => s.split_below = !on,
+                                _ => s.common_sense = !on,
                             }
                             b.persist(cx);
                             if i == 3 {
@@ -3364,9 +3371,6 @@ impl Browser {
                 if let Some((items, cut)) = self.clipboard.clone() {
                     let path = t.path.clone();
                     self.operate(Operation::Paste(items, path, cut), cx);
-                    if cut {
-                        self.clipboard = None
-                    }
                 }
             }
             "up" | "down" | "left" | "right" | "home" | "end" if !t.ids.is_empty() => {
@@ -5049,5 +5053,102 @@ impl Browser {
                 .child(small(detail).text_color(rgb(palette().text)));
         }
         panel.child(meter(fraction, color, 5.))
+    }
+}
+
+impl Browser {
+    fn with_prompts(&self, root: Div, cx: &Context<Self>) -> Div {
+        let Some(pending) = &self.pending else {
+            return self.with_program_prompt(root, cx);
+        };
+        let r = &pending.review;
+        let p = palette();
+        let warning = if p.light { 0x9d3429 } else { 0xffaa85 };
+        let title = if r.blocked {
+            format!("{} blocked", r.action)
+        } else if r.count > 1 {
+            format!("{} · {} items", r.action, r.count)
+        } else {
+            format!("{} “{}”?", r.action, label(&r.source))
+        };
+        let path_row = |glyph, path: &std::path::Path| {
+            let display = path.display().to_string();
+            row()
+                .gap_2()
+                .child(icon(glyph, 15., p.soft))
+                .child(div().flex_1().truncate().child(display.clone()))
+                .id(glyph)
+                .tooltip(move |w, cx| {
+                    gpui::component::tooltip::Tooltip::new(display.clone()).build(w, cx)
+                })
+        };
+        let panel = col()
+            .w(dp(480.))
+            .max_w(relative(0.94))
+            .rounded_md()
+            .overflow_hidden()
+            .shadow_lg()
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.side))
+            .text_color(rgb(p.text))
+            .child(
+                row()
+                    .h(dp(38.))
+                    .px_3()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(rgb(p.line))
+                    .child(icon("shield-lock", 16., warning))
+                    .child(div().flex_1().truncate().child(title)),
+            )
+            .child(
+                col()
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .child(div().text_color(rgb(warning)).child(r.reason))
+                    .child(path_row("folder", &r.source))
+                    .when_some(r.target.as_deref(), |d, path| {
+                        d.child(path_row("arrow-right", path))
+                    }),
+            )
+            .child(
+                row()
+                    .h(dp(38.))
+                    .border_t_1()
+                    .border_color(rgb(p.line))
+                    .justify_end()
+                    .px_2()
+                    .gap_2()
+                    .child(
+                        button("cancel-risk")
+                            .w_auto()
+                            .px_3()
+                            .child(if r.blocked { "Close" } else { "Cancel" })
+                            .on_click(cx.listener(|s, _, _, cx| s.answer_review(false, cx))),
+                    )
+                    .when(!r.blocked, |d| {
+                        d.child(
+                            button("approve-risk")
+                                .w_auto()
+                                .px_3()
+                                .text_color(rgb(warning))
+                                .child(r.action)
+                                .on_click(cx.listener(|s, _, _, cx| s.answer_review(true, cx))),
+                        )
+                    }),
+            );
+        root.child(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x00000055))
+                .child(panel),
+        )
     }
 }
