@@ -169,9 +169,13 @@ impl Browser {
         r.pending = true;
         let ticket = Arc::downgrade(&r.query);
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
+            // Coalesce edits from one input event without imposing a full frame
+            // of latency on every result, click and folder transition.
+            if !q.text.is_empty() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(3))
+                    .await;
+            }
             if ticket.strong_count() == 0 {
                 return;
             }
@@ -251,7 +255,7 @@ impl Browser {
                 cx.notify()
             }
             "enter" if !r.pending && n > 0 => {
-                let id = r.data.ids[p.selected.min(n - 1)];
+                let id = r.data.ids[p.selected.min(n - 1)] as usize;
                 self.open_result(k, id, m.control, w, cx)
             }
             "escape" | "backspace" if p.text.is_empty() && r.q.parent > 0 => {
@@ -268,7 +272,7 @@ impl Browser {
                     .index
                     .as_ref()
                     .unwrap()
-                    .path(r.data.ids[p.selected.min(n - 1)]);
+                    .path(r.data.ids[p.selected.min(n - 1)] as usize);
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()))
             }
             _ => return false,
@@ -417,7 +421,7 @@ impl Browser {
             status = format!("Scanning · {} items", count.load(Ordering::Relaxed))
         }
         if let Some(c) = &r.index {
-            let total = c.rows[r.q.parent].bytes(r.q.disk);
+            let total = c.bytes(r.q.parent, r.q.disk);
             let sort = r.q.sort;
             let mut titles = bar().child(action("names", "Name", sort == Order::Name).on_click(
                 cx.listener(move |s, _, w, cx| {
@@ -482,11 +486,12 @@ impl Browser {
                 let Some(&id) = p.report.data.ids.get(i) else {
                     return div().into_any_element();
                 };
+                let id = id as usize;
                 let Some(rec) = c.rows.get(id) else {
                     return div().into_any_element();
                 };
                 let dir = rec.dir();
-                let size = rec.bytes(disk);
+                let size = c.bytes(id, disk);
                 let path = c.path(id);
                 let fraction = (size as f64 / total.max(1) as f64) as f32;
                 let copy = path.clone();

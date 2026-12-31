@@ -49,7 +49,7 @@ Open **Settings → Transparency and blur** to try Subtle or Glass, or drag a sl
 
 Open a tool from **Places → Tools** or the command palette. Middle-click a tool to open it beside the current folder. Drag its tab to dock it, or right-click the tab to detach it. **Ctrl+W** closes a tab.
 
-**System search** (Ctrl+Shift+F) searches Home, the current folder or the root filesystem. Combine fuzzy words with filters like `type:folder`, `ext:pdf`, `path:projects`, `size:>1m` and `size:<4g`. Arrow keys select results, Enter reveals a file or enters a folder, and Ctrl+Shift+C copies the path. Search ranks up to 10,000 fuzzy matches and shows the full match count. F5 rescans.
+**System search** (Ctrl+Shift+F) searches Home, the current folder or the root filesystem. Combine fuzzy words with filters like `type:folder`, `ext:pdf,epub`, `path:projects`, `size:>1m` and `size:<4g`. Arrow keys select results, Enter reveals a file or enters a folder, and Ctrl+Shift+C copies the path. Search ranks up to 10,000 fuzzy matches and shows the full match count. F5 rescans.
 
 **Disk usage** also opens from a folder’s context menu. Drill into folder totals, press Backspace to go up, or select **Largest files** for a recursive list. **On disk** counts allocated blocks and charges hard links once. Turn it off for logical sizes. Reflinks, snapshots and filesystem compression can affect the amount of space actually freed.
 

@@ -34,6 +34,8 @@ backhand = {version="0.25.5", default-features=false, features=["gzip","xz","zst
 symphonia = { version = "0.5.5", features = ["aac", "isomp4", "mp3", "alac", "aiff"] }
 lofty = "0.22"
 nucleo-matcher = "0.3"
+rayon = "1"
+memchr = "2"
 libc = "0.2"
 percent-encoding = "2"
 rustix = {version="1",features=["fs","process","net","event"]}

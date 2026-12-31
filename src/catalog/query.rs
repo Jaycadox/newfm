@@ -1,0 +1,449 @@
+//! Cancellable searches over the compact preorder array. Cheap exclusions
+//! run before matching, Unicode conversion and path assembly.
+use super::{Catalog, LIMIT, mask};
+use nucleo_matcher::{
+    Config, Matcher, Utf32Str,
+    pattern::{CaseMatching, Normalization, Pattern},
+};
+use rayon::prelude::*;
+use std::{
+    cmp::Reverse, collections::BinaryHeap, ffi::OsStr, os::unix::ffi::OsStrExt, sync::OnceLock,
+};
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sort {
+    #[default]
+    Relevance,
+    Largest,
+    Smallest,
+    Name,
+}
+#[derive(Default)]
+pub struct Results {
+    pub ids: Vec<u32>,
+    pub total: usize,
+}
+#[derive(Clone, Default)]
+pub struct Query {
+    pub text: String,
+    pub parent: usize,
+    pub recursive: bool,
+    pub files_only: bool,
+    pub disk: bool,
+    pub sort: Sort,
+}
+fn parse_size(s: &str) -> Option<u64> {
+    let at = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let power = match s[at..].to_ascii_lowercase().as_str() {
+        "" | "b" => 0,
+        "k" | "kb" | "kib" => 1,
+        "m" | "mb" | "mib" => 2,
+        "g" | "gb" | "gib" => 3,
+        "t" | "tb" | "tib" => 4,
+        _ => return None,
+    };
+    s[..at]
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1u64 << (10 * power))
+}
+
+struct Plan<'a> {
+    q: &'a Query,
+    kind: Option<bool>,
+    ext: Vec<&'a [u8]>,
+    within: Option<String>,
+    min: Option<u64>,
+    max: Option<u64>,
+    required: u32,
+    pattern: Pattern,
+    exact: String,
+    rank: bool,
+}
+impl<'a> Plan<'a> {
+    fn new(q: &'a Query) -> Self {
+        let mut terms = Vec::new();
+        let (mut kind, mut ext, mut min, mut max, mut within) = (None, vec![], None, None, None);
+        for word in q.text.split_whitespace() {
+            match word {
+                "type:file" => kind = Some(false),
+                "type:folder" | "type:dir" => kind = Some(true),
+                _ if word.starts_with("ext:") => ext.extend(
+                    word[4..]
+                        .split([',', ';'])
+                        .map(|s| s.trim_start_matches('.').as_bytes()),
+                ),
+                _ if word.starts_with("path:") => within = Some(word[5..].to_lowercase()),
+                _ if word.starts_with("size:>") => min = parse_size(&word[6..]),
+                _ if word.starts_with("size:<") => max = parse_size(&word[6..]),
+                _ => terms.push(word),
+            }
+        }
+        let exact = terms.join(" ");
+        let required = if exact
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+        {
+            mask(exact.replace(' ', "").as_bytes())
+        } else {
+            0
+        };
+        let rank = q.sort == Sort::Relevance && !exact.is_empty();
+        let pattern = Pattern::parse(&exact, CaseMatching::Smart, Normalization::Smart);
+        Self {
+            q,
+            kind,
+            ext,
+            min,
+            max,
+            within,
+            required,
+            pattern,
+            exact,
+            rank,
+        }
+    }
+}
+
+// A filter that matches an ancestor accepts the whole subtree. Even when it
+// doesn't, only the tail of the path can contain a match spanning a separator.
+struct PathFilter<'a> {
+    needle: memchr::memmem::Finder<'a>,
+    parent: u32,
+    hit: bool,
+    tail: Vec<u8>,
+    slash: bool,
+}
+impl<'a> PathFilter<'a> {
+    fn new(part: &'a str) -> Self {
+        Self {
+            needle: memchr::memmem::Finder::new(part.as_bytes()),
+            parent: u32::MAX,
+            hit: false,
+            tail: vec![],
+            slash: part.contains('/'),
+        }
+    }
+    fn matches(&mut self, index: &Catalog, parent: u32, name: &OsStr) -> bool {
+        if parent != self.parent {
+            self.parent = parent;
+            let path = index.path(parent as usize);
+            let mut prefix = path.to_string_lossy().to_lowercase();
+            self.hit = self.needle.find(prefix.as_bytes()).is_some();
+            self.tail.clear();
+            if !self.hit && self.slash {
+                if !prefix.ends_with('/') {
+                    prefix.push('/');
+                }
+                let from = prefix.len().saturating_sub(self.needle.needle().len());
+                self.tail.extend_from_slice(&prefix.as_bytes()[from..]);
+            }
+        }
+        if self.hit {
+            return true;
+        }
+        let offset = self.tail.len();
+        if name.as_bytes().is_ascii() {
+            self.tail.extend_from_slice(name.as_bytes());
+            self.tail[offset..].make_ascii_lowercase();
+        } else {
+            self.tail
+                .extend_from_slice(name.to_string_lossy().to_lowercase().as_bytes());
+        }
+        let hit = self.needle.find(&self.tail).is_some();
+        self.tail.truncate(offset);
+        hit
+    }
+}
+type Ranked = (u32, Reverse<u32>, Reverse<u32>);
+#[derive(Default)]
+struct Matches {
+    ids: Vec<u32>,
+    best: BinaryHeap<Reverse<Ranked>>,
+    total: usize,
+}
+
+fn has_extension(name: &[u8], ext: &[u8]) -> bool {
+    name.len() > ext.len() + 1
+        && name[name.len() - ext.len() - 1] == b'.'
+        && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+}
+
+impl Catalog {
+    fn collect(
+        &self,
+        plan: &Plan,
+        live: &(impl Fn() -> bool + Sync),
+        mut i: usize,
+        end: usize,
+    ) -> Matches {
+        let q = plan.q;
+        let mut matcher = (!plan.exact.is_empty()).then(|| Matcher::new(Config::DEFAULT));
+        let mut buf = vec![];
+        let mut within = plan.within.as_deref().map(PathFilter::new);
+        let mut matches = Matches::default();
+        let mut since = 0;
+        while i < end {
+            since += 1;
+            if since == 1024 {
+                since = 0;
+                if !live() {
+                    return Matches::default();
+                }
+            }
+            let id = i;
+            let row = &self.rows[id];
+            i = if !q.recursive && row.dir() {
+                row.end as usize
+            } else {
+                id + 1
+            };
+            if (q.files_only && row.dir())
+                || plan.kind.is_some_and(|d| d != row.dir())
+                || row.mask & plan.required != plan.required
+                || plan.min.is_some_and(|n| self.bytes(id, q.disk) <= n)
+                || plan.max.is_some_and(|n| self.bytes(id, q.disk) >= n)
+            {
+                continue;
+            }
+            let name = self.name(id);
+            let raw = name.as_bytes();
+            if !plan.ext.is_empty() && !plan.ext.iter().any(|ext| has_extension(raw, ext)) {
+                continue;
+            }
+            let score = if let Some(matcher) = &mut matcher {
+                // Non-ASCII rows have a full mask, so the common case needs
+                // neither UTF-8 validation nor a second ASCII scan.
+                let decoded;
+                let s = if row.mask != u32::MAX {
+                    Utf32Str::Ascii(raw)
+                } else {
+                    decoded = name.to_string_lossy();
+                    Utf32Str::new(&decoded, &mut buf)
+                };
+                let Some(score) = plan.pattern.score(s, matcher) else {
+                    continue;
+                };
+                score.saturating_add(if raw.eq_ignore_ascii_case(plan.exact.as_bytes()) {
+                    10_000
+                } else {
+                    0
+                })
+            } else {
+                0
+            };
+            if within
+                .as_mut()
+                .is_some_and(|filter| !filter.matches(self, row.parent, name))
+            {
+                continue;
+            }
+            matches.total += 1;
+            if plan.rank {
+                let key = (score, Reverse(raw.len() as u32), Reverse(id as u32));
+                if matches.best.len() < LIMIT {
+                    matches.best.push(Reverse(key))
+                } else if matches.best.peek().is_some_and(|v| v.0 < key) {
+                    *matches.best.peek_mut().unwrap() = Reverse(key)
+                }
+            } else {
+                matches.ids.push(id as u32)
+            }
+        }
+        matches
+    }
+
+    pub fn query(&self, q: &Query, live: impl Fn() -> bool + Sync) -> Results {
+        let Some(parent) = self.rows.get(q.parent) else {
+            return Results::default();
+        };
+        let end = parent.end as usize;
+        let first = q.parent + 1;
+        if first >= end || !live() {
+            return Results::default();
+        }
+        let plan = Plan::new(q);
+        // Large recursive searches share a small, sleeping worker pool. Folder
+        // navigation and short searches never initialize it or spawn a thread.
+        let pool = if q.recursive && end - first >= 100_000 {
+            pool()
+        } else {
+            None
+        };
+        if let Some(pool) = pool {
+            let count = pool.current_num_threads();
+            pool.install(|| {
+                let step = (end - first).div_ceil(count);
+                let parts: Vec<_> = (0..count)
+                    .into_par_iter()
+                    .map(|part| {
+                        let start = first + part * step;
+                        self.collect(&plan, &live, start, (start + step).min(end))
+                    })
+                    .collect();
+                if !live() {
+                    return Results::default();
+                }
+                self.finish(&plan, parts, true)
+            })
+        } else {
+            let single = self.collect(&plan, &live, first, end);
+            if !live() {
+                return Results::default();
+            }
+            self.finish(&plan, vec![single], false)
+        }
+    }
+    fn finish(&self, plan: &Plan, parts: Vec<Matches>, parallel: bool) -> Results {
+        let q = plan.q;
+        let total = parts.iter().map(|p| p.total).sum();
+        if plan.rank {
+            let mut best: Vec<_> = parts.into_iter().flat_map(|p| p.best.into_vec()).collect();
+            if best.len() > LIMIT {
+                best.select_nth_unstable(LIMIT);
+                best.truncate(LIMIT);
+            }
+            best.sort_unstable();
+            let ids = best
+                .into_iter()
+                .map(|Reverse((_, _, Reverse(id)))| id)
+                .collect();
+            return Results { ids, total };
+        }
+        let mut parts = parts.into_iter();
+        let mut ids = parts.next().unwrap().ids;
+        ids.reserve_exact(total - ids.len());
+        for part in parts {
+            ids.extend(part.ids)
+        }
+        let by_size = |&i: &u32| self.bytes(i as usize, q.disk);
+        match q.sort {
+            Sort::Largest | Sort::Smallest => {
+                if parallel {
+                    ids.par_sort_unstable_by_key(by_size);
+                } else {
+                    ids.sort_unstable_by_key(by_size)
+                }
+                if q.sort == Sort::Largest {
+                    ids.reverse()
+                }
+            }
+            Sort::Name if parallel && ids.len() > 50_000 => {
+                // Sort a short byte prefix inline to avoid chasing three cold
+                // pointers at every comparison. Resolve ties by the full name.
+                let mut keyed: Vec<_> = ids
+                    .par_iter()
+                    .map(|&i| {
+                        let name = self.name(i as usize).as_bytes();
+                        let mut prefix = [0u8; 4];
+                        let n = name.len().min(prefix.len());
+                        prefix[..n].copy_from_slice(&name[..n]);
+                        (u32::from_be_bytes(prefix), i)
+                    })
+                    .collect();
+                keyed.par_sort_unstable_by(|(a, i), (b, j)| {
+                    a.cmp(b)
+                        .then_with(|| self.name(*i as usize).cmp(self.name(*j as usize)))
+                });
+                for (out, (_, id)) in ids.iter_mut().zip(keyed) {
+                    *out = id
+                }
+            }
+            Sort::Name => {
+                ids.sort_unstable_by(|&i, &j| self.name(i as usize).cmp(self.name(j as usize)))
+            }
+            _ => {}
+        }
+        Results { ids, total }
+    }
+}
+fn pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .ok()?
+            .get()
+            .saturating_sub(1)
+            .min(4);
+        if threads < 2 {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("catalog-{i}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn path_boundary_case_unicode_and_extensions() {
+        let mut c = Catalog {
+            root: "/hÔme".into(),
+            ..Default::default()
+        };
+        c.push(0, b"", 0, 0, true);
+        c.push(0, b"photos", 0, 0, true);
+        for name in ["café.png", "kitten.JPG", ".JPG", "dog.jpg.txt", "photojpeg"] {
+            c.push(1, name.as_bytes(), 500, 4096, false);
+        }
+        c.rows[1].end = c.rows.len() as u32;
+        c.push(0, b"test.jpg", 200, 512, false);
+        c.rows[0].end = c.rows.len() as u32;
+        let ids = |text: &str| {
+            c.query(
+                &Query {
+                    text: text.into(),
+                    recursive: true,
+                    ..Default::default()
+                },
+                || true,
+            )
+            .ids
+        };
+        assert_eq!(ids("ext:jpg,png path:PHOTOS"), [2, 3]);
+        assert_eq!(ids("ext:.jpg path:photos/KITTEN"), [3]);
+        assert_eq!(ids("path:Ôme/photos/café"), [2]);
+        assert_eq!(ids("path:/photos/"), [2, 3, 4, 5, 6]);
+        assert_eq!(ids("path:jpg"), [3, 4, 5, 7]);
+        assert_eq!(ids("ext:jpg path:home"), Vec::<u32>::new());
+        assert_eq!(ids("type:file size:>100 size:<500"), [7]);
+        assert!(c.query(&Query::default(), || false).ids.is_empty());
+    }
+    #[test]
+    fn parallel_ranking_and_full_sort_match_serial() {
+        let mut c = Catalog {
+            root: "/example".into(),
+            ..Default::default()
+        };
+        c.push(0, b"", 0, 0, true);
+        for i in 0..101_101 {
+            c.push(0, format!("cat-{i}.jpg").as_bytes(), i * 9876543, 0, false);
+        }
+        c.rows[0].end = c.rows.len() as u32;
+        for sort in [Sort::Relevance, Sort::Largest, Sort::Smallest, Sort::Name] {
+            let mut q = Query {
+                sort,
+                text: "cat".into(),
+                ..Default::default()
+            };
+            let serial = c.query(&q, || true);
+            q.recursive = true;
+            let parallel = c.query(&q, || true);
+            assert_eq!(serial.total, 101101);
+            assert_eq!(parallel.total, serial.total);
+            assert_eq!(
+                parallel.ids.len(),
+                if sort == Sort::Relevance {
+                    LIMIT
+                } else {
+                    101101
+                }
+            );
+            assert!(parallel.ids == serial.ids, "{sort:?}");
+        }
+    }
+}

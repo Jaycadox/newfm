@@ -2,14 +2,9 @@
 //! a single range. Directory totals and queries never need to touch the disk.
 use crate::files::{config, home, xdg};
 use anyhow::{Context, Result, ensure};
-use nucleo_matcher::{
-    Config, Matcher, Utf32Str,
-    pattern::{CaseMatching, Normalization, Pattern},
-};
 use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags, ResolveFlags};
 use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashSet},
+    collections::HashSet,
     ffi::OsStr,
     fs,
     io::{Read, Write},
@@ -29,8 +24,10 @@ const LIMIT: usize = 10_000;
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Record {
-    pub size: u64,
-    pub disk: u64,
+    // A packed pair for common sizes, or an index into the overflow vector.
+    // Only a file or directory with a size >= 4 GiB needs another 16 bytes.
+    size: u32,
+    disk: u32,
     parent: u32,
     start: u32,
     end: u32,
@@ -43,8 +40,15 @@ impl Record {
     pub fn count(&self, id: usize) -> usize {
         (self.end as usize).saturating_sub(id + 1)
     }
-    pub fn bytes(&self, disk: bool) -> u64 {
-        if disk { self.disk } else { self.size }
+    fn store_size(&mut self, size: u64, disk: u64, large: &mut Vec<(u64, u64)>) {
+        if size < u32::MAX as u64 && disk <= u32::MAX as u64 {
+            self.size = size as u32;
+            self.disk = disk as u32;
+        } else {
+            self.size = u32::MAX;
+            self.disk = large.len() as u32;
+            large.push((size, disk));
+        }
     }
 }
 #[derive(Default)]
@@ -52,6 +56,7 @@ pub struct Catalog {
     pub root: PathBuf,
     pub rows: Vec<Record>,
     names: Vec<u8>,
+    large: Vec<(u64, u64)>,
     pub skipped: usize,
     pub truncated: bool,
 }
@@ -64,14 +69,16 @@ fn mask(name: &[u8]) -> u32 {
 impl Catalog {
     fn push(&mut self, parent: usize, name: &[u8], size: u64, disk: u64, dir: bool) -> usize {
         let i = self.rows.len();
-        self.rows.push(Record {
-            size,
-            disk,
+        let mut row = Record {
+            size: 0,
+            disk: 0,
             parent: parent as u32,
             start: self.names.len() as u32,
             end: if dir { (i + 1) as u32 } else { 0 },
             mask: mask(name),
-        });
+        };
+        row.store_size(size, disk, &mut self.large);
+        self.rows.push(row);
         self.names.extend_from_slice(name);
         i
     }
@@ -98,8 +105,22 @@ impl Catalog {
     pub fn parent(&self, id: usize) -> usize {
         self.rows[id].parent as usize
     }
+    fn sizes(&self, id: usize) -> (u64, u64) {
+        let r = &self.rows[id];
+        if r.size == u32::MAX {
+            self.large[r.disk as usize]
+        } else {
+            (r.size as u64, r.disk as u64)
+        }
+    }
+    pub fn bytes(&self, id: usize, disk: bool) -> u64 {
+        let (s, d) = self.sizes(id);
+        if disk { d } else { s }
+    }
     pub fn memory(&self) -> usize {
-        self.names.capacity() + self.rows.capacity() * std::mem::size_of::<Record>()
+        self.names.capacity()
+            + self.rows.capacity() * std::mem::size_of::<Record>()
+            + self.large.capacity() * std::mem::size_of::<(u64, u64)>()
     }
     pub fn scan(root: &Path, progress: &AtomicUsize, live: impl Fn() -> bool) -> Result<Self> {
         ensure!(root.is_absolute(), "Choose an absolute path");
@@ -142,6 +163,7 @@ impl Scan<'_> {
         // nor a directory with millions of entries can grow the stack unbounded.
         let mut buf = vec![std::mem::MaybeUninit::uninit(); 8192];
         let mut iter = rfs::RawDir::new(fd, &mut buf);
+        let (mut total, mut allocated) = self.data.sizes(parent);
         while let Some(entry) = iter.next() {
             if self.data.truncated {
                 break;
@@ -208,314 +230,21 @@ impl Scan<'_> {
                     self.data.skipped += 1;
                 }
             }
-            let row = self.data.rows[id];
-            let p = &mut self.data.rows[parent];
-            p.size = p.size.saturating_add(row.size);
-            p.disk = p.disk.saturating_add(row.disk);
+            let (size, disk) = self.data.sizes(id);
+            total = total.saturating_add(size);
+            allocated = allocated.saturating_add(disk);
         }
         self.data.rows[parent].end = self.data.rows.len() as u32;
+        self.data.rows[parent].store_size(total, allocated, &mut self.data.large);
         Ok(())
     }
 }
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Sort {
-    #[default]
-    Relevance,
-    Largest,
-    Smallest,
-    Name,
-}
-#[derive(Default)]
-pub struct Results {
-    pub ids: Vec<usize>,
-    pub total: usize,
-}
-#[derive(Clone, Default)]
-pub struct Query {
-    pub text: String,
-    pub parent: usize,
-    pub recursive: bool,
-    pub files_only: bool,
-    pub disk: bool,
-    pub sort: Sort,
-}
-fn parse_size(s: &str) -> Option<u64> {
-    let at = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let power = match s[at..].to_ascii_lowercase().as_str() {
-        "" | "b" => 0,
-        "k" | "kb" | "kib" => 1,
-        "m" | "mb" | "mib" => 2,
-        "g" | "gb" | "gib" => 3,
-        "t" | "tb" | "tib" => 4,
-        _ => return None,
-    };
-    s[..at]
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(1u64 << (10 * power))
-}
-impl Catalog {
-    pub fn query(&self, q: &Query, live: impl Fn() -> bool) -> Results {
-        let mut matcher = Matcher::new(Config::DEFAULT);
-        let mut buf = vec![];
-        let mut terms = Vec::new();
-        let (mut kind, mut ext, mut min, mut max, mut within) = (None, None, None, None, None);
-        for word in q.text.split_whitespace() {
-            match word {
-                "type:file" => kind = Some(false),
-                "type:folder" | "type:dir" => kind = Some(true),
-                _ if word.starts_with("ext:") => ext = Some(&word[4..]),
-                _ if word.starts_with("path:") => within = Some(word[5..].to_lowercase()),
-                _ if word.starts_with("size:>") => min = parse_size(&word[6..]),
-                _ if word.starts_with("size:<") => max = parse_size(&word[6..]),
-                _ => terms.push(word),
-            }
-        }
-        let pattern = terms.join(" ");
-        let mask = if pattern
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b' ')
-        {
-            mask(pattern.replace(' ', "").as_bytes())
-        } else {
-            0
-        };
-        let pat = Pattern::parse(&pattern, CaseMatching::Smart, Normalization::Smart);
-        let mut total = 0;
-        let mut best = BinaryHeap::new();
-        let mut ids = Vec::new();
-        let end = self.rows[q.parent].end as usize;
-        let mut i = q.parent + 1;
-        let rank = q.sort == Sort::Relevance && !pattern.is_empty();
-        let mut since = 0;
-        while i < end {
-            since += 1;
-            if since == 1024 {
-                since = 0;
-                if !live() {
-                    return Results::default();
-                }
-            }
-            let id = i;
-            let row = self.rows[i];
-            i = if !q.recursive && row.dir() {
-                row.end as usize
-            } else {
-                i + 1
-            };
-            let size = row.bytes(q.disk);
-            if (q.files_only && row.dir())
-                || kind.is_some_and(|d| d != row.dir())
-                || row.mask & mask != mask
-                || min.is_some_and(|n| size <= n)
-                || max.is_some_and(|n| size >= n)
-            {
-                continue;
-            }
-            let name = self.name(id);
-            if ext.is_some_and(|ext| {
-                !Path::new(name)
-                    .extension()
-                    .is_some_and(|e| e.as_bytes().eq_ignore_ascii_case(ext.as_bytes()))
-            }) {
-                continue;
-            }
-            let score = if pattern.is_empty() {
-                0
-            } else {
-                let s = name.to_string_lossy();
-                let Some(score) = pat.score(Utf32Str::new(&s, &mut buf), &mut matcher) else {
-                    continue;
-                };
-                score
-                    + if s.eq_ignore_ascii_case(&pattern) {
-                        10000
-                    } else {
-                        0
-                    }
-            };
-            if within.as_ref().is_some_and(|part| {
-                !self
-                    .path(id)
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .contains(part)
-            }) {
-                continue;
-            }
-            total += 1;
-            if rank {
-                let key = (score, Reverse(name.len()), Reverse(id));
-                if best.len() < LIMIT {
-                    best.push(Reverse(key))
-                } else if best.peek().is_some_and(|v| v.0 < key) {
-                    *best.peek_mut().unwrap() = Reverse(key)
-                }
-            } else {
-                ids.push(id)
-            }
-        }
-        if rank {
-            ids = best
-                .into_sorted_vec()
-                .into_iter()
-                .map(|Reverse((_, _, Reverse(id)))| id)
-                .collect()
-        } else {
-            match q.sort {
-                Sort::Largest => ids.sort_unstable_by_key(|&i| Reverse(self.rows[i].bytes(q.disk))),
-                Sort::Smallest => ids.sort_unstable_by_key(|&i| self.rows[i].bytes(q.disk)),
-                Sort::Name => ids.sort_unstable_by(|&i, &j| self.name(i).cmp(self.name(j))),
-                _ => {}
-            }
-        }
-        Results { ids, total }
-    }
-}
+mod query;
+pub use query::{Query, Results, Sort};
 
-// This cache is opt-in, private to the user and versioned independently of
-// settings. Paths are untrusted even on readback. Never use them for writes.
-fn cache() -> PathBuf {
-    xdg("XDG_CACHE_HOME", ".cache").join("home-index.v1.zst")
-}
-pub fn enabled() -> bool {
-    fs::read(config())
-        .ok()
-        .and_then(|v| serde_json::from_slice::<crate::files::Settings>(&v).ok())
-        .is_some_and(|s| s.index_home)
-}
-pub fn forget() {
-    let _ = fs::remove_file(cache());
-}
-pub fn age() -> Option<Duration> {
-    fs::metadata(cache()).ok()?.modified().ok()?.elapsed().ok()
-}
-impl Catalog {
-    pub fn save(&self) -> Result<()> {
-        if self.root != home() || !enabled() {
-            return Ok(());
-        }
-        let path = cache();
-        let dir = path.parent().unwrap();
-        fs::create_dir_all(dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        self.write(file.as_file_mut())?;
-        if enabled() {
-            file.persist(&path)?;
-            if !enabled() {
-                forget()
-            }
-        }
-        Ok(())
-    }
-    fn write(&self, out: impl Write) -> Result<()> {
-        let mut stream = zstd::stream::Encoder::new(out, 2)?;
-        stream.include_checksum(true)?;
-        let mut w = std::io::BufWriter::new(&mut stream);
-        w.write_all(b"NFM1")?;
-        for n in [
-            self.rows.len(),
-            self.names.len(),
-            self.skipped,
-            self.truncated as usize,
-            self.root.as_os_str().len(),
-        ] {
-            w.write_all(&(n as u32).to_le_bytes())?
-        }
-        w.write_all(self.root.as_os_str().as_bytes())?;
-        for r in &self.rows {
-            for n in [r.parent, r.start, r.end] {
-                w.write_all(&n.to_le_bytes())?
-            }
-            w.write_all(&r.size.to_le_bytes())?;
-            w.write_all(&r.disk.to_le_bytes())?;
-        }
-        w.write_all(&self.names)?;
-        w.flush()?;
-        drop(w);
-        stream.finish()?;
-        Ok(())
-    }
-    pub fn load() -> Result<Self> {
-        Self::read(fs::File::open(cache())?, &home())
-    }
-    fn read(input: impl Read, root: &Path) -> Result<Self> {
-        let mut stream = zstd::stream::Decoder::new(input)?;
-        stream.window_log_max(25)?;
-        let mut r = std::io::BufReader::new(stream);
-        let mut magic = [0u8; 4];
-        r.read_exact(&mut magic)?;
-        ensure!(&magic == b"NFM1");
-        let mut u = || -> Result<usize> {
-            let mut a = [0; 4];
-            r.read_exact(&mut a)?;
-            Ok(u32::from_le_bytes(a) as usize)
-        };
-        let (count, bytes, skipped, truncated, path_len) = (u()?, u()?, u()?, u()? != 0, u()?);
-        ensure!(
-            count > 0
-                && count <= MAX_ROWS
-                && bytes <= MAX_NAMES + 4096
-                && path_len == root.as_os_str().len()
-        );
-        let mut path = vec![0; path_len];
-        r.read_exact(&mut path)?;
-        ensure!(path == root.as_os_str().as_bytes());
-        let mut rows = Vec::with_capacity(count);
-        let mut stack = vec![];
-        for id in 0..count {
-            let mut a = [0; 28];
-            r.read_exact(&mut a)?;
-            let n = |i| u32::from_le_bytes(a[i..i + 4].try_into().unwrap());
-            let (parent, start, end) = (n(0), n(4), n(8));
-            while stack.last().is_some_and(|&(_, stop)| stop <= id) {
-                stack.pop();
-            }
-            ensure!(
-                start as usize <= bytes
-                    && (id == 0 && start == 0 && parent == 0 && end as usize == count
-                        || stack
-                            .last()
-                            .is_some_and(|&(p, stop)| p == parent && end as usize <= stop))
-            );
-            if end != 0 {
-                ensure!(end as usize > id && stack.len() <= DEPTH + 1);
-                stack.push((id as u32, end as usize));
-            }
-            rows.push(Record {
-                parent,
-                start,
-                end,
-                mask: 0,
-                size: u64::from_le_bytes(a[12..20].try_into().unwrap()),
-                disk: u64::from_le_bytes(a[20..].try_into().unwrap()),
-            });
-        }
-        let mut names = vec![0; bytes];
-        r.read_exact(&mut names)?;
-        ensure!(r.read(&mut [0])? == 0);
-        for i in 0..count {
-            let name = names
-                .get(rows[i].start as usize..rows.get(i + 1).map_or(bytes, |r| r.start as usize))
-                .context("Invalid name")?;
-            ensure!(if i == 0 {
-                name.is_empty()
-            } else {
-                !name.is_empty()
-                    && !matches!(name, b"." | b"..")
-                    && !name.iter().any(|&b| b == 0 || b == b'/')
-            });
-            rows[i].mask = mask(name);
-        }
-        Ok(Self {
-            rows,
-            names,
-            root: root.to_owned(),
-            skipped,
-            truncated,
-        })
-    }
-}
+mod cache;
+use cache::enabled;
+pub use cache::{age, forget};
 
 // Called by the already running supervisor. Recheck preferences at most once
 // per minute, coalesce requests and release every page once the snapshot lands.
@@ -582,7 +311,7 @@ mod tests {
         let catalog = Catalog::scan(root, &AtomicUsize::default(), || true)?;
         assert_eq!(catalog.rows.len(), 6);
         assert_eq!(
-            catalog.rows[0].disk,
+            catalog.bytes(0, true),
             512 * (root.metadata()?.blocks()
                 + root.join("abc").metadata()?.blocks()
                 + file.metadata()?.blocks()
@@ -598,10 +327,10 @@ mod tests {
         };
         let a = c.query(&q, || true);
         assert_eq!(a.total, 1);
-        assert_eq!(c.path(a.ids[0]), file);
+        assert_eq!(c.path(a.ids[0] as usize), file);
         q.text = "type:folder".into();
-        let id = c.query(&q, || true).ids[0];
-        assert_eq!(c.rows[id].size, 5000);
+        let id = c.query(&q, || true).ids[0] as usize;
+        assert_eq!(c.bytes(id, false), 5000);
         q.text.clear();
         q.recursive = false;
         assert_eq!(c.query(&q, || true).total, 4);
@@ -625,3 +354,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod bench;
