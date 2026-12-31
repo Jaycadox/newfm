@@ -143,6 +143,11 @@ pub struct Entry {
     pub regular: bool,
     pub mode: u32,
 }
+pub fn stamp(m: &fs::Metadata) -> i64 {
+    m.ctime()
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(m.ctime_nsec())
+}
 impl Entry {
     pub fn draft(parent: &Path, name: &str, dir: bool) -> Self {
         let path = parent.join(name);
@@ -196,11 +201,7 @@ impl Entry {
             ext,
             size: meta.as_ref().map_or(0, |m| m.len()),
             modified: meta.as_ref().and_then(|m| m.modified().ok()),
-            stamp: meta.as_ref().map_or(0, |m| {
-                m.ctime()
-                    .wrapping_mul(1_000_000_000)
-                    .wrapping_add(m.ctime_nsec())
-            }),
+            stamp: meta.as_ref().map_or(0, stamp),
             mode: meta.as_ref().map_or(0, |m| m.mode()),
             regular: meta.is_some_and(|m| m.is_file()),
         }

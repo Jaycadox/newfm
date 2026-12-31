@@ -1168,6 +1168,40 @@ impl Browser {
         } else {
             None
         };
+        let execute = self.probes.toggle(e).map(|enabled| {
+            let view = source.clone();
+            let path = e.path.clone();
+            let stamp = e.stamp;
+            let color = if enabled { 0x78dabb } else { 0xeabc72 };
+            row()
+                .id("execute-permission")
+                .h(px(18.))
+                .w(px(30.))
+                .justify_center()
+                .flex_shrink_0()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .bg(rgb(0x292d30))
+                .text_size(px(11.))
+                .text_color(rgb(color))
+                .hover(|d| d.bg(rgb(0x414649)))
+                .child(if enabled { "✓ x" } else { "+x" })
+                .tooltip(move |w, cx| {
+                    gpui::component::tooltip::Tooltip::new(if enabled {
+                        "Remove execute permission"
+                    } else {
+                        "Make executable for your user"
+                    })
+                    .build(w, cx)
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        s.change_execute(path.clone(), stamp, !enabled, cx)
+                    });
+                    cx.stop_propagation()
+                })
+        });
         let content = if t.grid {
             let visual = match thumb {
                 Some(imgdata) => img(imgdata)
@@ -1178,6 +1212,9 @@ impl Browser {
                 None => self.file_icon(e, scale * if self.settings.large { 86. } else { 64. }),
             };
             cell.flex()
+                .when_some(execute, |d, b| {
+                    d.relative().child(b.absolute().top_1().right_1())
+                })
                 .flex_col()
                 .items_center()
                 .justify_center()
@@ -1236,6 +1273,7 @@ impl Browser {
                             .child(visual),
                     )
                     .child(div().truncate().child(filename))
+                    .children(execute)
                     .when(e.dir && t.pins.contains(&e.path), |d| {
                         d.child(icon("pin", 13., SOFT))
                     })

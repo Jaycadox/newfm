@@ -1,5 +1,6 @@
 mod commands;
 mod editor;
+mod executable;
 mod files;
 mod git;
 mod icons;
@@ -175,6 +176,7 @@ struct Browser {
     restore_full: bool,
     strip_visible: bool,
     warm: prefetch::Warm,
+    probes: executable::Probes,
     player: video::Player,
     text: text::Preview,
     motion: motion::Motion,
@@ -435,6 +437,7 @@ impl Browser {
             restore_full: false,
             strip_visible: false,
             warm: Default::default(),
+            probes: executable::Probes::new(cx),
             player: Default::default(),
             text: Default::default(),
             motion: Default::default(),
