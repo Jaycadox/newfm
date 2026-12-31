@@ -242,6 +242,11 @@ impl Browser {
         if !self.panes[i].tab().grid {
             return 1;
         }
+        if let Some((pane, cols)) = self.grid_lock
+            && pane == i
+        {
+            return cols;
+        }
         ((self.pane_width(w, i)
             / self.panes[i].tab().scale()
             / if self.settings.large { 210. } else { 154. }) as usize)

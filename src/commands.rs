@@ -96,6 +96,33 @@ impl Browser {
         self.context_at = Some(p);
         self.popup(Palette, String::new(), w, cx)
     }
+    pub fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        self.search_moved = false;
+        self.search_pixels = 0.;
+        let query = self.query.clone();
+        let t = self.tab_mut();
+        t.filter = query;
+        t.cursor = None;
+        t.selection.clear();
+        t.scroll = UniformListScrollHandle::new();
+        let rescan = t.loading && t.data.is_empty();
+        self.load(self.active, rescan, cx);
+    }
+    pub fn move_result(&mut self, step: isize, w: &Window, cx: &mut Context<Self>) {
+        let t = self.tab_mut();
+        if t.loading || t.ids.is_empty() {
+            return;
+        }
+        let next = t
+            .cursor
+            .unwrap_or(0)
+            .saturating_add_signed(step)
+            .min(t.ids.len() - 1);
+        t.pick(next, false, false);
+        self.search_moved = true;
+        self.reveal(next, w);
+        cx.notify();
+    }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
         self.rename_indices.clear();
@@ -106,6 +133,8 @@ impl Browser {
     }
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
         self.dialog = Some(a);
+        self.search_moved = false;
+        self.search_pixels = 0.;
         self.highlight = 0;
         self.menu_scroll = UniformListScrollHandle::new();
         self.query = value.clone();
@@ -133,7 +162,7 @@ impl Browser {
                 );
                 s.set_value(value, w, cx);
                 s.focus(w, cx);
-                if a != Location {
+                if !matches!(a, Location | Filter) {
                     s.select_all(w, cx)
                 }
             });
@@ -559,22 +588,22 @@ impl Browser {
         }
         if let Some(a) = self.dialog {
             if a == Filter && matches!(key, "up" | "down") {
-                let cols = self.columns(w, self.active);
-                let t = self.tab_mut();
-                if !t.loading && !t.ids.is_empty() {
-                    let next = t.cursor.map_or(0, |j| {
-                        if key == "up" {
-                            j.saturating_sub(cols)
-                        } else {
-                            (j + cols).min(t.ids.len() - 1)
-                        }
-                    });
-                    t.pick(next, false, false);
-                    self.reveal(next, w);
+                self.move_result(if key == "up" { -1 } else { 1 }, w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+            if a == Filter && self.search_moved && matches!(key, "enter" | "space") {
+                if key == "enter" {
+                    self.run(Open, w, cx)
+                } else {
+                    self.dismiss(w, cx);
+                    self.pinned = None;
+                    self.inspector = true;
+                    cx.notify()
                 }
                 cx.stop_propagation();
                 w.prevent_default();
-                cx.notify();
                 return;
             }
             if a == Location
@@ -656,6 +685,15 @@ impl Browser {
             t.pick(next, m.control, m.shift);
             self.reveal(next, w);
             cx.notify()
+        } else if !m.control
+            && !m.alt
+            && !m.platform
+            && let Some(ch) = e.keystroke.key_char.as_ref().filter(|s| {
+                !s.is_empty() && s.chars().all(|c| !c.is_control() && !c.is_whitespace())
+            })
+        {
+            self.popup(Filter, ch.clone(), w, cx);
+            self.filter_changed(cx)
         } else {
             return;
         }

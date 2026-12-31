@@ -121,7 +121,7 @@ grim single.png
 python scripts/check-layout.py screen.png inspect.png resized.png single.png
 
 # Fuzzy search, history and shell state across hide/show.
-wtype -k Shift_L -s 120 -k slash -s 150 "dcmts" -s 350 -k Down -s 120 -k Return -s 150 -k Return -s 350
+wtype -k Shift_L -s 120 -d 30 "dcmts" -s 350 -k Return -s 150 -k Return -s 350
 grim search-result.png
 wtype -k Shift_L -s 100 -k Escape -s 200 -M alt -k Right -m alt -s 300 -M ctrl -k grave -m ctrl -s 600
 grim shell.png

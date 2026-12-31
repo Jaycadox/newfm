@@ -52,8 +52,8 @@ impl Motion {
     }
     fn tick(&mut self, dt: f32) {
         if self.velocity.abs() > 15. {
-            let decay = (-dt / 0.34).exp();
-            let dy = self.velocity * 0.34 * (1. - decay);
+            let decay = (-dt / 0.185).exp();
+            let dy = self.velocity * 0.185 * (1. - decay);
             self.velocity *= decay;
             self.step(dy);
         } else {
@@ -145,7 +145,7 @@ impl Motion {
             self.stop();
             self.target = Some(target)
         }
-        self.sample(now, dy);
+        self.sample(now, dy * 0.61);
         self.step(dy);
         self.last = Some(now);
         self.frame = Some(now);
@@ -166,11 +166,21 @@ impl Browser {
         (base * t.scale()).round()
     }
     pub fn pinch_event(&mut self, i: usize, e: &PinchEvent, w: &Window, cx: &mut Context<Self>) {
-        if !matches!(e.phase, TouchPhase::Moved) {
-            self.pinch = None
-        }
-        if matches!(e.phase, TouchPhase::Started | TouchPhase::Moved) {
-            self.zoom_around(i, e.position, 1. + e.delta, true, w, cx)
+        match e.phase {
+            TouchPhase::Started => {
+                self.pinch = None;
+                self.grid_lock = None;
+                if self.panes[i].tab().grid {
+                    self.grid_lock = Some((i, self.columns(w, i)))
+                }
+                self.zoom_around(i, e.position, 1., true, w, cx)
+            }
+            TouchPhase::Moved => self.zoom_around(i, e.position, 1. + e.delta, true, w, cx),
+            _ => {
+                self.grid_lock = None;
+                self.zoom_around(i, e.position, 1., true, w, cx);
+                self.pinch = None
+            }
         }
     }
     pub fn zoom(
@@ -240,6 +250,17 @@ impl Browser {
                         return;
                     }
                     let _ = view.update(cx, |s, cx| {
+                        if s.dialog == Some(Cmd::Filter) {
+                            let dy = f32::from(e.delta.pixel_delta(px(16.)).y);
+                            s.search_pixels -= dy;
+                            let steps = (s.search_pixels / 36.).trunc() as isize;
+                            if steps != 0 {
+                                s.search_pixels -= steps as f32 * 36.;
+                                s.move_result(steps, w, cx)
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
                         if s.dialog.is_some() {
                             return;
                         }
@@ -277,7 +298,7 @@ impl Browser {
                                 }
                                 return;
                             }
-                            s.motion.scroll(handle, f32::from(d.y) * 1.95, w, cx)
+                            s.motion.scroll(handle, f32::from(d.y) * 2.65, w, cx)
                         } else {
                             s.motion.stop();
                             return;

@@ -155,6 +155,9 @@ struct Browser {
     player: video::Player,
     text: text::Preview,
     motion: motion::Motion,
+    grid_lock: Option<(usize, usize)>,
+    search_moved: bool,
+    search_pixels: f32,
     pinch: Option<(usize, usize, f32)>,
     dock: terminal::Dock,
     term_focus: FocusHandle,
@@ -261,13 +264,7 @@ impl Browser {
             EditEvent::Change => {
                 this.query = input.read(cx).value().to_string();
                 if this.dialog == Some(Cmd::Filter) {
-                    this.tab_mut().filter = this.query.clone();
-                    this.tab_mut().scroll = UniformListScrollHandle::new();
-                    this.load(
-                        this.active,
-                        this.tab().loading && this.tab().data.is_empty(),
-                        cx,
-                    )
+                    this.filter_changed(cx);
                 }
                 if this.dialog == Some(Cmd::Location) {
                     this.suggest(cx)
@@ -356,6 +353,9 @@ impl Browser {
             text: Default::default(),
             motion: Default::default(),
             pinch: None,
+            grid_lock: None,
+            search_moved: false,
+            search_pixels: 0.,
             dock: Default::default(),
             term_focus: cx.focus_handle(),
             places: vec![],
@@ -550,6 +550,9 @@ impl Browser {
                         t.anchor = t.cursor.unwrap_or(0);
                         t.data = data.clone();
                         t.ids = Arc::new(ids);
+                        if !t.filter.is_empty() && t.cursor.is_none() && !t.ids.is_empty() {
+                            t.pick(0, false, false)
+                        }
                         s.cache.retain(|c| c.path != t.path);
                         if data.len() <= 150000 {
                             s.cache.push_front(CachedDirectory {
