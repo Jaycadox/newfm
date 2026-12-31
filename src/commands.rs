@@ -426,7 +426,7 @@ impl Browser {
             Storage => {
                 self.storage_note.clear();
                 self.popup(Storage, String::new(), w, cx);
-                let _ = self.storage_refresh.send(());
+                let _ = self.storage_refresh.send(storage::Request::Refresh);
             }
             Git => {
                 self.git_page = 0;

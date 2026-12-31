@@ -226,7 +226,7 @@ struct Browser {
     more_volumes: bool,
     volumes: Vec<storage::Volume>,
     mounts: storage::Mounts,
-    storage_refresh: std::sync::mpsc::Sender<()>,
+    storage_refresh: std::sync::mpsc::Sender<storage::Request>,
     storage_note: String,
     transfer: Option<transfer::Transfer>,
     busy: bool,
@@ -300,7 +300,12 @@ impl Browser {
             }
         }
     }
-    fn new(paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        paths: Vec<PathBuf>,
+        sidebar: storage::Sidebar,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings: Settings = fs::read(config())
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
@@ -483,7 +488,7 @@ impl Browser {
             scrolls: Default::default(),
             dock: Default::default(),
             term_focus: cx.focus_handle(),
-            places: vec![],
+            places: standard_places(&home()),
             panes,
             active: 0,
             settings,
@@ -513,7 +518,7 @@ impl Browser {
             more_volumes: false,
             volumes: vec![],
             mounts: Default::default(),
-            storage_refresh: Self::watch_storage(cx),
+            storage_refresh: sidebar.refresh.clone(),
             storage_note: String::new(),
             transfer: None,
             busy: false,
@@ -522,20 +527,7 @@ impl Browser {
             serial: 0,
             watch,
         };
-        let task = cx.background_executor().spawn(async move {
-            let home = home();
-            let mut list = standard_places(&home);
-            list.retain(|(_, _, p)| p == &home || p.is_dir());
-            list
-        });
-        cx.spawn(async move |this, cx| {
-            let places = task.await;
-            let _ = this.update(cx, |s, cx| {
-                s.places = places;
-                cx.notify()
-            });
-        })
-        .detach();
+        sidebar.attach(&mut b, cx);
         for i in 0..b.panes.len() {
             b.load(i, true, cx)
         }
@@ -824,7 +816,7 @@ impl Browser {
                 };
                 s.storage_note.clear();
                 if copy {
-                    let _ = s.storage_refresh.send(());
+                    let _ = s.storage_refresh.send(storage::Request::Refresh);
                     if let Some(t) = &mut s.transfer {
                         t.sample();
                         if ok {
@@ -883,6 +875,7 @@ fn main() {
     if paths.is_empty() {
         paths.push(home())
     }
+    let sidebar = storage::Sidebar::start();
     gpui::application()
         .with_assets(icons::Icons)
         .run(move |cx| {
@@ -919,7 +912,7 @@ fn main() {
                             eprintln!("NewFM first frame callback: {:?}", start.elapsed())
                         }
                     });
-                    cx.new(|cx| Browser::new(paths, w, cx))
+                    cx.new(|cx| Browser::new(paths, sidebar, w, cx))
                 },
             )
             .detach_and_log_err(cx);

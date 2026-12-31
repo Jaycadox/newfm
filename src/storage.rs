@@ -327,72 +327,265 @@ fn discover() -> Vec<Volume> {
     list.sort_by_key(Volume::rank);
     list
 }
-type Probe = (String, Option<(u64, u64)>);
-fn monitor(rx: mpsc::Receiver<()>, tx: async_channel::Sender<Vec<Volume>>) {
-    let (reply, results) = mpsc::channel::<Probe>();
+type Place = (String, &'static str, PathBuf);
+type Space = (u64, u64);
+
+enum Update {
+    Places(Vec<Place>),
+    Volumes(Vec<Volume>),
+}
+
+pub enum Request {
+    Refresh,
+    Probed(String, Option<Space>),
+}
+
+// Start before GPUI initializes the renderer. Never wait for the cache,
+// directory metadata, device helpers or network filesystems on the UI thread.
+pub struct Sidebar {
+    events: async_channel::Receiver<Update>,
+    pub refresh: mpsc::Sender<Request>,
+}
+impl Sidebar {
+    pub fn start() -> Self {
+        let (tx, events) = async_channel::unbounded();
+        let (refresh, rx) = mpsc::channel();
+        let places = tx.clone();
+        thread::spawn(move || load_places(places));
+        let reply = refresh.clone();
+        thread::spawn(move || monitor(rx, reply, tx));
+        Self { events, refresh }
+    }
+
+    pub fn attach(self, browser: &mut Browser, cx: &mut Context<Browser>) {
+        while let Ok(update) = self.events.try_recv() {
+            browser.apply_sidebar(update);
+        }
+        if std::env::var_os("NEWFM_TIMING").is_some() {
+            eprintln!(
+                "Initial sidebar: {} places, {} volumes, {} capacities",
+                browser.places.len(),
+                browser.volumes.len(),
+                browser.volumes.iter().filter(|v| v.free.is_some()).count()
+            );
+        }
+        cx.spawn(async move |view, cx| {
+            while let Ok(update) = self.events.recv().await {
+                if view
+                    .update(cx, |s, cx| {
+                        s.apply_sidebar(update);
+                        while let Ok(next) = self.events.try_recv() {
+                            s.apply_sidebar(next);
+                        }
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+fn read_cache<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    use std::io::Read;
+    let f = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(256 * 1024).read_to_end(&mut buf).ok()?;
+    serde_json::from_slice(&buf).ok()
+}
+fn write_cache(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(file.as_file_mut(), value)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+fn load_places(tx: async_channel::Sender<Update>) {
+    let home = home();
+    let path = xdg("XDG_CACHE_HOME", ".cache").join("places-v1.json");
+    let list = standard_places(&home);
+    let select = |present: &[bool]| {
+        list.iter()
+            .zip(present)
+            .filter_map(|(p, show)| show.then_some(p.clone()))
+            .collect()
+    };
+    let saved =
+        read_cache::<Vec<bool>>(&path).filter(|flags| flags.len() == list.len() && flags[0]);
+    if let Some(flags) = &saved {
+        let _ = tx.send_blocking(Update::Places(select(flags)));
+    }
+    let present: Vec<_> = list
+        .iter()
+        .map(|(_, _, p)| p == &home || p.is_dir())
+        .collect();
+    if saved.as_ref() != Some(&present) {
+        let _ = tx.send_blocking(Update::Places(select(&present)));
+        let _ = write_cache(&path, &present);
+    }
+}
+
+// Only cache presentation data. A cached record can never create a device,
+// mountpoint, drop target or command. Don't persist share URLs or usernames.
+type Hints = HashMap<String, (u64, u64, bool)>;
+fn key(v: &Volume) -> String {
+    let mut hash = blake3::Hasher::new();
+    for value in [
+        v.id.as_bytes(),
+        v.fs.as_bytes(),
+        v.path
+            .as_deref()
+            .unwrap_or(Path::new(""))
+            .as_os_str()
+            .as_encoded_bytes(),
+    ] {
+        hash.update(value).update(&[0]);
+    }
+    hash.finalize().to_hex().to_string()
+}
+fn hints(items: &[Volume]) -> Hints {
+    items
+        .iter()
+        .filter_map(|v| Some((key(v), (v.total, v.free?, v.removable))))
+        .collect()
+}
+fn restore(items: &mut [Volume], saved: &Hints) {
+    for v in items.iter_mut().filter(|v| v.path.is_some()) {
+        if let Some(&(total, free, removable)) = saved.get(&key(v))
+            && total > 0
+            && free <= total
+        {
+            v.total = total;
+            v.free = Some(free);
+            v.removable = removable;
+        }
+    }
+    items.sort_by_key(Volume::rank);
+}
+
+fn monitor(
+    rx: mpsc::Receiver<Request>,
+    reply: mpsc::Sender<Request>,
+    tx: async_channel::Sender<Update>,
+) {
+    let path = xdg("XDG_CACHE_HOME", ".cache").join("volumes-v1.json");
+    let mut saved = read_cache::<Hints>(&path).unwrap_or_default();
+    let mut previous = volumes(
+        &fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
+        &Value::Null,
+    );
+    restore(&mut previous, &saved);
+    if tx.send_blocking(Update::Volumes(previous.clone())).is_err() {
+        return;
+    }
     let mut pending = HashSet::new();
-    let mut cached = HashMap::new();
-    let mut previous = vec![];
-    let mut force = true;
+    let mut cached: HashMap<_, _> = previous
+        .iter()
+        .filter_map(|v| Some((v.id.clone(), (v.total, v.free?))))
+        .collect();
     let mut fingerprint = String::new();
     let mut refresh = Instant::now();
+    let mut check = refresh;
+    let mut save_at = None;
+    let mut next_write = refresh;
     let mut items = vec![];
-    loop {
-        while let Ok((id, value)) = results.try_recv() {
-            pending.remove(&id);
-            cached.insert(id, value);
-        }
-        let mut current = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        if let Ok(dev) = fs::read_dir("/sys/class/block") {
-            for d in dev.flatten() {
-                current.push_str(&d.file_name().to_string_lossy())
-            }
-        }
-        if force || fingerprint != current || Instant::now() >= refresh {
-            items = discover();
-            fingerprint = current;
-            cached.retain(|id, _| items.iter().any(|v| &v.id == id));
-            for v in &items {
-                let Some(path) = v.path.clone() else { continue };
-                if !pending.insert(v.id.clone()) {
-                    continue;
+    while !tx.is_closed() {
+        let now = Instant::now();
+        if now >= check || now >= refresh {
+            let mut current = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+            if let Ok(dev) = fs::read_dir("/sys/class/block") {
+                for d in dev.flatten() {
+                    current.push_str(&d.file_name().to_string_lossy())
                 }
-                let id = v.id.clone();
-                let reply = reply.clone();
-                thread::spawn(move || {
-                    let space = rustix::fs::statvfs(path).ok().map(|s| {
-                        (
-                            s.f_blocks.saturating_mul(s.f_frsize),
-                            s.f_bavail.saturating_mul(s.f_frsize),
-                        )
-                    });
-                    let _ = reply.send((id, space));
-                });
             }
-            refresh = Instant::now() + Duration::from_secs(12);
+            check = now + Duration::from_millis(1400);
+            if fingerprint != current || now >= refresh {
+                if fingerprint != current {
+                    next_write = now;
+                }
+                items = discover();
+                fingerprint = current;
+                cached.retain(|id, _| items.iter().any(|v| &v.id == id));
+                for v in &items {
+                    let Some(path) = v.path.clone() else { continue };
+                    if !pending.insert(v.id.clone()) {
+                        continue;
+                    }
+                    let id = v.id.clone();
+                    let reply = reply.clone();
+                    thread::spawn(move || {
+                        let space = rustix::fs::statvfs(path).ok().map(|s| {
+                            (
+                                s.f_blocks.saturating_mul(s.f_frsize),
+                                s.f_bavail.saturating_mul(s.f_frsize),
+                            )
+                        });
+                        let _ = reply.send(Request::Probed(id, space));
+                    });
+                }
+                refresh = Instant::now() + Duration::from_secs(12);
+            }
         }
         let mut list = items.clone();
         for v in &mut list {
-            if let Some(Some((total, avail))) = cached.get(&v.id) {
-                v.total = *total;
-                v.free = Some(*avail)
+            if let Some(&(total, avail)) = cached.get(&v.id) {
+                v.total = total;
+                v.free = Some(avail);
             }
         }
         if list != previous {
-            previous = list.clone();
-            if tx.send_blocking(list).is_err() {
+            if tx.send_blocking(Update::Volumes(list.clone())).is_err() {
                 break;
             }
+            previous = list;
+            // Coalesce a burst of local probes. A late network result gets
+            // its own write, without holding up any other drive.
+            let soon = Instant::now() + Duration::from_millis(40);
+            let new_mount = previous
+                .iter()
+                .any(|v| v.free.is_some() && !saved.contains_key(&key(v)));
+            save_at = Some(if new_mount {
+                soon
+            } else {
+                soon.max(next_write)
+            });
         }
-        force = match rx.recv_timeout(Duration::from_millis(if pending.is_empty() {
-            1400
-        } else {
-            350
-        })) {
-            Ok(_) => true,
-            Err(mpsc::RecvTimeoutError::Timeout) => false,
-            Err(_) => break,
-        };
+        if save_at.is_some_and(|at| Instant::now() >= at) {
+            let next = hints(&previous);
+            if next != saved && write_cache(&path, &next).is_ok() {
+                saved = next;
+                next_write = Instant::now() + Duration::from_secs(60);
+            }
+            save_at = None;
+        }
+        let deadline = check.min(refresh);
+        let wait = save_at
+            .unwrap_or(deadline)
+            .min(deadline)
+            .saturating_duration_since(Instant::now());
+        if let Ok(event) = rx.recv_timeout(wait) {
+            for event in std::iter::once(event).chain(rx.try_iter()) {
+                match event {
+                    Request::Refresh => {
+                        refresh = Instant::now();
+                        next_write = refresh;
+                    }
+                    Request::Probed(id, space) => {
+                        pending.remove(&id);
+                        if let Some(value) = space {
+                            cached.insert(id, value);
+                        } else {
+                            cached.remove(&id);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 fn change(v: &Volume) -> Result<String> {
@@ -446,26 +639,14 @@ fn change(v: &Volume) -> Result<String> {
     ))
 }
 impl Browser {
-    pub fn watch_storage(cx: &mut Context<Self>) -> mpsc::Sender<()> {
-        let (force, rx) = mpsc::channel();
-        let (tx, events) = async_channel::bounded(2);
-        thread::spawn(move || monitor(rx, tx));
-        cx.spawn(async move |view, cx| {
-            while let Ok(volumes) = events.recv().await {
-                if view
-                    .update(cx, |s, cx| {
-                        s.mounts = mount_index(&volumes);
-                        s.volumes = volumes;
-                        cx.notify()
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+    fn apply_sidebar(&mut self, update: Update) {
+        match update {
+            Update::Places(list) => self.places = list,
+            Update::Volumes(list) => {
+                self.mounts = mount_index(&list);
+                self.volumes = list;
             }
-        })
-        .detach();
-        force
+        }
     }
     pub fn storage_matches(&self) -> Vec<Volume> {
         let q = self.query.to_lowercase();
@@ -557,7 +738,7 @@ impl Browser {
                 }
                 s.storage_note = result.unwrap_or_else(|e| format!("{e:#}"));
                 s.message = s.storage_note.clone();
-                let _ = s.storage_refresh.send(());
+                let _ = s.storage_refresh.send(storage::Request::Refresh);
                 cx.notify()
             });
         })
@@ -568,6 +749,40 @@ impl Browser {
 mod tests {
     use super::{mount_index, volumes};
     use std::path::Path;
+
+    #[test]
+    fn sidebar_cache_cannot_invent_or_retarget_mounts() {
+        let info =
+            "1 0 0:1 / / rw - ext4 /dev/root rw\n2 0 0:2 / /mnt/team rw - nfs4 private:/team rw";
+        let mut list = volumes(info, &serde_json::Value::Null);
+        for v in &mut list {
+            v.total = 1024;
+            v.free = Some(512);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("volumes.json");
+        super::write_cache(&path, &super::hints(&list)).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("private"));
+        let saved = super::read_cache::<super::Hints>(&path).unwrap();
+        let mut current = volumes(info, &serde_json::Value::Null);
+        super::restore(&mut current, &saved);
+        assert_eq!(current, list);
+        for changed in [
+            info.replace("private", "new"),
+            info.replace("/mnt/team", "/mnt/other"),
+            info.replace("2 0", "3 0"),
+        ] {
+            let mut current = volumes(&changed, &serde_json::Value::Null);
+            super::restore(&mut current, &saved);
+            assert_eq!(current[0].free, Some(512));
+            assert_eq!(current[1].free, None);
+        }
+        let mut empty = vec![];
+        super::restore(&mut empty, &saved);
+        assert!(empty.is_empty());
+        std::fs::write(&path, b"{truncated").unwrap();
+        assert!(super::read_cache::<super::Hints>(&path).is_none());
+    }
 
     #[test]
     fn mount_icons_follow_exact_paths_and_live_capacity() {
