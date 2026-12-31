@@ -126,15 +126,23 @@ impl Browser {
             196.
         }
     }
-    fn pane_width(&self, w: &Window) -> f32 {
-        (f32::from(w.viewport_size().width) - self.side_width(w) - self.inspect_width(w))
-            / self.panes.len() as f32
+    fn available_width(&self, w: &Window) -> f32 {
+        f32::from(w.viewport_size().width) - self.side_width(w) - self.inspect_width(w)
+    }
+    fn pane_width(&self, w: &Window, i: usize) -> f32 {
+        let full = self.available_width(w);
+        if self.panes.len() == 1 {
+            return full;
+        }
+        let min = (full * 0.5).min(300.);
+        let left = (full * self.split).clamp(min, full - min).round();
+        if i == 0 { left } else { full - left }
     }
     pub fn columns(&self, w: &Window, i: usize) -> usize {
         if !self.panes[i].tab().grid {
             return 1;
         }
-        ((self.pane_width(w) / if self.settings.large { 210. } else { 154. }) as usize).max(1)
+        ((self.pane_width(w, i) / if self.settings.large { 210. } else { 154. }) as usize).max(1)
     }
     fn tool(&self, a: Cmd, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.panes[i].tab();
@@ -262,7 +270,7 @@ impl Browser {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(HOVER)))
                         .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
-                        .child(icon(glyph, 16., if current { TEXT } else { 0xb4b7b9 }))
+                        .child(place_icon(glyph))
                         .child(div().truncate().child(name))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -305,7 +313,7 @@ impl Browser {
         if i == 0 && self.side_width(w) == 0. {
             strip = strip.child(self.tool(Sidebar, i, cx))
         }
-        let max = (((self.pane_width(w) - 126.) / 130.) as usize).max(1);
+        let max = (((self.pane_width(w, i) - 126.) / 130.) as usize).max(1);
         let start = (pane.current + 1).saturating_sub(max);
         if start > 0 {
             strip = strip.child(
@@ -394,7 +402,7 @@ impl Browser {
     }
     fn toolbar(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let t = self.panes[i].tab();
-        let wide = self.pane_width(w) > 460.;
+        let wide = self.pane_width(w, i) > 460.;
         let mut crumbs = row()
             .flex_1()
             .overflow_hidden()
@@ -404,7 +412,7 @@ impl Browser {
         let paths: Vec<_> = t
             .path
             .ancestors()
-            .take(((self.pane_width(w) - 240.) / 115.).clamp(1., 6.) as usize)
+            .take(((self.pane_width(w, i) - 240.) / 115.).clamp(1., 6.) as usize)
             .collect();
         for (j, p) in paths.into_iter().enumerate().rev() {
             let path = p.to_owned();
@@ -460,8 +468,8 @@ impl Browser {
             .child(self.tool(List, i, cx))
             .child(self.tool(Grid, i, cx))
     }
-    fn header(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let width = self.pane_width(w);
+    fn header(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
+        let width = self.pane_width(w, i);
         let mut header = row()
             .h(px(29.))
             .px(px(17.))
@@ -691,10 +699,11 @@ impl Browser {
     fn pane(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let t = self.panes[i].tab();
         let cols = self.columns(w, i);
-        let width = self.pane_width(w);
+        let width = self.pane_width(w, i);
         let n = t.ids.len();
         let mut d = col()
-            .flex_1()
+            .w(px(width))
+            .flex_shrink_0()
             .h_full()
             .overflow_hidden()
             .border_l_1()
@@ -747,7 +756,7 @@ impl Browser {
                 }),
             );
         if !t.grid {
-            d = d.child(self.header(w, cx))
+            d = d.child(self.header(i, w, cx))
         }
         if n == 0 {
             let msg = t.error.clone().unwrap_or_else(|| {
@@ -879,12 +888,55 @@ impl Render for Browser {
             .text_color(rgb(TEXT))
             .font_family("Inter")
             .text_size(px(12.5))
-            .track_focus(&self.focus);
+            .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                if s.resizing {
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        s.resizing = false;
+                        return;
+                    }
+                    s.split = ((f32::from(e.position.x) - s.side_width(w)) / s.available_width(w))
+                        .clamp(0.12, 0.88);
+                    cx.notify()
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.resizing = false;
+                    cx.notify()
+                }),
+            );
         if self.side_width(w) > 0. {
             root = root.child(self.sidebar(w, cx))
         }
         for i in 0..self.panes.len() {
             root = root.child(self.pane(i, w, cx))
+        }
+        if self.panes.len() == 2 {
+            let left = self.side_width(w) + self.pane_width(w, 0);
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(left - 2.))
+                    .top_0()
+                    .w(px(5.))
+                    .h_full()
+                    .occlude()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .hover(|d| d.bg(self.tint()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            s.resizing = e.click_count == 1;
+                            if !s.resizing {
+                                s.split = 0.5
+                            }
+                            cx.notify()
+                        }),
+                    ),
+            );
         }
         if self.inspector {
             root = root.child(self.inspect(w, cx))
@@ -1059,10 +1111,10 @@ impl Browser {
                 row()
                     .absolute()
                     .left(px(
-                        self.side_width(w) + self.active as f32 * self.pane_width(w)
+                        self.side_width(w) + self.active as f32 * self.pane_width(w, 0)
                     ))
                     .bottom_0()
-                    .w(px(self.pane_width(w).min(370.)))
+                    .w(px(self.pane_width(w, self.active).min(370.)))
                     .h(px(32.))
                     .bg(rgb(BAR))
                     .border_1()
@@ -1495,4 +1547,67 @@ impl Browser {
         }
         div().absolute().inset_0().occlude().child(body)
     }
+}
+
+// A colored tab and front face stay legible independently of the row selection.
+fn place_icon(glyph: &'static str) -> AnyElement {
+    let (back, front, ink) = match glyph {
+        "house" => (0xc28a39, 0xf6ca77, 0x66400d),
+        "download" => (0x279782, 0x54d7b5, 0x064b44),
+        "files" => (0x5989c9, 0x90bef4, 0x183f73),
+        "image" => (0x268ec9, 0x5dc7fa, 0x084877),
+        "music" => (0xc8586a, 0xff909d, 0x721c39),
+        "film" => (0x865ac9, 0xbe9afa, 0x442080),
+        "monitor" => (0x527ac7, 0x86a9ff, 0x143477),
+        "bookmark" => (0xc59241, 0xf7d380, 0x70511a),
+        _ => return icon(glyph, 18., 0xacb9bf).into_any_element(),
+    };
+    div()
+        .relative()
+        .w(px(19.))
+        .h(px(17.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .absolute()
+                .w(px(9.))
+                .h(px(6.))
+                .rounded_t(px(2.))
+                .bg(rgb(back)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .w_full()
+                .h(px(12.))
+                .rounded(px(2.))
+                .bg(rgb(back)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(3.))
+                .left(px(1.))
+                .w(px(17.))
+                .h(px(5.))
+                .rounded(px(1.))
+                .bg(rgba(0xffffff92)),
+        )
+        .child(
+            row()
+                .absolute()
+                .bottom_0()
+                .w_full()
+                .h(px(13.))
+                .justify_center()
+                .rounded(px(2.))
+                .bg(rgb(front))
+                .child(icon(
+                    if glyph == "files" { "file-text" } else { glyph },
+                    12.,
+                    ink,
+                )),
+        )
+        .into_any_element()
 }
