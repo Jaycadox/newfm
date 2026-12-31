@@ -11,11 +11,36 @@ pub struct Dock {
     pub visible: Option<PathBuf>,
     sessions: std::collections::HashMap<PathBuf, Shell>,
 }
+// Let the VT parser assemble fragmented requests, including ones split across reads.
+struct Replies(std::sync::mpsc::Sender<String>);
+impl vt100::Callbacks for Replies {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        first: Option<u8>,
+        _: Option<u8>,
+        params: &[&[u16]],
+        op: char,
+    ) {
+        let number = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        let response = match (first, op, number) {
+            (None, 'c', 0) => "\x1b[?1;2c".into(),
+            (Some(b'>'), 'c', 0) => "\x1b[>0;1;0c".into(),
+            (None, 'n', 5) => "\x1b[0n".into(),
+            (None, 'n', 6) => {
+                let (r, c) = screen.cursor_position();
+                format!("\x1b[{};{}R", r + 1, c + 1)
+            }
+            _ => return,
+        };
+        let _ = self.0.send(response);
+    }
+}
 pub struct Shell {
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     input: std::sync::mpsc::Sender<String>,
-    parser: Arc<Mutex<vt100::Parser>>,
+    parser: Arc<Mutex<vt100::Parser<Replies>>>,
 }
 impl Drop for Shell {
     fn drop(&mut self) {
@@ -25,7 +50,7 @@ impl Drop for Shell {
 fn dimensions(w: &Window) -> PtySize {
     let fonts = w.text_system();
     let width = fonts
-        .advance(fonts.resolve_font(&font(mono(w))), px(13.), '0')
+        .advance(fonts.resolve_font(&font(mono(w))), px(12.), '0')
         .map(|size| f32::from(size.width))
         .unwrap_or(8.)
         .max(1.);
@@ -63,10 +88,12 @@ impl Dock {
             let mut child = pair.slave.spawn_command(cmd)?;
             let killer = child.clone_killer();
             drop(pair.slave);
-            let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            let (input, keys) = std::sync::mpsc::channel::<String>();
+            let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
                 size.rows.try_into()?,
                 size.cols.try_into()?,
                 3000,
+                Replies(input.clone()),
             )));
             let output = parser.clone();
             let (tx, rx) = async_channel::bounded(1);
@@ -80,7 +107,7 @@ impl Dock {
                     let _ = tx.try_send(());
                 }
             });
-            let (input, keys) = std::sync::mpsc::channel::<String>();
+
             thread::spawn(move || {
                 for key in keys {
                     if writer.write_all(key.as_bytes()).is_err() {
@@ -277,5 +304,27 @@ fn color(c: vt100::Color, default: u32) -> u32 {
             u32::from_be_bytes([0, level(v / 36), level(v / 6 % 6), level(v % 6)])
         }
         Idx(i) => u32::from(8 + (i - 232) * 10) * 0x010101,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Replies;
+    #[test]
+    fn fragmented_fish_queries() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut parser = vt100::Parser::new_with_callbacks(
+            10.try_into().unwrap(),
+            30.try_into().unwrap(),
+            0,
+            Replies(tx),
+        );
+        for byte in b"abc\x1b[6n\x1b[0c\x1b[c" {
+            parser.process(&[*byte]);
+        }
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            ["\x1b[1;4R", "\x1b[?1;2c", "\x1b[?1;2c"]
+        );
     }
 }

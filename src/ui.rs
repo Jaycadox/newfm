@@ -1173,7 +1173,7 @@ impl Render for Browser {
                             .px(px(10.))
                             .py(px(5.))
                             .font_family(mono(w))
-                            .text_size(px(13.))
+                            .text_size(px(12.))
                             .line_height(px(17.))
                             .children(lines.into_iter().map(|l| {
                                 div()

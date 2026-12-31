@@ -108,7 +108,7 @@ wait "$keys"
 cmp "$HOME/Videos/orange.png" "$HOME/Documents/01 - orange.png"
 [[ -f "$HOME/Documents/02 - transfer.txt" ]]
 kill "$pid"; wait "$pid" || true
-SHELL=/bin/bash NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
+SHELL=/usr/bin/fish NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
 pid=$!
 for _ in {1..120};do grep -q 'first frame' "$tmp/log2" && break; sleep .05;done
 echo 'Second launch'
@@ -125,7 +125,7 @@ wtype -k Shift_L -s 120 -k slash -s 150 "dcmts" -s 350 -k Down -s 120 -k Return 
 grim search-result.png
 wtype -k Shift_L -s 100 -k Escape -s 200 -M alt -k Right -m alt -s 300 -M ctrl -k grave -m ctrl -s 600
 grim shell.png
-wtype -k Shift_L -s 100 -d 15 "export NFM=working" -k Return -s 200 -M ctrl -k grave -m ctrl -s 200 -M ctrl -k grave -m ctrl -s 250 -d 15 'echo $NFM > shell.txt' -k Return -s 400
+wtype -k Shift_L -s 100 -d 15 "set -gx NFM working" -k Return -s 200 -M ctrl -k grave -m ctrl -s 200 -M ctrl -k grave -m ctrl -s 250 -d 15 'echo $NFM > shell.txt' -k Return -s 400
 grim shell-after.png
 cat "$tmp/log2"
 grep -qx working "$HOME/Documents/shell.txt"

@@ -36,7 +36,7 @@ impl Default for Preview {
 impl Preview {
     pub fn request(&mut self, entry: Option<&Entry>, cx: &mut Context<Browser>) {
         let key = entry
-            .filter(|e| e.regular && e.size > 0 && thumbs::format(&e.ext).is_none())
+            .filter(|e| (e.regular || (e.link && !e.dir)) && thumbs::format(&e.ext).is_none())
             .map(|e| (e.path.clone(), e.stamp, e.size));
         if key == self.current {
             return;
@@ -77,7 +77,7 @@ fn read((path, _, size): &Key, live: impl Fn() -> bool) -> Option<Document> {
     const LIMIT: usize = 128 * 1024;
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW).bits() as i32)
+        .custom_flags((rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
@@ -122,13 +122,31 @@ fn read((path, _, size): &Key, live: impl Fn() -> bool) -> Option<Document> {
     let set = &*SYNTAXES;
     let syntax = set
         .find_syntax_by_extension(path.file_name()?.to_str()?)
-        .or_else(|| set.find_syntax_by_extension(path.extension()?.to_str()?))
+        .or_else(|| set.find_syntax_by_extension(&path.extension()?.to_str()?.to_ascii_lowercase()))
+        .or_else(|| {
+            let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+            let alias = match name.as_str() {
+                ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" | ".env" => "sh",
+                "justfile" | "makefile" => "Makefile",
+                _ if name.starts_with("dockerfile.") => "Dockerfile",
+                _ if name.starts_with(".env.") => "sh",
+                _ => match path.extension()?.to_str()? {
+                    "jsonl" | "ndjson" | "jsonc" => "json",
+                    "mjs" | "cjs" => "js",
+                    "mts" | "cts" => "ts",
+                    "pyi" => "py",
+                    "mdx" => "md",
+                    _ => return None,
+                },
+            };
+            set.find_syntax_by_extension(alias)
+        })
         .or_else(|| {
             let line = data.lines().next()?;
             set.find_syntax_by_first_line(&line[..line.floor_char_boundary(512)])
         })
         .unwrap_or_else(|| set.find_syntax_plain_text());
-    let mut painter = HighlightLines::new(syntax, THEMES.get(EmbeddedThemeName::Nord));
+    let mut painter = HighlightLines::new(syntax, THEMES.get(EmbeddedThemeName::Dracula));
     let mut lines = vec![];
     let mut spans = 0;
     for raw in data.split_inclusive('\n') {
@@ -162,6 +180,12 @@ fn read((path, _, size): &Key, live: impl Fn() -> bool) -> Option<Document> {
             spans += colors.len();
         }
         lines.push(Line { content, colors });
+    }
+    if lines.is_empty() {
+        lines.push(Line {
+            content: String::new(),
+            colors: vec![],
+        })
     }
     let widest = lines
         .iter()

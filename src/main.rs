@@ -575,7 +575,9 @@ fn mono(w: &Window) -> &'static str {
     FAMILY.get_or_init(|| {
         let names = w.text_system().all_font_names();
         [
+            "Adwaita Mono",
             "JetBrains Mono",
+            "Source Code Pro",
             "Noto Sans Mono",
             "DejaVu Sans Mono",
             "Liberation Mono",
