@@ -299,7 +299,7 @@ assert top("folders-scrolled")!=top("grouped")
 assert bottom("folders-scrolled")==bottom("grouped"),"files moved with folders"
 assert bottom("files-scrolled")!=bottom("grouped")
 assert top("files-scrolled")==top("folders-scrolled"),"folders moved with files"
-assert part("files-scrolled",95,55)==part("grouped",95,55),"bookmark moved"
+assert part("files-scrolled",66,26)==part("grouped",66,26),"bookmark moved"
 PY
 
 wtype -k Shift_L -s 100 -k End -s 300
@@ -346,9 +346,9 @@ wtype -k Shift_L -s 100 -k Escape
 python - <<'PY'
 from PIL import Image
 def draft(name):
-    return Image.open(name+".png").crop((198,95,228,126)).tobytes()
+    return Image.open(name+".png").crop((198,66,228,97)).tobytes()
 def warning(name):
-    row=Image.open(name+".png").convert("RGB").crop((300,95,1350,126))
+    row=Image.open(name+".png").convert("RGB").crop((300,66,1350,97))
     return sum(r > 210 and r > g + 60 and r > b + 60 for r,g,b in row.getdata())
 assert warning("draft-conflict") > warning("draft-resolved")+10, "stale collision hint"
 assert draft("draft-rust") != draft("draft-python"), "stale draft icon"

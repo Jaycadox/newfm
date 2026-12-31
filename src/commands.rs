@@ -23,6 +23,7 @@ commands! {
  Folder,"New folder","folder-plus","ctrl-shift-n";
  File,"New file","file-plus","ctrl-n";
  Pin,"Toggle bookmark","bookmark","ctrl-d";
+ SortBy,"Sort by","arrow-down","ctrl-shift-o";
  Grid,"Thumbnail grid","grid-2x2","ctrl-2";
  List,"Details view","list","ctrl-1";
  Hidden,"Toggle hidden files","eye","ctrl-h";
@@ -882,6 +883,7 @@ impl Cmd {
             Trash => ("File", "Send selected items to the desktop trash."),
             PinPreview => ("File", "Keep this preview while browsing other items."),
             EditImage => ("Tools", "Crop, draw, label and filter a photo."),
+            SortBy => ("View", "Order by name, type, modification time or size."),
             Git => ("Tools", "Branch, staged changes, history and worktrees."),
             Info => ("File", "Show the preview, location and metadata."),
             Select => ("Edit", "Select every visible entry."),

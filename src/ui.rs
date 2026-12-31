@@ -561,6 +561,38 @@ impl Browser {
                     s.run(Location, w, cx)
                 }),
             ))
+            .child(
+                button(("sort-by", i))
+                    .w_auto()
+                    .px_1()
+                    .gap_1()
+                    .when(wide, |d| {
+                        d.child(small(match self.settings.sort {
+                            Sort::Name => "Name",
+                            Sort::Kind => "Type",
+                            Sort::Modified => "Modified",
+                            Sort::Size => "Size",
+                        }))
+                    })
+                    .child(icon(
+                        if self.settings.reverse {
+                            "arrow-down"
+                        } else {
+                            "arrow-up"
+                        },
+                        14.,
+                        0x72bed9,
+                    ))
+                    .tooltip(|w, cx| gpui::component::tooltip::Tooltip::new("Sort by").build(w, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.active = i;
+                            s.run(SortBy, w, cx)
+                        }),
+                    ),
+            )
             .when(wide, |d| {
                 d.child(self.tool(Pin, i, cx))
                     .child(self.tool(Folder, i, cx))
@@ -568,32 +600,40 @@ impl Browser {
             .child(self.tool(List, i, cx))
             .child(self.tool(Grid, i, cx))
     }
-    fn header(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
-        let width = self.pane_width(w, i);
-        let mut header = row()
-            .h(px(29.))
-            .px(px(17.))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(LINE));
-        for (sort, title, n, min) in [
-            (Sort::Name, "Name", 0., 0.),
-            (Sort::Kind, "Type", 95., 560.),
-            (Sort::Modified, "Modified", 162., 455.),
-            (Sort::Size, "Size", 81., 320.),
-        ] {
-            if width < min {
-                continue;
-            }
+    fn sort_menu(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let right = self.side_width(w)
+            + (0..=self.active)
+                .map(|i| self.pane_width(w, i))
+                .sum::<f32>();
+        let mut menu = col()
+            .absolute()
+            .left(px((right - 255.).max(4.)))
+            .top(px(64.))
+            .w(px(185.))
+            .bg(rgb(BAR))
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded(px(5.))
+            .shadow_lg()
+            .p_1()
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)));
+        for (idx, (sort, title)) in [
+            (Sort::Name, "Name"),
+            (Sort::Kind, "Type"),
+            (Sort::Modified, "Modified"),
+            (Sort::Size, "Size"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let on = self.settings.sort == sort;
-            header = header.child(
-                row()
-                    .when(n == 0., |d| d.flex_1())
-                    .when(n > 0., |d| d.w(px(n)))
-                    .when(sort == Sort::Size, |d| d.justify_end())
-                    .gap_1()
-                    .cursor_pointer()
-                    .child(small(title).when(on, |d| d.text_color(rgb(TEXT))))
+            menu = menu.child(
+                button(("sort", idx))
+                    .w_full()
+                    .px_2()
+                    .justify_start()
+                    .child(title)
+                    .child(div().flex_1())
                     .when(on, |d| {
                         d.child(icon(
                             if self.settings.reverse {
@@ -601,26 +641,27 @@ impl Browser {
                             } else {
                                 "arrow-up"
                             },
-                            13.,
-                            self.accent(),
+                            14.,
+                            TEXT,
                         ))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.settings.reverse = if s.settings.sort == sort {
+                        cx.listener(move |s, _, w, cx| {
+                            s.settings.reverse = if on {
                                 !s.settings.reverse
                             } else {
-                                sort == Sort::Modified || sort == Sort::Size
+                                matches!(sort, Sort::Modified | Sort::Size)
                             };
                             s.settings.sort = sort;
+                            s.dismiss(w, cx);
                             s.persist(cx);
                             s.reproject(cx)
                         }),
                     ),
             );
         }
-        header
+        div().absolute().inset_0().occlude().child(menu)
     }
     fn name_hint(&self, t: &Tab, draft: &Entry, original: Option<&Entry>) -> Div {
         if draft.name.is_empty() {
@@ -848,7 +889,10 @@ impl Browser {
                                 .flex_shrink_0()
                                 .child(visual),
                         )
-                        .child(div().truncate().child(filename)),
+                        .child(div().truncate().child(filename))
+                        .when(e.dir && t.pins.contains(&e.path), |d| {
+                            d.child(icon("pin", 13., SOFT))
+                        }),
                 )
                 .when(width >= 560., |d| {
                     d.child(
@@ -875,6 +919,15 @@ impl Browser {
         };
         wrapper.child(
             content
+                .when(e.dir && t.pins.contains(&e.path) && t.grid, |d| {
+                    d.relative().child(
+                        div()
+                            .absolute()
+                            .top_1()
+                            .right_1()
+                            .child(icon("pin", 14., SOFT)),
+                    )
+                })
                 .when_some(git.filter(|g| !g.ignored), |d, g| {
                     d.relative().child(
                         row()
@@ -1008,22 +1061,8 @@ impl Browser {
                 let end = section.end;
                 let handle = section.handle;
                 let count = end - start;
-                if !section.title.is_empty() {
-                    d = d.child(
-                        row()
-                            .flex_shrink_0()
-                            .h(px(24.))
-                            .px_3()
-                            .gap_2()
-                            .bg(rgb(SIDE))
-                            .border_b_1()
-                            .border_color(rgb(LINE))
-                            .when(section.title == "Pinned", |d| {
-                                d.child(icon("pin", 13., SOFT))
-                            })
-                            .child(small(section.title).text_color(rgb(TEXT)))
-                            .child(small(count.to_string())),
-                    );
+                if start > 0 {
+                    d = d.child(div().h(px(1.)).flex_shrink_0().bg(rgb(LINE)))
                 }
                 let list = uniform_list(
                     (section.key, i),
@@ -1139,9 +1178,6 @@ impl Browser {
                     s.context(ev.position, w, cx)
                 }),
             );
-        if !t.grid {
-            d = d.child(self.header(i, w, cx))
-        }
         if self.active == i
             && (matches!(self.dialog, Some(File | Folder)) || self.rename_items.len() > 1)
         {
@@ -1680,6 +1716,9 @@ impl Browser {
         body.into_any_element()
     }
     fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
+        if a == SortBy {
+            return self.sort_menu(w, cx);
+        }
         if a == Git {
             return self.git_panel(w, cx);
         }
@@ -2649,7 +2688,6 @@ impl Browser {
 
 pub struct Section<'a> {
     key: &'static str,
-    title: &'static str,
     start: usize,
     end: usize,
     height: Option<f32>,
@@ -2670,8 +2708,7 @@ impl Browser {
         } else {
             0.
         };
-        let mut available =
-            f32::from(w.viewport_size().height) - terminal - if t.grid { 94. } else { 123. };
+        let mut available = f32::from(w.viewport_size().height) - terminal - 94.;
         let dirs = if t.filter.is_empty() {
             t.ids.partition_point(|&id| t.data[id].dir)
         } else {
@@ -2686,13 +2723,12 @@ impl Browser {
                 .min((available * 0.28).max(height).min(available * 0.55));
             sections.push(Section {
                 key: "pinned-items",
-                title: "Pinned",
                 start: 0,
                 end: pins,
                 height: (pins < n).then_some(h),
                 handle: &t.pin_scroll,
             });
-            available -= 24. + h;
+            available -= 1. + h;
         }
         let start = if sections.is_empty() { 0 } else { pins };
         let folder_count = dirs - start;
@@ -2700,15 +2736,14 @@ impl Browser {
         let split = !t.grid
             && folder_count >= 4
             && file_count >= 4
-            && available >= height * 6. + 48.
+            && available >= height * 6. + 1.
             && (n - start) as f32 * height > available;
         if split {
-            let half = (available - 48.) * 0.5;
+            let half = (available - 1.) * 0.5;
             let short = folder_count.min(file_count) as f32 * height;
             let fixed = short < half;
             sections.push(Section {
                 key: "directories",
-                title: "Folders",
                 start,
                 end: dirs,
                 height: (fixed && folder_count < file_count).then_some(short),
@@ -2716,7 +2751,6 @@ impl Browser {
             });
             sections.push(Section {
                 key: "documents",
-                title: "Files",
                 start: dirs,
                 end: n,
                 height: (fixed && folder_count > file_count).then_some(short),
@@ -2725,13 +2759,6 @@ impl Browser {
         } else if start < n {
             sections.push(Section {
                 key: "files",
-                title: if start == 0 {
-                    ""
-                } else if folder_count == 0 {
-                    "Files"
-                } else {
-                    "Other items"
-                },
                 start,
                 end: n,
                 height: None,
