@@ -3276,6 +3276,65 @@ impl Browser {
                     doc.language,
                     if doc.partial { " · partial" } else { "" }
                 );
+                let actions = footer()
+                    .px_3()
+                    .gap_2()
+                    .child(small(name).flex_1())
+                    .child(small(e.bytes()))
+                    .when(e.regular && !e.link && !media::archive(&e.ext), |d| {
+                        d.child(
+                            button("code-edit")
+                                .w_auto()
+                                .px_2()
+                                .gap_1()
+                                .child(icon("pencil", 14., appearance::palette().text))
+                                .child("Edit")
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new("Edit text    Ctrl+E")
+                                        .build(w, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, w, cx| s.start_code(w, cx)),
+                                ),
+                        )
+                    });
+                if matches!(
+                    e.ext.as_str(),
+                    "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx"
+                ) {
+                    let scroll = &self.text.markdown;
+                    let body = gpui::component::text::TextView::markdown(
+                        ("rendered-md", e.stamp as usize),
+                        SharedString::from(doc.source.clone()),
+                    )
+                    .scrollable(false)
+                    .selectable(true)
+                    .link(|link, _| {
+                        (link.url.starts_with("https://") || link.url.starts_with("http://"))
+                            .then(|| link.clone())
+                    })
+                    .text_size(dp(14.))
+                    .line_height(dp(22.))
+                    .w_full();
+                    let content = div()
+                        .id("markdown-content")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .child(div().px_4().py_3().child(body));
+                    return panel
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(self.viewport(Surface::Code, Some(scroll), content, cx))
+                                .child(Scrollbar::vertical(scroll).id("md-scroll")),
+                        )
+                        .child(actions);
+                }
                 let palette = doc.palette;
                 let widest = doc.widest;
                 let selection = self.text.selection;
@@ -3390,33 +3449,7 @@ impl Browser {
                             .child(self.list_view(Surface::Code, &self.text.scroll, list, cx))
                             .child(Scrollbar::vertical(&self.text.scroll)),
                     )
-                    .child(
-                        footer()
-                            .px_3()
-                            .gap_2()
-                            .child(small(name).flex_1())
-                            .child(small(e.bytes()))
-                            .when(e.regular && !e.link && !media::archive(&e.ext), |d| {
-                                d.child(
-                                    button("code-edit")
-                                        .w_auto()
-                                        .px_2()
-                                        .gap_1()
-                                        .child(icon("pencil", 14., appearance::palette().text))
-                                        .child("Edit")
-                                        .tooltip(|w, cx| {
-                                            gpui::component::tooltip::Tooltip::new(
-                                                "Edit text    Ctrl+E",
-                                            )
-                                            .build(w, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|s, _, w, cx| s.start_code(w, cx)),
-                                        ),
-                                )
-                            }),
-                    );
+                    .child(actions);
             }
             if thumbs::video(&e.ext) || media::audio(&e.ext) {
                 return self.media_panel(panel, e, cx);
@@ -3425,10 +3458,11 @@ impl Browser {
                 return self.model_panel(panel, e, cx);
             }
             if media::paged(&e.ext) {
-                return self.page_panel(panel, e, cx);
+                return self.page_panel(panel, e, w, cx);
             }
             let visual = if let Some(t) = self.preview.get(e).or_else(|| self.thumbs.get(e)) {
                 img(t)
+                    .id(("preview-image", e.stamp as usize))
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .into_any_element()
@@ -3850,13 +3884,65 @@ impl Browser {
                 ),
         )
     }
-    fn page_panel(&self, panel: Div, e: &Entry, cx: &Context<Self>) -> Div {
-        let page = self.media.page;
+    fn page_panel(&self, panel: Div, e: &Entry, w: &Window, cx: &Context<Self>) -> Div {
+        let page = self.media.page();
         let total = self.media.pages;
-        let image = self
-            .preview
-            .page(e, page)
-            .or_else(|| (page == 1).then(|| self.thumbs.get(e)).flatten());
+        let handle = &self.media.scroll;
+        let width = (self.inspect_width(w) - units(20.)).max(80.);
+        let height = (width * self.media.aspect).round();
+        let entry = e.clone();
+        let view = cx.weak_entity();
+        let list = uniform_list(
+            "document-pages",
+            total.max(1) as usize,
+            move |range, _, cx| {
+                let Some(view) = view.upgrade() else {
+                    return vec![];
+                };
+                let s = view.read(cx);
+                let end = range.end;
+                let rows = range
+                    .map(|index| {
+                        let number = index as u32 + 1;
+                        let image = s
+                            .preview
+                            .page(&entry, number)
+                            .or_else(|| (number == 1).then(|| s.thumbs.get(&entry)).flatten());
+                        let content = match image {
+                            Some(im) => img(im)
+                                .size_full()
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element(),
+                            None if s.media.failed || s.preview.failed(&entry, number) => {
+                                small("Page unavailable").into_any_element()
+                            }
+                            None => small(format!("{number}")).into_any_element(),
+                        };
+                        row()
+                            .w_full()
+                            .justify_center()
+                            .h(px(height + units(10.)))
+                            .pt(dp(10.))
+                            .child(
+                                row()
+                                    .justify_center()
+                                    .w(px(width))
+                                    .h(px(height))
+                                    .bg(rgb(palette().side))
+                                    .child(content),
+                            )
+                    })
+                    .collect::<Vec<_>>();
+                // Only speculate once the visible pages have joined the queue.
+                if end > 0 && end < total as usize && end >= page as usize {
+                    s.preview.page(&entry, end as u32 + 1);
+                }
+                rows
+            },
+        )
+        .with_width_from_item(Some(page as usize - 1))
+        .track_scroll(handle)
+        .size_full();
         let nav = |next: bool| {
             let enabled = if next { page < total } else { page > 1 };
             let glyph = if next {
@@ -3884,28 +3970,15 @@ impl Browser {
                     )
                 })
         };
-        let content = match image {
-            Some(im) => img(im)
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            None if self.media.failed => small("Document preview unavailable").into_any_element(),
-            None => self.file_icon(e, 52.),
-        };
         panel
             .child(
-                self.viewport(
-                    Surface::Pages,
-                    None,
-                    row()
-                        .flex_1()
-                        .min_h_0()
-                        .justify_center()
-                        .overflow_hidden()
-                        .p_2()
-                        .child(content),
-                    cx,
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.list_view(Surface::Pages, handle, list, cx))
+                    .child(Scrollbar::vertical(handle).id("document-scroll")),
             )
             .child(
                 footer()

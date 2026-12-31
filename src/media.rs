@@ -171,7 +171,8 @@ fn envelope(pcm: &[u8]) -> Option<[f32; 240]> {
 #[derive(Default)]
 pub struct Inspector {
     key: Option<(PathBuf, i64)>,
-    pub page: u32,
+    pub scroll: UniformListScrollHandle,
+    pub aspect: f32,
     pub pages: u32,
     pub detail: String,
     pub duration: f64,
@@ -179,13 +180,25 @@ pub struct Inspector {
     token: Arc<()>,
 }
 impl Inspector {
-    pub fn turn(&mut self, next: bool) {
-        self.page = if next {
-            self.page.saturating_add(1)
+    pub fn page(&self) -> u32 {
+        let state = self.scroll.0.borrow();
+        let Some(size) = state.last_item_size else {
+            return 1;
+        };
+        let h = f32::from(size.item.height).max(1.);
+        let handle = &state.base_handle;
+        let y = -f32::from(handle.offset().y) + f32::from(handle.bounds().size.height).min(h) * 0.5;
+        (1 + (y / h).floor() as u32).min(self.pages.max(1))
+    }
+    pub fn turn(&self, next: bool) {
+        let page = self.page();
+        let index = if next {
+            page.min(self.pages.saturating_sub(1))
         } else {
-            self.page.saturating_sub(1)
-        }
-        .clamp(1, self.pages.max(1));
+            page.saturating_sub(2)
+        };
+        self.scroll
+            .scroll_to_item_strict(index as usize, ScrollStrategy::Top);
     }
     pub fn sync(&mut self, entry: Option<&Entry>, cx: &mut Context<Browser>) {
         let key = entry
@@ -196,7 +209,7 @@ impl Inspector {
         }
         *self = Self {
             key,
-            page: 1,
+            aspect: 1.414,
             ..Default::default()
         };
         let Some((path, stamp)) = self.key.clone() else {
@@ -206,16 +219,19 @@ impl Inspector {
         let token = Arc::downgrade(&self.token);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(65))
+                .timer(Duration::from_millis(if ext == "pdf" { 0 } else { 65 }))
                 .await;
             if token.strong_count() == 0 {
                 return;
             }
             let task = cx.background_executor().spawn(async move {
                 if audio(&ext) {
-                    audio_info(&path)
+                    audio_info(&path).map(|info| (info, 1.))
                 } else if book(&ext) {
-                    Some((book_pages(&path, &ext)?.len() as u32, String::new(), 0.))
+                    Some((
+                        (book_pages(&path, &ext)?.len() as u32, String::new(), 0.),
+                        1.414,
+                    ))
                 } else {
                     let pdf = document(&path, stamp, &ext)?;
                     let data = output(
@@ -232,13 +248,25 @@ impl Inspector {
                         .trim()
                         .parse::<u32>()
                         .ok()?;
-                    Some((n, String::new(), 0.))
+                    let ratio = std::str::from_utf8(&data)
+                        .ok()?
+                        .lines()
+                        .find_map(|line| {
+                            let mut parts = line.strip_prefix("Page size:")?.split_whitespace();
+                            let w = parts.next()?.parse::<f32>().ok()?;
+                            parts.next()?;
+                            let h = parts.next()?.parse::<f32>().ok()?;
+                            (w > 0. && h > 0.).then(|| (h / w).clamp(0.3, 3.))
+                        })
+                        .unwrap_or(1.414);
+                    Some(((n, String::new(), 0.), ratio))
                 }
             });
             let result = task.await;
             if token.strong_count() != 0 {
                 let _ = this.update(cx, |s, cx| {
-                    if let Some((pages, detail, duration)) = result {
+                    if let Some(((pages, detail, duration), aspect)) = result {
+                        s.media.aspect = aspect;
                         s.media.pages = pages;
                         s.media.detail = detail;
                         s.media.duration = duration;
@@ -549,4 +577,23 @@ fn decode_member(path: &Path, name: &str, dst: &Path, edge: u32) -> Option<()> {
     limits.max_image_height = Some(16384);
     decoder.limits(limits);
     decoder.decode().ok()?.thumbnail(edge, edge).save(dst).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn short_peaks_do_not_flatten_the_waveform() {
+        let mut samples = vec![0i16; 2400];
+        samples[10] = i16::MAX;
+        samples[20..30].fill(i16::MAX);
+        let bytes = samples
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let bars = super::envelope(&bytes).unwrap();
+        assert_eq!(bars[0], 0.);
+        assert!(bars[1] > 0. && bars[1] < 0.5);
+        assert_eq!(bars[2], 1.);
+        assert!(super::envelope(&[]).is_none());
+    }
 }

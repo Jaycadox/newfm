@@ -102,7 +102,9 @@ Press Space for the inspector or F11 for fullscreen. The preview follows your se
 | File | Interaction and dependencies |
 | --- | --- |
 | Audio | Click the waveform to start at that position. Use the play, mute and timeline controls or K, M, J and L. FFmpeg builds the envelope, ffprobe reads metadata and libmpv plays the track. Includes FLAC, MP3, WAV, AAC, M4A, Ogg, Opus, AIFF, WavPack and WMA. |
-| Documents | Scroll over the page, use the footer arrows or press Page Up or Page Down. Poppler renders PDFs. Word, Excel, PowerPoint, RTF and OpenDocument use a private headless LibreOffice profile under Bubblewrap with networking disabled. Sheets use their print layout. Embedded thumbnails can appear before conversion finishes. |
+| Markdown | Read formatted headings, lists, tables, quotes and code blocks. Choose **Edit** or press **Ctrl+E** for the source and **Done** to return to reading. |
+| GIF and WebP | The grid shows a still. The active inspector plays animations unless reduced motion is enabled. Large animations may use reduced resolution or loop only their first 600 frames or 300 million source pixels, whichever comes first. |
+| Documents | Scroll continuously through the document, use the footer arrows or press Page Up or Page Down. Poppler renders PDFs. Word, Excel, PowerPoint, RTF and OpenDocument use a private headless LibreOffice profile under Bubblewrap with networking disabled. Sheets use their print layout. Embedded thumbnails can appear before conversion finishes. |
 | Models | Hover a thumbnail to move the light. In the inspector, drag to orbit, move the pointer to relight, scroll or pinch to zoom and double-click to reset. Supports OBJ, STL, COLLADA, GLB, glTF and 3MF, including multipart slicer projects, repeated components and build transforms. STEP, IGES and BREP use Open CASCADE’s DRAWEXE under Bubblewrap. FreeCAD files use their embedded thumbnail. |
 | Graphics and fonts | Photoshop composites, XCF, JPEG XL, EXR, HDR, DDS, TGA, camera RAW and other formats depend on installed ImageMagick codecs. SVG uses rsvg-convert. Krita and OpenRaster use embedded composites. TTF, OTF and TTC show a specimen rendered in the actual font. |
 | Books and archives | CBZ, CBR, CB7 and CBT show image pages. EPUB shows the cover or first image. Select and copy paths inside archive listings, including ZIP, TAR, JAR and 7z. Book and archive previews use bsdtar. |
@@ -159,7 +161,7 @@ For ELF programs and scripts with a shebang, **Launch** saves arguments, the wor
 
 On recognized local SSDs, NewFM identifies ambiguous files from up to 4 KiB of their contents. The Type column and inspector show compact labels such as **ELF · x86-64**. A background worker caches results until the file changes. Open **Properties → Details** for a copyable description from the optional `file` utility. Network shares, hard drives and unknown storage skip these extra reads.
 
-For ELF programs such as AppImages, hover over the row or focus it with the keyboard to reveal **Make executable**. This grants the owner execute permission without launching the program. Click **Executable** to undo it. Only enable executables you trust.
+For ELF programs such as AppImages, hover over the row or focus it with the keyboard to reveal **Make executable**. This grants the owner execute permission without launching the program. A check mark fades once the change succeeds. Executable entries have a subtle accent tint. To revoke permission, open **Properties → Access**. Only enable executables you trust.
 
 Open an executable to run it in its containing folder. The terminal appears on the first output to stdout or stderr. A command that finishes quickly leaves its output and exit code in the tab. If a program is silently waiting for input, open the dock with Ctrl+grave to reveal its tab.
 

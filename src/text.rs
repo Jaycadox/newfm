@@ -135,7 +135,7 @@ pub struct Line {
 pub struct Document {
     pub palette: Palette,
     scheme: Scheme,
-    source: Arc<str>,
+    pub source: Arc<str>,
     pub widest: Option<usize>,
     pub language: String,
     pub lines: Vec<Line>,
@@ -149,6 +149,7 @@ pub struct Preview {
     first: Option<Arc<Document>>,
     ready: lru::LruCache<Key, Option<Arc<Document>>>,
     token: Arc<()>,
+    pub markdown: gpui::ScrollHandle,
     pub scroll: UniformListScrollHandle,
 }
 impl Default for Preview {
@@ -159,6 +160,7 @@ impl Default for Preview {
             first: None,
             ready: lru::LruCache::new(8.try_into().unwrap()),
             token: Arc::new(()),
+            markdown: Default::default(),
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -180,6 +182,7 @@ impl Preview {
             self.document()
         } else {
             self.selection = None;
+            self.markdown = Default::default();
             self.scroll = UniformListScrollHandle::new();
             None
         };

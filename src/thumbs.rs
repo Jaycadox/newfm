@@ -88,7 +88,7 @@ pub fn format(ext: &str) -> Option<&'static str> {
 impl Thumbs {
     pub fn new(edge: u32, capacity: usize, workers: usize) -> (Self, Receiver<ResultItem>) {
         let (tx, rx) = async_channel::bounded::<Job>(64);
-        let (slow, heavy) = async_channel::bounded::<Job>(if edge == 320 { 5 } else { 1 });
+        let (slow, heavy) = async_channel::bounded::<Job>(if edge == 320 { 5 } else { 4 });
         let (done, results) = async_channel::bounded(16);
         let root = xdg("XDG_CACHE_HOME", ".cache").join("thumbs-v1");
         if edge == 320 {
@@ -96,8 +96,8 @@ impl Thumbs {
             std::thread::spawn(move || prune(&path));
         }
         // Keep document conversion and audio decoding off the fast image queue.
-        for i in 0..=workers {
-            let rx = if i == workers {
+        for i in 0..=workers + usize::from(edge > 320) {
+            let rx = if i >= workers {
                 heavy.clone()
             } else {
                 rx.clone()
@@ -152,6 +152,12 @@ impl Thumbs {
         let format = format(&e.ext)?;
         let key = self.cache_key(e, page);
         self.request(e, format, page, key)
+    }
+    pub fn failed(&self, e: &Entry, page: u32) -> bool {
+        self.ready
+            .borrow()
+            .peek(&self.cache_key(e, page))
+            .is_some_and(|pair| pair.0.is_none())
     }
     pub fn normals(&self, e: &Entry) -> Option<model::Map> {
         self.ready.borrow().peek(&self.cache_key(e, 1))?.1.clone()
@@ -225,7 +231,130 @@ fn normal_map(root: &Path, j: &Job) -> Option<image::RgbaImage> {
     }
     Some(map)
 }
+// Decode disposal/blending and timing on a worker. Only the inspector keeps
+// multiple frames. Reduce resolution progressively on long animations.
+fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
+    use image::{AnimationDecoder, Delay, Frame, ImageDecoder, imageops};
+    let input = std::io::BufReader::new(fs::File::open(path).ok()?);
+    let (size, frames) = if format == "gif" {
+        let d = image::codecs::gif::GifDecoder::new(input).ok()?;
+        (d.dimensions(), d.into_frames())
+    } else {
+        let mut d = image::codecs::webp::WebPDecoder::new(input).ok()?;
+        if !d.has_animation() {
+            let (w, h) = d.dimensions();
+            if u64::from(w) * u64::from(h) > 24_000_000 {
+                return None;
+            }
+            let orientation = d.orientation().ok();
+            let mut im = image::DynamicImage::from_decoder(d).ok()?;
+            if let Some(o) = orientation {
+                im.apply_orientation(o);
+            }
+            if w.max(h) > edge {
+                im = im.thumbnail(edge, edge);
+            }
+            return render(im.into_rgba8());
+        }
+        (d.dimensions(), d.into_frames())
+    };
+    let pixels = u64::from(size.0) * u64::from(size.1);
+    if pixels == 0 || pixels > 24_000_000 {
+        return None;
+    }
+    let scale = (edge as f64 / size.0.max(size.1) as f64).min(1.);
+    let mut w = (size.0 as f64 * scale).round().max(1.) as u32;
+    let mut h = (size.1 as f64 * scale).round().max(1.) as u32;
+    let mut out = Vec::<Frame>::new();
+    let reduce = |frame: Frame, w, h| {
+        let delay = frame.delay();
+        let buf = imageops::resize(frame.buffer(), w, h, imageops::FilterType::Triangle);
+        Frame::from_parts(buf, 0, 0, delay)
+    };
+    let count = if edge == 320 {
+        1
+    } else {
+        600.min(300_000_000 / pixels)
+    };
+    for frame in frames.take(count as usize) {
+        let frame = frame.ok()?;
+        while (out.len() + 1) * w as usize * h as usize > 8_388_608 {
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+            out = out.into_iter().map(|f| reduce(f, w, h)).collect();
+        }
+        let frame = if (w, h) == size {
+            frame
+        } else {
+            reduce(frame, w, h)
+        };
+        let delay = if std::time::Duration::from(frame.delay()).as_millis() < 16 {
+            Delay::from_numer_denom_ms(16, 1)
+        } else {
+            frame.delay()
+        };
+        let mut buf = frame.into_buffer();
+        for p in buf.pixels_mut() {
+            p.0.swap(0, 2)
+        }
+        out.push(Frame::from_parts(buf, 0, 0, delay));
+    }
+    (!out.is_empty()).then(|| Arc::new(RenderImage::new(out)))
+}
+
+// Poppler writes RGB directly into a bounded pipe. Don't encode a PNG in
+// Poppler and then open and decode it again before the first paint.
+fn pdf_page(pdf: &Path, page: u32, edge: u32, dst: &Path) -> Thumb {
+    use image::{
+        ImageEncoder,
+        codecs::png::{CompressionType, FilterType, PngEncoder},
+    };
+    let data = media::output(
+        Command::new("timeout")
+            .args([
+                "10s",
+                "pdftoppm",
+                "-f",
+                &page.to_string(),
+                "-singlefile",
+                "-scale-to",
+                &edge.to_string(),
+            ])
+            .arg(pdf),
+        (edge as usize + 1).pow(2) * 3 + 512,
+    )?;
+    let rgb = image::load_from_memory_with_format(&data, image::ImageFormat::Pnm)
+        .ok()?
+        .into_rgb8();
+    if let Some(root) = dst.parent()
+        && let Ok(mut tmp) = tempfile::NamedTempFile::new_in(root)
+    {
+        let encoder = PngEncoder::new_with_quality(
+            tmp.as_file_mut(),
+            CompressionType::Fast,
+            FilterType::NoFilter,
+        );
+        if encoder
+            .write_image(
+                &rgb,
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .is_ok()
+        {
+            let _ = tmp.persist(dst);
+        }
+    }
+    render(image::DynamicImage::ImageRgb8(rgb).into_rgba8())
+}
+
 fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
+    if matches!(j.format, "gif" | "webp")
+        && let Some(im) = web_image(&j.path, j.format, edge)
+    {
+        return Some(im);
+    }
     let size = edge.to_string();
     let dst = root.join(format!("{}.png", j.key));
     // Coalesce simultaneous waveform requests without blocking other tracks.
@@ -272,17 +401,7 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
                 }
                 "document" => {
                     let pdf = media::document(&j.path, j.stamp, &ext)?;
-                    cmd.args([
-                        "pdftoppm",
-                        "-f",
-                        &j.page.to_string(),
-                        "-singlefile",
-                        "-scale-to",
-                        &size,
-                        "-png",
-                    ])
-                    .arg(pdf)
-                    .arg(tmp.with_extension(""));
+                    return pdf_page(&pdf, j.page, edge, &dst);
                 }
                 fmt => {
                     cmd.args([
@@ -351,7 +470,7 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
         }
     }
     drop(guard);
-    let mut rgba = match image::open(&dst) {
+    let rgba = match image::open(&dst) {
         Ok(im) if j.format == "audio" && edge == 320 => im.thumbnail(320, 96).into_rgba8(),
         Ok(im) => im.into_rgba8(),
         Err(_) => {
@@ -359,8 +478,11 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
             return None;
         }
     };
+    render(rgba)
+}
+fn render(mut rgba: image::RgbaImage) -> Thumb {
     for p in rgba.pixels_mut() {
-        p.0.swap(0, 2)
+        p.0.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }
@@ -483,4 +605,34 @@ fn embedded_windows_icon() {
             .0,
         [40, 150, 220, 255]
     );
+}
+
+#[test]
+fn web_preview_timing_and_grid_still() {
+    use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+    let dir = tempfile::tempdir().unwrap();
+    let gif = dir.path().join("motion.gif");
+    let mut encoder = GifEncoder::new(fs::File::create(&gif).unwrap());
+    for (color, delay) in [([255, 0, 0, 255], 80), ([0, 0, 255, 255], 200)] {
+        encoder
+            .encode_frame(Frame::from_parts(
+                RgbaImage::from_pixel(5, 4, Rgba(color)),
+                0,
+                0,
+                Delay::from_numer_denom_ms(delay, 1),
+            ))
+            .unwrap();
+    }
+    drop(encoder);
+    let preview = web_image(&gif, "gif", 1280).unwrap();
+    assert_eq!(preview.frame_count(), 2);
+    assert_eq!(preview.delay(1).numer_denom_ms(), (200, 1));
+    assert_eq!(&preview.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+    assert_eq!(web_image(&gif, "gif", 320).unwrap().frame_count(), 1);
+    let webp = dir.path().join("image.webp");
+    RgbaImage::from_pixel(4, 2, Rgba([16, 32, 64, 128]))
+        .save(&webp)
+        .unwrap();
+    let preview = web_image(&webp, "webp", 1280).unwrap();
+    assert_eq!(&preview.as_bytes(0).unwrap()[..4], &[64, 32, 16, 128]);
 }

@@ -1,0 +1,40 @@
+# Exercise independent GPUI scrollbar drag state inside a single folder.
+export XDG_CONFIG_HOME="$tmp/scrollbar-config"
+mkdir -p "$HOME/Sections" "$XDG_CONFIG_HOME/newfm"
+python - <<'PY'
+from pathlib import Path
+root = Path.home() / "Sections"
+for i in range(200):
+    (root / f"Folder {i}").mkdir()
+    (root / f"File {i}").touch()
+PY
+for mode in Vertical Horizontal; do
+    printf '{"folder_layout":"%s"}' "$mode" > "$XDG_CONFIG_HOME/newfm/settings.json"
+    "$app" "$HOME/Sections" >"$tmp/scrollbar-log" 2>&1 &
+    pid=$!
+    sleep 1
+    if [[ $mode == Vertical ]]; then y=100; else y=480; fi
+    move_cursor 75 300
+    grim "scrollbar-$mode-before.png"
+    move_cursor 1352 "$y"
+    echo "1352 $y 1" >&3
+    sleep .1
+    for delta in {10..210..10}; do
+        echo "1352 $((y+delta)) -1" >&3
+        sleep .018
+    done
+    echo "1352 $((y+210)) 0" >&3
+    sleep .18
+    move_cursor 75 300
+    grim "scrollbar-$mode-after.png"
+    kill "$pid"; wait "$pid" || true
+    pid=
+done
+python - <<'PY'
+from PIL import Image, ImageChops
+for mode, files in [('Vertical', (680,120,860,425)), ('Horizontal', (215,510,405,805))]:
+    a,b = [Image.open(f'scrollbar-{mode}-{when}.png').convert('RGB') for when in ('before','after')]
+    diff = ImageChops.difference(a,b)
+    assert not diff.crop((215,120,405,425)).getbbox(), f'{mode} drag moved folders'
+    assert diff.crop(files).getbbox(), f'{mode} drag did not move files'
+PY
