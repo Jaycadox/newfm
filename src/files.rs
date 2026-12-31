@@ -89,6 +89,28 @@ impl Settings {
         result
     }
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FolderLayout {
+    #[default]
+    None,
+    Vertical,
+    Horizontal,
+}
+
+fn read_layout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FolderLayout, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Mode(FolderLayout),
+        SideBySide(bool),
+    }
+    Ok(match Saved::deserialize(d)? {
+        Saved::Mode(mode) => mode,
+        Saved::SideBySide(true) => FolderLayout::Vertical,
+        Saved::SideBySide(false) => FolderLayout::None,
+    })
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
@@ -103,7 +125,8 @@ pub struct Settings {
     pub program_terminal: crate::terminal::ProgramTerminal,
     pub close_program: crate::terminal::CloseAction,
     pub columns: [Column; 7],
-    pub side_by_side: bool,
+    #[serde(alias = "side_by_side", deserialize_with = "read_layout")]
+    pub folder_layout: FolderLayout,
     pub combine_toolbar: bool,
     pub hidden: bool,
     pub views: Vec<(PathBuf, bool)>,
@@ -301,31 +324,30 @@ impl DirectoryPins {
     pub fn contains(&self, p: &Path) -> bool {
         self.0.contains_key(p)
     }
-    // Group pinned folders first without reversing either group when sorting
-    // descending. Only the shortcuts use the special system-folder ranking.
-    pub fn arrange(&self, entries: &[Entry], ids: &mut [usize]) -> Vec<usize> {
+    // Compact ordinary directories in place. Only pins need scratch space.
+    pub fn arrange(&self, entries: &[Entry], ids: &mut [usize]) {
         if self.0.is_empty() {
-            return Vec::new();
+            return;
         }
         let dirs = ids.partition_point(|&id| entries[id].dir);
         let mut pinned = Vec::new();
-        let mut rows = Vec::new();
-        // Compact ordinary directories in place, with scratch space only for pins.
         for i in 0..dirs {
             let id = ids[i];
             if let Some(&rank) = self.0.get(&entries[id].path) {
-                rows.push((rank, pinned.len()));
-                pinned.push(id);
+                pinned.push((rank, id));
             } else if !pinned.is_empty() {
                 ids[i - pinned.len()] = id;
             }
         }
-        if !pinned.is_empty() {
-            ids.copy_within(..dirs - pinned.len(), pinned.len());
-            ids[..pinned.len()].copy_from_slice(&pinned);
+        if pinned.is_empty() {
+            return;
         }
-        rows.sort_unstable();
-        rows.into_iter().map(|(_, row)| row).collect()
+        // Stable for user bookmarks and Home locations. System pins have an explicit rank.
+        pinned.sort_by_key(|&(rank, _)| rank);
+        ids.copy_within(..dirs - pinned.len(), pinned.len());
+        for (slot, (_, id)) in ids.iter_mut().zip(pinned) {
+            *slot = id;
+        }
     }
 }
 pub type Snapshot = Arc<Vec<Entry>>;
@@ -559,7 +581,7 @@ impl Default for Settings {
             program_terminal: Default::default(),
             close_program: Default::default(),
             columns: default_columns(),
-            side_by_side: false,
+            folder_layout: Default::default(),
             combine_toolbar: false,
             hidden: true,
             views: vec![],
@@ -725,19 +747,24 @@ fn ranked_search() {
 #[test]
 fn toolbar_and_folder_layout_are_independent() {
     let old: Settings = serde_json::from_str(r#"{"side_by_side":true}"#).unwrap();
-    assert!(old.side_by_side && !old.combine_toolbar);
-    for side_by_side in [false, true] {
+    assert_eq!(old.folder_layout, FolderLayout::Vertical);
+    assert!(!old.combine_toolbar);
+    for folder_layout in [
+        FolderLayout::None,
+        FolderLayout::Vertical,
+        FolderLayout::Horizontal,
+    ] {
         for combine_toolbar in [false, true] {
             let settings = Settings {
-                side_by_side,
+                folder_layout,
                 combine_toolbar,
                 ..Default::default()
             };
             let saved: Settings =
                 serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
             assert_eq!(
-                (saved.side_by_side, saved.combine_toolbar),
-                (side_by_side, combine_toolbar)
+                (saved.folder_layout, saved.combine_toolbar),
+                (folder_layout, combine_toolbar)
             );
         }
     }
@@ -749,11 +776,11 @@ fn saved_layout_survives_narrow_pane() {
     s.columns.swap(0, 2);
     s.columns[1].width = 110;
     s.columns[6].show = true;
-    s.side_by_side = true;
+    s.folder_layout = FolderLayout::Vertical;
     let s: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
     assert_eq!(s.layout(280.).iter().filter(|c| c.show).count(), 1);
     let wide = s.layout(1024.);
-    assert!(s.side_by_side && wide[6].show);
+    assert!(s.folder_layout == FolderLayout::Vertical && wide[6].show);
     assert_eq!(wide[2].field, Field::Name);
     assert_eq!(wide[1].width, 110);
 }
@@ -772,29 +799,23 @@ fn system_pins_follow_location_and_preserve_search_order() {
     .map(|n| Entry::draft(root, n, true));
     let mut ids = (0..entries.len()).collect::<Vec<_>>();
     let pins = DirectoryPins::for_path(root, personal, &bookmarks, "");
-    let rows = pins.arrange(&entries, &mut ids);
-    assert_eq!(ids, [1, 2, 3, 4, 5, 7, 8, 9, 0, 6]);
+    pins.arrange(&entries, &mut ids);
     assert_eq!(
-        rows.iter()
-            .map(|&i| entries[ids[i]].name.as_str())
+        ids.iter()
+            .map(|&i| entries[i].name.as_str())
             .collect::<Vec<_>>(),
-        ["home", "boot", "mnt", "usr", "etc", "var", "opt", "srv"]
+        [
+            "home", "boot", "mnt", "usr", "etc", "var", "opt", "srv", "tmp", "dev"
+        ]
     );
     let mut matches = vec![0, 5, 1];
-    assert!(
-        DirectoryPins::for_path(root, personal, &bookmarks, "t")
-            .arrange(&entries, &mut matches)
-            .is_empty()
-    );
+    DirectoryPins::for_path(root, personal, &bookmarks, "t").arrange(&entries, &mut matches);
     assert_eq!(matches, [0, 5, 1]);
     let parent = personal.parent().unwrap();
     let homes = ["another", "shared", "me"].map(|n| Entry::draft(parent, n, true));
     let mut ids = [0, 1, 2];
-    assert_eq!(
-        DirectoryPins::for_path(parent, personal, &bookmarks, "").arrange(&homes, &mut ids),
-        [1, 0]
-    );
-    assert_eq!(ids, [1, 2, 0]);
+    DirectoryPins::for_path(parent, personal, &bookmarks, "").arrange(&homes, &mut ids);
+    assert_eq!(ids, [2, 1, 0]);
     assert!(
         !DirectoryPins::for_path(personal, personal, &bookmarks, "")
             .contains(&personal.join("etc"))

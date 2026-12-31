@@ -279,10 +279,16 @@ assert changed("movie1","movie2"),"playback did not advance"
 assert not changed("paused1","paused2"),"pause failed"
 assert changed("paused2","seek"),"seek failed"
 PY
-# Bookmark the first folder, then make its parent long enough to split.
+# Test inline bookmarks and independent scrolling in the horizontal split.
 wtype -k Shift_L -s 100 -k space -s 180 -k Home -s 100 -k Return -s 350 -M ctrl -k d -m ctrl -s 200 -k Escape -s 350
 mkdir "$HOME/Documents/sub-"{001..110}
 sleep .7
+choose_folder_layout() {
+    wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 250 -d 12 'folders and files' -s 200
+    click_at "$1" 446
+    wtype -k Shift_L -s 100 -k Escape -s 250
+}
+choose_folder_layout 885
 move_cursor 500 50
 grim grouped.png
 move_cursor 500 240
@@ -314,7 +320,7 @@ assert top("folders-scrolled")!=top("grouped")
 assert bottom("folders-scrolled")==bottom("grouped"),"files moved with folders"
 assert bottom("files-scrolled")!=bottom("grouped")
 assert top("files-scrolled")==top("folders-scrolled"),"folders moved with files"
-assert part("files-scrolled",66,26)==part("grouped",66,26),"bookmark moved"
+assert part("files-scrolled",66,26)!=part("grouped",66,26),"bookmark did not scroll with folders"
 PY
 
 wtype -k Shift_L -s 100 -k End -s 300
@@ -331,6 +337,7 @@ def files(name):
 assert files("bottom")!=files("bottom-spring")
 assert files("bottom")==files("bottom-settled")
 PY
+choose_folder_layout 688
 # Exercise the repository panel against real staged, dirty and ignored files.
 (
     cd "$HOME/Documents"

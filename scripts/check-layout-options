@@ -1,4 +1,4 @@
-# Toggle both options in the live UI, verifying the two axes independently.
+# Exercise all six combinations through Settings and resize the horizontal split.
 export XDG_CONFIG_HOME="$tmp/options-config"
 mkdir -p "$HOME/Options/Folder"
 touch "$HOME/Options/file.txt"
@@ -7,22 +7,49 @@ pid=$!
 sleep .9
 toggle_layout_setting() {
     wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 230 -d 12 "$1" -s 220
-    click_at 658 446
+    click_at "$2" 446
     wtype -k Shift_L -s 100 -k Escape -s 250
 }
-grim options-neither.png
-toggle_layout_setting 'side-by-side'
-grim options-split.png
-toggle_layout_setting 'combine tabs'
-grim options-both.png
-toggle_layout_setting 'side-by-side'
-grim options-combined.png
+grim options-none.png
+toggle_layout_setting 'folders and files' 770
+grim options-vertical.png
+toggle_layout_setting 'folders and files' 885
+grim options-horizontal.png
+move_cursor 550 443
+echo "550 443 1" >&3
+sleep .1
+move_cursor 550 493
+move_cursor 550 543
+echo "550 543 0" >&3
+move_cursor 520 290
+grim options-resized.png
+move_cursor 550 543
+for _ in 1 2; do
+    echo "550 543 1" >&3; sleep .05; echo "550 543 0" >&3; sleep .06
+done
+move_cursor 520 290
+grim options-reset.png
+toggle_layout_setting 'combine tabs' 658
+grim options-horizontal-combined.png
+toggle_layout_setting 'folders and files' 770
+grim options-vertical-combined.png
+toggle_layout_setting 'folders and files' 688
+grim options-none-combined.png
 kill "$pid"; wait "$pid" || true
 pid=
 python - <<'PY'
 from PIL import Image
-for name,split,combined in [('neither',False,False),('split',True,False),('both',True,True),('combined',False,True)]:
+gray=(52,55,56)
+def divider(name):
     im=Image.open('options-'+name+'.png').convert('RGB')
-    assert (im.getpixel((662,275))==(52,55,56)) == split, name+' split'
-    assert (im.getpixel((325,64))!=(52,55,56)) == combined, name+' toolbar'
+    assert (im.getpixel((662,275))==gray) == name.startswith('vertical'), name+' vertical'
+    assert (im.getpixel((550,64))!=gray) == name.endswith('combined'), name+' toolbar'
+    return [y for y in range(350,580) if all(im.getpixel((x,y))==gray for x in (300,600,1050))]
+for suffix in ('','-combined'):
+    assert not divider('none'+suffix)
+    assert not divider('vertical'+suffix)
+    assert len(divider('horizontal'+suffix))==1
+original=divider('horizontal')
+assert divider('resized')==[original[0]+100]
+assert divider('reset')==original
 PY

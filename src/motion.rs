@@ -469,6 +469,7 @@ impl Browser {
         let t = self.view_tab(i);
         let at_handle = self
             .sections(i, w)
+            .0
             .into_iter()
             .find(|sec| sec.handle.0.borrow().base_handle.bounds().contains(&at))
             .map(|sec| sec.handle)

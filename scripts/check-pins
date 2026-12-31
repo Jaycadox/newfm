@@ -1,4 +1,4 @@
-# Shortcuts and ordinary rows refer to the same selection in sort order.
+# Legacy vertical layout, inline pin ordering, navigation and selection.
 export XDG_CONFIG_HOME="$tmp/pin-config"
 mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Grouped"/{Alpha,Beta,Gamma}
 printf '{"side_by_side":true,"combine_toolbar":true,"bookmarks":["%s/Grouped/Beta"]}' "$HOME" >"$XDG_CONFIG_HOME/newfm/settings.json"
@@ -42,8 +42,8 @@ for name,x in [("folder",662),("wider",812),("reset",662)]:
     im = Image.open("pins-"+name+".png").convert("RGB")
     assert all(im.getpixel((x,y))==(52,55,56) for y in (60,170,500)), name
 im = Image.open("pins-selected.png").convert("RGB")
-assert im.getpixel((410,63))==(0,122,163) and im.getpixel((880,63))!=(0,122,163), "pin section should end at the column divider"
-assert im.getpixel((330,50))==im.getpixel((330,78))==(0,122,163), "pin and row must share selection"
+assert im.getpixel((330,50))==(0,122,163) and im.getpixel((330,78))!=(0,122,163), "only Beta selected"
+assert Image.open("pins-folder.png").convert("RGB").getpixel((330,62))==(52,55,56), "gray pin boundary"
 PY
 kill "$pid"; wait "$pid" || true
 pid=

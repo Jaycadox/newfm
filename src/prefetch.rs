@@ -238,12 +238,11 @@ impl Browser {
                 }
                 let (hidden, sort, reverse, filter, pins) = &options;
                 let mut ids = project(&entries, *hidden, filter, *sort, *reverse);
-                let pinned_rows = Arc::new(pins.arrange(&entries, &mut ids));
+                pins.arrange(&entries, &mut ids);
                 folder = Some(CachedDirectory {
                     path,
                     data: Arc::new(entries),
                     ids: Arc::new(ids),
-                    pinned_rows,
                     options,
                 });
             } else if let Some(e) = &file

@@ -1173,18 +1173,13 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Input::new(&self.input).appearance(false))
     }
-    fn item(
-        &self,
-        i: usize,
-        j: usize,
-        shortcut: bool,
-        width: f32,
-        entity: WeakEntity<Self>,
-    ) -> Div {
+    fn item(&self, i: usize, j: usize, width: f32, entity: WeakEntity<Self>) -> Div {
         let t = self.view_tab(i);
         let e = t.entry(j);
         let selected = t.selection.contains(&e.path);
-        let edit = if self.active == i && !shortcut {
+        let pinned = e.dir && t.pins.contains(&e.path);
+        let pin_boundary = pinned && j + 1 < t.ids.len() && !t.pins.contains(&t.entry(j + 1).path);
+        let edit = if self.active == i {
             self.rename_indices.get(&e.path).copied()
         } else {
             None
@@ -1227,7 +1222,10 @@ impl Browser {
             .h_full()
             .rounded(px(3.))
             .when(t.grid, |d| d.border_1().border_color(transparent_black()))
-            .when(!t.grid, |d| d.border_b_1().border_color(rgb(0x1e2021)))
+            .when(!t.grid, |d| {
+                d.border_b_1()
+                    .border_color(rgb(if pin_boundary { LINE } else { 0x1e2021 }))
+            })
             .when(!selected, |d| d.hover(|d| d.bg(rgb(HOVER))))
             .when(selected, |d| {
                 d.bg(if t.cursor == Some(j) {
@@ -1429,9 +1427,7 @@ impl Browser {
                     )
                     .child(div().truncate().child(filename))
                     .children(execute)
-                    .when(e.dir && t.pins.contains(&e.path), |d| {
-                        d.child(icon("pin", 13., SOFT))
-                    })
+                    .when(pinned, |d| d.child(icon("pin", 13., SOFT)))
                     .when_some(mount, |d, v| {
                         let room = width
                             - layout
@@ -1470,7 +1466,7 @@ impl Browser {
         };
         wrapper.child(
             content
-                .when(e.dir && t.pins.contains(&e.path) && t.grid, |d| {
+                .when(pinned && t.grid, |d| {
                     d.relative().child(
                         div()
                             .absolute()
@@ -1495,14 +1491,10 @@ impl Browser {
                     )
                 })
                 .id((
-                    if shortcut {
-                        "pinned-entry"
-                    } else {
-                        match i {
-                            0 => "left-entry",
-                            PREVIEW => "preview-entry",
-                            _ => "right-entry",
-                        }
+                    match i {
+                        0 => "left-entry",
+                        PREVIEW => "preview-entry",
+                        _ => "right-entry",
                     },
                     j,
                 ))
@@ -1601,14 +1593,67 @@ impl Browser {
                 .map(|d| drag::source(d, source, Some(i), e.path.clone(), e.dir)),
         )
     }
+    fn folder_grip(
+        &self,
+        i: usize,
+        vertical: bool,
+        start: f32,
+        extent: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .absolute()
+            .occlude()
+            .when(vertical, |d| {
+                d.top_0()
+                    .left(px(start - 4.))
+                    .w(px(9.))
+                    .h_full()
+                    .cursor(CursorStyle::ResizeLeftRight)
+            })
+            .when(!vertical, |d| {
+                d.left_0()
+                    .top(px(start - 4.))
+                    .h(px(9.))
+                    .w_full()
+                    .cursor(CursorStyle::ResizeUpDown)
+            })
+            .id(("folder-split", i))
+            .hover(|d| d.bg(rgba(0x93999d30)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    if e.click_count == 1 {
+                        s.folder_drag = Some(FolderDrag {
+                            window: w.window_handle().window_id(),
+                            pane: i,
+                            vertical,
+                            origin: e.position,
+                            start,
+                            extent,
+                        });
+                    } else if let Some(tab) = s.view_tab_mut(i) {
+                        if vertical {
+                            tab.folder_share = DEFAULT_FOLDER_SHARE;
+                        } else {
+                            tab.folder_height = 0.5;
+                        }
+                        s.folder_drag = None;
+                    }
+                    cx.notify();
+                }),
+            )
+    }
     fn file_area(&self, mut d: Div, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let t = self.view_tab(i);
         let n = t.ids.len();
         let width = self.pane_width(w, i);
         let cols = self.columns(w, i);
-        let sections = self.sections(i, w);
-        let parallel = sections.iter().any(|s| s.key == "side-dirs");
-        if n == 0 && (!parallel || t.loading || t.error.is_some()) {
+        let (sections, layout, available) = self.sections(i, w);
+        let parallel = layout == FolderLayout::Vertical;
+        let stacked = layout == FolderLayout::Horizontal;
+        if n == 0 && (layout == FolderLayout::None || t.loading || t.error.is_some()) {
             let msg = t.error.clone().unwrap_or_else(|| {
                 if t.loading {
                     "Loading…"
@@ -1633,16 +1678,21 @@ impl Browser {
             let left_width = (width * t.folder_share)
                 .round()
                 .clamp(180., width.max(360.) - 180.);
-            let mut folders = col().w(px(left_width)).h_full();
-            let mut files = col().flex_1().h_full();
-            for (index, section) in sections.into_iter().enumerate() {
+            let top_height = (available * t.folder_height)
+                .round()
+                .clamp(48., (available - 48.).max(48.));
+            let mut folders = col()
+                .when(parallel, |d| d.w(px(left_width)).h_full())
+                .when(stacked, |d| d.h(px(top_height)).flex_shrink_0());
+            let mut files = col().flex_1();
+            for section in sections {
                 let entity = cx.weak_entity();
                 let start = section.start;
                 let end = section.end;
                 let handle = section.handle;
                 let count = end - start;
-                let shortcut = section.key == "pinned-items";
-                let right = parallel && section.key == "documents";
+                let documents = section.key == "documents";
+                let right = parallel && documents;
                 let width = if !parallel {
                     width
                 } else if right {
@@ -1650,14 +1700,6 @@ impl Browser {
                 } else {
                     left_width
                 };
-                if index > 0 && !right {
-                    let divider = div().h(px(1.)).flex_shrink_0().bg(rgb(self.accent()));
-                    if parallel {
-                        folders = folders.child(divider);
-                    } else {
-                        d = d.child(divider);
-                    }
-                }
                 let list = uniform_list(
                     (section.key, i),
                     count.div_ceil(cols),
@@ -1676,12 +1718,7 @@ impl Browser {
                                 let first = start + r * cols;
                                 for j in first..first + cols {
                                     cells = cells.child(if j < end {
-                                        let index = if shortcut {
-                                            s.view_tab(i).pinned_rows[j]
-                                        } else {
-                                            j
-                                        };
-                                        s.item(i, index, shortcut, width, entity.clone())
+                                        s.item(i, j, width, entity.clone())
                                     } else {
                                         div().flex_1()
                                     })
@@ -1693,12 +1730,7 @@ impl Browser {
                 )
                 .track_scroll(handle)
                 .size_full();
-                let mut region = div().relative().min_h_0().overflow_hidden();
-                region = if let Some(h) = section.height {
-                    region.h(px(h)).flex_shrink_0()
-                } else {
-                    region.flex_1()
-                };
+                let region = div().relative().min_h_0().overflow_hidden().flex_1();
                 let region = region.when(count > 0, |region| {
                     region
                         .child(self.list_view(
@@ -1713,43 +1745,16 @@ impl Browser {
                         ))
                         .child(Scrollbar::vertical(handle))
                 });
-                if right {
+                if documents {
                     files = files.child(region);
-                } else if parallel {
+                } else if parallel || stacked {
                     folders = folders.child(region);
                 } else {
                     d = d.child(region);
                 }
             }
             if parallel {
-                let grip = div()
-                    .absolute()
-                    .top_0()
-                    .left(px(left_width - 4.))
-                    .w(px(9.))
-                    .h_full()
-                    .occlude()
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .id(("folder-split", i))
-                    .hover(|d| d.bg(rgba(0x93999d30)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                            cx.stop_propagation();
-                            if e.click_count == 1 {
-                                s.folder_drag = Some((
-                                    w.window_handle().window_id(),
-                                    i,
-                                    e.position.x,
-                                    left_width,
-                                ));
-                            } else if let Some(tab) = s.view_tab_mut(i) {
-                                tab.folder_share = DEFAULT_FOLDER_SHARE;
-                                s.folder_drag = None;
-                            }
-                            cx.notify();
-                        }),
-                    );
+                let grip = self.folder_grip(i, true, left_width, width, cx);
                 d = d.child(
                     row()
                         .relative()
@@ -1760,6 +1765,16 @@ impl Browser {
                         .child(div().w(px(1.)).flex_shrink_0().bg(rgb(LINE)))
                         .child(files)
                         .child(grip),
+                );
+            } else if stacked {
+                d = d.child(
+                    col()
+                        .relative()
+                        .flex_1()
+                        .child(folders)
+                        .child(div().h(px(1.)).flex_shrink_0().bg(rgb(LINE)))
+                        .child(files)
+                        .child(self.folder_grip(i, false, top_height, available, cx)),
                 );
             }
         }
@@ -1999,21 +2014,21 @@ impl Render for Browser {
                 }
             }))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
-                if let Some((id, i, origin, left)) = s.folder_drag
-                    && id == w.window_handle().window_id()
+                if let Some(drag) = s.folder_drag
+                    && drag.window == w.window_handle().window_id()
                 {
                     if e.pressed_button != Some(MouseButton::Left) {
                         s.folder_drag = None;
-                    } else {
-                        let width = s.pane_width(w, i);
-                        if width >= 760.
-                            && let Some(tab) = s.view_tab_mut(i)
-                        {
-                            tab.folder_share = (left + f32::from(e.position.x - origin))
-                                .clamp(180., width - 180.)
-                                / width;
-                            cx.notify();
-                        }
+                    } else if let Some(tab) = s.view_tab_mut(drag.pane) {
+                        let delta = e.position - drag.origin;
+                        let (share, change, min) = if drag.vertical {
+                            (&mut tab.folder_share, delta.x, 180.)
+                        } else {
+                            (&mut tab.folder_height, delta.y, 48.)
+                        };
+                        *share = (drag.start + f32::from(change)).clamp(min, drag.extent - min)
+                            / drag.extent;
+                        cx.notify();
                     }
                 }
                 if s.resizing_preview {
@@ -2344,12 +2359,6 @@ impl Browser {
                 !s.no_sidebar,
             ),
             (
-                "columns-2",
-                "Side-by-side folders and files",
-                "Use two lists in wide details panes",
-                s.side_by_side,
-            ),
-            (
                 "panels-top-left",
                 "Combine tabs and toolbar",
                 "Ribbon navigation path bar breadcrumbs in the active tab on wide panes",
@@ -2404,8 +2413,7 @@ impl Browser {
                                 3 => s.hidden = !on,
                                 4 => s.single = !on,
                                 5 => s.no_sidebar = on,
-                                6 => s.side_by_side = !on,
-                                7 => s.combine_toolbar = !on,
+                                6 => s.combine_toolbar = !on,
                                 _ => s.split_below = !on,
                             }
                             b.persist(cx);
@@ -2414,6 +2422,35 @@ impl Browser {
                             }
                         }),
                     ),
+            );
+        }
+        if "folders and files folder layout side-by-side split vertically split horizontally stacked none".contains(&query) {
+            found = true;
+            let modes = [
+                (FolderLayout::None, "None"),
+                (FolderLayout::Vertical, "Split vertically"),
+                (FolderLayout::Horizontal, "Split horizontally"),
+            ];
+            let choices = modes.map(|(layout, label)| {
+                button(label)
+                    .w_auto()
+                    .px_2()
+                    .child(label)
+                    .when(s.folder_layout == layout, |r| r.bg(self.tint()))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |b, _, w, cx| {
+                        b.settings.folder_layout = layout;
+                        b.persist(cx);
+                        if let Some(j) = b.tab().cursor {
+                            b.reveal(j, w);
+                        }
+                    }))
+            });
+            body = body.child(
+                row().h(px(40.)).flex_shrink_0().px_2().gap_2()
+                    .border_t_1().border_color(rgb(LINE))
+                    .child(icon("columns-2", 16., SOFT))
+                    .child(div().flex_1().truncate().child("Folders and files"))
+                    .children(choices),
             );
         }
         if "new terminals dock layout position".contains(&query) {
@@ -3601,21 +3638,19 @@ pub struct Section<'a> {
     key: &'static str,
     start: usize,
     end: usize,
-    height: Option<f32>,
     pub handle: &'a UniformListScrollHandle,
 }
 impl Browser {
-    pub fn sections(&self, i: usize, w: &Window) -> Vec<Section<'_>> {
+    pub fn sections(&self, i: usize, w: &Window) -> (Vec<Section<'_>>, FolderLayout, f32) {
         let t = self.view_tab(i);
         let n = t.ids.len();
-        let mut sections = Vec::with_capacity(3);
-        let height = self.row_height(i);
+        let mut sections = Vec::with_capacity(2);
         let terminal = if !self.workspace.custom() && !self.full && self.dock.visible {
             self.dock.height(w)
         } else {
             0.
         };
-        let mut available = self
+        let available = self
             .workspace
             .rect(
                 w,
@@ -3639,55 +3674,23 @@ impl Browser {
         } else {
             0
         };
-        let pins = if t.filter.is_empty() {
-            t.pinned_rows.len()
-        } else {
-            0
+        let layout = match self.settings.folder_layout {
+            _ if t.grid || !t.filter.is_empty() => FolderLayout::None,
+            FolderLayout::Vertical if self.pane_width(w, i) >= 760. => FolderLayout::Vertical,
+            FolderLayout::Horizontal if available >= 120. => FolderLayout::Horizontal,
+            _ => FolderLayout::None,
         };
-        if pins > 0 && available > 160. {
-            // Keep the divider between whole rows instead of slicing through an icon.
-            let max_rows = (available * if t.grid { 0.48 } else { 0.36 } / height)
-                .floor()
-                .max(1.);
-            let h = (pins.div_ceil(self.columns(w, i)) as f32).min(max_rows) * height;
-            let h = h.min(available * 0.55);
+        if layout != FolderLayout::None {
             sections.push(Section {
-                key: "pinned-items",
-                start: 0,
-                end: pins,
-                height: Some(h),
-                handle: &t.pin_scroll,
-            });
-            available -= 1. + h;
-        }
-        let folder_count = dirs;
-        let file_count = n - dirs;
-        let parallel = self.settings.side_by_side
-            && !t.grid
-            && self.pane_width(w, i) >= 760.
-            && t.filter.is_empty();
-        let split = parallel
-            || !t.grid
-                && folder_count >= 4
-                && file_count >= 4
-                && available >= height * 6. + 1.
-                && n as f32 * height > available;
-        if split {
-            let half = (available - 1.) * 0.5;
-            let short = folder_count.min(file_count) as f32 * height;
-            let fixed = !parallel && short < half;
-            sections.push(Section {
-                key: if parallel { "side-dirs" } else { "directories" },
+                key: "directories",
                 start: 0,
                 end: dirs,
-                height: (fixed && folder_count < file_count).then_some(short),
                 handle: &t.scroll,
             });
             sections.push(Section {
                 key: "documents",
                 start: dirs,
                 end: n,
-                height: (fixed && folder_count > file_count).then_some(short),
                 handle: &t.file_scroll,
             });
         } else if n > 0 {
@@ -3695,18 +3698,17 @@ impl Browser {
                 key: "files",
                 start: 0,
                 end: n,
-                height: None,
                 handle: &t.scroll,
             });
         }
-        sections
+        (sections, layout, available - 1.)
     }
     pub fn reveal(&self, j: usize, w: &Window) {
         self.reveal_in(self.active, j, w)
     }
     fn reveal_in(&self, i: usize, j: usize, w: &Window) {
-        for section in self.sections(i, w) {
-            if section.key != "pinned-items" && (section.start..section.end).contains(&j) {
+        for section in self.sections(i, w).0 {
+            if (section.start..section.end).contains(&j) {
                 section.handle.scroll_to_item(
                     (j - section.start) / self.columns(w, i),
                     ScrollStrategy::Nearest,

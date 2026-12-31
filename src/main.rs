@@ -39,10 +39,19 @@ struct Visit {
     path: PathBuf,
     scroll: UniformListScrollHandle,
     file_scroll: UniformListScrollHandle,
-    pin_scroll: UniformListScrollHandle,
 }
 const DEFAULT_FOLDER_SHARE: f32 = 0.4;
+#[derive(Clone, Copy)]
+struct FolderDrag {
+    window: WindowId,
+    pane: usize,
+    vertical: bool,
+    origin: Point<Pixels>,
+    start: f32,
+    extent: f32,
+}
 struct Tab {
+    folder_height: f32,
     folder_share: f32,
     git: Option<Arc<git::Repo>>,
     git_ticket: Arc<()>,
@@ -53,7 +62,6 @@ struct Tab {
     zoom: [f32; 2],
     data: Snapshot,
     ids: Arc<Vec<usize>>,
-    pinned_rows: Arc<Vec<usize>>,
     pins: Arc<DirectoryPins>,
     selection: HashSet<PathBuf>,
     anchor: usize,
@@ -61,7 +69,6 @@ struct Tab {
     entering: bool,
     scroll: UniformListScrollHandle,
     file_scroll: UniformListScrollHandle,
-    pin_scroll: UniformListScrollHandle,
     filter: String,
     request: u64,
     token: Arc<()>,
@@ -76,13 +83,13 @@ impl Tab {
             grid,
             zoom: [1.; 2],
             folder_share: DEFAULT_FOLDER_SHARE,
+            folder_height: 0.5,
             git: None,
             git_ticket: Arc::new(()),
             back: vec![],
             forward: vec![],
             data: Arc::default(),
             ids: Arc::default(),
-            pinned_rows: Arc::default(),
             pins: Default::default(),
             selection: Default::default(),
             anchor: 0,
@@ -90,7 +97,6 @@ impl Tab {
             entering: true,
             scroll: UniformListScrollHandle::new(),
             file_scroll: UniformListScrollHandle::new(),
-            pin_scroll: UniformListScrollHandle::new(),
             filter: String::new(),
             request: 0,
             token: Arc::new(()),
@@ -107,7 +113,6 @@ impl Tab {
             path: self.path.clone(),
             scroll: self.scroll.clone(),
             file_scroll: self.file_scroll.clone(),
-            pin_scroll: self.pin_scroll.clone(),
         }
     }
     fn entry(&self, i: usize) -> &Entry {
@@ -176,7 +181,6 @@ struct CachedDirectory {
     path: PathBuf,
     data: Snapshot,
     ids: Arc<Vec<usize>>,
-    pinned_rows: Arc<Vec<usize>>,
     options: (bool, Sort, bool, String, Arc<DirectoryPins>),
 }
 fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf)> {
@@ -234,7 +238,7 @@ struct Browser {
     preview_focus: FocusHandle,
     inspector_width: Option<f32>,
     resizing_preview: bool,
-    folder_drag: Option<(WindowId, usize, Pixels, f32)>,
+    folder_drag: Option<FolderDrag>,
     split: f32,
     resizing: bool,
     preview: thumbs::Thumbs,
@@ -635,7 +639,6 @@ impl Browser {
         {
             t.data = cached.data.clone();
             t.ids = cached.ids.clone();
-            t.pinned_rows = cached.pinned_rows.clone();
         }
         t.token = Arc::new(());
         let token = Arc::downgrade(&t.token);
@@ -645,8 +648,8 @@ impl Browser {
         let task = cx.background_executor().spawn(async move {
             let project_visible = |entries: &[Entry]| {
                 let mut ids = project(entries, hidden, &filter, sort, reverse);
-                let pinned_rows = pins.arrange(entries, &mut ids);
-                (Arc::new(ids), Arc::new(pinned_rows))
+                pins.arrange(entries, &mut ids);
+                Arc::new(ids)
             };
             let data = if rescan {
                 scan(
@@ -667,7 +670,7 @@ impl Browser {
             Ok::<_, anyhow::Error>((data, ids))
         });
         cx.spawn(async move |this, cx| {
-            if let Ok((data, (ids, pinned_rows))) = rx.recv().await {
+            if let Ok((data, ids)) = rx.recv().await {
                 let _ = this.update(cx, |s, cx| {
                     if let Some(t) = s
                         .panes
@@ -678,7 +681,6 @@ impl Browser {
                     {
                         t.data = data;
                         t.ids = ids;
-                        t.pinned_rows = pinned_rows;
                         cx.notify()
                     }
                 });
@@ -698,7 +700,7 @@ impl Browser {
                 t.scanning = false;
                 t.error = None;
                 match result {
-                    Ok((data, (ids, pinned_rows))) => {
+                    Ok((data, ids)) => {
                         if !t.selection.is_empty() {
                             let selected: HashSet<_> = ids
                                 .iter()
@@ -718,7 +720,6 @@ impl Browser {
                         t.anchor = t.cursor.unwrap_or(0);
                         t.data = data.clone();
                         t.ids = ids;
-                        t.pinned_rows = pinned_rows;
                         t.select_on_entry();
                         if !t.filter.is_empty() && t.cursor.is_none() && !t.ids.is_empty() {
                             t.pick(0, false, false)
@@ -730,7 +731,6 @@ impl Browser {
                                 path: t.path.clone(),
                                 data,
                                 ids: t.ids.clone(),
-                                pinned_rows: t.pinned_rows.clone(),
                                 options,
                             });
                         }
@@ -744,7 +744,6 @@ impl Browser {
                         t.error = Some(format!("{e:#}"));
                         t.data = Arc::default();
                         t.ids = Arc::default();
-                        t.pinned_rows = Arc::default();
                         t.selection.clear();
                         t.cursor = None;
                     }
@@ -769,6 +768,7 @@ impl Browser {
         let mut next = Tab::new(path, grid);
         next.zoom = t.zoom;
         next.folder_share = t.folder_share;
+        next.folder_height = t.folder_height;
         std::mem::swap(&mut next.back, &mut t.back);
         std::mem::swap(&mut next.forward, &mut t.forward);
         *t = next;

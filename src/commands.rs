@@ -513,7 +513,6 @@ impl Browser {
                     self.go(p.path, false, cx);
                     self.tab_mut().scroll = p.scroll;
                     self.tab_mut().file_scroll = p.file_scroll;
-                    self.tab_mut().pin_scroll = p.pin_scroll
                 }
             }
             Home => self.go(home(), true, cx),
@@ -603,7 +602,6 @@ impl Browser {
                         tab.grid = a == Grid;
                         tab.scroll = UniformListScrollHandle::new();
                         tab.file_scroll = UniformListScrollHandle::new();
-                        tab.pin_scroll = UniformListScrollHandle::new();
                     }
                 }
                 self.persist(cx)
