@@ -1117,7 +1117,7 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Input::new(&self.input).appearance(false))
     }
-    fn item(&self, i: usize, j: usize, width: f32, entity: WeakEntity<Self>) -> Div {
+    fn item(&self, i: usize, j: usize, width: f32, entity: WeakEntity<Self>, w: &Window) -> Div {
         let t = self.view_tab(i);
         let e = t.entry(j);
         let selected = t.selection.contains(&e.path);
@@ -1291,40 +1291,81 @@ impl Browser {
         } else {
             None
         };
-        let execute = self.probes.toggle(e).map(|enabled| {
-            let view = source.clone();
-            let path = e.path.clone();
-            let stamp = e.stamp;
-            let color = if enabled { 0x78dabb } else { 0xeabc72 };
-            row()
-                .id("execute-permission")
-                .h(dp(18.))
-                .w(dp(30.))
-                .justify_center()
-                .flex_shrink_0()
-                .rounded(dp(3.))
-                .cursor_pointer()
-                .bg(rgb(palette().hover))
-                .text_size(dp(11.))
-                .text_color(rgb(color))
-                .hover(|d| d.bg(rgb(palette().hover)))
-                .child(if enabled { "✓ x" } else { "+x" })
-                .tooltip(move |w, cx| {
-                    gpui::component::tooltip::Tooltip::new(if enabled {
-                        "Remove execute permission"
-                    } else {
-                        "Make executable for your user"
+        let permission = self.probes.toggle(e);
+        let hover_entry = prefetch::hover(hover.clone(), hover_path, Some((i, j)));
+        let execute = permission
+            .filter(|&enabled| {
+                enabled
+                    || self.warm.over_entry(w, i, j, &e.path)
+                    || (t.cursor == Some(j)
+                        && self.dialog.is_none()
+                        && if i == PREVIEW {
+                            self.preview_focus.is_focused(w)
+                        } else {
+                            self.active == i && self.focus.is_focused(w)
+                        })
+            })
+            .map(|enabled| {
+                let view = source.clone();
+                let path = e.path.clone();
+                let stamp = e.stamp;
+                let theme = palette();
+                let ink = if !enabled {
+                    theme.text
+                } else if theme.light {
+                    0x116546
+                } else {
+                    0x78dabb
+                };
+                let compact = if t.grid {
+                    width / units(1.) / (self.columns(w, i) as f32) < 140.
+                } else {
+                    width / units(1.) < 235.
+                };
+                let height = if t.grid {
+                    if compact { 18. } else { 22. }
+                } else {
+                    (self.row_height(i) / units(1.) - 4.).min(22.)
+                };
+                button("execute-permission")
+                    .h(dp(height))
+                    .w(dp(if compact { 82. } else { 116. }))
+                    .max_w_full()
+                    .gap_1()
+                    .bg(rgb(theme.line))
+                    .text_size(dp(if compact { 11. } else { 12. }))
+                    .line_height(dp(14.))
+                    .text_color(rgb(ink))
+                    .hover(|d| {
+                        d.bg(rgb(if selected { theme.bg } else { self.accent() }))
+                            .text_color(rgb(if selected { ink } else { 0xffffff }))
                     })
-                    .build(w, cx)
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    let _ = view.update(cx, |s, cx| {
-                        s.change_execute(path.clone(), stamp, !enabled, cx)
-                    });
-                    cx.stop_propagation()
-                })
-        });
+                    .when(enabled, |d| {
+                        d.child(icon("check", if compact { 12. } else { 14. }, ink))
+                    })
+                    .child(if enabled {
+                        "Executable"
+                    } else if compact {
+                        "Allow exec"
+                    } else {
+                        "Make executable"
+                    })
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(if enabled {
+                            "Remove execute permission"
+                        } else {
+                            "Make executable for your user"
+                        })
+                        .build(w, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |s, cx| {
+                            s.change_execute(path.clone(), stamp, !enabled, cx)
+                        });
+                        cx.stop_propagation()
+                    })
+            });
         let content = if t.grid {
             let visual = match thumb {
                 Some(imgdata) => img(imgdata)
@@ -1335,9 +1376,6 @@ impl Browser {
                 None => self.file_icon(e, scale * if self.settings.large { 86. } else { 64. }),
             };
             cell.flex()
-                .when_some(execute, |d, b| {
-                    d.relative().child(b.absolute().top_1().right_1())
-                })
                 .flex_col()
                 .items_center()
                 .justify_center()
@@ -1352,8 +1390,9 @@ impl Browser {
                         .child(visual),
                 )
                 .child(div().w_full().truncate().text_center().child(filename))
-                .child(
-                    small(match mount {
+                .map(|d| {
+                    // Reuse the metadata line so small tiles never cover the model or filename.
+                    let meta = small(match mount {
                         Some(v) => v.available().unwrap_or_else(|| v.kind().into()),
                         None if e.dir => "Folder".into(),
                         None => e.bytes(),
@@ -1361,8 +1400,20 @@ impl Browser {
                     .max_w_full()
                     .when(selected && t.cursor == Some(j), |d| {
                         d.text_color(rgb(0xffffff))
-                    }),
-                )
+                    });
+                    if permission.is_none() {
+                        return d.child(meta);
+                    }
+                    let footer = row()
+                        .w_full()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .h(dp(if scale < 0.9 { 18. } else { 22. }));
+                    d.child(match execute {
+                        Some(action) => footer.child(action),
+                        None => footer.child(meta),
+                    })
+                })
                 .when_some(mount, |d, v| {
                     d.when_some(v.fraction(), |d, f| {
                         d.relative().child(
@@ -1397,7 +1448,12 @@ impl Browser {
                             .flex_shrink_0()
                             .child(visual),
                     )
-                    .child(div().truncate().child(filename))
+                    .child(
+                        div()
+                            .truncate()
+                            .when(execute.is_some(), |d| d.min_w_0().flex_1())
+                            .child(filename),
+                    )
                     .children(execute)
                     .when(pinned, |d| {
                         d.child(icon(
@@ -1568,7 +1624,12 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new(g.label()).build(w, cx)
                     })
                 })
-                .on_hover(prefetch::hover(hover, hover_path, Some((i, j))))
+                .on_hover(move |inside, w, cx| {
+                    hover_entry(inside, w, cx);
+                    if permission == Some(false) {
+                        let _ = hover.update(cx, |_, cx| cx.notify());
+                    }
+                })
                 .on_click(move |event, w, cx| {
                     let ClickEvent::Mouse(event) = event else {
                         return;
@@ -1794,7 +1855,7 @@ impl Browser {
                 let list = uniform_list(
                     (section.key, i),
                     count.div_ceil(cols),
-                    move |range, _, cx| {
+                    move |range, w, cx| {
                         let Some(view) = entity.upgrade() else {
                             return vec![];
                         };
@@ -1809,7 +1870,7 @@ impl Browser {
                                 let first = start + r * cols;
                                 for j in first..first + cols {
                                     cells = cells.child(if j < end {
-                                        s.item(i, j, width, entity.clone())
+                                        s.item(i, j, width, entity.clone(), w)
                                     } else {
                                         div().flex_1()
                                     })

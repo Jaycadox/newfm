@@ -86,6 +86,11 @@ pub struct Warm {
 }
 
 impl Warm {
+    pub fn over_entry(&self, w: &Window, i: usize, j: usize, path: &Path) -> bool {
+        self.row == Some((w.window_handle().window_id(), i, j))
+            && self.hover.as_ref().is_some_and(|(p, _)| p == path)
+    }
+
     fn enter(&mut self, path: &Path) -> std::sync::Weak<()> {
         let ticket = Arc::new(());
         let token = Arc::downgrade(&ticket);
