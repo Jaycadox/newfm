@@ -50,7 +50,7 @@ On Wayland, each window follows its output’s scale, including fractional value
 | Ctrl+E | Edit the selected image |
 | Alt+Enter | Properties for the selection |
 | F11 | Fullscreen preview. Left and Right cycle files |
-| Escape | Close a focused preview, dialog or search. From the file list, go back in the current tab |
+| Escape | Dismiss dialogs or exit fullscreen first. Close a temporary preview before going back. Pinned or linked previews stay open unless focused |
 | Alt+Left / Alt+Right | Go back or forward and restore the scroll position |
 | Ctrl+grave | Show or hide the embedded terminal |
 | Ctrl+Shift+T | Open an external terminal from the file list |

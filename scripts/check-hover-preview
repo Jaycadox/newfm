@@ -1,29 +1,38 @@
 # Hover is a fallback only. Moving away must neither retarget nor select.
 export XDG_CONFIG_HOME="$tmp/hover-config"
-mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Hover"
-magick -size 400x400 xc:'#ea5a41' "$HOME/Hover/A.png"
-magick -size 400x400 xc:'#44cc88' "$HOME/Hover/B.png"
-touch -d yesterday "$HOME/Hover/B.png"
-"$app" "$HOME/Hover" >"$tmp/hover-log" 2>&1 &
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/History/Hover"
+magick -size 400x400 xc:'#ea5a41' "$HOME/History/Hover/A.png"
+magick -size 400x400 xc:'#44cc88' "$HOME/History/Hover/B.png"
+touch -d yesterday "$HOME/History/Hover/B.png"
+"$app" "$HOME/History" >"$tmp/hover-log" 2>&1 &
 pid=$!
 sleep .9
+# Enter a folder so an accidental Back is observable.
+wtype -k Shift_L -s 100 -k Home -s 100 -k Return -s 350
 move_cursor 264 106
 wtype -k Shift_L -s 100 -k space -s 450
 move_cursor 264 78
 grim hover-row.png
-wtype -k Shift_L -s 100 -k space -s 250
+wtype -k Shift_L -s 100 -k Escape -s 250
 grim hover-closed.png
 click_at 264 78
 move_cursor 264 106
 wtype -k Shift_L -s 100 -k space -s 450
 grim hover-selection.png
-wtype -k Shift_L -s 100 -k space -s 200
+wtype -k Shift_L -s 100 -k Escape -s 200 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+[[ $(wl-paste -n) == "$HOME/History/Hover/A.png" ]] || { echo "Escape changed selection or navigated back"; exit 1; }
 click_at 450 390
 wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 300
 move_cursor 260 128
 wtype -k Shift_L -s 100 -k space -s 450
 grim hover-grid.png
-wtype -k Shift_L -s 100 -k space -s 200
+# Closing an overlay or leaving fullscreen must not also close the preview.
+wtype -k Shift_L -s 100 -M ctrl -k p -m ctrl -s 250 -k Escape -s 250
+grim hover-after-palette.png
+wtype -k Shift_L -s 100 -k F11 -s 400 -k Escape -s 400
+grim hover-after-full.png
+wtype -k Shift_L -s 100 -k Escape -s 200
+grim hover-grid-closed.png
 move_cursor 470 480
 wtype -k Shift_L -s 100 -k space -s 250
 move_cursor 260 128
@@ -33,6 +42,13 @@ wtype -k Shift_L -s 100 -k space -s 200
 move_cursor 260 128
 wtype -k Shift_L -s 100 -M shift -k space -m shift -s 350
 grim hover-pin.png
+# File-list Escape still goes back with a pinned inspector.
+wtype -k Shift_L -s 100 -k Escape -s 350 -k Home -s 150 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+[[ $(wl-paste -n) == "$HOME/History/Hover" ]] || { echo "Back history was lost"; exit 1; }
+grim hover-pin-back.png
+click_at 1070 425
+wtype -k Shift_L -s 100 -k Escape -s 250
+grim hover-pin-closed.png
 python - <<'PY'
 from PIL import Image
 def frame(name):
@@ -43,7 +59,9 @@ assert frame("row").getpixel(center) == green
 assert frame("row").getpixel((330,106)) != (0,122,163)
 assert frame("closed").getpixel(center) != green
 assert frame("selection").getpixel(center) == red
-for mode in ("grid", "empty", "pin"):
+for mode in ("grid-closed", "pin-closed"):
+    assert frame(mode).getpixel(center) != red, mode
+for mode in ("grid", "after-palette", "after-full", "empty", "pin", "pin-back"):
     assert frame(mode).getpixel(center) == red, mode
 PY
 kill "$pid"; wait "$pid" || true

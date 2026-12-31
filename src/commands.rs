@@ -991,10 +991,15 @@ impl Browser {
             return;
         }
         if self.dialog.is_none() && !self.term_focus.is_focused(w) {
+            // Space keeps focus in the list for arrow navigation. Dismiss a
+            // temporary preview before touching the selection, filter or history.
+            // Pinned and linked panels remain open while browsing their source.
             if key == "escape"
                 && !fullscreen
                 && self.inspector_dir.is_some()
-                && self.preview_focus.is_focused(w)
+                && self.workspace.active_here(w, Item::Preview)
+                && (self.preview_focus.is_focused(w)
+                    || (self.pinned.is_none() && self.workspace.follow.is_none()))
             {
                 self.close_preview(w, cx);
                 cx.stop_propagation();
