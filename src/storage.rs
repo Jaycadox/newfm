@@ -415,7 +415,40 @@ impl Browser {
         .detach();
         force
     }
+    pub fn storage_matches(&self) -> Vec<Volume> {
+        let q = self.query.to_lowercase();
+        self.volumes
+            .iter()
+            .filter(|v| {
+                let detail = format!(
+                    "{} {} {} {} {} {}",
+                    v.name,
+                    v.model,
+                    v.device,
+                    v.state(),
+                    v.fs,
+                    ["local", "usb removable", "network"][v.group()]
+                )
+                .to_lowercase();
+                q.split_whitespace().all(|word| detail.contains(word))
+            })
+            .cloned()
+            .collect()
+    }
+    pub fn open_volume(&mut self, v: &Volume, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = &v.path {
+            self.dismiss(w, cx);
+            self.go(p.clone(), true, cx)
+        } else if v.mountable() {
+            self.volume_action(v, w, cx)
+        } else {
+            self.run(Cmd::Storage, w, cx)
+        }
+    }
     pub fn volume_action(&mut self, v: &Volume, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog != Some(Cmd::Storage) {
+            self.run(Cmd::Storage, w, cx)
+        }
         if self.busy {
             self.storage_note =
                 "File operation in progress. Wait for it to finish before changing drives.".into();
@@ -435,7 +468,7 @@ impl Browser {
         );
         self.message = self.storage_note.clone();
         self.dialog = Some(Cmd::Storage);
-        self.focus.focus(w, cx);
+
         cx.notify();
         let v = v.clone();
         let task = cx.background_executor().spawn(async move { change(&v) });

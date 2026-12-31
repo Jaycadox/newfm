@@ -149,11 +149,12 @@ impl Browser {
         }
         if matches!(
             a,
-            Settings | Palette | Location | Filter | Rename | File | Folder
+            Storage | Settings | Palette | Location | Filter | Rename | File | Folder
         ) {
             self.input.update(cx, |s, cx| {
                 s.set_placeholder(
                     match a {
+                        Storage => "Search drives, mounts and shares…",
                         Settings => "Search settings…",
                         Palette if self.context_at.is_some() => "Search actions…",
                         Palette => "Command palette…",
@@ -236,6 +237,12 @@ impl Browser {
             {
                 return;
             }
+        }
+        if a == Storage {
+            if let Some(v) = self.storage_matches().get(self.highlight).cloned() {
+                self.open_volume(&v, w, cx)
+            }
+            return;
         }
         if a == Palette {
             if let Some(&act) = self.matches().get(self.highlight)
@@ -362,7 +369,8 @@ impl Browser {
                 }
             }
             Storage => {
-                self.dialog = Some(Storage);
+                self.storage_note.clear();
+                self.popup(Storage, String::new(), w, cx);
                 let _ = self.storage_refresh.send(());
             }
             Git => {
@@ -780,8 +788,10 @@ impl Browser {
                 w.prevent_default();
                 return;
             }
-            if matches!(a, Palette | Location) && matches!(key, "up" | "down") {
-                let n = if a == Location {
+            if matches!(a, Palette | Location | Storage) && matches!(key, "up" | "down") {
+                let n = if a == Storage {
+                    self.storage_matches().len()
+                } else if a == Location {
                     self.suggestions.len()
                 } else {
                     self.matches().len()

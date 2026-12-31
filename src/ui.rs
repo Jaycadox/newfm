@@ -1890,7 +1890,7 @@ impl Browser {
     }
     fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
         if a == Storage {
-            return self.storage_panel(w, cx);
+            return self.picker(a, w, cx);
         }
         if a == SortBy {
             return self.sort_menu(w, cx);
@@ -2046,6 +2046,60 @@ impl Browser {
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(top);
+        if a == Storage {
+            let matches = self.storage_matches();
+            let n = matches.len();
+            let view = cx.weak_entity();
+            if n == 0 {
+                panel = panel.child(small("No matching volumes").p_3())
+            } else {
+                let list = uniform_list("drive-picker", n, move |range, _, cx| {
+                    let Some(view) = view.upgrade() else {
+                        return Vec::new();
+                    };
+                    let mut rows = vec![];
+                    for j in range {
+                        let _ = view.update(cx, |s, cx| {
+                            rows.push(s.volume_row(j, &matches[j], false, cx).w(px(width - 18.)))
+                        });
+                    }
+                    rows
+                })
+                .track_scroll(&self.menu_scroll)
+                .size_full();
+                panel = panel.child(
+                    div()
+                        .relative()
+                        .p_1()
+                        .h(px((n as f32 * 28. + 8.).min(height - 80.)))
+                        .child(list)
+                        .child(Scrollbar::vertical(&self.menu_scroll)),
+                );
+            }
+            if self.busy || !self.storage_note.is_empty() {
+                panel = panel.child(
+                    div()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .p_2()
+                        .text_color(rgb(GOLD))
+                        .child(if self.storage_note.is_empty() {
+                            "File operation active · Wait before unmounting".to_string()
+                        } else {
+                            self.storage_note.clone()
+                        }),
+                )
+            }
+            return div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x00000021))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(panel);
+        }
         if a == Settings {
             return div()
                 .absolute()
@@ -3764,38 +3818,17 @@ impl Browser {
     ) -> Stateful<Div> {
         let target = v.clone();
         let action = v.clone();
-        let caption = format!("{}   {}   {}   {}", v.state(), v.device, v.fs, v.capacity());
-        let mut info = col().flex_1().gap(px(3.)).child(
-            row()
-                .gap_2()
-                .child(div().truncate().child(v.name.clone()))
-                .when(!side, |d| d.child(small(v.fs.clone()))),
+        let caption = format!(
+            "{}   {}   {}   {}   {}",
+            v.state(),
+            v.device,
+            v.model,
+            v.fs,
+            v.capacity()
         );
-        if side {
-            if let Some(f) = v.fraction() {
-                info = info.child(meter(f, v.color(), 3.))
-            }
-            info = info.child(
-                small(if v.path.is_none() {
-                    format!(
-                        "{} · {}",
-                        if v.mountable() { "Mount" } else { "Offline" },
-                        bytes(v.total)
-                    )
-                } else {
-                    v.capacity()
-                        .replace(" free of ", " free / ")
-                        .replace(".0 ", " ")
-                })
-                .text_size(px(10.5)),
-            );
-        } else {
-            info = info.child(small(if v.network {
-                v.state()
-            } else {
-                format!("{}   {}   {}", v.state(), v.device, v.model)
-            }))
-        }
+        let active = !side && idx == self.highlight;
+        let fg = if active { 0xe1f4fd } else { SOFT };
+        let info = div().flex_1().truncate().child(v.name.clone());
         let mut r = row()
             .id((if side { "drive" } else { "volume" }, idx))
             .gap_2()
@@ -3803,9 +3836,11 @@ impl Browser {
             .rounded(px(3.))
             .cursor_pointer()
             .flex_shrink_0()
-            .h(px(if side { 51. } else { 60. }))
+            .h(px(28.))
+            .relative()
+            .when(active, |d| d.bg(rgb(self.accent())))
             .hover(|d| d.bg(rgb(HOVER)))
-            .when(v.path.as_ref() == Some(&self.tab().path), |d| {
+            .when(side && v.path.as_ref() == Some(&self.tab().path), |d| {
                 d.bg(self.tint())
             })
             .tooltip(move |w, cx| {
@@ -3813,7 +3848,7 @@ impl Browser {
             })
             .child(icon(
                 v.glyph(),
-                if side { 17. } else { 25. },
+                16.,
                 if v.network {
                     0x77c8e9
                 } else if v.removable {
@@ -3827,29 +3862,55 @@ impl Browser {
                 MouseButton::Left,
                 cx.listener(move |s, _, w, cx| {
                     cx.stop_propagation();
-                    if let Some(p) = &target.path {
-                        s.dismiss(w, cx);
-                        s.go(p.clone(), true, cx)
-                    } else if target.mountable() {
-                        s.volume_action(&target, w, cx)
-                    } else {
-                        s.run(Storage, w, cx)
-                    }
+                    s.open_volume(&target, w, cx)
                 }),
             );
-        if !side {
-            r = r.child(
-                col()
-                    .w(relative(0.31))
-                    .gap_1()
-                    .child(small(v.capacity()).text_color(rgb(TEXT)))
-                    .when_some(v.fraction(), |d, f| d.child(meter(f, v.color(), 5.))),
-            );
+        if side {
+            let summary = v
+                .free
+                .map_or_else(
+                    || {
+                        if v.total > 0 {
+                            bytes(v.total)
+                        } else {
+                            String::new()
+                        }
+                    },
+                    |f| bytes(f),
+                )
+                .replace(".0 ", " ");
+            r = r
+                .child(small(summary).text_size(px(11.)))
+                .when_some(v.fraction(), |d, f| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(1.))
+                            .left(px(32.))
+                            .right(px(9.))
+                            .child(meter(f, v.color(), 2.)),
+                    )
+                });
+        } else {
+            r = r
+                .child(small(v.state()).w(relative(0.22)).text_color(rgb(fg)))
+                .child(small(v.fs.clone()).w(px(62.)).text_color(rgb(fg)))
+                .child(
+                    div()
+                        .w(relative(0.13))
+                        .when_some(v.fraction(), |d, f| d.child(meter(f, v.color(), 4.))),
+                )
+                .child(
+                    small(v.capacity())
+                        .w(px(159.))
+                        .text_right()
+                        .text_color(rgb(fg)),
+                );
         }
-        let mut end = row()
-            .justify_end()
-            .w(px(if side { 22. } else { 90. }))
-            .flex_shrink_0();
+        let mut end = row().justify_end().flex_shrink_0();
+        if !side {
+            end = end.w(px(78.))
+        }
         if v.detachable() || v.mountable() {
             let (glyph, txt) = if v.path.is_some() {
                 ("eject", "Unmount")
@@ -3857,11 +3918,11 @@ impl Browser {
                 ("plus", "Mount")
             };
             end = end.child(
-                button(("mount-action", idx))
+                button((if side { "mount-side" } else { "mount-action" }, idx))
                     .w_auto()
                     .px_1()
                     .gap_1()
-                    .child(icon(glyph, 15., SOFT))
+                    .child(icon(glyph, 15., fg))
                     .when(!side, |d| d.child(txt))
                     .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(txt).build(w, cx))
                     .on_mouse_down(
@@ -3874,87 +3935,5 @@ impl Browser {
             );
         }
         r.child(end)
-    }
-    fn storage_panel(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let mut list = col().id("storage-list").overflow_y_scroll().flex_1().p_2();
-        for (k, title) in ["Local drives", "Removable", "Network"].iter().enumerate() {
-            let mut first = true;
-            for (idx, v) in self
-                .volumes
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| v.group() == k)
-            {
-                if first {
-                    list = list.child(
-                        small(*title)
-                            .h(px(25.))
-                            .pt_1()
-                            .px_2()
-                            .flex_shrink_0()
-                            .border_b_1()
-                            .border_color(rgb(LINE)),
-                    );
-                    first = false
-                }
-                list = list.child(self.volume_row(idx, v, false, cx));
-            }
-        }
-        let panel = col()
-            .w(px((f32::from(w.viewport_size().width) - 32.).min(835.)))
-            .h(px((f32::from(w.viewport_size().height) - 48.).min(600.)))
-            .bg(rgb(0x191b1c))
-            .border_1()
-            .border_color(rgb(LINE))
-            .rounded(px(7.))
-            .shadow_lg()
-            .overflow_hidden()
-            .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
-            .child(
-                strip()
-                    .px_2()
-                    .gap_2()
-                    .child(icon("hard-drive", 17., SOFT))
-                    .child("Storage")
-                    .child(div().flex_1())
-                    .child(
-                        button("refresh-storage")
-                            .child(icon("refresh-cw", 15., SOFT))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, _, cx| {
-                                    let _ = s.storage_refresh.send(());
-                                    s.storage_note.clear();
-                                    cx.notify()
-                                }),
-                            ),
-                    )
-                    .child(
-                        button("close-storage")
-                            .child(icon("x", 15., SOFT))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                            ),
-                    ),
-            )
-            .child(list)
-            .when(!self.storage_note.is_empty() || self.busy, |d| {
-                d.child(div().p_2().bg(rgb(BAR)).text_color(rgb(GOLD)).child(
-                    if self.busy && self.storage_note.is_empty() {
-                        "File operation active · Wait before unmounting".to_owned()
-                    } else {
-                        self.storage_note.clone()
-                    },
-                ))
-            });
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(panel)
     }
 }
