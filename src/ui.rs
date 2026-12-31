@@ -1179,11 +1179,18 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Input::new(&self.input).appearance(false))
     }
-    fn item(&self, i: usize, j: usize, width: f32, entity: WeakEntity<Self>) -> Div {
+    fn item(
+        &self,
+        i: usize,
+        j: usize,
+        shortcut: bool,
+        width: f32,
+        entity: WeakEntity<Self>,
+    ) -> Div {
         let t = self.view_tab(i);
         let e = t.entry(j);
         let selected = t.selection.contains(&e.path);
-        let edit = if self.active == i {
+        let edit = if self.active == i && !shortcut {
             self.rename_indices.get(&e.path).copied()
         } else {
             None
@@ -1494,10 +1501,14 @@ impl Browser {
                     )
                 })
                 .id((
-                    match i {
-                        0 => "left-entry",
-                        PREVIEW => "preview-entry",
-                        _ => "right-entry",
+                    if shortcut {
+                        "pinned-entry"
+                    } else {
+                        match i {
+                            0 => "left-entry",
+                            PREVIEW => "preview-entry",
+                            _ => "right-entry",
+                        }
                     },
                     j,
                 ))
@@ -1633,9 +1644,8 @@ impl Browser {
                 let end = section.end;
                 let handle = section.handle;
                 let count = end - start;
-                if (parallel || self.settings.side_by_side && self.combined(i, w))
-                    && section.key == "pinned-items"
-                {
+                let shortcut = section.key == "pinned-items";
+                if (parallel || self.settings.side_by_side && self.combined(i, w)) && shortcut {
                     let shelf = handle.0.borrow().base_handle.clone();
                     let mut pins = row()
                         .id(("pin-shelf", i))
@@ -1653,7 +1663,7 @@ impl Browser {
                                 .flex_shrink_0()
                                 .h_full()
                                 .flex()
-                                .child(self.item(i, j, tile, entity.clone())),
+                                .child(self.item(i, t.pinned_rows[j], true, tile, entity.clone())),
                         )
                     }
                     d = d.child(self.viewport(Surface::Pins(i), Some(&shelf), pins, cx));
@@ -1669,7 +1679,7 @@ impl Browser {
                 } else {
                     width
                 };
-                if start > 0 && !parallel {
+                if !parallel && !shortcut && (pins_on_top || start > 0) {
                     d = d.child(div().h(px(1.)).flex_shrink_0().bg(rgb(self.accent())))
                 }
                 let list = uniform_list(
@@ -1690,7 +1700,12 @@ impl Browser {
                                 let first = start + r * cols;
                                 for j in first..first + cols {
                                     cells = cells.child(if j < end {
-                                        s.item(i, j, width, entity.clone())
+                                        let index = if shortcut {
+                                            s.view_tab(i).pinned_rows[j]
+                                        } else {
+                                            j
+                                        };
+                                        s.item(i, index, shortcut, width, entity.clone())
                                     } else {
                                         div().flex_1()
                                     })
@@ -3607,10 +3622,11 @@ impl Browser {
         } else {
             0
         };
-        let pins = t.ids[..dirs]
-            .iter()
-            .take_while(|&&id| t.pins.contains(&t.data[id].path))
-            .count();
+        let pins = if t.filter.is_empty() {
+            t.pinned_rows.len()
+        } else {
+            0
+        };
         if pins > 0 && available > 160. {
             // Keep the divider between whole rows instead of slicing through an icon.
             let max_rows = (available * if t.grid { 0.48 } else { 0.36 } / height)
@@ -3622,13 +3638,12 @@ impl Browser {
                 key: "pinned-items",
                 start: 0,
                 end: pins,
-                height: (pins < n).then_some(h),
+                height: Some(h),
                 handle: &t.pin_scroll,
             });
             available -= 1. + h;
         }
-        let start = if sections.is_empty() { 0 } else { pins };
-        let folder_count = dirs - start;
+        let folder_count = dirs;
         let file_count = n - dirs;
         let parallel = self.settings.side_by_side
             && !t.grid
@@ -3639,14 +3654,14 @@ impl Browser {
                 && folder_count >= 4
                 && file_count >= 4
                 && available >= height * 6. + 1.
-                && (n - start) as f32 * height > available;
+                && n as f32 * height > available;
         if split {
             let half = (available - 1.) * 0.5;
             let short = folder_count.min(file_count) as f32 * height;
             let fixed = !parallel && short < half;
             sections.push(Section {
                 key: if parallel { "side-dirs" } else { "directories" },
-                start,
+                start: 0,
                 end: dirs,
                 height: (fixed && folder_count < file_count).then_some(short),
                 handle: &t.scroll,
@@ -3658,10 +3673,10 @@ impl Browser {
                 height: (fixed && folder_count > file_count).then_some(short),
                 handle: &t.file_scroll,
             });
-        } else if start < n {
+        } else if n > 0 {
             sections.push(Section {
                 key: "files",
-                start,
+                start: 0,
                 end: n,
                 height: None,
                 handle: &t.scroll,
@@ -3674,7 +3689,7 @@ impl Browser {
     }
     fn reveal_in(&self, i: usize, j: usize, w: &Window) {
         for section in self.sections(i, w) {
-            if (section.start..section.end).contains(&j) {
+            if section.key != "pinned-items" && (section.start..section.end).contains(&j) {
                 section.handle.scroll_to_item(
                     (j - section.start) / self.columns(w, i),
                     ScrollStrategy::Nearest,

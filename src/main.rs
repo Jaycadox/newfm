@@ -51,6 +51,7 @@ struct Tab {
     zoom: [f32; 2],
     data: Snapshot,
     ids: Arc<Vec<usize>>,
+    pinned_rows: Arc<Vec<usize>>,
     pins: Arc<DirectoryPins>,
     selection: HashSet<PathBuf>,
     anchor: usize,
@@ -77,6 +78,7 @@ impl Tab {
             forward: vec![],
             data: Arc::default(),
             ids: Arc::default(),
+            pinned_rows: Arc::default(),
             pins: Default::default(),
             selection: Default::default(),
             anchor: 0,
@@ -157,6 +159,7 @@ struct CachedDirectory {
     path: PathBuf,
     data: Snapshot,
     ids: Arc<Vec<usize>>,
+    pinned_rows: Arc<Vec<usize>>,
     options: (bool, Sort, bool, String, Arc<DirectoryPins>),
 }
 fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf)> {
@@ -606,6 +609,7 @@ impl Browser {
         {
             t.data = cached.data.clone();
             t.ids = cached.ids.clone();
+            t.pinned_rows = cached.pinned_rows.clone();
         }
         t.token = Arc::new(());
         let token = Arc::downgrade(&t.token);
@@ -614,9 +618,9 @@ impl Browser {
         let (first, rx) = async_channel::bounded(1);
         let task = cx.background_executor().spawn(async move {
             let project_visible = |entries: &[Entry]| {
-                let mut ids = project(entries, hidden, &filter, sort, reverse);
-                pins.arrange(entries, &mut ids);
-                ids
+                let ids = project(entries, hidden, &filter, sort, reverse);
+                let pinned_rows = pins.rows(entries, &ids);
+                (Arc::new(ids), Arc::new(pinned_rows))
             };
             let data = if rescan {
                 scan(
@@ -624,8 +628,8 @@ impl Browser {
                     || token.strong_count() > 0,
                     |entries| {
                         if fresh {
-                            let ids = project_visible(entries);
-                            let _ = first.try_send((Arc::new(entries.to_vec()), Arc::new(ids)));
+                            let _ = first
+                                .try_send((Arc::new(entries.to_vec()), project_visible(entries)));
                         }
                     },
                 )?
@@ -637,7 +641,7 @@ impl Browser {
             Ok::<_, anyhow::Error>((data, ids))
         });
         cx.spawn(async move |this, cx| {
-            if let Ok((data, ids)) = rx.recv().await {
+            if let Ok((data, (ids, pinned_rows))) = rx.recv().await {
                 let _ = this.update(cx, |s, cx| {
                     if let Some(t) = s
                         .panes
@@ -648,6 +652,7 @@ impl Browser {
                     {
                         t.data = data;
                         t.ids = ids;
+                        t.pinned_rows = pinned_rows;
                         cx.notify()
                     }
                 });
@@ -667,7 +672,7 @@ impl Browser {
                 t.scanning = false;
                 t.error = None;
                 match result {
-                    Ok((data, ids)) => {
+                    Ok((data, (ids, pinned_rows))) => {
                         if !t.selection.is_empty() {
                             let selected: HashSet<_> = ids
                                 .iter()
@@ -686,7 +691,8 @@ impl Browser {
                             cursor.and_then(|p| ids.iter().position(|&idx| data[idx].path == p));
                         t.anchor = t.cursor.unwrap_or(0);
                         t.data = data.clone();
-                        t.ids = Arc::new(ids);
+                        t.ids = ids;
+                        t.pinned_rows = pinned_rows;
                         if !t.filter.is_empty() && t.cursor.is_none() && !t.ids.is_empty() {
                             t.pick(0, false, false)
                         }
@@ -697,6 +703,7 @@ impl Browser {
                                 path: t.path.clone(),
                                 data,
                                 ids: t.ids.clone(),
+                                pinned_rows: t.pinned_rows.clone(),
                                 options,
                             });
                         }
@@ -710,6 +717,7 @@ impl Browser {
                         t.error = Some(format!("{e:#}"));
                         t.data = Arc::default();
                         t.ids = Arc::default();
+                        t.pinned_rows = Arc::default();
                         t.selection.clear();
                         t.cursor = None;
                     }
