@@ -207,7 +207,7 @@ from PIL import Image
 img = Image.open("syntax.png").convert("RGB").crop((630,80,1095,610))
 colors = img.getcolors(1<<20)
 assert sum(n for n,c in colors if c[0]>170 and c[0]-c[1]>80)>60, "missing Gruvbox keywords"
-for name, bg in [('syntax', (40,40,40)),('syntax-latte',(239,241,245)),('syntax-restored',(40,40,40))]:
+for name, bg in [('syntax', (21,23,24)),('syntax-latte',(239,241,245)),('syntax-restored',(21,23,24))]:
     assert Image.open(name+'.png').convert('RGB').getpixel((1050,100))==bg, name
 PY
 # Escape after selecting code closes the inspector without navigating.
@@ -613,6 +613,7 @@ source scripts/check-model
 source scripts/check-archives
 source scripts/check-trash
 source scripts/check-marquee
+source scripts/check-syntax-background
 source scripts/check-formats
 source scripts/check-workspace
 kill "$pid"; wait "$pid" || true

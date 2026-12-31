@@ -94,6 +94,7 @@ impl Browser {
             .get()
             .and_then(|v| v.get(index))
             .filter(|_| syntax);
+        let colors = sample.map(|s| syntax_palette(s.palette));
         let size = self.fonts().monospace_size;
         let height = if syntax {
             dp(size * 1.5)
@@ -106,8 +107,13 @@ impl Browser {
             .inset_0()
             .overflow_hidden()
             .p(dp(18.))
-            .bg(rgb(sample.map_or(0x111419, |s| s.palette.bg)))
-            .text_color(rgb(sample.map_or(0xd9dde5, |s| s.palette.fg)))
+            .bg(rgb(colors.map_or(
+                if syntax { palette().bg } else { 0x111419 },
+                |p| p.bg,
+            )))
+            .text_color(rgb(
+                colors.map_or(if syntax { palette().text } else { 0xd9dde5 }, |p| p.fg)
+            ))
             .font(self.fonts().mono_font(w))
             .text_size(dp(size))
             .line_height(height);
@@ -134,7 +140,7 @@ impl Browser {
                             div()
                                 .w(dp(size * 3.5))
                                 .flex_shrink_0()
-                                .text_color(rgb(sample.map_or(0x85898d, |s| s.palette.gutter)))
+                                .text_color(rgb(colors.map_or(0x85898d, |p| p.gutter)))
                                 .child(format!("{:>2}", i + 1)),
                         )
                         .child(label),

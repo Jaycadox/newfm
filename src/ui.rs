@@ -108,6 +108,10 @@ fn launch_wave(progress: f32, accent: u32, selected: bool) -> Div {
         )
 }
 
+fn syntax_palette(colors: text::Palette) -> text::Palette {
+    let ui = palette();
+    colors.on_background(ui.light, ui.bg)
+}
 fn row() -> Div {
     div().flex().items_center().min_w_0()
 }
@@ -4267,7 +4271,7 @@ impl Browser {
                                         .h(dp(26.))
                                         .rounded_sm()
                                         .px_2()
-                                        .bg(rgb(sample.palette.bg))
+                                        .bg(rgb(syntax_palette(sample.palette).bg))
                                         .text_color(rgb(sample.palette.fg))
                                         .font(face.font(family.clone()))
                                         .text_size(dp(sample_size))
@@ -4568,7 +4572,7 @@ impl Browser {
                 }
                 let preview_font = self.fonts().mono_font(w);
                 let (size, line_height, gutter) = self.fonts().preview_metrics();
-                let palette = doc.palette;
+                let palette = syntax_palette(doc.palette);
                 let widest = doc.widest;
                 let selection = self.text.selection;
                 let list = uniform_list("code", doc.lines.len(), move |range, _, _| {

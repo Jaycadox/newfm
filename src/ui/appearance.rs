@@ -109,6 +109,11 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.font_size = text_dp(16.);
         theme.font_family = settings.fonts.ui();
+        // Let the editor surface show through, including when syntax and UI
+        // have opposite modes. Keep a subtle current-line cue on both.
+        let editor = &mut Arc::make_mut(&mut theme.highlight_theme).style;
+        editor.editor_gutter_background = Some(transparent_black().into());
+        editor.editor_active_line = Some(rgba(0x80808026).into());
         let c = &mut theme.colors;
         c.background = rgb(p.bg).into();
         c.foreground = rgb(p.text).into();

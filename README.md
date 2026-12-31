@@ -61,7 +61,7 @@ A fresh process still pays for driver and display initialization. Directory scan
 
 ## Appearance
 
-Open Settings with Ctrl+, and select **Interface theme** to browse 20 palettes. Type a name such as “OLED Black” into the settings search to narrow the gallery. Graphite is the default. The first **Accent** swatch follows the theme. The other swatches keep your choice when you switch themes. Code previews have a separate **Syntax theme**.
+Open Settings with Ctrl+, and select **Interface theme** to browse 20 palettes. Type a name such as “OLED Black” into the settings search to narrow the gallery. Graphite is the default. The first **Accent** swatch follows the theme. The other swatches keep your choice when you switch themes. Code previews and the editor use a separate **Syntax theme**. When both themes are dark or both are light, code uses the interface background. Mixed modes keep the syntax theme’s own background.
 
 Modified settings show a reset arrow beside their name. Click it to restore the built-in default. For fonts, the arrow restores the family, style and size.
 

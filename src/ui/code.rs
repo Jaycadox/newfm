@@ -3,7 +3,9 @@ use crate::{
     checks::Check,
     code_io::{self, Method},
 };
-use gpui::component::input::{Editor, EditorState, TextDecoration, TextDecorationCollection};
+use gpui::component::input::{
+    Editor, EditorState, GutterStyle, TextDecoration, TextDecorationCollection,
+};
 use zeroize::Zeroizing;
 mod vim;
 
@@ -595,7 +597,7 @@ impl Browser {
                         ),
                 );
         }
-        let scheme = self.text.document().map(|doc| doc.palette);
+        let scheme = self.text.document().map(|doc| syntax_palette(doc.palette));
         let body = Editor::new(&d.input)
             .appearance(false)
             .bordered(false)
@@ -603,7 +605,13 @@ impl Browser {
             .text_size(dp(self.fonts().monospace_size))
             .h(relative(1.))
             .when_some(scheme, |x, colors| {
-                x.text_color(rgb(colors.fg)).bg(rgb(colors.bg))
+                x.text_color(rgb(colors.fg))
+                    .bg(rgb(colors.bg))
+                    .gutter_style(
+                        GutterStyle::default()
+                            .with_line_number_color(rgb(colors.gutter).into())
+                            .with_active_line_number_color(rgb(colors.fg).into()),
+                    )
             });
         let mut panel = panel
             .child(header)

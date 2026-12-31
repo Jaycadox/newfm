@@ -23,7 +23,7 @@ def frame(name):
     return Image.open("single-"+name+".png").convert("RGB")
 im=frame("preview")
 assert im.getpixel((330,78))==(0,122,163)
-assert im.getpixel((1170,240))==(40,40,40)
+assert im.getpixel((1170,240))==(21,23,24)
 assert frame("cleared").getpixel((330,78))!=(0,122,163)
 PY
 kill "$pid"; wait "$pid" || true

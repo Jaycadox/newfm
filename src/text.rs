@@ -91,17 +91,35 @@ pub struct Palette {
     pub fg: u32,
     pub bg: u32,
     pub gutter: u32,
+    light: bool,
 }
 impl Palette {
     fn new(s: Scheme) -> Self {
         let settings = &THEMES.get(s).settings;
         let fg = settings.foreground.map(color).unwrap_or(0xe0e2e3);
         let bg = settings.background.map(color).unwrap_or(0x151718);
+        Self::colors(fg, bg, is_light(s))
+    }
+    // Keep cached syntax colors independent of the interface. Recompute only
+    // the line-number blend when the rendered background changes.
+    pub fn on_background(self, light: bool, bg: u32) -> Self {
+        if self.light == light && self.bg != bg {
+            Self::colors(self.fg, bg, light)
+        } else {
+            self
+        }
+    }
+    fn colors(fg: u32, bg: u32, light: bool) -> Self {
         let gutter = [0, 8, 16]
             .into_iter()
             .map(|n| ((((fg >> n) & 255) * 3 + ((bg >> n) & 255) * 2) / 5) << n)
             .sum();
-        Self { fg, bg, gutter }
+        Self {
+            fg,
+            bg,
+            gutter,
+            light,
+        }
     }
 }
 pub const SAMPLE: &str = r#"fn greet() { print!("Hi"); }  // 42"#;
@@ -580,6 +598,16 @@ fn syntax_palette_catalog() {
         let brightness = 299 * (bg >> 16) + 587 * ((bg >> 8) & 255) + 114 * (bg & 255);
         assert_eq!(is_light(id), brightness >= 128_000, "{name}");
         assert_ne!(sample.palette.bg, sample.palette.fg, "{name}");
+        for (light, ui) in [(false, 0x000000), (false, 0x151718), (true, 0xfbf8f1)] {
+            let colors = sample.palette.on_background(light, ui);
+            assert_eq!(
+                colors.bg,
+                if light == is_light(id) { ui } else { bg },
+                "{name}"
+            );
+            assert_eq!(colors.fg, sample.palette.fg);
+            assert_eq!(sample.palette.bg, bg);
+        }
         assert!(
             sample.spans.iter().any(|(_, c)| *c != sample.palette.fg),
             "{name}"

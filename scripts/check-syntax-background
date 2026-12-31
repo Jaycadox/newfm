@@ -1,0 +1,27 @@
+export XDG_CONFIG_HOME="$tmp/syntax-bg-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Syntax"
+printf 'fn main() { println!("Hello"); }\n' > "$HOME/Syntax/example.rs"
+syntax_pair() {
+    printf '{"ui_theme":"%s","syntax_theme":"%s","setup_dismissed":true}' "$2" "$3" > "$XDG_CONFIG_HOME/newfm/settings.json"
+    "$app" "$HOME/Syntax" >"$tmp/syntax-bg-log" 2>&1 &
+    pid=$!
+    sleep .9
+    wtype -k Shift_L -s 100 -k space -s 470
+    grim "syntax-$1-preview.png"
+    wtype -k Shift_L -s 100 -M ctrl -k e -m ctrl -s 400
+    grim "syntax-$1-edit.png"
+    kill "$pid"; wait "$pid" || true
+    pid=
+}
+syntax_pair oled 'OLED Black' gruvbox-dark
+syntax_pair paper Paper 'Catppuccin Latte'
+syntax_pair mixed Paper gruvbox-dark
+syntax_pair latte-dark 'OLED Black' 'Catppuccin Latte'
+python - <<'PY'
+from PIL import Image
+for tag, expected in [('oled',(0,0,0)),('paper',(251,248,241)),('mixed',(40,40,40)),('latte-dark',(239,241,245))]:
+    for view in ['preview','edit']:
+        name=f'syntax-{tag}-{view}.png'
+        actual=Image.open(name).convert('RGB').getpixel((1100,400))
+        assert actual==expected, (name,actual,expected)
+PY
