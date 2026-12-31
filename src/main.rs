@@ -6,6 +6,7 @@ mod git;
 mod icons;
 mod layout;
 mod motion;
+mod paths;
 mod prefetch;
 mod storage;
 mod terminal;
@@ -243,7 +244,7 @@ struct Browser {
     resizing: bool,
     preview: thumbs::Thumbs,
     query: String,
-    suggestions: Arc<Vec<PathBuf>>,
+    suggestions: paths::Suggestions,
     highlight: usize,
     menu_scroll: UniformListScrollHandle,
     clipboard: Option<(Vec<PathBuf>, bool)>,
@@ -536,7 +537,7 @@ impl Browser {
             resizing: false,
             preview,
             query: String::new(),
-            suggestions: Arc::default(),
+            suggestions: Default::default(),
             highlight: 0,
             menu_scroll: UniformListScrollHandle::new(),
             clipboard: None,

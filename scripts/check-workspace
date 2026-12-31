@@ -65,7 +65,17 @@ sleep .3
 click_at 532 475
 wtype -k Shift_L -s 120 -d 20 'Doc' -s 350
 grim path-type.png
-wtype -k Shift_L -s 120 -k Return -s 300
+# A genuine miss must not move the input or footer. Backspace restores
+# the cached match immediately, in time for Enter in the next event.
+wtype -k Shift_L -s 80 'xyz' -s 180
+grim path-miss.png
+python - <<'PY'
+from PIL import Image
+def footer(name):
+    return Image.open(name).crop((390,670,960,700)).tobytes()
+assert footer("path-type.png") == footer("path-miss.png"), "path picker jumped"
+PY
+wtype -k Shift_L -s 120 -k BackSpace -k BackSpace -k BackSpace -k Return -s 300
 wtype -k Shift_L -s 100 -M ctrl -k grave -m ctrl -s 450 -d 15 'pwd > ~/where' -k Return -s 250
 grep -Fxq "$HOME/Documents" "$HOME/where"
 drag_panel 251 655 590 180

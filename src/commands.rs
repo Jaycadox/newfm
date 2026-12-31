@@ -167,6 +167,7 @@ impl Browser {
         self.motion.stop();
         self.edit_names = Default::default();
         self.dialog = None;
+        self.suggestions = Default::default();
         self.rename_indices.clear();
         self.rename_items.clear();
         self.context_at = None;
@@ -176,6 +177,7 @@ impl Browser {
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
         self.workspace.input_window = Some(w.window_handle().window_id());
         self.dialog = Some(a);
+        self.suggestions = Default::default();
         self.index_names(cx);
         self.search_moved = false;
         self.motion.stop();
@@ -1178,56 +1180,6 @@ impl Browser {
             Up => t.path.parent().is_some(),
             _ => true,
         }
-    }
-    pub fn suggest(&mut self, cx: &mut Context<Self>) {
-        self.suggestions = Arc::default();
-        self.highlight = 0;
-        self.menu_scroll.scroll_to_item(0, ScrollStrategy::Top);
-        let query = self.query.clone();
-        let dir = self.tab().path.clone();
-        let hidden = self.settings.hidden;
-        let task = cx.background_executor().spawn(async move {
-            let base = if query == "~" {
-                home()
-            } else if let Some(p) = query.strip_prefix("~/") {
-                home().join(p)
-            } else {
-                dir.join(&query)
-            };
-            let (folder, prefix) = if query.ends_with('/') || query.is_empty() || query == "~" {
-                (base, String::new())
-            } else {
-                (
-                    base.parent().unwrap_or(&base).to_path_buf(),
-                    label(&base).to_lowercase(),
-                )
-            };
-            let mut paths = Vec::new();
-            if let Ok(entries) = fs::read_dir(folder) {
-                for e in entries.flatten() {
-                    let name = e.file_name().to_string_lossy().to_lowercase();
-                    if (hidden || prefix.starts_with('.') || !name.starts_with('.'))
-                        && name.starts_with(&prefix)
-                        && e.file_type()
-                            .is_ok_and(|f| f.is_dir() || f.is_symlink() && e.path().is_dir())
-                    {
-                        paths.push((name, e.path()))
-                    }
-                }
-            }
-            paths.sort_unstable();
-            (query, paths.into_iter().map(|(_, p)| p).collect::<Vec<_>>())
-        });
-        cx.spawn(async move |this, cx| {
-            let (q, paths) = task.await;
-            let _ = this.update(cx, |s, cx| {
-                if s.dialog == Some(Location) && s.query == q {
-                    s.suggestions = Arc::new(paths);
-                    cx.notify()
-                }
-            });
-        })
-        .detach();
     }
     pub fn set_location(&mut self, p: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
         self.query = format!("{}/", p.to_string_lossy().trim_end_matches('/'));

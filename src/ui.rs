@@ -2826,7 +2826,7 @@ impl Browser {
                             });
                         }
                         if location {
-                            let p = dirs[i].clone();
+                            let p = dirs.get(i).unwrap().clone();
                             return line
                                 .on_hover(prefetch::hover(view.clone(), p.clone(), None))
                                 .child(folder_for(&places, &mounts, &p, 16.))
@@ -2884,11 +2884,18 @@ impl Browser {
                     .child(self.list_view(Surface::Picker, &self.menu_scroll, list, cx))
                     .child(Scrollbar::vertical(&self.menu_scroll)),
             );
+        } else if location {
+            panel = panel.child(
+                div()
+                    .h(px(height - 73.))
+                    .p_4()
+                    .when(!self.suggestions.pending(), |d| {
+                        d.child(small("No matching folders"))
+                    }),
+            );
         } else {
             panel = panel.child(div().p_4().child(small(if themes {
                 "No matching themes"
-            } else if location {
-                "No matching folders"
             } else {
                 "No matching commands"
             })))
