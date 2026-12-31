@@ -19,6 +19,7 @@ pub struct Workspace {
     pub follow: Option<usize>,
     last_shell: Option<usize>,
     places_strip: ScrollHandle,
+    preview_strip: ScrollHandle,
     places_folded: bool,
 }
 impl Workspace {
@@ -36,6 +37,7 @@ impl Workspace {
             follow: None,
             last_shell: None,
             places_strip: ScrollHandle::new(),
+            preview_strip: ScrollHandle::new(),
             places_folded: false,
         }
     }
@@ -625,14 +627,12 @@ impl Browser {
                 .map(|sh| sh.title())
                 .unwrap_or_default(),
             Preview => self
-                .pinned
-                .as_ref()
-                .or_else(|| self.source_tab().previewed(&self.peek))
+                .preview_entry()
                 .map(|e| e.name.to_string())
                 .unwrap_or_else(|| "Preview".into()),
         }
     }
-    // In the combined layout only the active folder expands into a path.
+    // Only the active tab expands into a path.
     fn tab_content(
         &self,
         tab: Item,
@@ -649,6 +649,26 @@ impl Browser {
                 (
                     width,
                     self.breadcrumb(i, width - 56., cx).into_any_element(),
+                )
+            }
+            Preview if active && self.settings.combine_toolbar => {
+                let width = room.clamp(86., 680.);
+                let mut path = row().min_w_0().flex_1().overflow_hidden();
+                if let Some(parent) = self.preview_entry().and_then(|e| e.path.parent()) {
+                    let prefix = format!("{}/", parent.display().to_string().trim_end_matches('/'));
+                    path = path.child(small(prefix).min_w_0().text_ellipsis_start());
+                }
+                (
+                    width,
+                    path.child(
+                        div()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .flex_shrink_0()
+                            .max_w(dp((width - 65.).max(20.)))
+                            .child(name),
+                    )
+                    .into_any_element(),
                 )
             }
             _ => {
@@ -692,20 +712,47 @@ impl Browser {
             0.
         };
         let space = (g.rect.w - right - left) / units(1.) - if g.side.is_some() { 27. } else { 0. };
-        let strip_handle = if self.workspace.custom() {
+        let strip_handle = if self.tiled(w) {
             &self.workspace.strips[&w.window_handle().window_id()][k]
+        } else if item == Preview {
+            &self.workspace.preview_strip
         } else {
             &self.workspace.places_strip
         };
+        let preview = (item == Preview).then(|| self.preview_entry()).flatten();
+        let edit = space > 265.
+            && self.code.is_none()
+            && preview.is_some_and(|e| {
+                editor::supported(e)
+                    || (self.text.document().is_some()
+                        && e.regular
+                        && !e.link
+                        && !media::archive(&e.ext))
+            });
         let controls = match item {
             Files(_) if space > 380. => 108.,
             Files(_) if space > 305. => 81.,
             Files(_) if space > 215. => 27.,
             Shell(_) if space > 210. => 27.,
+            Preview if edit => 81.,
             Preview if space > 230. => 54.,
             _ => 0.,
         };
-        let room = (space - controls - 54. - if merged { 450. } else { 0. }).max(74.);
+        let meta_room = if self.settings.combine_toolbar && preview.is_some() && self.code.is_none()
+        {
+            (space - controls - 54. - 196.).clamp(0., 270.)
+        } else {
+            0.
+        };
+        // Give the path any space saved by hiding the timestamp.
+        let meta_room = if meta_room >= 235. {
+            meta_room
+        } else if meta_room >= 76. {
+            meta_room.min(140.)
+        } else {
+            0.
+        };
+        let room = (space - controls - meta_room - 54. - if merged { 450. } else { 0. }).max(74.);
         let mut tabs = row()
             .id(("tile-tabs", k))
             .track_scroll(strip_handle)
@@ -755,12 +802,26 @@ impl Browser {
             let hint = match tab {
                 Files(i) => self.panes[i].tab().path.display().to_string(),
                 Preview => {
+                    let path = self
+                        .preview_entry()
+                        .map(|e| {
+                            if self.settings.combine_toolbar && meta_room == 0. {
+                                format!(
+                                    "{}  ·  {}",
+                                    e.path.display(),
+                                    self.preview_fields(e).join("  ·  ")
+                                )
+                            } else {
+                                e.path.display().to_string()
+                            }
+                        })
+                        .unwrap_or(name);
                     if self.pinned.is_some() {
-                        format!("Pinned · {name}")
+                        format!("{path} · Pinned")
                     } else if let Some(i) = self.workspace.follow {
-                        format!("Following {}", self.panes[i].tab().path.display())
+                        format!("{path} · Following {}", self.panes[i].tab().path.display())
                     } else {
-                        "Following active file tab".into()
+                        format!("{path} · Following active file tab")
                     }
                 }
                 _ => name.clone(),
@@ -887,19 +948,37 @@ impl Browser {
             }
             Places => {}
             Preview => {
-                if space > 305.
-                    && self
-                        .pinned
-                        .as_ref()
-                        .or_else(|| self.source_tab().previewed(&self.peek))
-                        .is_some_and(editor::supported)
-                {
-                    bar = bar.child(self.tool(EditImage, self.active, cx))
+                if let Some(e) = preview {
+                    if meta_room > 0. {
+                        bar = bar.child(self.preview_meta(e, meta_room));
+                    }
+                    if edit {
+                        bar = bar.child(if editor::supported(e) {
+                            self.tool(EditImage, self.active, cx)
+                        } else {
+                            button("code-edit")
+                                .child(icon("pencil", 16., palette().text))
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new("Edit text    Ctrl+E")
+                                        .build(w, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, w, cx| s.start_code(w, cx)),
+                                )
+                        });
+                    }
                 }
                 if space > 230. {
                     bar = bar
                         .child(
                             button("tile-pin")
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new(
+                                        "Pin preview    Shift+Space",
+                                    )
+                                    .build(w, cx)
+                                })
                                 .child(icon("pin", 15., palette().text))
                                 .when(self.pinned.is_some(), |d| d.bg(self.tint()))
                                 .on_mouse_down(
@@ -917,7 +996,21 @@ impl Browser {
                         )
                         .child(
                             button("tile-full")
-                                .child(icon("fullscreen", 16., palette().text))
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new(
+                                        "Fullscreen preview    F11",
+                                    )
+                                    .build(w, cx)
+                                })
+                                .child(icon(
+                                    if self.full {
+                                        "fullscreen-exit"
+                                    } else {
+                                        "fullscreen"
+                                    },
+                                    16.,
+                                    palette().text,
+                                ))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|s, _, w, cx| s.toggle_full(w, cx)),
@@ -1075,6 +1168,21 @@ impl Browser {
             );
         }
         rail
+    }
+    pub(super) fn preview_tabs(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let width = self.inspect_width(w);
+        let group = Group {
+            rect: Rect {
+                x: f32::from(content_bounds(w).size.width) - width,
+                w: width,
+                ..Default::default()
+            },
+            active: Preview,
+            tabs: vec![Preview],
+            side: (!self.full).then_some(Side::Right),
+            collapsed: false,
+        };
+        self.tile_tabs(&group, 1000, w, cx)
     }
     pub(super) fn places_dock(&self, w: &Window, cx: &Context<Self>) -> Div {
         let width = self.side_width(w);

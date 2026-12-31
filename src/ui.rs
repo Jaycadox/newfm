@@ -3313,6 +3313,43 @@ impl Browser {
         }
         cx.notify();
     }
+    fn preview_entry(&self) -> Option<&Entry> {
+        self.pinned
+            .as_ref()
+            .or_else(|| self.source_tab().previewed(&self.peek))
+    }
+    fn preview_fields(&self, e: &Entry) -> Vec<String> {
+        let kind = if let Some(doc) = self.text.document() {
+            format!(
+                "{}{}",
+                doc.language,
+                if doc.partial { " · partial" } else { "" }
+            )
+        } else {
+            self.probes.kind(e)
+        };
+        let mut fields = vec![kind];
+        if !e.dir {
+            fields.push(e.bytes());
+        }
+        let date = e.date();
+        if !date.is_empty() {
+            fields.push(date);
+        }
+        fields
+    }
+    fn preview_meta(&self, e: &Entry, room: f32) -> Stateful<Div> {
+        let mut fields = self.preview_fields(e);
+        let hint = fields.join("  ·  ");
+        if room < 235. {
+            fields.truncate(if e.dir { 1 } else { 2 });
+        }
+        small(fields.join("  ·  "))
+            .id("preview-meta")
+            .max_w(dp(room.max(0.)))
+            .mr_1()
+            .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx))
+    }
     fn inspect(&self, w: &Window, cx: &Context<Self>) -> Div {
         let mut panel = col()
             .track_focus(&self.preview_focus)
@@ -3327,163 +3364,31 @@ impl Browser {
             .border_color(rgb(palette().line))
             .bg(rgb(palette().bg));
         let t = self.source_tab();
-        let entry = self.pinned.as_ref().or_else(|| t.previewed(&self.peek));
-        let controls = chrome::space(w, cx, false);
-        let compact = self.inspect_width(w) - controls < units(185.);
+        let entry = self.preview_entry();
         if !self.tiled(w) {
-            panel = panel.child(
-                strip()
-                    .pl(dp(if compact { 2. } else { 8. }))
-                    .pr(px(controls + units(if compact { 2. } else { 8. })))
-                    .gap(dp(if compact { 0. } else { 8. }))
-                    .child(
-                        button("close-inspector")
-                            .child(icon("x", 14., palette().soft))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.close_preview(w, cx)),
-                            ),
-                    )
-                    .when(!self.full, |d| {
-                        d.child(self.layout_button(Item::Preview, PREVIEW, cx))
-                            .when(!compact, |d| {
-                                d.child(self.fold_button(
-                                    Item::Preview,
-                                    PREVIEW,
-                                    layout::Side::Right,
-                                    true,
-                                    cx,
-                                ))
-                            })
-                    })
-                    .child(
-                        small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, e: &MouseDownEvent, _, _| {
-                                    s.workspace.begin(Item::Preview, e.position)
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                                    s.workspace.popup(Item::Preview, e.position, w);
-                                    cx.notify()
-                                }),
-                            )
-                            .text_color(rgb(palette().text))
-                            .min_w_0()
-                            .flex_1(),
-                    )
-                    .when(entry.is_some_and(editor::supported), |d| {
-                        d.child(
-                            button("edit-photo")
-                                .tooltip(|w, cx| {
-                                    gpui::component::tooltip::Tooltip::new("Edit image    Ctrl+E")
-                                        .build(w, cx)
-                                })
-                                .child(icon("pencil", 16., palette().text))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, w, cx| s.run(EditImage, w, cx)),
-                                ),
-                        )
-                    })
-                    .when(entry.is_some(), |d| {
-                        d.child(
-                            button("expand-preview")
-                                .tooltip(|w, cx| {
-                                    gpui::component::tooltip::Tooltip::new(
-                                        "Fullscreen preview    F11",
-                                    )
-                                    .build(w, cx)
-                                })
-                                .child(icon(
-                                    if self.full {
-                                        "fullscreen-exit"
-                                    } else {
-                                        "fullscreen"
-                                    },
-                                    17.,
-                                    palette().text,
-                                ))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, w, cx| s.toggle_full(w, cx)),
-                                ),
-                        )
-                        .child(
-                            button("pin-preview")
-                                .tooltip(|w, cx| {
-                                    gpui::component::tooltip::Tooltip::new(
-                                        "Pin preview    Shift+Space",
-                                    )
-                                    .build(w, cx)
-                                })
-                                .when(self.pinned.is_some(), |d| d.bg(self.tint()))
-                                .child(icon("pin", 15., palette().text))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, w, cx| {
-                                        if s.code.is_some() {
-                                            return;
-                                        }
-                                        if s.pinned.take().is_some() {
-                                            cx.notify()
-                                        } else {
-                                            s.run(PinPreview, w, cx)
-                                        }
-                                    }),
-                                ),
-                        )
-                    }),
-            );
+            panel = panel.child(self.preview_tabs(w, cx));
         }
         if self.code.is_some() {
             return self.code_panel(panel, w, cx);
         }
-        panel = panel.child(
-            navigation().px_3().child(small(
-                entry
-                    .and_then(|e| e.path.parent())
-                    .unwrap_or(&t.path)
-                    .display()
-                    .to_string(),
-            )),
-        );
+        if !self.settings.combine_toolbar {
+            let parent = entry.and_then(|e| e.path.parent()).unwrap_or(&t.path);
+            let mut bar = navigation().px_2().gap_2().child(
+                small(parent.display().to_string())
+                    .min_w_0()
+                    .flex_1()
+                    .text_ellipsis_start(),
+            );
+            if let Some(e) = entry {
+                bar = bar.child(self.preview_meta(e, self.inspect_width(w) / units(1.) - 110.));
+            }
+            panel = panel.child(bar);
+        }
         if let Some(folder) = &self.folder_preview {
             return self.folder_panel(panel, folder, w, cx);
         }
         if let Some(e) = entry {
             if let Some(doc) = self.text.document() {
-                let name = format!(
-                    "{}{}",
-                    doc.language,
-                    if doc.partial { " · partial" } else { "" }
-                );
-                let actions = footer()
-                    .px_3()
-                    .gap_2()
-                    .child(small(name).flex_1())
-                    .child(small(e.bytes()))
-                    .when(e.regular && !e.link && !media::archive(&e.ext), |d| {
-                        d.child(
-                            button("code-edit")
-                                .w_auto()
-                                .px_2()
-                                .gap_1()
-                                .child(icon("pencil", 14., appearance::palette().text))
-                                .child("Edit")
-                                .tooltip(|w, cx| {
-                                    gpui::component::tooltip::Tooltip::new("Edit text    Ctrl+E")
-                                        .build(w, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, w, cx| s.start_code(w, cx)),
-                                ),
-                        )
-                    });
                 if matches!(
                     e.ext.as_str(),
                     "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx"
@@ -3508,17 +3413,15 @@ impl Browser {
                         .overflow_y_scroll()
                         .track_scroll(scroll)
                         .child(div().px_4().py_3().child(body));
-                    return panel
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_hidden()
-                                .child(self.viewport(Surface::Code, Some(scroll), content, cx))
-                                .child(Scrollbar::vertical(scroll).id("md-scroll")),
-                        )
-                        .child(actions);
+                    return panel.child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(self.viewport(Surface::Code, Some(scroll), content, cx))
+                            .child(Scrollbar::vertical(scroll).id("md-scroll")),
+                    );
                 }
                 let palette = doc.palette;
                 let widest = doc.widest;
@@ -3592,49 +3495,47 @@ impl Browser {
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .track_scroll(&self.text.scroll)
                 .size_full();
-                return panel
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .relative()
-                            .font_family(mono(w))
-                            .cursor(CursorStyle::IBeam)
-                            .id("code-area")
-                            .bg(rgb(palette.bg))
-                            .text_color(rgb(palette.fg))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                                    let pos = s.text_point(e.position, w);
-                                    if let Some(doc) = s.text.document() {
-                                        s.text.selection = Some(if e.click_count > 1 {
-                                            ((pos.0, 0), (pos.0, doc.lines[pos.0].content.len()))
-                                        } else {
-                                            (pos, pos)
-                                        });
-                                        cx.notify()
-                                    }
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
-                                if e.pressed_button == Some(MouseButton::Left)
-                                    && let Some((a, b)) = s.text.selection
-                                {
-                                    let pos = s.text_point(e.position, w);
-                                    if b != pos {
-                                        s.text.selection = Some((a, pos));
-                                        cx.notify()
-                                    }
+                return panel.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .relative()
+                        .font_family(mono(w))
+                        .cursor(CursorStyle::IBeam)
+                        .id("code-area")
+                        .bg(rgb(palette.bg))
+                        .text_color(rgb(palette.fg))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                                let pos = s.text_point(e.position, w);
+                                if let Some(doc) = s.text.document() {
+                                    s.text.selection = Some(if e.click_count > 1 {
+                                        ((pos.0, 0), (pos.0, doc.lines[pos.0].content.len()))
+                                    } else {
+                                        (pos, pos)
+                                    });
+                                    cx.notify()
                                 }
-                            }))
-                            .text_size(dp(12.))
-                            .line_height(dp(18.))
-                            .child(self.list_view(Surface::Code, &self.text.scroll, list, cx))
-                            .child(Scrollbar::vertical(&self.text.scroll)),
-                    )
-                    .child(actions);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                            if e.pressed_button == Some(MouseButton::Left)
+                                && let Some((a, b)) = s.text.selection
+                            {
+                                let pos = s.text_point(e.position, w);
+                                if b != pos {
+                                    s.text.selection = Some((a, pos));
+                                    cx.notify()
+                                }
+                            }
+                        }))
+                        .text_size(dp(12.))
+                        .line_height(dp(18.))
+                        .child(self.list_view(Surface::Code, &self.text.scroll, list, cx))
+                        .child(Scrollbar::vertical(&self.text.scroll)),
+                );
             }
             if thumbs::video(&e.ext) || media::audio(&e.ext) {
                 return self.media_panel(panel, e, cx);
@@ -3663,21 +3564,6 @@ impl Browser {
                     .p_2()
                     .child(visual),
             );
-            for (k, v) in [
-                ("Type", self.probes.kind(e)),
-                ("Size", e.bytes()),
-                ("Modified", e.date()),
-            ] {
-                panel = panel.child(
-                    footer()
-                        .gap_2()
-                        .px_3()
-                        .child(small(k))
-                        .child(div().flex_1().truncate().text_right().child(v)),
-                )
-            }
-        } else {
-            panel = panel.child(div().flex_1()).child(footer())
         }
         panel
     }
@@ -4030,13 +3916,9 @@ impl Browser {
         let info = if self.model.failed {
             "Preview unavailable".into()
         } else if self.model.count() > 0 {
-            format!(
-                "{}  ·  {} triangles",
-                e.ext.to_uppercase(),
-                self.model.count()
-            )
+            format!("{} triangles", self.model.count())
         } else {
-            e.ext.to_uppercase()
+            String::new()
         };
         panel.child(stage).child(
             footer()
@@ -4169,15 +4051,14 @@ impl Browser {
                 footer()
                     .gap_1()
                     .px_2()
-                    .child(small(e.ext.to_uppercase()).flex_1())
+                    .justify_center()
                     .child(nav(false))
                     .child(small(if total > 0 {
                         format!("{page} / {total}")
                     } else {
                         String::new()
                     }))
-                    .child(nav(true))
-                    .child(small(e.bytes()).flex_1().text_right()),
+                    .child(nav(true)),
             )
     }
     fn media_panel(&self, panel: Div, e: &Entry, cx: &Context<Self>) -> Div {
@@ -4349,7 +4230,6 @@ impl Browser {
                         },
                         |d| d.child(div().flex_1()),
                     )
-                    .child(small(e.bytes()))
                     .child(
                         button("mute")
                             .tooltip(|w, cx| {
@@ -4405,7 +4285,11 @@ impl Browser {
                 |r| r.h,
             )
             - if i == PREVIEW {
-                units(94.)
+                units(if self.settings.combine_toolbar {
+                    64.
+                } else {
+                    94.
+                })
             } else if self.combined(i, w) {
                 units(35.)
             } else {

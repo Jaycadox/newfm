@@ -17,6 +17,35 @@ start_layout() {
     pid=$!
     sleep 1
 }
+# A portrait image should reach both edges of the preview content. Only
+# the separate toolbar layout reserves a second row for the parent path.
+mkdir "$HOME/Portrait"
+python - <<'PY'
+from PIL import Image
+import os
+Image.new("RGB", (150, 900), "orange").save(os.path.expanduser("~/Portrait/test.png"))
+PY
+for combined in true false; do
+    export XDG_CONFIG_HOME="$tmp/preview-$combined"
+    mkdir -p "$XDG_CONFIG_HOME/newfm"
+    printf '{"combine_toolbar":%s}' "$combined" > "$XDG_CONFIG_HOME/newfm/settings.json"
+    "$app" "$HOME/Portrait" >"$tmp/portrait.log" 2>&1 &
+    pid=$!
+    sleep .9
+    wtype -k Shift_L -s 100 -k space -s 550
+    grim "portrait-$combined.png"
+    kill "$pid"; wait "$pid" || true
+    pid=
+done
+python - <<'PY'
+from PIL import Image
+for combined, top in [('true', 43), ('false', 73)]:
+    im = Image.open('portrait-'+combined+'.png').convert('RGB')
+    orange = [y for y in range(im.height) if im.getpixel((1060, y)) == (255, 165, 0)]
+    assert orange and abs(orange[0]-top) <= 2 and orange[-1] >= im.height-11, combined
+PY
+export XDG_CONFIG_HOME="$tmp/workspace-config"
+
 # Places uses the same tab header from launch through docking. Both rails
 # preserve the live group, including a resized mixed tab strip.
 start_layout
