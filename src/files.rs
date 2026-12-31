@@ -17,9 +17,81 @@ pub enum Sort {
     Modified,
     Kind,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Field {
+    Name,
+    Kind,
+    Modified,
+    Size,
+    Extension,
+    Permissions,
+    Git,
+}
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Column {
+    pub field: Field,
+    pub width: u16,
+    pub show: bool,
+}
+impl Field {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Kind => "Type",
+            Self::Modified => "Modified",
+            Self::Size => "Size",
+            Self::Extension => "Extension",
+            Self::Permissions => "Permissions",
+            Self::Git => "Git status",
+        }
+    }
+}
+pub fn default_columns() -> [Column; 7] {
+    use Field::*;
+    [
+        (Name, 0, true),
+        (Kind, 95, true),
+        (Modified, 162, true),
+        (Size, 81, true),
+        (Extension, 82, false),
+        (Permissions, 98, false),
+        (Git, 132, false),
+    ]
+    .map(|(field, width, show)| Column { field, width, show })
+}
+impl Settings {
+    pub fn layout(&self, width: f32) -> [Column; 7] {
+        let mut result = self.columns;
+        let mut used = 215.;
+        for c in &mut result {
+            if c.field != Field::Name && c.show {
+                used += c.width as f32
+            }
+        }
+        for field in [
+            Field::Permissions,
+            Field::Git,
+            Field::Extension,
+            Field::Kind,
+            Field::Modified,
+            Field::Size,
+        ] {
+            if used <= width {
+                break;
+            }
+            if let Some(c) = result.iter_mut().find(|c| c.field == field && c.show) {
+                c.show = false;
+                used -= c.width as f32
+            }
+        }
+        result
+    }
+}
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
+    pub columns: [Column; 7],
+    pub side_by_side: bool,
     pub hidden: bool,
     pub views: Vec<(PathBuf, bool)>,
     pub compact: bool,
@@ -67,6 +139,7 @@ pub struct Entry {
     pub modified: Option<SystemTime>,
     pub stamp: i64,
     pub regular: bool,
+    pub mode: u32,
 }
 impl Entry {
     pub fn draft(parent: &Path, name: &str, dir: bool) -> Self {
@@ -91,6 +164,7 @@ impl Entry {
             stamp: 0,
             modified: None,
             regular: false,
+            mode: 0,
         }
     }
     pub fn read(path: PathBuf) -> Self {
@@ -125,6 +199,7 @@ impl Entry {
                     .wrapping_mul(1_000_000_000)
                     .wrapping_add(m.ctime_nsec())
             }),
+            mode: meta.as_ref().map_or(0, |m| m.mode()),
             regular: meta.is_some_and(|m| m.is_file()),
         }
     }
@@ -417,6 +492,8 @@ mod tests {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            columns: default_columns(),
+            side_by_side: false,
             hidden: true,
             views: vec![],
             compact: false,
@@ -577,4 +654,18 @@ fn ranked_search() {
     assert!(hits.contains(&0));
     assert!(!hits.contains(&3));
     assert_eq!(project(&entries, true, "rs file", Sort::Name, false), [0]);
+}
+#[test]
+fn saved_layout_survives_narrow_pane() {
+    let mut s = Settings::default();
+    s.columns.swap(0, 2);
+    s.columns[1].width = 110;
+    s.columns[6].show = true;
+    s.side_by_side = true;
+    let s: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    assert_eq!(s.layout(280.).iter().filter(|c| c.show).count(), 1);
+    let wide = s.layout(1024.);
+    assert!(s.side_by_side && wide[6].show);
+    assert_eq!(wide[2].field, Field::Name);
+    assert_eq!(wide[1].width, 110);
 }

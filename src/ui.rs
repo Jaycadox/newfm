@@ -607,15 +607,18 @@ impl Browser {
                 .sum::<f32>();
         let mut menu = col()
             .absolute()
-            .left(px((right - 255.).max(4.)))
+            .left(px((right - 340.).max(4.)))
             .top(px(64.))
-            .w(px(185.))
+            .w(px(324.))
             .bg(rgb(BAR))
             .border_1()
             .border_color(rgb(LINE))
             .rounded(px(5.))
             .shadow_lg()
             .p_1()
+            .max_h(px(f32::from(w.viewport_size().height) - 70.))
+            .id("sort-list")
+            .overflow_y_scroll()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)));
         for (idx, (sort, title)) in [
             (Sort::Name, "Name"),
@@ -660,6 +663,95 @@ impl Browser {
                         }),
                     ),
             );
+        }
+        menu = menu.child(
+            row()
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .mt_1()
+                .px_2()
+                .child(small("Columns"))
+                .child(div().flex_1())
+                .child(
+                    button("reset-fields")
+                        .w_auto()
+                        .px_1()
+                        .child(small("Reset"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| {
+                                s.settings.columns = default_columns();
+                                s.persist(cx)
+                            }),
+                        ),
+                ),
+        );
+        for (idx, c) in self.settings.columns.into_iter().enumerate() {
+            let name = c.field == Field::Name;
+            let mut line = row()
+                .id(("column", idx))
+                .h(px(31.))
+                .flex_shrink_0()
+                .px_1()
+                .gap_1()
+                .hover(|d| d.bg(rgb(HOVER)))
+                .drag_over::<FieldDrag>(|d, _, _, _| d.bg(rgb(0x275269)))
+                .on_drop(cx.listener(move |s, drag: &FieldDrag, _, cx| {
+                    let cols = &mut s.settings.columns;
+                    if drag.0 < idx {
+                        cols[drag.0..=idx].rotate_left(1)
+                    } else {
+                        cols[idx..=drag.0].rotate_right(1)
+                    }
+                    s.persist(cx)
+                }))
+                .child(
+                    row()
+                        .id(("grip", idx))
+                        .flex_1()
+                        .h_full()
+                        .gap_2()
+                        .cursor(CursorStyle::OpenHand)
+                        .child(icon("drag", 16., SOFT))
+                        .child(c.field.title())
+                        .on_drag(FieldDrag(idx, c.field.title()), |drag, _, _, cx| {
+                            cx.new(|_| drag.clone())
+                        }),
+                );
+            if name {
+                line = line.child(small("Auto").pr_3())
+            } else {
+                for (id, step) in [("minus", -12i16), ("plus", 12)] {
+                    if step > 0 {
+                        line = line.child(small(format!("{} px", c.width)).w(px(48.)).text_center())
+                    }
+                    line = line.child(button((id, idx)).child(icon(id, 14., SOFT)).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            let field = &mut s.settings.columns[idx];
+                            field.width = field.width.saturating_add_signed(step).clamp(48, 480);
+                            field.show = true;
+                            s.persist(cx)
+                        }),
+                    ));
+                }
+                line = line.child(
+                    button(("show-column", idx))
+                        .child(icon(
+                            if c.show { "eye" } else { "eye-off" },
+                            15.,
+                            if c.show { TEXT } else { SOFT },
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                s.settings.columns[idx].show = !c.show;
+                                s.persist(cx)
+                            }),
+                        ),
+                );
+            }
+            menu = menu.child(line)
         }
         div().absolute().inset_0().occlude().child(menu)
     }
@@ -874,48 +966,47 @@ impl Browser {
                     .into_any_element(),
                 None => self.file_icon(e, 18. * scale),
             };
-            cell.flex()
-                .items_center()
-                .px(px(10.))
-                .child(
-                    row()
-                        .flex_1()
-                        .gap_3()
-                        .pr_3()
-                        .child(
-                            row()
-                                .justify_center()
-                                .w(px(20. * scale))
-                                .flex_shrink_0()
-                                .child(visual),
-                        )
-                        .child(div().truncate().child(filename))
-                        .when(e.dir && t.pins.contains(&e.path), |d| {
-                            d.child(icon("pin", 13., SOFT))
-                        }),
-                )
-                .when(width >= 560., |d| {
-                    d.child(
-                        small(e.kind())
-                            .when(selected, |d| d.text_color(rgb(TEXT)))
-                            .w(px(95.)),
+            let mut line = cell.flex().items_center().px(px(10.));
+            let mut name = Some(
+                row()
+                    .flex_1()
+                    .gap_3()
+                    .pr_3()
+                    .child(
+                        row()
+                            .justify_center()
+                            .w(px(20. * scale))
+                            .flex_shrink_0()
+                            .child(visual),
                     )
-                })
-                .when(width >= 455., |d| {
-                    d.child(
-                        small(e.date())
-                            .when(selected, |d| d.text_color(rgb(TEXT)))
-                            .w(px(162.)),
-                    )
-                })
-                .when(width >= 320., |d| {
-                    d.child(
-                        small(e.bytes())
-                            .when(selected, |d| d.text_color(rgb(TEXT)))
-                            .w(px(81.))
-                            .text_right(),
-                    )
-                })
+                    .child(div().truncate().child(filename))
+                    .when(e.dir && t.pins.contains(&e.path), |d| {
+                        d.child(icon("pin", 13., SOFT))
+                    }),
+            );
+            for c in self.settings.layout(width).into_iter().filter(|c| c.show) {
+                let text = match c.field {
+                    Field::Name => {
+                        if let Some(n) = name.take() {
+                            line = line.child(n)
+                        }
+                        continue;
+                    }
+                    Field::Kind => e.kind(),
+                    Field::Size => e.bytes(),
+                    Field::Modified => e.date(),
+                    Field::Extension => e.ext.clone(),
+                    Field::Permissions => format!("{:04o}", e.mode & 0o7777),
+                    Field::Git => git.map_or("", |g| g.label()).to_string(),
+                };
+                line = line.child(
+                    small(text)
+                        .when(selected, |d| d.text_color(rgb(TEXT)))
+                        .w(px(c.width as f32))
+                        .when(c.field == Field::Size, |d| d.text_right().pr_1()),
+                );
+            }
+            line
         };
         wrapper.child(
             content
@@ -1055,14 +1146,48 @@ impl Browser {
             )
         } else {
             let height = self.row_height(i);
-            for section in self.sections(i, w) {
+            let sections = self.sections(i, w);
+            let parallel = sections.iter().any(|s| s.key == "side-dirs");
+            let mut pair = row().items_stretch().flex_1().min_h_0();
+            for section in sections {
                 let entity = cx.weak_entity();
                 let start = section.start;
                 let end = section.end;
                 let handle = section.handle;
                 let count = end - start;
-                if start > 0 {
-                    d = d.child(div().h(px(1.)).flex_shrink_0().bg(rgb(LINE)))
+                if parallel && section.key == "pinned-items" {
+                    let mut pins = row()
+                        .id(("pin-shelf", i))
+                        .overflow_x_scroll()
+                        .h(px(height + 3.))
+                        .flex_shrink_0()
+                        .border_b_1()
+                        .border_color(rgb(LINE));
+                    for j in start..end {
+                        pins = pins.child(
+                            div()
+                                .w(px(165.))
+                                .flex_shrink_0()
+                                .h_full()
+                                .flex()
+                                .child(self.item(i, j, 165., entity.clone())),
+                        )
+                    }
+                    d = d.child(pins);
+                    continue;
+                }
+                let left = section.key == "side-dirs";
+                let width = if parallel {
+                    if left {
+                        (width * 0.4).round()
+                    } else {
+                        width - (width * 0.4).round() - 1.
+                    }
+                } else {
+                    width
+                };
+                if start > 0 && !parallel {
+                    d = d.child(div().h(px(1.)).flex_shrink_0().bg(rgb(self.accent())))
                 }
                 let list = uniform_list(
                     (section.key, i),
@@ -1100,17 +1225,41 @@ impl Browser {
                 } else {
                     region.flex_1()
                 };
-                d = d.child(
-                    region
-                        .child(
-                            div()
-                                .size_full()
-                                .relative()
-                                .top(px(self.motion.displacement(handle)))
-                                .child(list),
-                        )
-                        .child(Scrollbar::vertical(handle)),
-                );
+                let region = region
+                    .child(
+                        div()
+                            .size_full()
+                            .relative()
+                            .top(px(self.motion.displacement(handle)))
+                            .child(list),
+                    )
+                    .child(Scrollbar::vertical(handle));
+                if parallel {
+                    let title = if left { "Folders" } else { "Files" };
+                    if !left {
+                        pair = pair.child(div().w(px(1.)).bg(rgb(self.accent())))
+                    }
+                    pair = pair.child(
+                        col()
+                            .w(px(width))
+                            .h_full()
+                            .child(
+                                row()
+                                    .h(px(24.))
+                                    .px_3()
+                                    .gap_2()
+                                    .bg(rgb(SIDE))
+                                    .child(title)
+                                    .child(small(count.to_string())),
+                            )
+                            .child(region),
+                    );
+                } else {
+                    d = d.child(region)
+                }
+            }
+            if parallel {
+                d = d.child(pair)
             }
         }
         d
@@ -1647,6 +1796,11 @@ impl Browser {
                 "Places, bookmarks and storage",
                 !s.no_sidebar,
             ),
+            (
+                "Side-by-side folders and files",
+                "Use two lists in wide details panes",
+                s.side_by_side,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -1700,7 +1854,8 @@ impl Browser {
                                 2 => s.large = !on,
                                 3 => s.hidden = !on,
                                 4 => s.single = !on,
-                                _ => s.no_sidebar = on,
+                                5 => s.no_sidebar = on,
+                                _ => s.side_by_side = !on,
                             }
                             b.persist(cx);
                             if i == 3 {
@@ -2733,17 +2888,23 @@ impl Browser {
         let start = if sections.is_empty() { 0 } else { pins };
         let folder_count = dirs - start;
         let file_count = n - dirs;
-        let split = !t.grid
-            && folder_count >= 4
-            && file_count >= 4
-            && available >= height * 6. + 1.
-            && (n - start) as f32 * height > available;
+        let parallel = self.settings.side_by_side
+            && !t.grid
+            && self.pane_width(w, i) >= 760.
+            && folder_count > 0
+            && file_count > 0;
+        let split = parallel
+            || !t.grid
+                && folder_count >= 4
+                && file_count >= 4
+                && available >= height * 6. + 1.
+                && (n - start) as f32 * height > available;
         if split {
             let half = (available - 1.) * 0.5;
             let short = folder_count.min(file_count) as f32 * height;
-            let fixed = short < half;
+            let fixed = !parallel && short < half;
             sections.push(Section {
-                key: "directories",
+                key: if parallel { "side-dirs" } else { "directories" },
                 start,
                 end: dirs,
                 height: (fixed && folder_count < file_count).then_some(short),
@@ -3541,5 +3702,18 @@ impl Browser {
                     s.edit_add(op, cx)
                 }),
             )
+    }
+}
+
+#[derive(Clone)]
+struct FieldDrag(usize, &'static str);
+impl Render for FieldDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .bg(rgb(BAR))
+            .px_3()
+            .py_1()
+            .text_color(rgb(TEXT))
+            .child(self.1)
     }
 }
