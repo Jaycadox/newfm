@@ -117,8 +117,8 @@ for off in false true; do
     "$app" "$HOME/Launch" >"$tmp/mode-log" 2>&1 &
     pid=$!
     sleep .9
-    click_at 305 78
-    wtype -k Shift_L -s 100 -k Return -s 350
+    # Open the first file match with a single Enter, then clear the filter.
+    wtype -k Shift_L -s 100 -d 30 'tst' -s 300 -k Return -s 350 -k Escape -s 200
     grim "program-default-$off.png"
     move_cursor 305 78
     echo "305 78 5" >&3

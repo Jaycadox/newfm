@@ -62,7 +62,7 @@ NewFM runs executable ELF files and scripts with a shebang directly. Other files
 | Ctrl+Shift+C | Copy paths as system clipboard text |
 | Delete | Confirm moving items to trash |
 
-Search ranks matches as you type. With the first suggestion untouched, Enter keeps the results and returns focus to the list. Press Enter again to open it or Space to preview. After moving the selection with the wheel or arrow keys, Enter opens it directly and Space previews it. Escape clears the filter.
+Search ranks matches as you type. Enter opens the highlighted result immediately, including the first suggestion. Space types a space until you move the selection with the wheel or arrow keys, then it previews the selected item. Escape clears the filter.
 
 Click the path bar to append to the current path. Ctrl+A selects the entire path. Pinch or hold Ctrl while scrolling to zoom around the pointer. Details and grid have separate zoom levels. Explicit view choices are shared across tabs and panes for the same folder. New folders use Details by default, except ~/Videos which starts in grid view.
 

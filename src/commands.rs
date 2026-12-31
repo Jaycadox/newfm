@@ -831,9 +831,13 @@ impl Browser {
                 w.prevent_default();
                 return;
             }
-            if a == Filter && self.search_moved && matches!(key, "enter" | "space") {
+            if a == Filter && (key == "enter" || (self.search_moved && key == "space")) {
                 if key == "enter" {
-                    self.run(Open, w, cx)
+                    if self.query.is_empty() && !self.search_moved {
+                        self.dismiss(w, cx);
+                    } else if self.available(Open) {
+                        self.run(Open, w, cx);
+                    }
                 } else {
                     self.dismiss(w, cx);
                     self.pinned = None;
