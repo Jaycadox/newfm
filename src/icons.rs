@@ -25,6 +25,7 @@ impl AssetSource for Icons {
             "icons/file-code.svg" => include_bytes!("../assets/mdi/file-code.svg"),
             "icons/file-image.svg" => include_bytes!("../assets/mdi/file-image.svg"),
             "icons/file-music.svg" => include_bytes!("../assets/mdi/file-music.svg"),
+            "icons/play-circle.svg" => include_bytes!("../assets/mdi/play-circle.svg"),
             "icons/file-play.svg" => include_bytes!("../assets/mdi/file-video.svg"),
             "icons/download.svg" => include_bytes!("../assets/mdi/download.svg"),
             "icons/music.svg" => include_bytes!("../assets/mdi/music.svg"),

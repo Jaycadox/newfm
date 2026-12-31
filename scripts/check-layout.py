@@ -22,3 +22,15 @@ for name in sys.argv[1:]:
     if vertical != expected:
         raise AssertionError(f"{name}: vertical lines at {vertical}, expected {expected}")
     print(f"{name}: {width} × {height}, all shared edges aligned")
+
+# A zero-byte MP4 must retain its filled glyph / play tile. The valid test
+# clip should replace the placeholder with a green frame in both views.
+screen = Image.open("screen.png").convert("RGB")
+for region, color in [
+    ((207, 516, 236, 540), (193, 148, 248)),
+    ((1045, 260, 1090, 300), (197, 175, 233)),
+    ((207, 544, 236, 568), (34, 221, 153)),
+    ((1200, 260, 1300, 300), (34, 221, 153)),
+]:
+    pixels = screen.crop(region).get_flattened_data() if hasattr(screen, "get_flattened_data") else screen.crop(region).getdata()
+    assert sum(max(abs(x-y) for x,y in zip(pixel,color)) < 8 for pixel in pixels) > 15, region

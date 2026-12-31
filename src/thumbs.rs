@@ -26,6 +26,25 @@ pub struct Thumbs {
     pending: RefCell<HashSet<Key>>,
     tx: Sender<Job>,
 }
+pub fn video(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mkv"
+            | "mp4"
+            | "mov"
+            | "webm"
+            | "avi"
+            | "m4v"
+            | "mpg"
+            | "mpeg"
+            | "ogv"
+            | "wmv"
+            | "flv"
+            | "mts"
+            | "m2ts"
+            | "3gp"
+    )
+}
 fn format(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "jpg" | "jpeg" | "jpe" => "jpeg",
@@ -36,7 +55,7 @@ fn format(ext: &str) -> Option<&'static str> {
         "heic" | "heif" => "heic",
         "bmp" => "bmp",
         "tiff" | "tif" => "tiff",
-        "mkv" | "mp4" | "mov" | "webm" | "avi" | "m4v" | "mpg" => "video",
+        v if video(v) => "video",
         "pdf" => "pdf",
         _ => return None,
     })
@@ -76,7 +95,7 @@ impl Thumbs {
         )
     }
     pub fn get(&self, e: &Entry) -> Thumb {
-        if !e.regular {
+        if !e.regular || e.size == 0 {
             return None;
         }
         let format = format(&e.ext)?;
@@ -154,17 +173,54 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
                 .stdin(fs::File::open(&j.path).ok()?);
             }
         }
-        let ok = cmd
+        let mut ok = cmd
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
+        // Short clips and unseekable containers can fail percentage seeks.
+        if !ok && j.format == "video" {
+            ok = Command::new("timeout")
+                .args([
+                    "10s",
+                    "ffmpeg",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-threads",
+                    "1",
+                    "-protocol_whitelist",
+                    "file",
+                    "-i",
+                ])
+                .arg(&j.path)
+                .args([
+                    "-an",
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    &format!("scale={edge}:{edge}:force_original_aspect_ratio=decrease"),
+                    "-threads",
+                    "1",
+                    "-y",
+                ])
+                .arg(&tmp)
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+        }
         if !ok || fs::rename(&tmp, &dst).is_err() {
             let _ = fs::remove_file(tmp);
             return None;
         }
     }
-    let mut rgba = image::open(&dst).ok()?.into_rgba8();
+    let mut rgba = match image::open(&dst) {
+        Ok(im) => im.into_rgba8(),
+        Err(_) => {
+            let _ = fs::remove_file(dst);
+            return None;
+        }
+    };
     for p in rgba.pixels_mut() {
         p.0.swap(0, 2)
     }

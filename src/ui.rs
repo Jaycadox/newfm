@@ -120,6 +120,18 @@ impl Browser {
         if e.dir {
             return folder_for(&self.places, &e.path, n);
         }
+        if thumbs::video(&e.ext) && n > 24. {
+            return row()
+                .w(px(n * 1.65))
+                .h(px(n))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(0x584d72))
+                .bg(rgb(0x312c40))
+                .justify_center()
+                .child(icon("play-circle", n * 0.48, 0xc5afe9))
+                .into_any_element();
+        }
         let (name, color) = if e.link {
             ("file-symlink", 0x6acbdf)
         } else {
@@ -127,7 +139,7 @@ impl Browser {
                 "png" | "jpg" | "jpeg" | "svg" | "webp" | "avif" | "gif" => {
                     ("file-image", 0x73b9ff)
                 }
-                "mp4" | "mov" | "mkv" | "webm" => ("file-play", 0xc194f8),
+                v if thumbs::video(v) => ("file-play", 0xc194f8),
                 "mp3" | "ogg" | "wav" | "flac" => ("file-music", 0xfb93b0),
                 "pdf" => ("file-text", 0xff826e),
                 "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => ("file-archive", 0xe6aa74),
