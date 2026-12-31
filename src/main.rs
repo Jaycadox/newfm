@@ -41,7 +41,9 @@ struct Visit {
     file_scroll: UniformListScrollHandle,
     pin_scroll: UniformListScrollHandle,
 }
+const DEFAULT_FOLDER_SHARE: f32 = 0.4;
 struct Tab {
+    folder_share: f32,
     git: Option<Arc<git::Repo>>,
     git_ticket: Arc<()>,
     path: PathBuf,
@@ -72,6 +74,7 @@ impl Tab {
             path,
             grid,
             zoom: [1.; 2],
+            folder_share: DEFAULT_FOLDER_SHARE,
             git: None,
             git_ticket: Arc::new(()),
             back: vec![],
@@ -217,6 +220,7 @@ struct Browser {
     preview_focus: FocusHandle,
     inspector_width: Option<f32>,
     resizing_preview: bool,
+    folder_drag: Option<(WindowId, usize, Pixels, f32)>,
     split: f32,
     resizing: bool,
     preview: thumbs::Thumbs,
@@ -509,6 +513,7 @@ impl Browser {
             preview_focus: cx.focus_handle(),
             inspector_width: None,
             resizing_preview: false,
+            folder_drag: None,
             split: 0.5,
             resizing: false,
             preview,
@@ -541,6 +546,13 @@ impl Browser {
             self.folder_preview.as_ref().unwrap()
         } else {
             self.panes[i].tab()
+        }
+    }
+    fn view_tab_mut(&mut self, i: usize) -> Option<&mut Tab> {
+        if i == PREVIEW {
+            self.folder_preview.as_mut()
+        } else {
+            self.panes.get_mut(i).map(Pane::tab_mut)
         }
     }
     fn tab(&self) -> &Tab {
@@ -741,6 +753,7 @@ impl Browser {
         }
         let mut next = Tab::new(path, grid);
         next.zoom = t.zoom;
+        next.folder_share = t.folder_share;
         std::mem::swap(&mut next.back, &mut t.back);
         std::mem::swap(&mut next.forward, &mut t.forward);
         *t = next;

@@ -1636,7 +1636,9 @@ impl Browser {
             )
         } else {
             let height = self.row_height(i);
-            let left_width = (width * 0.4).round();
+            let left_width = (width * t.folder_share)
+                .round()
+                .clamp(180., width.max(360.) - 180.);
             let mut folders = col().w(px(left_width)).h_full();
             let mut files = col().flex_1().h_full();
             for (index, section) in sections.into_iter().enumerate() {
@@ -1726,14 +1728,44 @@ impl Browser {
                 }
             }
             if parallel {
+                let grip = div()
+                    .absolute()
+                    .top_0()
+                    .left(px(left_width - 4.))
+                    .w(px(9.))
+                    .h_full()
+                    .occlude()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .id(("folder-split", i))
+                    .hover(|d| d.bg(rgba(0x93999d30)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            if e.click_count == 1 {
+                                s.folder_drag = Some((
+                                    w.window_handle().window_id(),
+                                    i,
+                                    e.position.x,
+                                    left_width,
+                                ));
+                            } else if let Some(tab) = s.view_tab_mut(i) {
+                                tab.folder_share = DEFAULT_FOLDER_SHARE;
+                                s.folder_drag = None;
+                            }
+                            cx.notify();
+                        }),
+                    );
                 d = d.child(
                     row()
+                        .relative()
                         .items_stretch()
                         .flex_1()
                         .min_h_0()
                         .child(folders)
-                        .child(div().w(px(1.)).flex_shrink_0().bg(rgb(self.accent())))
-                        .child(files),
+                        .child(div().w(px(1.)).flex_shrink_0().bg(rgb(LINE)))
+                        .child(files)
+                        .child(grip),
                 );
             }
         }
@@ -1973,6 +2005,23 @@ impl Render for Browser {
                 }
             }))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                if let Some((id, i, origin, left)) = s.folder_drag
+                    && id == w.window_handle().window_id()
+                {
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        s.folder_drag = None;
+                    } else {
+                        let width = s.pane_width(w, i);
+                        if width >= 760.
+                            && let Some(tab) = s.view_tab_mut(i)
+                        {
+                            tab.folder_share = (left + f32::from(e.position.x - origin))
+                                .clamp(180., width - 180.)
+                                / width;
+                            cx.notify();
+                        }
+                    }
+                }
                 if s.resizing_preview {
                     s.resizing_preview = e.pressed_button == Some(MouseButton::Left);
                     if s.resizing_preview {
@@ -1997,6 +2046,7 @@ impl Render for Browser {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.resizing = false;
+                    s.folder_drag = None;
                     s.resizing_preview = false;
                     cx.notify()
                 }),

@@ -456,7 +456,7 @@ from PIL import Image
 # and pinned places but must leave the vertical divider exactly in place.
 def divider(name):
     im = Image.open(name+'.png').convert('RGB')
-    return [x for x in range(400,900) if all(im.getpixel((x,y))==(0,122,163) for y in (150,350,690))]
+    return [x for x in range(400,900) if all(im.getpixel((x,y))==(52,55,56) for y in (150,350,690))]
 files = divider('dual-files-only')
 assert len(files)==1 and files==divider('dual'), 'side-by-side columns shifted'
 PYTHON
