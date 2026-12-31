@@ -19,6 +19,10 @@ commands! {
  Open,"Open","folder-open","enter";
  WithTerminal,"Open with terminal","terminal","";
  WithoutTerminal,"Open without terminal","play-circle","";
+ OpenTab,"Open in new tab","plus","";
+ OpenPane,"Open in new pane","columns-2","";
+ OpenWindow,"Open in new window","window-restore","";
+ ShellHere,"Open terminal here","terminal","";
  NewTab,"New tab","plus","ctrl-t";
  PanelLayout,"Panel layout","layers","ctrl-shift-l";
  ResetLayout,"Reset panel layout","panels-top-left","";
@@ -61,6 +65,13 @@ commands! {
  Palette,"Command palette","command","ctrl-p";
 }
 use Cmd::*;
+
+pub struct ActionMenu {
+    pub position: Point<Pixels>,
+    // None uses the current list selection, including multi-selection.
+    folder: Option<PathBuf>,
+}
+
 impl Browser {
     pub fn new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.workspace.custom() {
@@ -73,42 +84,52 @@ impl Browser {
         pane.current = pane.tabs.len() - 1;
         self.load(self.active, true, cx)
     }
+    // Explicit folder targets (places, crumbs, mounts…) never inherit file
+    // actions from an unrelated selection in the active pane.
+    fn action_folder(&self) -> Option<&PathBuf> {
+        if let Some(path) = self.context_menu.as_ref().and_then(|m| m.folder.as_ref()) {
+            return Some(path);
+        }
+        let tab = self.tab();
+        match tab.selection.len() {
+            0 => Some(&tab.path),
+            1 => tab.inspected().filter(|e| e.dir).map(|e| &e.path),
+            _ => None,
+        }
+    }
+    pub fn action_name(&self, cmd: Cmd) -> &'static str {
+        if cmd == Pin
+            && self.context_menu.is_some()
+            && let Some(path) = self.action_folder()
+        {
+            if self.settings.bookmarks.contains(path) {
+                "Remove bookmark"
+            } else {
+                "Add bookmark"
+            }
+        } else {
+            cmd.name()
+        }
+    }
     pub fn matches(&self) -> Vec<Cmd> {
         let mut matcher = Matcher::new(Config::DEFAULT);
         let pat = Pattern::parse(&self.query, CaseMatching::Ignore, Normalization::Smart);
         let mut buf = vec![];
-        let mut matches: Vec<_> = ALL
-            .iter()
-            .filter(|&&a| match a {
-                Palette => false,
-                WithTerminal | WithoutTerminal => {
-                    self.available(a)
-                        && (self.context_at.is_none()
-                            || (a == WithTerminal)
-                                == (self.settings.program_terminal
-                                    == terminal::ProgramTerminal::Never))
-                }
-                _ => true,
-            })
-            .filter_map(|&a| {
-                let text = format!(
-                    "{} {} {} {}",
-                    a.name(),
-                    a.key(),
-                    a.details().0,
-                    a.details().1
-                );
-                pat.score(nucleo_matcher::Utf32Str::new(&text, &mut buf), &mut matcher)
-                    .map(|score| (score, a))
-            })
-            .collect();
-        if self.context_at.is_some() {
-            let order = [
+        let candidates: &[Cmd] = match &self.context_menu {
+            None => ALL,
+            Some(menu) if menu.folder.is_some() => &[
+                Open, OpenTab, OpenPane, OpenWindow, Other, ShellHere, Pin, CopyPath, Paste,
+            ],
+            Some(_) => &[
                 Open,
+                OpenTab,
+                OpenPane,
+                OpenWindow,
                 WithTerminal,
                 WithoutTerminal,
                 Other,
                 Info,
+                ShellHere,
                 Terminal,
                 Pin,
                 Folder,
@@ -122,18 +143,59 @@ impl Browser {
                 Select,
                 Hidden,
                 Refresh,
-            ];
-            matches.retain(|(_, a)| order.contains(a) && self.available(*a));
-            matches.sort_by_key(|&(score, a)| {
-                (std::cmp::Reverse(score), order.iter().position(|x| *x == a))
-            });
+            ],
+        };
+        let mut matches: Vec<_> = candidates
+            .iter()
+            .filter(|&&a| {
+                self.context_menu.is_none()
+                    || self.available(a)
+                        && match a {
+                            Other => !self.workspace.custom() && self.panes.len() == 2,
+                            Pin => self.action_folder().is_some(),
+                            Terminal => self.action_folder().is_none(),
+                            _ => true,
+                        }
+            })
+            .filter(|&&a| match a {
+                Palette => false,
+                WithTerminal | WithoutTerminal => {
+                    self.available(a)
+                        && (self.context_menu.is_none()
+                            || (a == WithTerminal)
+                                == (self.settings.program_terminal
+                                    == terminal::ProgramTerminal::Never))
+                }
+                _ => true,
+            })
+            .filter_map(|&a| {
+                let text = format!(
+                    "{} {} {} {}",
+                    self.action_name(a),
+                    a.key(),
+                    a.details().0,
+                    a.details().1
+                );
+                pat.score(nucleo_matcher::Utf32Str::new(&text, &mut buf), &mut matcher)
+                    .map(|score| (score, a))
+            })
+            .collect();
+        if self.context_menu.is_some() {
+            // Stable sorting keeps the declared menu order for equal scores.
+            matches.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
         } else {
             matches.sort_by_key(|&(score, a)| (!self.available(a), std::cmp::Reverse(score)));
         }
         matches.into_iter().map(|(_, a)| a).collect()
     }
-    pub fn context(&mut self, p: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
-        self.context_at = Some(p);
+    pub fn context(
+        &mut self,
+        position: Point<Pixels>,
+        folder: Option<PathBuf>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = Some(ActionMenu { position, folder });
         self.popup(Palette, String::new(), w, cx)
     }
     pub fn filter_changed(&mut self, cx: &mut Context<Self>) {
@@ -170,7 +232,7 @@ impl Browser {
         self.suggestions = Default::default();
         self.rename_indices.clear();
         self.rename_items.clear();
-        self.context_at = None;
+        self.context_menu = None;
         self.focus.focus(w, cx);
         cx.notify()
     }
@@ -200,7 +262,7 @@ impl Browser {
                         Storage => "Search drives, mounts and shares…",
                         Settings => "Search settings…",
                         SyntaxTheme => "Search syntax themes…",
-                        Palette if self.context_at.is_some() => "Search actions…",
+                        Palette if self.context_menu.is_some() => "Search actions…",
                         Palette => "Command palette…",
                         Filter => "Search this folder…",
                         Location => "Folder or file path",
@@ -399,6 +461,14 @@ impl Browser {
         }
     }
     pub fn run(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
+        let target = if matches!(a, OpenTab | OpenPane | OpenWindow | ShellHere)
+            || (a == Pin && self.context_menu.is_some())
+        {
+            self.action_folder().cloned()
+        } else {
+            None
+        };
+        let explicit = self.context_menu.take().and_then(|m| m.folder);
         self.dismiss(w, cx);
         self.workspace.input_window = Some(w.window_handle().window_id());
         self.message.clear();
@@ -406,6 +476,20 @@ impl Browser {
         let idx = self.active;
         let grid = self.tab().grid;
         let n = self.tab().selection.len();
+        if let Some(path) = explicit.as_ref() {
+            match a {
+                Open | Other => {
+                    self.workspace.select(Item::Files(idx));
+                    self.choose_dir(path.clone(), a == Other, w, cx);
+                    return;
+                }
+                CopyPath => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                    return;
+                }
+                _ => {}
+            }
+        }
         if matches!(a, Open | Other) && n != 1 {
             self.message = "Select one item first".into();
             return;
@@ -565,6 +649,34 @@ impl Browser {
                     self.active = 1 - idx
                 }
             }
+            OpenTab | OpenPane | OpenWindow | ShellHere => {
+                let Some(path) = target else { return };
+                match a {
+                    OpenTab => self.new_tab(path, cx),
+                    OpenPane => {
+                        if !self.workspace.custom()
+                            && self.panes.len() == 1
+                            && !self.settings.split_below
+                        {
+                            self.choose_dir(path, true, w, cx);
+                        } else {
+                            self.customize(w);
+                            let side = if self.settings.split_below {
+                                Side::Bottom
+                            } else {
+                                Side::Right
+                            };
+                            self.layout_file(Item::Files(idx), path, side, cx);
+                        }
+                    }
+                    OpenWindow => self.folder_window(path, w, cx),
+                    ShellHere => match self.dock.new_shell(path, false, w, cx) {
+                        Ok(()) => self.term_focus.focus(w, cx),
+                        Err(err) => self.message = err.to_string(),
+                    },
+                    _ => unreachable!(),
+                }
+            }
             NewTab => self.new_tab(dir, cx),
             Close if self.workspace.custom() => self.layout_close(Item::Files(idx), w, cx),
             Next if self.workspace.custom() => self.layout_cycle(Item::Files(idx), false, w, cx),
@@ -587,6 +699,7 @@ impl Browser {
                 self.load(idx, true, cx)
             }
             Pin => {
+                let dir = target.unwrap_or(dir);
                 let pins = &mut self.settings.bookmarks;
                 if pins.contains(&dir) {
                     pins.retain(|p| p != &dir)
@@ -628,7 +741,7 @@ impl Browser {
             Paste => {
                 if let Some((paths, cut)) = self.clipboard.clone() {
                     if !self.busy {
-                        self.operate(Operation::Paste(paths, dir, cut), cx);
+                        self.operate(Operation::Paste(paths, explicit.unwrap_or(dir), cut), cx);
                         if cut {
                             self.clipboard = None
                         }
@@ -970,6 +1083,22 @@ impl Browser {
             return;
         }
         if let Some(a) = self.dialog {
+            if self.context_menu.is_some() && m.control && !m.alt {
+                let command = match (key, m.shift) {
+                    ("enter", false) => Some(Other),
+                    ("c", true) => Some(CopyPath),
+                    ("d", false) => Some(Pin),
+                    _ => None,
+                };
+                if let Some(cmd) = command
+                    && self.matches().contains(&cmd)
+                {
+                    self.run(cmd, w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    return;
+                }
+            }
             if a == Filter && matches!(key, "up" | "down") {
                 self.move_result(if key == "up" { -1 } else { 1 }, w, cx);
                 cx.stop_propagation();
@@ -1100,6 +1229,10 @@ impl Cmd {
             WithTerminal => ("File", "Run once in a visible terminal tab."),
             WithoutTerminal => ("File", "Run once without a terminal or output capture."),
             Open => ("File", "Open the selected file or folder."),
+            OpenTab => ("Tabs", "Open the folder in a new tab."),
+            OpenPane => ("Panels", "Open the folder in a new split pane."),
+            OpenWindow => ("Windows", "Open the folder in a separate window."),
+            ShellHere => ("Terminal", "Start a terminal in this folder."),
             NewTab => ("Tabs", "Open a new tab in the current folder."),
             PanelLayout => ("View", "Dock, split or detach a panel."),
             ResetLayout => ("View", "Return all panels to the main window."),
@@ -1159,18 +1292,22 @@ impl Browser {
                 .as_ref()
                 .or_else(|| t.inspected())
                 .is_some_and(editor::supported),
+            OpenTab | OpenPane | OpenWindow | ShellHere => self.action_folder().is_some(),
+            Open | Other | CopyPath
+                if self
+                    .context_menu
+                    .as_ref()
+                    .is_some_and(|m| m.folder.is_some()) =>
+            {
+                true
+            }
             Open => n == 1,
             WithTerminal | WithoutTerminal => {
                 n == 1
                     && t.inspected()
                         .is_some_and(|e| !e.dir && (e.regular || e.link) && e.mode & 0o111 != 0)
             }
-            Other => {
-                n == 1
-                    && t.data
-                        .iter()
-                        .any(|e| e.dir && t.selection.contains(&e.path))
-            }
+            Other => n == 1 && t.inspected().is_some_and(|e| e.dir),
             Rename | Cut | Copy | CopyPath | Trash => n > 0,
             Paste => self.clipboard.is_some(),
             Back => !t.back.is_empty(),

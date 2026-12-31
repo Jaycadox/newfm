@@ -1,0 +1,57 @@
+# Keep fixtures independent from the rest of the suite.
+previous_home=$HOME
+export HOME="$tmp/action-home"
+mkdir -p "$HOME"/{Documents,Downloads,Pictures,Music,Desktop,Videos,Projects}
+export XDG_CONFIG_HOME="$tmp/folder-actions-config"
+mkdir -p "$HOME/Source" "$XDG_CONFIG_HOME/newfm"
+touch "$HOME/Source/original" "$HOME/Documents/document" "$HOME/Downloads/download" "$HOME/Pictures/picture"
+printf '{"bookmarks":["%s/Pictures"]}' "$HOME" >"$XDG_CONFIG_HOME/newfm/settings.json"
+SHELL=/bin/bash "$app" "$HOME/Source" >"$tmp/folder-actions-log" 2>&1 &
+pid=$!
+sleep .9
+folder_menu() {
+    move_cursor "$1" "$2"
+    echo "$1 $2 5" >&3; sleep .08; echo "$1 $2 4" >&3; sleep .2
+}
+copy_selected() {
+    wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 200
+    test "$(wl-paste -n)" = "$1"
+}
+# Use the bookmark and drive rows with an unrelated file selected.
+folder_menu 85 412
+grim bookmark-menu.png
+copy_selected "$HOME/Pictures"
+copy_selected "$HOME/Source/original"
+folder_menu 85 472
+grim drive-menu.png
+copy_selected /
+folder_menu 85 412
+wtype -k Shift_L -s 100 -d 10 'remove bookmark' -s 150 -k Return -s 250
+python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[1]))["bookmarks"] == []
+PY
+folder_menu 85 202
+wtype -k Shift_L -s 100 -d 10 'open terminal here' -s 120 -k Return -s 450 -d 12 'pwd > ~/sidebar-pwd' -k Return -s 250
+grep -Fxq "$HOME/Documents" "$HOME/sidebar-pwd"
+wtype -k Shift_L -s 100 -M ctrl -k grave -m ctrl -s 200
+folder_menu 85 202
+grim folders-menu.png
+click_at 197 285
+sleep .25
+grim folders-tab.png
+copy_selected "$HOME/Documents/document"
+folder_menu 85 172
+click_at 197 282
+sleep .3
+grim folders-pane.png
+copy_selected "$HOME/Downloads/download"
+folder_menu 85 232
+click_at 197 370
+sleep .65
+grim folders-window.png
+test "$(swaymsg -t get_tree | grep -c '"app_id": "newfm"')" = 2
+copy_selected "$HOME/Pictures/picture"
+kill "$pid"; wait "$pid" || true
+pid=
+export HOME="$previous_home"

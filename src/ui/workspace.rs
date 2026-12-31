@@ -415,6 +415,7 @@ impl Browser {
         }
         if self.workspace.input_window == Some(id) {
             self.dialog = None;
+            self.context_menu = None;
             self.workspace.input_window = None
         }
         self.workspace.cancel();
@@ -469,6 +470,15 @@ impl Browser {
             let item = g.active;
             self.layout_select(item, w, cx)
         }
+    }
+    pub fn folder_window(&mut self, path: PathBuf, w: &Window, cx: &mut Context<Self>) {
+        self.customize(w);
+        let source = self.active;
+        self.layout_file(Files(source), path, Side::Tab, cx);
+        let new_tab = Files(self.active);
+        self.active = source;
+        self.workspace.select(Files(source));
+        self.detach_tile(new_tab, cx);
     }
     fn detach_tile(&mut self, item: Item, cx: &mut Context<Self>) {
         let Some(owner) = self.workspace.owner(item) else {

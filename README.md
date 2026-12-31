@@ -87,6 +87,8 @@ Drag a folder, terminal or preview tab to an edge to split a pane, to the middle
 
 Tabs and the path bar use separate rows by default. Enable **Combine tabs and toolbar** in Settings to move the path and navigation controls into the tab row in wide panes. This works independently of **Folders and files**, including in custom layouts. Click an ancestor to navigate there, or click the current folder to edit the path. Drag the folder icon to move the tab. Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs in the current group.
 
+Right-click a place, bookmark, mounted drive, breadcrumb, or folder to open it in a new tab, pane, or window. Middle-click opens a tab directly. The searchable menu also lets you start a terminal there, copy the path, or add or remove a bookmark. **Open in new pane** respects the split direction and preserves existing panes. **Open folder in other pane** reuses the opposite side of a two-pane view.
+
 Right-click a tab or use the layers button for **Panel layout**. **Move to new window** detaches the tab. Use the same menu to transfer a tab to another open window. Closing a secondary window docks its panels back into the main window. Closing the main window exits NewFM.
 
 There is one preview across all windows. It follows the active file tab by default. Choose **Link preview to this tab** on a folder to keep following its selection while working elsewhere. **Follow active file tab** releases that link. Pinning holds an individual file instead.

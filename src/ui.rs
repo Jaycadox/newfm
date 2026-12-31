@@ -7,6 +7,34 @@ use crate::layout::Item;
 use Cmd::*;
 use drag::Destination;
 use motion::Surface;
+// Attach to any folder-bearing control, including virtualized picker rows.
+// Capture the path rather than a row number that can change after a refresh.
+fn folder_actions<E: InteractiveElement>(
+    element: E,
+    view: WeakEntity<Browser>,
+    path: PathBuf,
+    pane: Option<usize>,
+) -> E {
+    let middle = view.clone();
+    let tab = path.clone();
+    element
+        .on_mouse_down(MouseButton::Right, move |ev, w, cx| {
+            cx.stop_propagation();
+            let _ = view.update(cx, |s, cx| {
+                s.active = pane.unwrap_or_else(|| s.local_pane(w));
+                s.context(ev.position, Some(path.clone()), w, cx);
+            });
+        })
+        .on_mouse_down(MouseButton::Middle, move |_, w, cx| {
+            cx.stop_propagation();
+            let _ = middle.update(cx, |s, cx| {
+                s.active = pane.unwrap_or_else(|| s.local_pane(w));
+                s.dismiss(w, cx);
+                s.new_tab(tab.clone(), cx)
+            });
+        })
+}
+
 const SIDEBAR_INDENT: f32 = 31.;
 const SIDEBAR_LABEL: f32 = SIDEBAR_INDENT + 19. + 8.;
 const BG: u32 = 0x151718;
@@ -385,7 +413,8 @@ impl Browser {
         };
         button((a.key(), i))
             .when_some(destination, |d, p| {
-                d.on_hover(prefetch::hover(cx.weak_entity(), p.to_owned(), None))
+                folder_actions(d, cx.weak_entity(), p.to_owned(), Some(i))
+                    .on_hover(prefetch::hover(cx.weak_entity(), p.to_owned(), None))
             })
             .tooltip(move |w, cx| {
                 gpui::component::tooltip::Tooltip::new(format!("{}    {}", a.name(), key_label(a)))
@@ -402,6 +431,14 @@ impl Browser {
                     s.run(a, w, cx)
                 }),
             )
+    }
+    fn local_pane(&self, w: &Window) -> usize {
+        if self.workspace.visible(w, self.active) {
+            return self.active;
+        }
+        (0..self.panes.len())
+            .find(|&i| self.workspace.visible(w, i))
+            .unwrap_or(self.active)
     }
     fn sidebar(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let tile = self.workspace.rect(w, Item::Places);
@@ -520,6 +557,7 @@ impl Browser {
                         .gap_2()
                         .cursor_pointer()
                         .id((section, index))
+                        .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), None))
                         .on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
                         .hover(|s| s.bg(rgb(HOVER)))
                         .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
@@ -553,7 +591,11 @@ impl Browser {
                             )
                         })
                         .map(|d| drag::source(d, cx.weak_entity(), None, path.clone(), true))
-                        .on_click(cx.listener(move |s, _, w, cx| {
+                        .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                            if event.is_right_click() {
+                                return;
+                            }
+                            s.active = s.local_pane(w);
                             s.workspace.select(Item::Files(s.active));
                             s.focus.focus(w, cx);
                             s.go(path.clone(), true, cx)
@@ -866,6 +908,7 @@ impl Browser {
                         )
                     })
                     .child(label(p))
+                    .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), Some(i)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -1284,13 +1327,19 @@ impl Browser {
                 cx.stop_propagation();
                 let _ = right.update(cx, |s, cx| {
                     if i == PREVIEW {
+                        if let Some(t) = &s.folder_preview
+                            && j < t.ids.len()
+                            && t.entry(j).dir
+                        {
+                            s.context(ev.position, Some(t.entry(j).path.clone()), w, cx);
+                        }
                         return;
                     }
                     s.active = i;
                     if !s.tab().selection.contains(&s.tab().entry(j).path) {
                         s.tab_mut().pick(j, false, false)
                     }
-                    s.context(ev.position, w, cx)
+                    s.context(ev.position, None, w, cx)
                 });
             });
         if let Some(path) = dest {
@@ -1834,7 +1883,7 @@ impl Browser {
                 cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
                     s.active = i;
                     s.tab_mut().selection.clear();
-                    s.context(ev.position, w, cx)
+                    s.context(ev.position, None, w, cx)
                 }),
             );
         if self.active == i
@@ -2485,8 +2534,8 @@ impl Browser {
         if a == Git {
             return self.git_panel(w, cx);
         }
-        if let Some(pos) = self.context_at {
-            return self.context_menu(pos - content_bounds(w).origin, w, cx);
+        if let Some(menu) = &self.context_menu {
+            return self.context_menu(menu.position - content_bounds(w).origin, w, cx);
         }
         if a == Filter {
             let tile = self.workspace.rect(w, Item::Files(self.active));
@@ -2827,7 +2876,7 @@ impl Browser {
                         }
                         if location {
                             let p = dirs.get(i).unwrap().clone();
-                            return line
+                            return folder_actions(line, view.clone(), p.clone(), None)
                                 .on_hover(prefetch::hover(view.clone(), p.clone(), None))
                                 .child(folder_for(&places, &mounts, &p, 16.))
                                 .child(div().flex_1().truncate().child(label(&p)))
@@ -3248,7 +3297,11 @@ impl Browser {
         panel
     }
     fn context_menu(&self, pos: Point<Pixels>, w: &Window, cx: &Context<Self>) -> Div {
-        let acts = self.matches();
+        let acts = self
+            .matches()
+            .into_iter()
+            .map(|a| (a, self.action_name(a)))
+            .collect::<Vec<_>>();
         let n = acts.len();
         let active = self.highlight;
         let entity = cx.weak_entity();
@@ -3286,7 +3339,7 @@ impl Browser {
             let list = uniform_list("context-actions", n, move |range, _, _| {
                 range
                     .map(|j| {
-                        let act = acts[j];
+                        let (act, title) = acts[j];
                         let view = entity.clone();
                         row()
                             .h(px(28.))
@@ -3299,7 +3352,7 @@ impl Browser {
                             .id(("action", j))
                             .hover(|d| d.bg(rgb(color)))
                             .child(icon(act.icon(), 14., if j == active { TEXT } else { SOFT }))
-                            .child(div().flex_1().truncate().child(act.name()))
+                            .child(div().flex_1().truncate().child(title))
                             .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))))
                             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                                 let _ = view.update(cx, |s, cx| s.run(act, w, cx));
@@ -3453,7 +3506,12 @@ impl Browser {
     }
     fn folder_panel(&self, panel: Div, t: &Tab, w: &Window, cx: &Context<Self>) -> Div {
         let n = t.ids.len();
-        let area = self.file_area(col().flex_1(), PREVIEW, w, cx);
+        let area = folder_actions(
+            self.file_area(col().flex_1(), PREVIEW, w, cx),
+            cx.weak_entity(),
+            t.path.clone(),
+            None,
+        );
         let status = if let Some(err) = &t.error {
             err.clone()
         } else if t.loading {
@@ -4069,6 +4127,7 @@ impl Browser {
                         body = body.child(
                             line(j)
                                 .cursor_pointer()
+                                .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), None))
                                 .child(icon("source-repository", 15., SOFT))
                                 .child(div().w(px(156.)).truncate().child(branch.clone()))
                                 .child(small(path.display().to_string()).flex_1())
@@ -4090,12 +4149,14 @@ impl Browser {
                     body,
                     cx,
                 ))
-                .child(
-                    footer()
-                        .px_3()
-                        .child(small(g.last.clone()).flex_1())
-                        .child(small(g.root.display().to_string()).max_w(px(270.))),
-                );
+                .child(footer().px_3().child(small(g.last.clone()).flex_1()).child(
+                    folder_actions(
+                        small(g.root.display().to_string()).max_w(px(270.)),
+                        cx.weak_entity(),
+                        g.root.clone(),
+                        None,
+                    ),
+                ));
             return div()
                 .absolute()
                 .inset_0()
@@ -4632,7 +4693,7 @@ impl Browser {
             .id((if side { "drive" } else { "volume" }, idx))
             .when_some(v.path.as_ref(), |d, path| {
                 drag::target(
-                    d,
+                    folder_actions(d, cx.weak_entity(), path.clone(), None),
                     cx.weak_entity(),
                     Destination::Folder(path.clone()),
                     self.tint(),
@@ -4665,6 +4726,7 @@ impl Browser {
                 MouseButton::Left,
                 cx.listener(move |s, _, w, cx| {
                     cx.stop_propagation();
+                    s.active = s.local_pane(w);
                     s.open_volume(&target, w, cx)
                 }),
             );

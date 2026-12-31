@@ -229,7 +229,7 @@ struct Browser {
     rename_indices: std::collections::HashMap<PathBuf, usize>,
     rename_items: Vec<(PathBuf, bool)>,
     dialog: Option<Cmd>,
-    context_at: Option<Point<Pixels>>,
+    context_menu: Option<ActionMenu>,
     // None when closed, otherwise the last folder the inspector followed.
     inspector_dir: Option<PathBuf>,
     pinned: Option<Entry>,
@@ -523,7 +523,7 @@ impl Browser {
             rename_indices: Default::default(),
             rename_items: vec![],
             dialog: None,
-            context_at: None,
+            context_menu: None,
             inspector_dir: None,
             pinned: None,
             pinned_parent: None,
