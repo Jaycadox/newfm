@@ -1,4 +1,6 @@
 mod admin;
+mod checks;
+mod code_io;
 mod commands;
 mod editor;
 mod executable;
@@ -215,6 +217,7 @@ struct Browser {
     xdnd: Option<xdnd::Export>,
     window_drag: Option<Point<Pixels>>,
     editor: Option<editor::Editor>,
+    code: Option<ui::code::Draft>,
     scrub: video::Scrub,
     git_page: usize,
     git_wait: bool,
@@ -323,6 +326,9 @@ fn watch_dirs() -> (
 }
 impl Browser {
     fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.code_guard(cx) {
+            return false;
+        }
         if self.busy {
             self.message = "Waiting for file operation to finish".into();
             cx.notify();
@@ -519,6 +525,7 @@ impl Browser {
             xdnd: None,
             window_drag: None,
             editor: None,
+            code: None,
             scrub: Default::default(),
             git_page: 0,
             git_wait: false,
@@ -1037,6 +1044,12 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--newfm-apply")
+    {
+        std::process::exit(if code_io::apply_copy().is_ok() { 0 } else { 1 });
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--newfm-mesh")

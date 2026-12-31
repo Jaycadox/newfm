@@ -905,6 +905,9 @@ impl Browser {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|s, _, _, cx| {
+                                        if s.code.is_some() {
+                                            return;
+                                        }
                                         if s.pinned.take().is_none() {
                                             s.pinned = s.source_tab().previewed(&s.peek).cloned()
                                         }
@@ -1531,6 +1534,9 @@ impl Browser {
                                             Files(i) if s.workspace.follow != Some(i) => Some(i),
                                             _ => None,
                                         }
+                                    }
+                                    if s.code.is_some() {
+                                        return;
                                     }
                                     s.pinned = None;
                                     s.inspector_dir = Some(s.source_tab().path.clone());

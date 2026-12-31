@@ -2,6 +2,7 @@ pub(crate) mod appearance;
 pub(crate) mod sidebar;
 use appearance::{dp, palette, units};
 mod chrome;
+pub(crate) mod code;
 mod dock;
 mod drag;
 pub(crate) mod property_panel;
@@ -2246,7 +2247,7 @@ impl Render for Browser {
                     }
                 },
             ));
-            if self.strip_visible {
+            if self.strip_visible && self.code.is_none() {
                 root = root.child(self.carousel(w, cx))
             }
         } else if self.inspector_dir.is_some() {
@@ -2313,6 +2314,7 @@ impl Render for Browser {
         {
             root = root.child(self.overlay(a, w, cx))
         }
+        let root = self.code_prompt(root, w, cx);
         self.with_prompts(chrome::decorate(drag::platform(root, w, cx), w, cx), cx)
     }
 }
@@ -2482,6 +2484,12 @@ impl Browser {
                 "Keep pins at the top while scrolling",
                 s.sticky_pins,
             ),
+            (
+                "console",
+                "Vim mode",
+                "Modal editing in text previews",
+                s.vim,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -2536,7 +2544,8 @@ impl Browser {
                                 8 => s.split_below = !on,
                                 9 => s.common_sense = !on,
                                 10 => s.mounts_first = !on,
-                                _ => s.sticky_pins = !on,
+                                11 => s.sticky_pins = !on,
+                                _=> s.vim = !on,
                             }
                             b.persist(cx);
                             if i == 3 {
@@ -3097,6 +3106,10 @@ impl Browser {
 
 impl Browser {
     pub fn close_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.code_guard(cx) {
+            return;
+        }
+        self.code = None;
         if self.full {
             self.toggle_full(w, cx);
         }
@@ -3222,6 +3235,9 @@ impl Browser {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|s, _, w, cx| {
+                                        if s.code.is_some() {
+                                            return;
+                                        }
                                         if s.pinned.take().is_some() {
                                             cx.notify()
                                         } else {
@@ -3232,6 +3248,9 @@ impl Browser {
                         )
                     }),
             );
+        }
+        if self.code.is_some() {
+            return self.code_panel(panel, w, cx);
         }
         panel = panel.child(
             navigation().px_3().child(small(
@@ -3369,8 +3388,29 @@ impl Browser {
                     .child(
                         footer()
                             .px_3()
+                            .gap_2()
                             .child(small(name).flex_1())
-                            .child(small(e.bytes())),
+                            .child(small(e.bytes()))
+                            .when(e.regular && !e.link && !media::archive(&e.ext), |d| {
+                                d.child(
+                                    button("code-edit")
+                                        .w_auto()
+                                        .px_2()
+                                        .gap_1()
+                                        .child(icon("pencil", 14., appearance::palette().text))
+                                        .child("Edit")
+                                        .tooltip(|w, cx| {
+                                            gpui::component::tooltip::Tooltip::new(
+                                                "Edit text    Ctrl+E",
+                                            )
+                                            .build(w, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|s, _, w, cx| s.start_code(w, cx)),
+                                        ),
+                                )
+                            }),
                     );
             }
             if thumbs::video(&e.ext) || media::audio(&e.ext) {

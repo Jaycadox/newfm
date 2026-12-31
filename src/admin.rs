@@ -57,7 +57,7 @@ fn admin_file(path: &Path) -> Result<File> {
     let rest = uri.strip_prefix("file:").context("Expected a local path")?;
     Ok(File::for_uri(&format!("admin:{rest}")))
 }
-fn authorize(path: &Path) -> Result<File> {
+pub(crate) fn authorize(path: &Path) -> Result<File> {
     let file = admin_file(path)?;
     ensure!(
         file.has_uri_scheme("admin"),

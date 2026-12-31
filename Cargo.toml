@@ -39,6 +39,8 @@ roxmltree="0.21"
 gio = "0.22"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.41"
+zeroize = "1"
+toml = "1"
 [profile.dev]
 debug=0
 [profile.release]

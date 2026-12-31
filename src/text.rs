@@ -541,3 +541,36 @@ fn recolor_without_reopening_file() {
     assert_eq!(dark.lines[0].content, light.lines[0].content);
     assert_ne!(dark.lines[0].colors, light.lines[0].colors);
 }
+
+// Editor offsets refer to the original UTF-8 bytes, including tabs.
+pub fn edit_colors(
+    language: &str,
+    scheme: Scheme,
+    data: &str,
+    live: impl Fn() -> bool,
+) -> Vec<(Range<usize>, u32)> {
+    let syntax = SYNTAXES
+        .find_syntax_by_name(language)
+        .unwrap_or_else(|| SYNTAXES.find_syntax_plain_text());
+    let mut painter = HighlightLines::new(syntax, THEMES.get(scheme));
+    let mut spans = Vec::new();
+    let mut base = 0;
+    for line in data.split_inclusive('\n').take(8000) {
+        if !live() || spans.len() >= 32000 {
+            break;
+        }
+        if line.len() <= 4096
+            && let Ok(parts) = painter.highlight_line(line, &SYNTAXES)
+        {
+            let mut pos = base;
+            for (style, part) in parts {
+                if !part.trim().is_empty() {
+                    spans.push((pos..pos + part.len(), color(style.foreground)));
+                }
+                pos += part.len();
+            }
+        }
+        base += line.len();
+    }
+    spans
+}

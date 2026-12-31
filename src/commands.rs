@@ -500,6 +500,11 @@ impl Browser {
         }
     }
     pub fn run(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
+        if self.code.is_some() && matches!(a, Info | PinPreview | EditImage) {
+            self.workspace.select(Item::Preview);
+            cx.notify();
+            return;
+        }
         let target = if matches!(a, OpenTab | OpenPane | OpenWindow | ShellHere)
             || (a == Pin && self.context_menu.is_some())
         {
@@ -947,6 +952,9 @@ impl Browser {
             w.prevent_default();
             return;
         }
+        if self.code_keys(e, w, cx) {
+            return;
+        }
         self.route_window_keys(w, cx);
         let fullscreen = self.workspace.full_window == Some(w.window_handle().window_id());
         if self.dialog.is_none() && m.control && key == "l" && m.shift {
@@ -1211,8 +1219,10 @@ impl Browser {
                     }
                 } else {
                     self.dismiss(w, cx);
-                    self.pinned = None;
-                    self.inspector_dir = Some(self.tab().path.clone());
+                    if self.code.is_none() {
+                        self.pinned = None;
+                        self.inspector_dir = Some(self.tab().path.clone());
+                    }
                     cx.notify()
                 }
                 cx.stop_propagation();
