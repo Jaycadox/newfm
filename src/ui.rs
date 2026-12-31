@@ -2380,6 +2380,66 @@ fn marked(text: &'static str, query: &str, on: bool) -> StyledText {
     StyledText::new(text).with_highlights(ranges)
 }
 impl Browser {
+    fn preset_row(&self, cx: &Context<Self>) -> Div {
+        let mut line = row()
+            .h(dp(40.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(palette().line))
+            .child(icon("layers", 16., palette().soft))
+            .child(div().flex_1().truncate().child("Preset"));
+        let mut matched = false;
+        let choices = [
+            (
+                Preset::Default,
+                "Default",
+                "Graphite · Double-click folders · One list · Terminal on output",
+            ),
+            (
+                Preset::Advanced,
+                "Advanced",
+                "OLED Black · Compact rows · Single-click folders · Vertical split · No automatic terminal · Detach on close",
+            ),
+        ];
+        let choices = choices.map(|(preset, label, hint)| {
+            let active = self.settings.matches_preset(preset);
+            matched |= active;
+            button(("preset", preset as usize))
+                .w_auto()
+                .px_2()
+                .child(label)
+                .when(active, |d| d.bg(self.tint()))
+                .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, _, cx| {
+                        if active {
+                            return;
+                        }
+                        let hidden = s.settings.hidden;
+                        s.settings.apply_preset(preset);
+                        s.theme_gallery = false;
+                        s.scale_drag = None;
+                        appearance::apply(&s.settings, cx);
+                        s.refresh_code_mode(cx);
+                        s.color_code(cx);
+                        if hidden != s.settings.hidden {
+                            s.reproject(cx);
+                        } else {
+                            s.refresh_folder_order(cx);
+                        }
+                        s.persist(cx);
+                    }),
+                )
+        });
+        if !matched {
+            line = line.child(small("Custom"));
+        }
+        line.children(choices)
+    }
+
     fn preferences(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
         let s = &self.settings;
         let body = col()
@@ -2389,7 +2449,10 @@ impl Browser {
             .overflow_y_scroll()
             .max_h(px(f32::from(content_bounds(w).size.height) - units(130.)));
         let query = self.query.to_lowercase();
+        let presets = "presets default advanced custom".contains(&query);
+        let body = body.when(presets, |d| d.child(self.preset_row(cx)));
         let (mut body, mut found) = self.appearance(body, &query, w, cx);
+        found |= presets;
         let filter_by_name = !"syntax theme highlighting code colors text preview".contains(&query);
         if !filter_by_name || !text::matches(&query).is_empty() {
             found = true;

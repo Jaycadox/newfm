@@ -603,4 +603,5 @@ source scripts/check-formats
 source scripts/check-workspace
 kill "$pid"; wait "$pid" || true
 pid=
+source scripts/check-presets
 source scripts/check-appearance

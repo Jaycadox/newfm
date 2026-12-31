@@ -113,8 +113,8 @@ fn read_layout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FolderLayout, D
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PinMode {
-    #[default]
     Sticky,
+    #[default]
     Scroll,
     IconOnly,
 }
@@ -641,6 +641,107 @@ mod tests {
         Ok(())
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Default,
+    Advanced,
+}
+
+impl Preset {
+    fn settings(self) -> Settings {
+        match self {
+            Self::Default => Settings::default(),
+            Self::Advanced => Settings {
+                ui_theme: "OLED Black".into(),
+                compact: true,
+                single_click_folders: true,
+                combine_toolbar: true,
+                pin_mode: PinMode::Sticky,
+                folder_layout: FolderLayout::Vertical,
+                program_terminal: crate::terminal::ProgramTerminal::Never,
+                close_program: crate::terminal::CloseAction::Detach,
+                ..Settings::default()
+            },
+        }
+    }
+}
+
+impl Settings {
+    // Only preferences exposed in the settings panel belong to a preset.
+    pub fn apply_preset(&mut self, preset: Preset) {
+        *self = Self {
+            views: std::mem::take(&mut self.views),
+            bookmarks: std::mem::take(&mut self.bookmarks),
+            sidebar: std::mem::take(&mut self.sidebar),
+            columns: self.columns,
+            sort: self.sort,
+            reverse: self.reverse,
+            ..preset.settings()
+        };
+    }
+
+    // Derive the indicator from current values so an individual change never
+    // leaves a stale preset selected, even after a restart.
+    pub fn matches_preset(&self, preset: Preset) -> bool {
+        let p = preset.settings();
+        self.ui_theme == p.ui_theme
+            && self.ui_scale == p.ui_scale
+            && self.accent == p.accent
+            && self.syntax_theme == p.syntax_theme
+            && self.compact == p.compact
+            && self.no_previews == p.no_previews
+            && self.large == p.large
+            && self.hidden == p.hidden
+            && self.single_click_folders == p.single_click_folders
+            && self.single_click_files == p.single_click_files
+            && self.no_sidebar == p.no_sidebar
+            && self.combine_toolbar == p.combine_toolbar
+            && self.split_below == p.split_below
+            && self.common_sense == p.common_sense
+            && self.mounts_first == p.mounts_first
+            && self.pin_mode == p.pin_mode
+            && self.vim == p.vim
+            && self.folder_layout == p.folder_layout
+            && self.terminal_side == p.terminal_side
+            && self.preview_side == p.preview_side
+            && self.program_terminal == p.program_terminal
+            && self.close_program == p.close_program
+    }
+}
+
+#[test]
+fn presets_preserve_personal_data_and_track_custom_changes() {
+    let mut s = Settings::default();
+    assert!(s.matches_preset(Preset::Default));
+    assert_eq!(s.pin_mode, PinMode::Scroll);
+    s.bookmarks.push("/work".into());
+    s.views.push(("/work".into(), true));
+    s.sort = Sort::Name;
+    s.reverse = false;
+    s.columns[1].width = 143;
+    s.sidebar = serde_json::from_str(r#"{"categories":["Storage","Places","Bookmarks"]}"#).unwrap();
+    let original = serde_json::to_value(&s).unwrap();
+    s.vim = true;
+    s.ui_scale = 125;
+    s.hidden = false;
+    s.no_sidebar = true;
+    assert!(!s.matches_preset(Preset::Default));
+    s.apply_preset(Preset::Advanced);
+    assert!(s.matches_preset(Preset::Advanced));
+    assert_eq!(s.ui_theme, "OLED Black");
+    assert!(s.compact && s.combine_toolbar && s.single_click_folders && !s.single_click_files);
+    assert_eq!(s.folder_layout, FolderLayout::Vertical);
+    assert_eq!(s.pin_mode, PinMode::Sticky);
+    assert_eq!(s.program_terminal, crate::terminal::ProgramTerminal::Never);
+    assert_eq!(s.close_program, crate::terminal::CloseAction::Detach);
+    let mut restored: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+    assert!(restored.matches_preset(Preset::Advanced));
+    restored.accent = 2;
+    assert!(!restored.matches_preset(Preset::Advanced));
+    restored.apply_preset(Preset::Default);
+    assert_eq!(serde_json::to_value(restored).unwrap(), original);
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -861,7 +962,7 @@ fn single_click_migrates_to_folders_only() {
 #[test]
 fn pin_modes_migrate_and_round_trip() {
     for (json, mode) in [
-        ("{}", PinMode::Sticky),
+        ("{}", PinMode::Scroll),
         (r#"{"sticky_pins":true}"#, PinMode::Sticky),
         (r#"{"sticky_pins":false}"#, PinMode::Scroll),
     ] {
