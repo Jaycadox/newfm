@@ -6546,6 +6546,7 @@ impl Browser {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let target = v.clone();
+        let menu = v.clone();
         let action = v.clone();
         let caption = if v.application.is_some() {
             format!("{}  ·  {}  ·  {}", v.name, v.kind(), v.state())
@@ -6568,8 +6569,25 @@ impl Browser {
             .child(v.name.clone());
         let mut r = row()
             .id((if side { "drive" } else { "volume" }, idx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    s.active = s.local_pane(w);
+                    s.volume_context(ev.position, menu.clone(), w, cx)
+                }),
+            )
             .when_some(v.path.as_ref(), |d, path| {
-                let d = folder_actions(d, cx.weak_entity(), path.clone(), None);
+                let tab = path.clone();
+                let d = d.on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.active = s.local_pane(w);
+                        s.dismiss(w, cx);
+                        s.new_tab(tab.clone(), cx)
+                    }),
+                );
                 if v.application.is_some() {
                     d
                 } else {

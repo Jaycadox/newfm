@@ -64,6 +64,10 @@ commands! {
  SystemSearch,"System search","search","ctrl-shift-f";
  DiskUsage,"Disk usage","hard-drive","";
  Storage,"Storage","hard-drive","ctrl-shift-d";
+ BootMedia,"Boot media","usb-flash-drive","";
+ MountVolume,"Mount","plus","";
+ UnmountVolume,"Unmount","eject","";
+ CopyDevicePath,"Copy device path","copy","";
 
  OpenTab,"Open in new tab","plus","";
  NewTab,"New tab","plus","ctrl-t";
@@ -108,7 +112,13 @@ pub struct PickerPage {
     gallery: bool,
 }
 
+struct VolumeActions {
+    volume: storage::Volume,
+    device: Option<flash::Device>,
+    ticket: Arc<()>,
+}
 pub struct ActionMenu {
+    volume: Option<Box<VolumeActions>>,
     pub position: Point<Pixels>,
     // None uses the current list selection, including multi-selection.
     folder: Option<PathBuf>,
@@ -141,7 +151,17 @@ impl Browser {
         }
     }
     pub fn action_name(&self, cmd: Cmd) -> &'static str {
-        if cmd == Pin
+        if cmd == BootMedia && self.context_menu.is_some() {
+            if self
+                .context_menu
+                .as_ref()
+                .is_some_and(|m| m.volume.is_some())
+            {
+                "Write disk image…"
+            } else {
+                "Create boot media…"
+            }
+        } else if cmd == Pin
             && self.context_menu.is_some()
             && let Some(path) = self.action_folder()
         {
@@ -160,6 +180,23 @@ impl Browser {
         let mut buf = vec![];
         let candidates: &[Cmd] = match &self.context_menu {
             None => ALL,
+            Some(menu) if menu.volume.is_some() => &[
+                Open,
+                OpenTab,
+                OpenPane,
+                OpenWindow,
+                Other,
+                MountVolume,
+                UnmountVolume,
+                DiskUsage,
+                ShellHere,
+                Pin,
+                CopyPath,
+                CopyDevicePath,
+                Paste,
+                Properties,
+                BootMedia,
+            ],
             Some(menu) if menu.folder.as_deref() == Some(recycle::place()) => {
                 &[Open, OpenTab, OpenPane, OpenWindow, ClearTrash]
             }
@@ -171,6 +208,7 @@ impl Browser {
                 Open,
                 RestoreTrash,
                 InstallLocal,
+                BootMedia,
                 WindowsOptions,
                 ConvertFiles,
                 OpenArchive,
@@ -224,6 +262,7 @@ impl Browser {
             })
             .filter(|&&a| match a {
                 Palette => false,
+                MountVolume | UnmountVolume | CopyDevicePath => self.context_menu.is_some(),
                 WithTerminal | WithoutTerminal => {
                     self.available(a)
                         && self.context_menu.as_ref().is_none_or(|menu| {
@@ -253,6 +292,53 @@ impl Browser {
         }
         matches.into_iter().map(|(_, a)| a).collect()
     }
+    pub fn volume_context(
+        &mut self,
+        position: Point<Pixels>,
+        volume: storage::Volume,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if volume.application.is_some() {
+            self.context(position, volume.path, w, cx);
+            return;
+        }
+        let node = volume.device.clone();
+        let probe = node.starts_with("/dev/") && !volume.network;
+        let ticket = Arc::new(());
+        let token = Arc::downgrade(&ticket);
+        self.context_menu = Some(ActionMenu {
+            position,
+            folder: volume.path.clone(),
+            terminal: self.settings.program_terminal,
+            volume: Some(Box::new(VolumeActions {
+                volume,
+                device: None,
+                ticket,
+            })),
+        });
+        self.popup(Palette, String::new(), w, cx);
+        if probe {
+            let job = cx
+                .background_executor()
+                .spawn(async move { flash::Device::for_node(&node) });
+            cx.spawn(async move |view, cx| {
+                if let Some(device) = job.await
+                    && let Some(ticket) = token.upgrade()
+                {
+                    let _ = view.update(cx, |s, cx| {
+                        if let Some(v) = s.context_menu.as_mut().and_then(|m| m.volume.as_mut())
+                            && Arc::ptr_eq(&v.ticket, &ticket)
+                        {
+                            v.device = Some(device);
+                            cx.notify()
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+    }
     pub fn context(
         &mut self,
         position: Point<Pixels>,
@@ -264,6 +350,7 @@ impl Browser {
             .then(|| self.tab().inspected().unwrap().path.clone());
         self.context_menu = Some(ActionMenu {
             position,
+            volume: None,
             folder,
             terminal: self.settings.program_terminal,
         });
@@ -709,7 +796,9 @@ impl Browser {
         } else {
             None
         };
-        let explicit = self.context_menu.take().and_then(|m| m.folder);
+        let mut menu = self.context_menu.take();
+        let volume = menu.as_mut().and_then(|m| m.volume.take());
+        let explicit = menu.and_then(|m| m.folder);
         self.dismiss(w, cx);
         self.workspace.input_window = Some(w.window_handle().window_id());
         self.message.clear();
@@ -792,6 +881,30 @@ impl Browser {
             return;
         }
         match a {
+            BootMedia => {
+                let device = volume.and_then(|v| v.device);
+                let path = if device.is_none() {
+                    self.boot_image()
+                } else {
+                    None
+                };
+                self.open_tool(ui::tools::Kind::Media, Side::Tab, path, w, cx);
+                if let Some(device) = device {
+                    self.media_select(device, w, cx)
+                }
+            }
+            MountVolume | UnmountVolume | CopyDevicePath => {
+                if let Some(v) = volume {
+                    let v = v.volume;
+                    if a == CopyDevicePath {
+                        cx.write_to_clipboard(ClipboardItem::new_string(v.device))
+                    } else if (a == MountVolume && v.mountable())
+                        || (a == UnmountVolume && v.detachable())
+                    {
+                        self.volume_action(&v, w, cx)
+                    }
+                }
+            }
             ConvertFiles => self.convert_files(
                 if self.available(a) {
                     self.selected()
@@ -1694,6 +1807,13 @@ impl Cmd {
                 "Tools",
                 "Convert and compress files, crop or trim video and extract audio.",
             ),
+            BootMedia => (
+                "Tools",
+                "Flash a disk image, ISO or Windows installer to a USB drive, SD card or blank disc.",
+            ),
+            MountVolume => ("Storage", "Mount this volume."),
+            UnmountVolume => ("Storage", "Flush pending writes and unmount this volume."),
+            CopyDevicePath => ("Storage", "Copy this volume’s device path."),
             PackageManager => (
                 "Tools",
                 "Package manager · Discover apps, install software and check for updates.",
@@ -1818,12 +1938,36 @@ impl Cmd {
     }
 }
 impl Browser {
+    pub fn boot_image(&self) -> Option<PathBuf> {
+        let t = self.tab();
+        if t.selection.len() != 1
+            || self.archives.find(&t.path).is_some()
+            || t.path == recycle::place()
+        {
+            return None;
+        }
+        t.inspected()
+            .filter(|e| e.regular && !e.link && flash::supported(&e.path))
+            .map(|e| e.path.clone())
+    }
     pub fn available(&self, a: Cmd) -> bool {
+        if let Some(v) = self.context_menu.as_ref().and_then(|m| m.volume.as_ref()) {
+            return match a {
+                BootMedia => v.device.is_some(),
+                MountVolume => v.volume.mountable(),
+                UnmountVolume => v.volume.detachable(),
+                CopyDevicePath => !v.volume.device.is_empty(),
+                Paste => v.volume.path.is_some() && self.clipboard.is_some(),
+                _ => v.volume.path.is_some(),
+            };
+        }
         let t = self.tab();
         let n = t.selection.len();
         let inside = self.archives.find(&t.path).is_some();
         let archive = n == 1 && t.inspected().is_some_and(archives::supported);
         match a {
+            BootMedia => self.context_menu.is_none() || self.boot_image().is_some(),
+            MountVolume | UnmountVolume | CopyDevicePath => false,
             DeleteNow => n > 0 && !inside,
             RestoreTrash => n > 0 && t.path == recycle::place(),
             ClearTrash => self

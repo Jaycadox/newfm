@@ -2,6 +2,7 @@
 use super::*;
 use crate::layout::Side;
 use std::collections::HashMap;
+mod boot;
 mod export;
 mod search;
 mod services;
@@ -18,10 +19,13 @@ pub enum Kind {
     Tasks,
     Services,
     Software,
+    Media,
 }
 use Kind::*;
 impl Kind {
-    pub const ALL: &'static [Self] = &[Search, Usage, Windows, Convert, Tasks, Services, Software];
+    pub const ALL: &'static [Self] = &[
+        Search, Usage, Windows, Convert, Tasks, Services, Software, Media,
+    ];
     pub fn command(self) -> Cmd {
         match self {
             Search => SystemSearch,
@@ -31,6 +35,7 @@ impl Kind {
             Tasks => TaskManager,
             Services => ServiceManager,
             Software => PackageManager,
+            Media => BootMedia,
         }
     }
     pub fn title(self) -> &'static str {
@@ -47,6 +52,7 @@ impl Kind {
             Services => "Filter services…",
             Software => "Search packages…",
             Convert => "Source file path…",
+            Media => "Disk image path · ISO, IMG, RAW, DD…",
             Windows => "Executable path or search Steam games…",
         }
     }
@@ -60,6 +66,7 @@ pub struct Tools {
     tasks: tasks::Monitor,
     services: services::ServicesView,
     software: software::Store,
+    media: boot::Studio,
 }
 struct Page {
     input: Entity<InputState>,
@@ -72,7 +79,7 @@ struct Page {
 }
 impl Tools {
     pub fn running(&self, k: Kind) -> bool {
-        k == Convert && self.export.running.is_some()
+        k == Convert && self.export.running.is_some() || k == Media && self.media.running.is_some()
     }
     pub fn busy(&self) -> bool {
         Kind::ALL.iter().any(|&k| self.running(k))
@@ -85,6 +92,9 @@ impl Tools {
             self.export = Default::default()
         }
         self.pages.remove(&k);
+        if k == Media {
+            self.media = Default::default()
+        }
         if k == Software {
             self.software = Default::default()
         }
@@ -205,6 +215,7 @@ impl Browser {
                 match k {
                     Search | Usage => s.query_index(k, cx),
                     Windows | Convert => {}
+                    Media => s.media_edited(),
                     Tasks => s.task_filter(cx),
                     Services => s.units_filter(cx),
                     Software => s.filter_packages(cx),
@@ -246,6 +257,7 @@ impl Browser {
                 files.sort();
                 self.export_load(files, w, cx)
             }
+            Media if new || path.is_some() => self.media_open(path, w, cx),
             Services if new => self.units_refresh(true, cx),
             Software if new || path.is_some() => self.software_open(path, cx),
             Windows if new || path.is_some() => self.windows_load(path, w, cx),
@@ -284,6 +296,7 @@ impl Browser {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         match key {
+            "escape" if k == Media && self.media_escape(w, cx) => {}
             "escape" if editing => self.tools.focus(k, w, cx),
             "enter" if k == Convert && m.control => {
                 self.export_key(key, true, w, cx);
@@ -312,6 +325,7 @@ impl Browser {
                     Tasks => self.task_filter(cx),
                     Services => self.units_filter(cx),
                     Software => self.filter_packages(cx),
+                    Media => self.media_edited(),
                     _ => {}
                 }
             }
@@ -322,6 +336,7 @@ impl Browser {
                     Tasks => self.task_key(key, w, cx),
                     Services => self.service_key(key, w, cx),
                     Software => self.package_key(key, w, cx),
+                    Media => self.media_key(key, m, w, cx),
                     Convert => self.export_key(key, m.control, w, cx),
                 };
                 if !used {
@@ -373,6 +388,7 @@ impl Browser {
             Tasks => self.tasks_panel(width, cx),
             Services => self.units_panel(width, cx),
             Software => self.software_panel(width, cx),
+            Media => self.boot_panel(width, cx),
             Convert => self.export_panel(width, cx),
         };
         div()
@@ -543,6 +559,7 @@ impl Timer {
                 let timer = match k {
                     Tasks => &mut s.tools.tasks.timer,
                     Services => &mut s.tools.services.timer,
+                    Media => &mut s.tools.media.timer,
                     _ => return,
                 };
                 timer.pending = false;
@@ -557,6 +574,9 @@ impl Timer {
 }
 impl Browser {
     pub(super) fn live_tools(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.workspace.rect(w, Item::Tool(Media)).is_some() {
+            self.media_poll(cx)
+        }
         if self.workspace.rect(w, Item::Tool(Tasks)).is_some() {
             self.poll_tasks(cx)
         }

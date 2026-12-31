@@ -51,6 +51,16 @@ Both tools share a scan for the same root. Scans skip nested mounts, avoid follo
 
 **Keep Home index** is off by default. Turning it on allows NewFM to store a compressed, user-private snapshot of names and sizes in the XDG cache on a local SSD. The background service refreshes it every six hours if enabled. Without the service, refreshes happen on demand. Turning it off removes the saved index.
 
+### Boot media
+
+Right-click an ISO, IMG, RAW or DD file and choose **Create boot media**. You can also right-click an eligible Storage row and choose **Write disk image**. The drive list refreshes while visible. Use **Save as image** to prepare a new `.img` file without selecting a drive. Existing files are never replaced. Gzip, XZ and Zstandard images expand in the user cache before writing, using the matching host tool.
+
+**Writing erases the entire drive, including other partitions.** Check the model, device path, capacity and mounts. A separate review requires typing the displayed confirmation. NewFM rechecks the kernel disk sequence, capacity and mount state, requests a normal unmount, then requests exclusive write access through UDisks2. Keep the drive connected through flushing and full BLAKE3 readback. A cancellation during writing leaves incomplete media. Use Storage to unmount any automatically mounted partitions before removal.
+
+Ordinary targets are removable USB media and SD cards up to 512 GB. Fixed, very large and sensitive drives require a separate launch with `./newfm --allow-fixed-disks` and must already be unmounted. This flag never persists. Live system mounts, active swap, devices with dependent mappings and read-only disks remain blocked. The kernel must expose a disk sequence number. Blank write-once optical discs can take an original ISO with xorriso. Recording runs through finalization before readback.
+
+For Windows installation ISOs with a supported EFI loader, select **Windows USB** to prepare a UEFI FAT32 partition. This requires 7-Zip and Bubblewrap. Install wimlib for large WIM or ESD files. Allow room in the XDG cache for the extracted tree and prepared image. Optional Windows Setup settings request offline account creation and skipping TPM eligibility checks. Support depends on the Windows build. These options do not preselect a disk, embed passwords, disable Secure Boot or modify the running system. Unsupported hardware can miss updates.
+
 ### Steam, Proton and Wine
 
 NewFM reads native, Flatpak and Snap Steam libraries from local Steam configuration. Registered libraries appear in Places. When artwork is available, game folders use cached icons. F5 refreshes the inventory. Sleeping and network libraries are inspected for game manifests only when you open them.

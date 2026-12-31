@@ -13,6 +13,7 @@ mod doctor;
 mod editor;
 mod executable;
 mod files;
+mod flash;
 mod git;
 mod helper;
 mod icons;
@@ -383,7 +384,7 @@ impl Browser {
         if self.code_guard(cx) {
             return false;
         }
-        if self.busy {
+        if self.busy || self.tools.busy() {
             self.message = "Waiting for file operation to finish".into();
             cx.notify();
             false

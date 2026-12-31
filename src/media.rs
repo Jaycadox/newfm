@@ -321,8 +321,17 @@ fn audio_info(path: &Path) -> Option<(u32, String, f64)> {
 // Only expose the input and a scratch directory. The converter gets no home
 // files, network, desktop session or persistent user profile.
 pub fn sandbox(path: &Path, name: &str, out: &Path, memory_limit: u64) -> Command {
+    sandbox_with_limit(path, name, out, memory_limit, 134217728)
+}
+pub fn sandbox_with_limit(
+    path: &Path,
+    name: &str,
+    out: &Path,
+    memory_limit: u64,
+    file_limit: u64,
+) -> Command {
     let mut cmd = Command::new("bwrap");
-    crate::helper::limits(&mut cmd, memory_limit, None, Some(134217728));
+    crate::helper::limits(&mut cmd, memory_limit, None, Some(file_limit));
     cmd.args([
         "--die-with-parent",
         "--unshare-all",

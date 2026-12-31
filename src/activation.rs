@@ -14,9 +14,16 @@ use std::{
     time::Duration,
 };
 
+// Never forward this capability to a standby renderer or store it in preferences.
+pub fn allow_fixed_disks() -> bool {
+    env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--allow-fixed-disks")
+}
+
 pub fn paths() -> Vec<PathBuf> {
     let mut paths: Vec<_> = env::args_os()
-        .skip(1)
+        .skip(1 + usize::from(allow_fixed_disks()))
         .take(2)
         .filter_map(|p| std::path::absolute(p).ok())
         .collect();
@@ -78,9 +85,10 @@ pub fn session_value(key: &str) -> Option<std::ffi::OsString> {
 const HANDSHAKE: Duration = Duration::from_millis(300);
 
 pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
-    if ["NEWFM_NO_STANDBY", "WAYLAND_SOCKET", "GPUI_HEADLESS"]
-        .iter()
-        .any(|k| env::var_os(k).is_some())
+    if allow_fixed_disks()
+        || ["NEWFM_NO_STANDBY", "WAYLAND_SOCKET", "GPUI_HEADLESS"]
+            .iter()
+            .any(|k| env::var_os(k).is_some())
     {
         return None;
     }

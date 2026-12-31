@@ -1,0 +1,44 @@
+# A synthetic ISO and a new image file. No block device is selected or opened.
+(
+export HOME="$tmp/boot-home" XDG_CONFIG_HOME="$tmp/boot-config"
+mkdir -p "$HOME/ISOs" "$tmp/installer/EFI/Boot" "$tmp/installer/sources" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+echo 'fixture loader' >"$tmp/installer/EFI/Boot/bootx64.efi"
+echo 'fixture wim' >"$tmp/installer/sources/boot.wim"
+echo 'fixture system' >"$tmp/installer/sources/install.wim"
+xorriso -as mkisofs -quiet -J -o "$HOME/ISOs/Installer.iso" "$tmp/installer"
+"$app" "$HOME/ISOs" >boot.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+boot_keys(){ wtype -k Shift_L -s 100 "$@" -s 460; }
+boot_keys -M ctrl -k p -m ctrl -s 200 -d 10 'boot media' -s 200 -k Return
+grim boot.png
+click_at 263 150
+click_at 263 182
+grim boot-options.png
+click_at 303 271
+grim boot-file.png
+click_at 1305 828
+sleep .12
+grim boot-progress.png
+file="$HOME/ISOs/Installer (boot).img"
+for _ in {1..90}; do [[ -f $file ]] && break; sleep .1; done
+sleep .2
+grim boot-saved.png
+cat boot.log
+test -s "$file"
+dd if="$file" of="$tmp/volume.fat" bs=1M skip=1 status=none
+fsck.fat -n "$tmp/volume.fat"
+7z x -so -tFAT "$tmp/volume.fat" Autounattend.xml > "$tmp/answer"
+grep -q BypassTPMCheck "$tmp/answer"
+grep -q HideOnlineAccountScreens "$tmp/answer"
+7z x -so -tFAT "$tmp/volume.fat" EFI/Boot/bootx64.efi | grep -q 'fixture loader'
+before=$(stat -c '%i %s %Y' "$file")
+click_at 1305 828
+sleep .5
+test "$(stat -c '%i %s %Y' "$file")" = "$before"
+click_at 1255 52
+grim boot-browser.png
+boot_keys -k Escape
+)

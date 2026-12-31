@@ -1,0 +1,545 @@
+//! Discover only physical, whole-device targets. The UI holds this specific
+//! snapshot, never an index into a list that can change under the pointer.
+use super::*;
+use gio::{
+    glib::{
+        Variant,
+        variant::{Handle, ToVariant},
+    },
+    prelude::*,
+};
+use std::{
+    collections::HashMap,
+    os::{fd::AsRawFd, unix::fs::FileTypeExt},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Node {
+    name: String,
+    number: u64,
+    fs: String,
+    label: String,
+    uuid: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub name: String,
+    pub model: String,
+    pub serial: String,
+    pub size: u64,
+    pub kind: &'static str,
+    pub sector: u64,
+    pub warning: String,
+    pub optical: bool,
+    pub mounts: Vec<(String, PathBuf)>,
+    nodes: Vec<Node>,
+    seq: u64,
+    sys: PathBuf,
+}
+struct Live {
+    mounts: String,
+    swaps: String,
+}
+impl Live {
+    fn read() -> Result<Self> {
+        let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+        let swaps = fs::read_to_string("/proc/swaps")?;
+        ensure!(
+            mounts
+                .lines()
+                .any(|l| l.split_whitespace().nth(4) == Some("/"))
+                && swaps.starts_with("Filename"),
+            "Cannot verify system volumes"
+        );
+        Ok(Self { mounts, swaps })
+    }
+    fn check(&self, nodes: &[Node]) -> Result<Vec<(String, PathBuf)>> {
+        let mut found = vec![];
+        for row in self.mounts.lines() {
+            let (left, right) = row.split_once(" - ").context("Invalid mount record")?;
+            let mut cols = left.split_ascii_whitespace();
+            let id = number(cols.nth(2).context("Missing device number")?)?;
+            let dir = cols.nth(1).context("Missing mount point")?;
+            // btrfs subvolumes can have anonymous st_dev identities.
+            let source = right
+                .split_ascii_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .strip_prefix("/dev/");
+            if let Some(node) = nodes
+                .iter()
+                .find(|n| n.number == id || Some(n.name.as_str()) == source)
+            {
+                let p = PathBuf::from(crate::storage::decoded(dir));
+                ensure!(
+                    safe_mount(&p) && !crate::files::home().starts_with(&p),
+                    "Protected system mount"
+                );
+                ensure!(
+                    found.iter().all(|(n, _)| n != &node.name),
+                    "Multiple mounts of the same filesystem"
+                );
+                found.push((node.name.clone(), p))
+            }
+        }
+        for row in self.swaps.lines().skip(1) {
+            let path = crate::storage::decoded(
+                row.split_ascii_whitespace()
+                    .next()
+                    .context("Unknown swap location")?,
+            );
+            let path = Path::new(&path);
+            ensure!(
+                !nodes
+                    .iter()
+                    .any(|n| path == Path::new("/dev").join(&n.name))
+                    && !found.iter().any(|(_, p)| path.starts_with(p)),
+                "Active swap on this disk"
+            );
+        }
+        found.sort();
+        Ok(found)
+    }
+}
+fn safe_mount(p: &Path) -> bool {
+    ["/run/media", "/media", "/mnt"]
+        .iter()
+        .any(|root| p.starts_with(root))
+}
+fn number(s: &str) -> Result<u64> {
+    let (ma, mi) = s.trim().split_once(':').context("Unknown block identity")?;
+    Ok(libc::makedev(ma.parse()?, mi.parse()?))
+}
+fn read(p: &Path, name: &str) -> String {
+    fs::read_to_string(p.join(name))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+fn property<'a>(record: &'a str, key: &str) -> &'a str {
+    record
+        .lines()
+        .filter_map(|l| l.strip_prefix("E:")?.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v)
+        .unwrap_or("")
+}
+fn node(path: &Path) -> Result<(Node, String)> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Missing device name")?
+        .to_owned();
+    ensure!(
+        name.bytes().all(|c| c.is_ascii_alphanumeric()),
+        "Unsupported disk"
+    );
+    ensure!(
+        fs::read_dir(path.join("holders"))?.next().is_none(),
+        "Active device mapping"
+    );
+    let dev = read(path, "dev");
+    let id = number(&dev)?;
+    let meta = fs::symlink_metadata(Path::new("/dev").join(&name))?;
+    ensure!(
+        meta.file_type().is_block_device() && meta.rdev() == id,
+        "Device has changed"
+    );
+    let data = fs::read_to_string(format!("/run/udev/data/b{dev}")).unwrap_or_default();
+    Ok((
+        Node {
+            name,
+            number: id,
+            fs: property(&data, "ID_FS_TYPE").into(),
+            label: property(&data, "ID_FS_LABEL").into(),
+            uuid: property(&data, "ID_FS_UUID").into(),
+        },
+        data,
+    ))
+}
+fn reason(size: u64, kind: &str, removable: bool, protected: bool) -> &'static str {
+    if protected {
+        "Contains system, encrypted, swap or volume manager data"
+    } else if size > 512_000_000_000 {
+        "Unusually large drive · over 512 GB"
+    } else if !removable || kind == "Fixed disk" {
+        "Fixed disk · may contain a system or personal data"
+    } else {
+        ""
+    }
+}
+fn eligible_name(s: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    s.strip_prefix("sd")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_lowercase()))
+        || s.strip_prefix("mmcblk").is_some_and(digits)
+        || s.strip_prefix("sr").is_some_and(digits)
+        || s.strip_prefix("nvme")
+            .and_then(|n| n.split_once('n'))
+            .is_some_and(|(a, b)| digits(a) && digits(b))
+}
+impl Device {
+    fn probe(sys: PathBuf, live: &Live) -> Result<Self> {
+        let name = sys
+            .file_name()
+            .and_then(|v| v.to_str())
+            .context("Invalid disk name")?
+            .to_string();
+        ensure!(
+            eligible_name(&name)
+                && !sys.join("partition").exists()
+                && sys.starts_with("/sys/devices")
+                && !sys.starts_with("/sys/devices/virtual"),
+            "Unsupported disk"
+        );
+        let optical = name.starts_with("sr");
+        let seq = read(&sys, "diskseq")
+            .parse::<u64>()
+            .context("No kernel disk sequence")?;
+        ensure!(seq > 0, "Unidentified disk");
+        let usb = sys
+            .components()
+            .any(|p| p.as_os_str().to_str().is_some_and(|s| s.starts_with("usb")));
+        let sd = name.starts_with("mmcblk") && read(&sys, "device/type") == "SD";
+        let removable = read(&sys, "removable") == "1";
+        let allow = crate::activation::allow_fixed_disks();
+        ensure!(
+            optical || sd || allow || (usb && removable),
+            "Fixed disk hidden"
+        );
+        let sector = read(&sys, "queue/logical_block_size").parse()?;
+        ensure!(matches!(sector, 512 | 2048 | 4096), "Unknown sector size");
+        let (disk, data) = node(&sys)?;
+        let mut nodes = vec![disk];
+        let size = read(&sys, "size")
+            .parse::<u64>()?
+            .checked_mul(512)
+            .context("Invalid capacity")?;
+        let kind = if optical {
+            ensure!(
+                read(&sys, "device/type") == "5"
+                    && property(&data, "ID_CDROM_MEDIA_STATE") == "blank"
+                    && [
+                        "ID_CDROM_MEDIA_CD_R",
+                        "ID_CDROM_MEDIA_DVD_R",
+                        "ID_CDROM_MEDIA_DVD_PLUS_R",
+                        "ID_CDROM_MEDIA_DVD_PLUS_R_DL",
+                        "ID_CDROM_MEDIA_BD_R"
+                    ]
+                    .iter()
+                    .any(|k| property(&data, k) == "1"),
+                "Insert a blank recordable disc"
+            );
+            "Blank disc"
+        } else {
+            ensure!(
+                read(&sys, "ro") == "0" && size > 0 && sector != 2048,
+                "Read-only or empty disk"
+            );
+            for entry in fs::read_dir(&sys)? {
+                let p = entry?.path();
+                if p.join("partition").is_file() {
+                    nodes.push(node(&p)?.0)
+                }
+            }
+            nodes[1..].sort_by(|a, b| a.name.cmp(&b.name));
+            if sd || (usb && property(&data, "ID_DRIVE_FLASH_SD") == "1") {
+                "SD card"
+            } else if usb {
+                "USB"
+            } else {
+                "Fixed disk"
+            }
+        };
+        let protected = nodes.iter().any(|n| {
+            matches!(
+                n.fs.as_str(),
+                "LVM2_member"
+                    | "linux_raid_member"
+                    | "crypto_LUKS"
+                    | "BitLocker"
+                    | "swap"
+                    | "zfs_member"
+            ) || matches!(
+                n.label.to_ascii_lowercase().as_str(),
+                "system" | "recovery" | "windows" | "home" | "root" | "boot" | "efi"
+            )
+        });
+        let warning = if optical {
+            ""
+        } else {
+            reason(size, kind, removable || sd, protected)
+        };
+        let mounts = live.check(&nodes)?;
+        ensure!(
+            warning.is_empty() || (allow && mounts.is_empty()),
+            "Restricted drive"
+        );
+        ensure!(!optical || mounts.is_empty(), "Disc mounted");
+        let model = read(&sys, "device/model");
+        let model = if model.is_empty() {
+            property(&data, "ID_MODEL").replace('_', " ")
+        } else {
+            model
+        };
+        let serial = property(&data, "ID_SERIAL_SHORT").to_owned();
+        Ok(Self {
+            model: if model.is_empty() { kind.into() } else { model },
+            serial,
+            name,
+            size,
+            sector,
+            seq,
+            kind,
+            sys,
+            nodes,
+            optical,
+            mounts,
+            warning: warning.into(),
+        })
+    }
+    pub fn list() -> Result<Vec<Self>> {
+        let live = Live::read()?;
+        let mut devices = vec![];
+        for d in fs::read_dir("/sys/block")?.flatten() {
+            if let Ok(path) = d.path().canonicalize()
+                && let Ok(device) = Self::probe(path, &live)
+            {
+                devices.push(device)
+            }
+        }
+        devices.sort_by(|a, b| (&a.warning, &a.name).cmp(&(&b.warning, &b.name)));
+        Ok(devices)
+    }
+    pub fn for_node(path: &str) -> Option<Self> {
+        let name = path.strip_prefix("/dev/")?;
+        if !name.bytes().all(|ch| ch.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let mut sys = Path::new("/sys/class/block")
+            .join(name)
+            .canonicalize()
+            .ok()?;
+        if sys.join("partition").is_file() {
+            sys.pop();
+        }
+        Self::probe(sys, &Live::read().ok()?)
+            .ok()
+            .filter(|v| v.nodes.iter().any(|n| n.name == name))
+    }
+    pub fn path(&self) -> String {
+        format!("/dev/{}", self.name)
+    }
+    pub fn details(&self) -> String {
+        let mut parts: Vec<_> = self
+            .nodes
+            .iter()
+            .skip(usize::from(self.nodes.len() > 1))
+            .map(|n| {
+                format!("{}  {} {}", n.name, n.label, n.fs)
+                    .trim()
+                    .to_owned()
+            })
+            .collect();
+        parts.extend(self.mounts.iter().map(|(_, p)| p.display().to_string()));
+        parts.join("  ·  ")
+    }
+    pub fn phrase(&self) -> String {
+        if self.optical {
+            format!("BURN {}", self.name)
+        } else if self.warning.is_empty() {
+            format!("ERASE {}", self.name)
+        } else {
+            format!("ERASE ENTIRE {}", self.path())
+        }
+    }
+    pub(super) fn accepts(&self, source: &File) -> Result<()> {
+        let dev = source.metadata()?.dev();
+        ensure!(
+            !self.nodes.iter().any(|n| n.number == dev),
+            "Source is on the target disk"
+        );
+        // Also cover multi-device and anonymous filesystems.
+        let location = fs::read_link(format!("/proc/self/fd/{}", source.as_raw_fd()))?;
+        ensure!(
+            !self.mounts.iter().any(|(_, p)| location.starts_with(p)),
+            "Source is on the target disk"
+        );
+        Ok(())
+    }
+    pub(super) fn recheck(&self) -> Result<()> {
+        let sys = Path::new("/sys/block").join(&self.name).canonicalize()?;
+        let actual = Self::probe(sys, &Live::read()?).context("Rechecking drive")?;
+        ensure!(
+            &actual == self,
+            "Drive or partitions changed · review again"
+        );
+        Ok(())
+    }
+    pub(super) fn unmount(&self, progress: &Progress) -> Result<Self> {
+        let mut current = self.clone();
+        current.recheck()?;
+        while let Some((name, _)) = current
+            .mounts
+            .iter()
+            .max_by_key(|(_, p)| p.components().count())
+            .cloned()
+        {
+            progress.check()?;
+            progress.set(format!("Unmounting /dev/{name}…"), 0.19);
+            let (bus, path) = connection(&name)?;
+            let options = HashMap::<String, Variant>::new();
+            bus.call_sync(
+                Some(UDISKS),
+                &path,
+                "org.freedesktop.UDisks2.Filesystem",
+                "Unmount",
+                Some(&(options,).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                120_000,
+                gio::Cancellable::NONE,
+            )
+            .context("Could not unmount · close open files and retry")?;
+            current.mounts.retain(|(n, _)| n != &name);
+            current.recheck()?;
+        }
+        Ok(current)
+    }
+    pub(super) fn exclusive(&self) -> Result<File> {
+        ensure!(
+            !self.optical && self.mounts.is_empty(),
+            "Drive is not ready"
+        );
+        self.recheck()?;
+        let (bus, path) = connection(&self.name)?;
+        let opts = HashMap::from([("flags", (libc::O_EXCL | libc::O_CLOEXEC).to_variant())]);
+        let (reply, list) = bus
+            .call_with_unix_fd_list_sync(
+                Some(UDISKS),
+                &path,
+                BLOCK,
+                "OpenDevice",
+                Some(&("rw", opts).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                120_000,
+                None::<&gio::UnixFDList>,
+                gio::Cancellable::NONE,
+            )
+            .context("Unable to get exclusive access via UDisks")?;
+        let (Handle(idx),) = reply.get::<(Handle,)>().context("No device handle")?;
+        let f = File::from(list.context("Missing descriptor")?.get(idx)?);
+        let meta = f.metadata()?;
+        ensure!(
+            meta.file_type().is_block_device() && meta.rdev() == self.nodes[0].number,
+            "Drive identity changed"
+        );
+        // Query the open *descriptor*, independent of the name in /dev.
+        ensure!(
+            ioctl_u64(&f, 0x80081272)? == self.size && ioctl_u64(&f, 0x80081280)? == self.seq,
+            "Disk changed during authorization"
+        );
+        self.recheck()?;
+        Ok(f)
+    }
+    pub(super) fn rescan(&self) -> Result<()> {
+        let (bus, path) = connection(&self.name)?;
+        let opts = HashMap::<String, Variant>::new();
+        bus.call_sync(
+            Some(UDISKS),
+            &path,
+            BLOCK,
+            "Rescan",
+            Some(&(opts,).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            15000,
+            gio::Cancellable::NONE,
+        )?;
+        Ok(())
+    }
+}
+const UDISKS: &str = "org.freedesktop.UDisks2";
+const BLOCK: &str = "org.freedesktop.UDisks2.Block";
+fn connection(name: &str) -> Result<(gio::DBusConnection, String)> {
+    Ok((
+        gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE)?,
+        format!("/org/freedesktop/UDisks2/block_devices/{name}"),
+    ))
+}
+fn ioctl_u64(file: &File, request: libc::c_ulong) -> Result<u64> {
+    let mut n = 0u64;
+    // SAFETY: both BLKGETSIZE64 and BLKGETDISKSEQ return a single u64.
+    if unsafe { libc::ioctl(file.as_raw_fd(), request, &mut n) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(n)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filters_and_gates() {
+        for bad in [
+            "sda1",
+            "nvme0n1p5",
+            "mmcblk0boot0",
+            "mmcblk0p1",
+            "loop0",
+            "md0",
+            "dm-1",
+            "vda",
+            "../sda",
+            "zram0",
+            "sr",
+        ] {
+            assert!(!eligible_name(bad), "{bad}")
+        }
+        for ok in ["sdb", "sdac", "sr1", "mmcblk12", "nvme11n1"] {
+            assert!(eligible_name(ok), "{ok}")
+        }
+        assert!(reason(8 << 30, "USB", true, false).is_empty());
+        assert!(!reason(8 << 30, "USB", false, false).is_empty());
+        assert!(!reason(8 << 30, "Fixed disk", true, false).is_empty());
+        assert!(!reason(1 << 40, "USB", true, false).is_empty());
+        assert!(!reason(8 << 30, "SD card", true, true).is_empty());
+    }
+    #[test]
+    fn live_system_disks_are_never_targets() {
+        let node = Node {
+            name: "sdb5".into(),
+            number: number("8:21").unwrap(),
+            label: String::new(),
+            fs: "ext4".into(),
+            uuid: String::new(),
+        };
+        let live = |p: &str, dev: &str, swap: &str| {
+            Live {
+                mounts: format!("324 3 {dev} / {p} rw - ext4 /dev/sdb5 rw"),
+                swaps: format!("Filename\tType\n{swap} partition"),
+            }
+            .check(std::slice::from_ref(&node))
+        };
+        for p in [
+            "/",
+            "/boot",
+            "/boot/efi",
+            "/usr",
+            "/home",
+            "/var/log",
+            "/store",
+            "/root",
+            "/etc",
+        ] {
+            assert!(live(p, "8:21", "/dev/sda").is_err());
+            assert!(live(p, "0:34", "/dev/sda").is_err())
+        }
+        assert!(live("/mnt/ext", "8:21", "/dev/sdb5").is_err());
+        assert!(live("/mnt/ext", "8:21", "/mnt/ext/swap").is_err());
+        assert_eq!(
+            live("/run/media/test/My\\040USB", "8:21", "/dev/zram0").unwrap()[0].1,
+            Path::new("/run/media/test/My USB")
+        );
+    }
+}
