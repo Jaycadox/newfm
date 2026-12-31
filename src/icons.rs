@@ -5,6 +5,25 @@ pub struct Icons;
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let bytes: &'static [u8] = match path {
+            "icons/account-group.svg" => include_bytes!("../assets/mdi/account-group.svg"),
+            "icons/rocket-launch.svg" => include_bytes!("../assets/mdi/rocket-launch.svg"),
+            "icons/harddisk-plus.svg" => include_bytes!("../assets/mdi/harddisk-plus.svg"),
+            "icons/package-variant-closed.svg" => {
+                include_bytes!("../assets/mdi/package-variant-closed.svg")
+            }
+            "icons/timer-sand.svg" => include_bytes!("../assets/mdi/timer-sand.svg"),
+            "icons/shield-account.svg" => include_bytes!("../assets/mdi/shield-account.svg"),
+            "icons/chip.svg" => include_bytes!("../assets/mdi/chip.svg"),
+            "icons/pulse.svg" => include_bytes!("../assets/mdi/pulse.svg"),
+            "icons/server.svg" => include_bytes!("../assets/mdi/server.svg"),
+            "icons/layers.svg" => include_bytes!("../assets/mdi/layers.svg"),
+            "icons/tools.svg" => include_bytes!("../assets/mdi/tools.svg"),
+            "icons/flash.svg" => include_bytes!("../assets/mdi/flash.svg"),
+            "icons/lifebuoy.svg" => include_bytes!("../assets/mdi/lifebuoy.svg"),
+            "icons/disc.svg" => include_bytes!("../assets/mdi/disc.svg"),
+            "icons/application.svg" => include_bytes!("../assets/mdi/application.svg"),
+            "icons/shield-lock.svg" => include_bytes!("../assets/mdi/shield-lock.svg"),
+            "icons/archive.svg" => include_bytes!("../assets/mdi/archive.svg"),
             "icons/folder-network.svg" => include_bytes!("../assets/mdi/folder-network.svg"),
             "icons/usb-flash-drive.svg" => include_bytes!("../assets/mdi/usb-flash-drive.svg"),
             "icons/eject.svg" => include_bytes!("../assets/mdi/eject.svg"),

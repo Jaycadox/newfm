@@ -115,14 +115,13 @@ impl Browser {
                     settings.sort,
                     settings.reverse,
                 );
-                let pins = settings
-                    .bookmarks
-                    .into_iter()
-                    .filter(|p| p.parent() == Some(&e.path))
-                    .collect::<Vec<_>>();
-                if !pins.is_empty() {
-                    ids.sort_by_key(|&i| !pins.contains(&entries[i].path));
-                }
+                let pins = Arc::new(DirectoryPins::for_path(
+                    &e.path,
+                    &home(),
+                    &settings.bookmarks,
+                    "",
+                ));
+                pins.arrange(&entries, &mut ids);
                 folder = Some(CachedDirectory {
                     path: e.path.clone(),
                     data: Arc::new(entries),

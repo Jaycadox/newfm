@@ -257,6 +257,52 @@ pub fn label(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
+// Built-in favorites are view hints, never persisted in the user's bookmarks.
+#[derive(Default, PartialEq, Eq)]
+pub struct DirectoryPins(std::collections::HashMap<PathBuf, usize>);
+impl DirectoryPins {
+    pub fn for_path(parent: &Path, personal: &Path, bookmarks: &[PathBuf], query: &str) -> Self {
+        let mut pins = Self::default();
+        if !query.is_empty() {
+            return pins;
+        }
+        if parent == Path::new("/") {
+            for (rank, path) in ["/home", "/boot", "/mnt", "/usr", "/etc", "/var", "/opt"]
+                .into_iter()
+                .enumerate()
+            {
+                pins.0.insert(PathBuf::from(path), rank);
+            }
+        } else if parent == Path::new("/home") && personal.parent() == Some(parent) {
+            pins.0.insert(personal.to_owned(), 0);
+        }
+        if parent == personal {
+            for (_, _, path) in crate::standard_places(personal).into_iter().skip(1) {
+                pins.0.insert(path, usize::MAX - 1);
+            }
+        }
+        for p in bookmarks.iter().filter(|p| p.parent() == Some(parent)) {
+            pins.0.entry(p.clone()).or_insert(usize::MAX - 1);
+        }
+        pins
+    }
+    pub fn contains(&self, p: &Path) -> bool {
+        self.0.contains_key(p)
+    }
+    pub fn arrange(&self, entries: &[Entry], ids: &mut [usize]) {
+        if self.0.is_empty() {
+            return;
+        }
+        let dirs = ids.partition_point(|&idx| entries[idx].dir);
+        // Stable so ordinary folders and user bookmarks retain the selected sort.
+        ids[..dirs].sort_by_key(|&idx| {
+            self.0
+                .get(&entries[idx].path)
+                .copied()
+                .unwrap_or(usize::MAX)
+        })
+    }
+}
 pub type Snapshot = Arc<Vec<Entry>>;
 // One preview batch limits reordering to a single transition. A tab owns the
 // only strong request token, so closing or navigating cancels stale scans.
@@ -657,4 +703,41 @@ fn saved_layout_survives_narrow_pane() {
     assert!(s.side_by_side && wide[6].show);
     assert_eq!(wide[2].field, Field::Name);
     assert_eq!(wide[1].width, 110);
+}
+#[test]
+fn system_pins_follow_location_and_preserve_search_order() {
+    let root = Path::new("/");
+    let personal = Path::new("/home/me");
+    let bookmarks = vec![
+        PathBuf::from("/boot"),
+        PathBuf::from("/srv"),
+        PathBuf::from("/home/shared"),
+    ];
+    let entries = [
+        "tmp", "opt", "mnt", "srv", "boot", "home", "dev", "usr", "var", "etc",
+    ]
+    .map(|n| Entry::draft(root, n, true));
+    let mut ids = (0..entries.len()).collect::<Vec<_>>();
+    let pins = DirectoryPins::for_path(root, personal, &bookmarks, "");
+    pins.arrange(&entries, &mut ids);
+    assert_eq!(
+        ids.iter()
+            .map(|&i| entries[i].name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "home", "boot", "mnt", "usr", "etc", "var", "opt", "srv", "tmp", "dev"
+        ]
+    );
+    let mut matches = vec![0, 5, 1];
+    DirectoryPins::for_path(root, personal, &bookmarks, "t").arrange(&entries, &mut matches);
+    assert_eq!(matches, [0, 5, 1]);
+    let parent = personal.parent().unwrap();
+    let homes = ["another", "shared", "me"].map(|n| Entry::draft(parent, n, true));
+    let mut ids = [0, 1, 2];
+    DirectoryPins::for_path(parent, personal, &bookmarks, "").arrange(&homes, &mut ids);
+    assert_eq!(ids, [2, 1, 0]);
+    assert!(
+        !DirectoryPins::for_path(personal, personal, &bookmarks, "")
+            .contains(&personal.join("etc"))
+    );
 }

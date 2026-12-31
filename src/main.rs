@@ -48,7 +48,7 @@ struct Tab {
     zoom: [f32; 2],
     data: Snapshot,
     ids: Arc<Vec<usize>>,
-    pins: HashSet<PathBuf>,
+    pins: Arc<DirectoryPins>,
     selection: HashSet<PathBuf>,
     anchor: usize,
     cursor: Option<usize>,
@@ -147,12 +147,11 @@ struct CachedDirectory {
     path: PathBuf,
     data: Snapshot,
     ids: Arc<Vec<usize>>,
-    options: (bool, Sort, bool, String, Vec<PathBuf>),
+    options: (bool, Sort, bool, String, Arc<DirectoryPins>),
 }
-fn standard_places() -> Vec<(String, &'static str, PathBuf)> {
-    let home = home();
+fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf)> {
     vec![
-        ("Home".to_string(), "house", home.clone()),
+        ("Home".to_string(), "house", home.to_owned()),
         ("Downloads".into(), "download", home.join("Downloads")),
         ("Documents".into(), "files", home.join("Documents")),
         ("Pictures".into(), "image", home.join("Pictures")),
@@ -478,7 +477,7 @@ impl Browser {
         };
         let task = cx.background_executor().spawn(async move {
             let home = home();
-            let mut list = standard_places();
+            let mut list = standard_places(&home);
             list.retain(|(_, _, p)| p == &home || p.is_dir());
             list
         });
@@ -550,21 +549,14 @@ impl Browser {
         let filter = t.filter.clone();
         let s = &self.settings;
         let (hidden, sort, reverse) = (s.hidden, s.sort, s.reverse);
-        let mut pins = if filter.is_empty() {
-            s.bookmarks
-                .iter()
-                .filter(|p| p.parent() == Some(&path))
-                .cloned()
-                .collect::<Vec<_>>()
-        } else {
-            vec![]
-        };
-        if filter.is_empty() && path == home() {
-            pins.extend(standard_places().into_iter().skip(1).map(|(_, _, p)| p));
-        }
+        let pins = Arc::new(DirectoryPins::for_path(
+            &path,
+            &home(),
+            &s.bookmarks,
+            &filter,
+        ));
         let options = (hidden, sort, reverse, filter.clone(), pins.clone());
-        t.pins = pins.into_iter().collect();
-        let pins = t.pins.clone();
+        t.pins = pins.clone();
         if rescan
             && t.data.is_empty()
             && let Some(cached) = self
@@ -583,10 +575,7 @@ impl Browser {
         let task = cx.background_executor().spawn(async move {
             let project_visible = |entries: &[Entry]| {
                 let mut ids = project(entries, hidden, &filter, sort, reverse);
-                if !pins.is_empty() {
-                    let dirs = ids.partition_point(|&id| entries[id].dir);
-                    ids[..dirs].sort_by_key(|&id| !pins.contains(&entries[id].path));
-                }
+                pins.arrange(entries, &mut ids);
                 ids
             };
             let data = if rescan {

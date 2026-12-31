@@ -109,8 +109,42 @@ fn folder(n: f32) -> Div {
         )
 }
 type Place = (String, &'static str, PathBuf);
+fn system_glyph(path: &std::path::Path) -> Option<&'static str> {
+    if path == std::path::Path::new("/") {
+        return Some("hard-drive");
+    }
+    if path.parent() != Some(std::path::Path::new("/")) {
+        return None;
+    }
+    Some(match path.file_name()?.to_str()? {
+        "home" => "account-group",
+        "boot" | "efi" => "rocket-launch",
+        "mnt" => "harddisk-plus",
+        "media" => "disc",
+        "usr" => "application",
+        "etc" => "settings",
+        "var" => "database",
+        "opt" => "package-variant-closed",
+        "bin" => "terminal",
+        "sbin" => "tools",
+        "lib" | "lib32" | "lib64" | "libx32" => "layers",
+        "tmp" => "timer-sand",
+        "root" => "shield-account",
+        "dev" => "usb-flash-drive",
+        "sys" => "chip",
+        "proc" => "pulse",
+        "run" => "flash",
+        "srv" => "server",
+        "lost+found" => "lifebuoy",
+        "snap" | "nix" => "archive",
+        "security" => "shield-lock",
+        _ => return None,
+    })
+}
 fn folder_for(places: &[Place], path: &std::path::Path, n: f32) -> AnyElement {
     if let Some((_, glyph, _)) = places.iter().find(|(_, _, p)| p == path) {
+        place_icon(glyph, n)
+    } else if let Some(glyph) = system_glyph(path) {
         place_icon(glyph, n)
     } else {
         folder(n).into_any_element()
@@ -377,7 +411,12 @@ impl Browser {
                         .id((section, index))
                         .hover(|s| s.bg(rgb(HOVER)))
                         .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
-                        .child(place_icon(glyph, 19.))
+                        .child(if section == "Bookmarks" {
+                            system_glyph(&path)
+                                .map_or_else(|| place_icon(glyph, 19.), |g| place_icon(g, 19.))
+                        } else {
+                            place_icon(glyph, 19.)
+                        })
                         .child(div().truncate().child(name))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1256,14 +1295,15 @@ impl Browser {
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(rgb(LINE));
+                    let tile = (width / count as f32).floor().clamp(115., 165.);
                     for j in start..end {
                         pins = pins.child(
                             div()
-                                .w(px(165.))
+                                .w(px(tile))
                                 .flex_shrink_0()
                                 .h_full()
                                 .flex()
-                                .child(self.item(i, j, 165., entity.clone())),
+                                .child(self.item(i, j, tile, entity.clone())),
                         )
                     }
                     d = d.child(pins);
@@ -2698,7 +2738,18 @@ impl Browser {
 fn place_icon(glyph: &'static str, n: f32) -> AnyElement {
     let px = |v: f32| gpui::px((v * n / 19.).round().max(1.));
     let (back, front, ink) = match glyph {
-        "house" => (0xc28a39, 0xf6ca77, 0x66400d),
+        "house" => (0x15977d, 0x60e1ba, 0x06463d),
+        "account-group" => (0x418aca, 0x78c5ff, 0x133f71),
+        "rocket-launch" => (0xcd6b42, 0xff9e70, 0x712a11),
+        "harddisk-plus" | "usb-flash-drive" => (0x239888, 0x53d5c4, 0x064e48),
+        "application" | "layers" => (0x8260cb, 0xbba1fa, 0x42257d),
+        "settings" | "tools" => (0xb68a37, 0xf5c86e, 0x60420b),
+        "database" | "server" => (0x3586a4, 0x6ccce8, 0x10465c),
+        "package-variant-closed" | "archive" => (0xbb669c, 0xeaa0cc, 0x62254a),
+        "shield-account" | "shield-lock" | "lifebuoy" => (0xbd515d, 0xfa8792, 0x691626),
+        "terminal" | "pulse" => (0x56934c, 0x9edc8c, 0x234f21),
+        "hard-drive" | "timer-sand" | "chip" => (0x6f849e, 0xa9bcd2, 0x293d56),
+        "flash" | "disc" => (0x6378d1, 0x98aaff, 0x273a83),
         "download" => (0x279782, 0x54d7b5, 0x064b44),
         "files" => (0x5989c9, 0x90bef4, 0x183f73),
         "image" => (0x268ec9, 0x5dc7fa, 0x084877),
@@ -3037,8 +3088,12 @@ impl Browser {
             .take_while(|&&id| t.pins.contains(&t.data[id].path))
             .count();
         if pins > 0 && available > 160. {
-            let h = (pins.div_ceil(self.columns(w, i)) as f32 * height)
-                .min((available * 0.28).max(height).min(available * 0.55));
+            // Keep the divider between whole rows instead of slicing through an icon.
+            let max_rows = (available * if t.grid { 0.48 } else { 0.36 } / height)
+                .floor()
+                .max(1.);
+            let h = (pins.div_ceil(self.columns(w, i)) as f32).min(max_rows) * height;
+            let h = h.min(available * 0.55);
             sections.push(Section {
                 key: "pinned-items",
                 start: 0,
