@@ -608,6 +608,7 @@ impl Browser {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         if key == "escape" && cx.stop_active_drag(w) {
+            self.xdnd = None;
             cx.stop_propagation();
             w.prevent_default();
             return;

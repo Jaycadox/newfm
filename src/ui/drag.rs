@@ -74,6 +74,7 @@ pub(super) fn source(
 #[derive(Clone)]
 pub(super) enum Destination {
     Folder(PathBuf),
+    Pane(usize, PathBuf),
     Terminal,
 }
 
@@ -82,7 +83,6 @@ impl Destination {
         &self,
         s: &mut Browser,
         mut paths: Vec<PathBuf>,
-        internal: bool,
         w: &mut Window,
         cx: &mut Context<Browser>,
     ) {
@@ -99,7 +99,10 @@ impl Destination {
                     cx.notify();
                 }
             }
-            Self::Folder(dir) => {
+            Self::Folder(dir) | Self::Pane(_, dir) => {
+                if let Self::Pane(i, _) = self {
+                    s.active = *i;
+                }
                 // Dropping on the original location is a no-op. Never infer a
                 // destructive move from another application's URI list.
                 paths.retain(|p| p.parent() != Some(dir.as_path()));
@@ -111,11 +114,7 @@ impl Destination {
                     cx.notify();
                     return;
                 }
-                let m = w.modifiers();
-                s.operate(
-                    Operation::Paste(paths, dir.clone(), internal && m.shift && !m.control),
-                    cx,
-                );
+                s.operate(Operation::Paste(paths, dir.clone(), false), cx);
             }
         }
     }
@@ -135,13 +134,11 @@ pub(super) fn target<E: InteractiveElement>(
         .on_drop(move |drag: &Dragged, w, cx| {
             if let Some(files) = drag.0.get() {
                 let paths = files.entries().iter().map(|(p, _)| p.clone()).collect();
-                let _ = view.update(cx, |s, cx| dest.receive(s, paths, true, w, cx));
+                let _ = view.update(cx, |s, cx| dest.receive(s, paths, w, cx));
             }
         })
         .on_drop(move |drag: &ExternalPaths, w, cx| {
-            let _ = external.update(cx, |s, cx| {
-                other.receive(s, drag.paths().to_vec(), false, w, cx)
-            });
+            let _ = external.update(cx, |s, cx| other.receive(s, drag.paths().to_vec(), w, cx));
         })
 }
 
@@ -175,4 +172,39 @@ mod tests {
             &[(t.data[1].path.clone(), false)]
         );
     }
+}
+
+// GPUI promotes outgoing Wayland drags itself. On X11 keep GPUI's pointer
+// grab and only offer the selection while the pointer is outside our window.
+pub(super) fn platform(root: Div, w: &Window, cx: &Context<Browser>) -> Div {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(w) else {
+        return root;
+    };
+    if !matches!(
+        handle.as_raw(),
+        RawWindowHandle::Xcb(_) | RawWindowHandle::Xlib(_)
+    ) {
+        return root;
+    }
+    root.capture_any_mouse_down(cx.listener(|s, _, _, _| s.xdnd = None))
+        .on_drag_move(cx.listener(|s, e: &DragMoveEvent<Dragged>, w, cx| {
+            if Bounds::new(Point::default(), w.viewport_size()).contains(&e.event.position) {
+                s.xdnd = None;
+            } else if let Some(files) = e.drag(cx).0.get() {
+                s.xdnd
+                    .get_or_insert_with(|| xdnd::Export::start(files.clone()))
+                    .motion();
+            }
+        }))
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|s, _, _, cx| {
+                if let Some(export) = s.xdnd.take()
+                    && cx.has_active_drag()
+                {
+                    export.release()
+                }
+            }),
+        )
 }

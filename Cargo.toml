@@ -27,6 +27,9 @@ pelite = "0.10"
 libloading = "0.8"
 ab_glyph="0.2"
 tempfile="3"
+raw-window-handle="0.6"
+x11rb="0.13"
+url="2"
 [profile.dev]
 debug=0
 [profile.release]

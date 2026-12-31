@@ -4282,13 +4282,16 @@ dependencies = [
  "nucleo-matcher",
  "pelite",
  "portable-pty",
+ "raw-window-handle",
  "rustix",
  "serde",
  "serde_json",
  "syntect",
  "tempfile",
  "two-face",
+ "url",
  "vt100",
+ "x11rb",
 ]
 
 [[package]]

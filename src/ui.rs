@@ -1509,7 +1509,7 @@ impl Browser {
                 drag::target(
                     d,
                     cx.weak_entity(),
-                    Destination::Folder(t.path.clone()),
+                    Destination::Pane(i, t.path.clone()),
                     self.tint(),
                 )
             })
@@ -1918,7 +1918,7 @@ impl Render for Browser {
         {
             root = root.child(self.overlay(a, w, cx))
         }
-        chrome::decorate(root, w, cx)
+        chrome::decorate(drag::platform(root, w, cx), w, cx)
     }
 }
 fn key_label(a: Cmd) -> String {
@@ -4059,6 +4059,14 @@ impl Browser {
         let info = div().flex_1().truncate().child(v.name.clone());
         let mut r = row()
             .id((if side { "drive" } else { "volume" }, idx))
+            .when_some(v.path.as_ref(), |d, path| {
+                drag::target(
+                    d,
+                    cx.weak_entity(),
+                    Destination::Folder(path.clone()),
+                    self.tint(),
+                )
+            })
             .gap_2()
             .px_2()
             .rounded(px(3.))

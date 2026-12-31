@@ -12,6 +12,7 @@ mod thumbs;
 mod transfer;
 mod ui;
 mod video;
+mod xdnd;
 use commands::*;
 use files::*;
 use gpui::{
@@ -163,6 +164,7 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = 2;
 struct Browser {
+    xdnd: Option<xdnd::Export>,
     window_drag: Option<Point<Pixels>>,
     editor: Option<editor::Editor>,
     scrub: video::Scrub,
@@ -420,6 +422,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            xdnd: None,
             window_drag: None,
             editor: None,
             scrub: Default::default(),
