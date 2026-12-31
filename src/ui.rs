@@ -768,11 +768,16 @@ impl Browser {
             .gap_1()
             .h_full()
             .cursor_pointer();
-        let paths: Vec<_> = t
-            .path
-            .ancestors()
-            .take((space / 115.).clamp(1., 6.) as usize)
-            .collect();
+        let mut room = space;
+        let mut paths = Vec::new();
+        for p in t.path.ancestors().take(8) {
+            let width = (label(p).chars().count() as f32 * 7. + 12.).min(160.);
+            if !paths.is_empty() && room < width {
+                break;
+            }
+            paths.push(p);
+            room -= width + 21.;
+        }
         for (j, p) in paths.into_iter().enumerate().rev() {
             let path = p.to_owned();
             crumbs = crumbs.child(
@@ -799,16 +804,31 @@ impl Browser {
                     .child(label(p))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                             cx.stop_propagation();
                             s.active = i;
-                            if j == 0 {
-                                s.run(Location, w, cx)
-                            } else {
-                                s.go(path.clone(), true, cx)
+                            s.focus.focus(w, cx);
+                            if s.workspace.custom() || s.combined(i, w) {
+                                s.workspace.begin(Item::Files(i), e.position)
                             }
                         }),
-                    ),
+                    )
+                    .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        if let ClickEvent::Mouse(e) = event
+                            && (e.up.position.x - e.down.position.x).abs()
+                                + (e.up.position.y - e.down.position.y).abs()
+                                > px(6.)
+                        {
+                            return;
+                        }
+                        s.active = i;
+                        if j == 0 {
+                            s.run(Location, w, cx)
+                        } else {
+                            s.go(path.clone(), true, cx)
+                        }
+                    })),
             );
             if j > 0 {
                 crumbs = crumbs.child(icon("chevron-right", 13., 0x666a6b))
@@ -831,8 +851,11 @@ impl Browser {
             .child(self.tool(Back, i, cx))
             .when(wide, |d| d.child(self.tool(Forward, i, cx)))
             .child(self.tool(Up, i, cx))
-            .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
-            .child(self.breadcrumb(i, self.pane_width(w, i) - 280., cx));
+            .when(!self.workspace.custom(), |d| {
+                d.child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+                    .child(self.breadcrumb(i, self.pane_width(w, i) - 280., cx))
+            })
+            .when(self.workspace.custom(), |d| d.child(div().flex_1()));
         self.toolbar_end(bar, i, wide, cx)
     }
     fn toolbar_end(&self, bar: Div, i: usize, wide: bool, cx: &Context<Self>) -> Div {
@@ -876,18 +899,25 @@ impl Browser {
         .child(self.tool(Grid, i, cx))
     }
     fn sort_menu(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let right = self.side_width(w)
-            + (0..=self.active)
-                .map(|i| self.pane_width(w, i))
-                .sum::<f32>();
+        let tile = self.workspace.rect(w, Item::Files(self.active));
+        let right = tile.map_or_else(
+            || {
+                self.side_width(w)
+                    + (0..=self.active)
+                        .map(|i| self.pane_width(w, i))
+                        .sum::<f32>()
+            },
+            |r| r.x + r.w,
+        );
         let mut menu = col()
             .absolute()
             .left(px((right - 340.).max(4.)))
-            .top(px(if self.combined(self.active, w) {
-                35.
-            } else {
-                64.
-            }))
+            .top(px(tile.map_or(0., |r| r.y)
+                + if self.combined(self.active, w) {
+                    35.
+                } else {
+                    64.
+                }))
             .w(px(324.))
             .bg(rgb(BAR))
             .border_1()
@@ -2269,13 +2299,26 @@ impl Browser {
             return self.context_menu(pos - content_bounds(w).origin, w, cx);
         }
         if a == Filter {
+            let tile = self.workspace.rect(w, Item::Files(self.active));
+            let left = tile.map_or_else(
+                || self.side_width(w) + self.active as f32 * self.pane_width(w, 0),
+                |r| r.x,
+            );
+            let bottom = tile.map_or_else(
+                || {
+                    if self.dock.visible {
+                        self.dock.height(w)
+                    } else {
+                        0.
+                    }
+                },
+                |r| f32::from(content_bounds(w).size.height) - r.y - r.h,
+            );
             return div().absolute().inset_0().occlude().child(
                 row()
                     .absolute()
-                    .left(px(
-                        self.side_width(w) + self.active as f32 * self.pane_width(w, 0)
-                    ))
-                    .bottom_0()
+                    .left(px(left))
+                    .bottom(px(bottom))
                     .w(px(self.pane_width(w, self.active).min(370.)))
                     .h(px(32.))
                     .bg(rgb(BAR))
@@ -3433,10 +3476,10 @@ impl Browser {
 impl Browser {
     pub fn toggle_full(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.full {
-            if self.pinned.is_none() && self.tab().inspected().is_none() {
+            if self.pinned.is_none() && self.source_tab().inspected().is_none() {
                 return;
             }
-            self.inspector_dir = Some(self.tab().path.clone());
+            self.inspector_dir = Some(self.source_tab().path.clone());
             self.restore_full = !w.is_fullscreen();
             self.focus.focus(w, cx);
         } else {
@@ -3451,7 +3494,7 @@ impl Browser {
         cx.notify()
     }
     fn preview_index(&self) -> usize {
-        let t = self.tab();
+        let t = self.source_tab();
         self.pinned
             .as_ref()
             .and_then(|p| t.ids.iter().position(|&id| t.data[id].path == p.path))
@@ -3459,18 +3502,20 @@ impl Browser {
             .unwrap_or(0)
     }
     fn show_index(&mut self, j: usize, cx: &mut Context<Self>) {
-        if j >= self.tab().ids.len() {
+        if j >= self.source_tab().ids.len() {
             return;
         }
         if self.pinned.is_some() {
-            self.pinned = Some(self.tab().entry(j).clone())
+            self.pinned = Some(self.source_tab().entry(j).clone())
         } else {
-            self.tab_mut().pick(j, false, false)
+            self.panes[self.workspace.follow.unwrap_or(self.active)]
+                .tab_mut()
+                .pick(j, false, false)
         }
         cx.notify()
     }
     pub fn cycle(&mut self, step: isize, cx: &mut Context<Self>) {
-        let n = self.tab().ids.len();
+        let n = self.source_tab().ids.len();
         if n == 0 {
             return;
         }
@@ -3478,18 +3523,18 @@ impl Browser {
         let media = self
             .pinned
             .as_ref()
-            .or_else(|| self.tab().inspected())
+            .or_else(|| self.source_tab().inspected())
             .is_some_and(|e| thumbs::format(&e.ext).is_some());
         for k in 1..=n {
             let j = (current as isize + step * k as isize).rem_euclid(n as isize) as usize;
-            if !media || thumbs::format(&self.tab().entry(j).ext).is_some() {
+            if !media || thumbs::format(&self.source_tab().entry(j).ext).is_some() {
                 self.show_index(j, cx);
                 return;
             }
         }
     }
     fn carousel(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let n = self.tab().ids.len();
+        let n = self.source_tab().ids.len();
         let current = self.preview_index();
         let count = ((f32::from(content_bounds(w).size.width) - 100.) / 72.) as usize;
         let start = current
@@ -3517,7 +3562,7 @@ impl Browser {
                     .gap_1()
                     .child(arrow(-1, "chevron-left"))
                     .children((start..(start + count).min(n)).map(|j| {
-                        let e = self.tab().entry(j);
+                        let e = self.source_tab().entry(j);
                         let visual = self
                             .thumbs
                             .get(e)

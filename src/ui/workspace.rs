@@ -10,6 +10,7 @@ pub struct Workspace {
     pub main: WindowId,
     roots: HashMap<WindowId, Node>,
     groups: HashMap<WindowId, Vec<Group>>,
+    strips: HashMap<WindowId, Vec<ScrollHandle>>,
     moving: Option<(Item, Point<Pixels>, bool)>,
     sizing: Option<Divider>,
     menu: Option<(WindowId, Item, Point<Pixels>)>,
@@ -24,6 +25,7 @@ impl Workspace {
             main: w.window_handle().window_id(),
             roots: HashMap::new(),
             groups: HashMap::new(),
+            strips: HashMap::new(),
             moving: None,
             sizing: None,
             menu: None,
@@ -89,6 +91,7 @@ impl Workspace {
         });
         for id in empty {
             self.groups.remove(&id);
+            self.strips.remove(&id);
             if id != self.main {
                 close_surface(id, cx)
             }
@@ -366,6 +369,7 @@ impl Browser {
             return;
         }
         self.workspace.groups.remove(&id);
+        self.workspace.strips.remove(&id);
         if let Some(n) = self.workspace.roots.remove(&id) {
             if let Some(root) = self.workspace.roots.get_mut(&self.workspace.main) {
                 root.split(n, Side::Right, 0.4)
@@ -480,6 +484,18 @@ impl Browser {
                 &mut groups,
                 &mut divs,
             );
+            let strips = self.workspace.strips.entry(id).or_default();
+            strips.resize_with(groups.len(), ScrollHandle::new);
+            for (k, g) in groups.iter().enumerate() {
+                let old = self.workspace.groups.get(&id).and_then(|a| a.get(k));
+                if !old.is_some_and(|o| {
+                    o.active == g.active && o.tabs == g.tabs && o.rect.w == g.rect.w
+                }) {
+                    if let Some(j) = g.tabs.iter().position(|&item| item == g.active) {
+                        strips[k].scroll_to_item(j)
+                    }
+                }
+            }
             self.workspace.groups.insert(id, groups);
         }
         divs
@@ -501,10 +517,72 @@ impl Browser {
                 .unwrap_or_else(|| "Preview".into()),
         }
     }
+    // Active folders own a navigable path, while a process or preview needs
+    // only its title. Reserve room for adjacent tabs before expanding the path.
+    fn tab_content(
+        &self,
+        tab: Item,
+        active: bool,
+        room: f32,
+        cx: &Context<Self>,
+    ) -> (f32, AnyElement) {
+        let name = self.tile_name(tab);
+        let title_width = 56. + name.chars().count() as f32 * 7.;
+        let (width, content) = match tab {
+            Files(i) if active => {
+                let width = room.clamp(105., 540.);
+                (
+                    width,
+                    self.breadcrumb(i, width - 56., cx).into_any_element(),
+                )
+            }
+            _ => {
+                let max = match tab {
+                    Files(_) => 170.,
+                    Shell(_) => 236.,
+                    Preview => 290.,
+                };
+                let width = title_width.clamp(114., max).min(room.max(86.));
+                (
+                    width,
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(rgb(if active { TEXT } else { SOFT }))
+                        .child(name)
+                        .into_any_element(),
+                )
+            }
+        };
+        (width, content)
+    }
     fn tile_tabs(&self, g: &Group, k: usize, w: &Window, cx: &Context<Self>) -> Div {
         let item = g.active;
+        let right = if g.rect.y == 0.
+            && g.rect.x + g.rect.w >= f32::from(content_bounds(w).size.width) - 1.
+        {
+            chrome::space(w, cx, false)
+        } else {
+            0.
+        };
+        let left = if g.rect.x == 0. && g.rect.y == 0. {
+            chrome::space(w, cx, true)
+        } else {
+            0.
+        };
+        let space = g.rect.w - right - left;
+        let controls = match item {
+            Files(_) if space > 380. => 108.,
+            Files(_) if space > 305. => 81.,
+            Files(_) if space > 215. => 27.,
+            Shell(_) if space > 210. => 27.,
+            Preview if space > 230. => 54.,
+            _ => 0.,
+        };
+        let room = (space - controls - 54.).max(74.);
         let mut tabs = row()
             .id(("tile-tabs", k))
+            .track_scroll(&self.workspace.strips[&w.window_handle().window_id()][k])
             .h_full()
             .flex_1()
             .overflow_x_scroll()
@@ -516,7 +594,13 @@ impl Browser {
                 Preview => icon("eye", 16., 0x73ceab).into_any_element(),
             };
             let active = tab == item;
-            let width = (g.rect.w - 128.).clamp(74., 158.);
+            let reserved = (g.tabs.len() - 1) as f32 * 136.;
+            let budget = if active {
+                (room - reserved).max(room.min(265.))
+            } else {
+                room.min(134.)
+            };
+            let (width, content) = self.tab_content(tab, active, budget, cx);
             let name = self.tile_name(tab);
             let hint = match tab {
                 Files(i) => self.panes[i].tab().path.display().to_string(),
@@ -540,14 +624,13 @@ impl Browser {
                 .tooltip(move |w, cx| {
                     gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                 })
-                .child(glyph)
                 .child(
                     div()
-                        .flex_1()
-                        .truncate()
-                        .text_color(rgb(if active { TEXT } else { SOFT }))
-                        .child(name),
+                        .flex_shrink_0()
+                        .cursor(CursorStyle::OpenHand)
+                        .child(glyph),
                 )
+                .child(content)
                 .child(
                     button(("tile-close", k * 100000 + j))
                         .size(px(20.))
@@ -589,25 +672,12 @@ impl Browser {
             }
             tabs = tabs.child(button_tab);
         }
-        let right = if g.rect.y == 0.
-            && g.rect.x + g.rect.w >= f32::from(content_bounds(w).size.width) - 1.
-        {
-            chrome::space(w, cx, false)
-        } else {
-            0.
-        };
-        let left = if g.rect.x == 0. && g.rect.y == 0. {
-            chrome::space(w, cx, true)
-        } else {
-            0.
-        };
         let mut bar = strip()
             .pt(px(4.))
             .pl(px(4. + left))
             .pr(px(4. + right))
             .child(tabs)
-            .child(chrome::drag_area(div().w(px(16.)), w, cx));
-        let space = g.rect.w - right - left;
+            .child(chrome::drag_area(div().w(px(16.)).flex_shrink_0(), w, cx));
         match item {
             Files(i) => {
                 if space > 215. {
@@ -689,23 +759,36 @@ impl Browser {
     ) -> Option<(Item, Side, Option<Item>, Rect)> {
         let p = point - content_bounds(w).origin;
         let (x, y) = (f32::from(p.x), f32::from(p.y));
-        let g = self
+        let id = w.window_handle().window_id();
+        let (k, g) = self
             .workspace
             .groups
-            .get(&w.window_handle().window_id())?
+            .get(&id)?
             .iter()
-            .find(|g| g.rect.contains(x, y))?;
+            .enumerate()
+            .find(|(_, g)| g.rect.contains(x, y))?;
         let r = g.rect;
         let side = r.zone(x, y);
         if y - r.y < 35. {
-            let width = (r.w - 128.).clamp(74., 158.) + 2.;
-            let index = ((x - r.x - 4. + width * 0.5) / width) as usize;
+            let strip = &self.workspace.strips[&id][k];
+            let offset = f32::from(strip.offset().x - content_bounds(w).origin.x);
+            let mut before = None;
+            let mut marker = r.x + 4.;
+            for (j, &item) in g.tabs.iter().enumerate() {
+                let bounds = strip.bounds_for_item(j)?;
+                if x < f32::from(bounds.center().x) + offset {
+                    before = Some(item);
+                    marker = f32::from(bounds.left()) + offset;
+                    break;
+                }
+                marker = f32::from(bounds.right()) + offset;
+            }
             return Some((
                 g.active,
                 side,
-                g.tabs.get(index).copied(),
+                before,
                 Rect {
-                    x: r.x + (4. + width * index.min(g.tabs.len()) as f32).min(r.w - 4.),
+                    x: marker.clamp(r.x, (r.x + r.w - 3.).max(r.x)),
                     y: r.y + 3.,
                     w: 3.,
                     h: 30.,
