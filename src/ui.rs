@@ -5268,6 +5268,7 @@ impl Browser {
         if t.access == admin::Access::Requesting {
             return;
         }
+        crate::git::invalidate(&t.path);
         t.refreshing = Some(t.path.clone());
         if t.access == admin::Access::Listing {
             self.request_access(i, cx)

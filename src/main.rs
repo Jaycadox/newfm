@@ -524,6 +524,9 @@ impl Browser {
                 while let Ok(p) = events.try_recv() {
                     changed.insert(p);
                 }
+                for path in &changed {
+                    git::invalidate(path);
+                }
                 if this
                     .update(cx, |s, cx| {
                         if s.pinned_parent

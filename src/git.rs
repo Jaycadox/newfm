@@ -86,8 +86,84 @@ fn val(bytes: &[u8]) -> String {
 fn path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes))
 }
+// Multiple tabs can race to read the same folder. Share in-flight work as
+// well as completed snapshots, without holding the registry lock across I/O.
+use std::{
+    sync::{LazyLock, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+type Snapshot = Arc<OnceLock<Option<Arc<Repo>>>>;
+type Cache<T> = LazyLock<Mutex<lru::LruCache<PathBuf, (Instant, T)>>>;
+static STATUS: Cache<Snapshot> =
+    LazyLock::new(|| Mutex::new(lru::LruCache::new(24.try_into().unwrap())));
+static LOG: Cache<(String, String)> =
+    LazyLock::new(|| Mutex::new(lru::LruCache::new(32.try_into().unwrap())));
+
+pub fn invalidate(dir: &Path) {
+    let mut cache = STATUS.lock().unwrap();
+    let stale: Vec<_> = cache
+        .iter()
+        .filter(|(path, (_, slot))| {
+            path.starts_with(dir)
+                || dir.starts_with(path)
+                || slot.get().is_none_or(|value| {
+                    value
+                        .as_ref()
+                        .is_some_and(|repo| dir.starts_with(&repo.git_dir))
+                })
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    for path in stale {
+        cache.pop(&path);
+    }
+}
+
+fn cached(dir: &Path, read: impl FnOnce() -> Option<Repo>) -> Option<Arc<Repo>> {
+    let slot = {
+        let mut cache = STATUS.lock().unwrap();
+        if let Some((time, slot)) = cache.get(dir)
+            && (slot.get().is_none() || time.elapsed() < Duration::from_secs(3))
+        {
+            slot.clone()
+        } else {
+            let slot = Snapshot::default();
+            cache.put(dir.to_owned(), (Instant::now(), slot.clone()));
+            slot
+        }
+    };
+    let result = slot.get_or_init(|| read().map(Arc::new)).clone();
+    // Don't retain huge worktrees once the requesting tabs close.
+    if result
+        .as_ref()
+        .is_some_and(|r| r.changes.len() + r.files.len() > 4096)
+    {
+        STATUS.lock().unwrap().pop(dir);
+    }
+    result
+}
+fn latest(dir: &Path, root: &Path, oid: &str, manual: bool) -> String {
+    if !manual
+        && let Some((time, (head, text))) = LOG.lock().unwrap().get(root)
+        && head == oid
+        && time.elapsed() < Duration::from_secs(60)
+    {
+        return text.clone();
+    }
+    let Some(data) = git(dir, &["log", "-1", "--format=%h  %ar  %s"], None) else {
+        return String::new();
+    };
+    let text = val(&data).trim().to_owned();
+    if !oid.is_empty() {
+        LOG.lock().unwrap().put(
+            root.to_owned(),
+            (Instant::now(), (oid.to_owned(), text.clone())),
+        );
+    }
+    text
+}
 impl Repo {
-    fn parse(&mut self, dir: &Path, raw: &[u8]) {
+    fn parse(&mut self, dir: &Path, raw: &[u8]) -> String {
         let mut records = raw.split(|&b| b == 0);
         let mut oid = String::new();
         while let Some(line) = records.next() {
@@ -157,6 +233,7 @@ impl Repo {
         if self.branch == "(detached)" {
             self.branch = format!("HEAD · {}", oid.chars().take(8).collect::<String>())
         }
+        oid
     }
     fn read(dir: &Path, manual: bool, scope: Option<PathBuf>) -> Option<Self> {
         if !manual && !super::prefetch::local(dir) {
@@ -192,11 +269,8 @@ impl Repo {
             ],
             if manual { None } else { Some(Path::new(".")) },
         )?;
-        repo.parse(dir, &raw);
-        repo.last =
-            val(&git(dir, &["log", "-1", "--format=%h  %ar  %s"], None).unwrap_or_default())
-                .trim()
-                .into();
+        let oid = repo.parse(dir, &raw);
+        repo.last = latest(dir, &repo.root, &oid, manual);
         if manual {
             let data =
                 git(dir, &["worktree", "list", "--porcelain", "-z"], None).unwrap_or_default();
@@ -251,7 +325,12 @@ impl Browser {
             if weak.strong_count() == 0 {
                 return None;
             }
-            Repo::read(&dir, manual, scope).map(Arc::new)
+            if manual {
+                invalidate(&dir);
+                Repo::read(&dir, true, scope).map(Arc::new)
+            } else {
+                cached(&dir, || Repo::read(&dir, false, None))
+            }
         });
         cx.spawn(async move |view, cx| {
             let repo = task.await;
@@ -281,6 +360,22 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_until_invalidated() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let initial = cached(dir, || {
+            Some(Repo {
+                git_dir: dir.join(".git"),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        assert!(Arc::ptr_eq(&initial, &cached(dir, || panic!()).unwrap()));
+        invalidate(&dir.join(".git"));
+        assert!(cached(dir, || None).is_none());
+        invalidate(dir);
+    }
     #[test]
     fn local_status_and_history() {
         let d = tempfile::tempdir().unwrap();
