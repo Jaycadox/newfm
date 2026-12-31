@@ -1,4 +1,5 @@
 mod commands;
+mod editor;
 mod files;
 mod git;
 mod icons;
@@ -159,6 +160,7 @@ fn standard_places() -> Vec<(String, &'static str, PathBuf)> {
 }
 const PREVIEW: usize = 2;
 struct Browser {
+    editor: Option<editor::Editor>,
     scrub: video::Scrub,
     git_page: usize,
     git_wait: bool,
@@ -254,6 +256,13 @@ impl Browser {
             view.update(cx, |s, cx| {
                 if s.busy {
                     s.message = "Waiting for file operation to finish".into();
+                    cx.notify();
+                    false
+                } else if let Some(ed) = &mut s.editor
+                    && !ed.edits.is_empty()
+                {
+                    ed.saving_as = false;
+                    ed.discard = true;
                     cx.notify();
                     false
                 } else {
@@ -371,6 +380,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            editor: None,
             scrub: Default::default(),
             git_page: 0,
             git_wait: false,

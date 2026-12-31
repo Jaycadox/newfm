@@ -34,6 +34,7 @@ commands! {
  CopyPath,"Copy path","link","ctrl-shift-c";
  Trash,"Move to trash","trash-2","delete";
  PinPreview,"Pin preview","pin","shift-space";
+ EditImage,"Edit image","pencil","ctrl-e";
  Git,"Git changes and history","source-branch","ctrl-g";
  Info,"Toggle inspector","panel-right","space";
  Select,"Select all","check-check","ctrl-a";
@@ -323,6 +324,16 @@ impl Browser {
             return;
         }
         match a {
+            EditImage => {
+                if let Some(e) = self
+                    .pinned
+                    .as_ref()
+                    .or_else(|| self.tab().inspected())
+                    .cloned()
+                {
+                    self.start_edit(e, w, cx)
+                }
+            }
             Git => {
                 self.git_page = 0;
                 self.dialog = Some(Git);
@@ -557,7 +568,32 @@ impl Browser {
         self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if let Some(ed) = &self.editor {
+            match key {
+                "escape" => self.end_edit(w, cx),
+                "s" if m.control && m.shift => self.edit_as(w, cx),
+                "s" if m.control => self.save_edit(w, cx),
+                "enter" if ed.saving_as => self.save_edit(w, cx),
+                "enter" => self.focus.focus(w, cx),
+                "z" if m.control
+                    && !ed.saving_as
+                    && !ed.input.read(cx).focus_handle(cx).is_focused(w) =>
+                {
+                    self.edit_undo(m.shift, cx)
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.dialog.is_none() && !self.term_focus.is_focused(w) {
+            if m.control && key == "e" && self.available(EditImage) {
+                self.run(EditImage, w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
             if m.control
                 && key == "c"
                 && let Some(text) = self.text.selected()
@@ -807,6 +843,7 @@ impl Cmd {
             CopyPath => ("Edit", "Copy absolute paths to the system clipboard."),
             Trash => ("File", "Send selected items to the desktop trash."),
             PinPreview => ("File", "Keep this preview while browsing other items."),
+            EditImage => ("Tools", "Crop, draw, label and filter a photo."),
             Git => ("Tools", "Branch, staged changes, history and worktrees."),
             Info => ("File", "Show the preview, location and metadata."),
             Select => ("Edit", "Select every visible entry."),
@@ -831,6 +868,11 @@ impl Browser {
         let t = self.tab();
         let n = t.selection.len();
         match a {
+            EditImage => self
+                .pinned
+                .as_ref()
+                .or_else(|| t.inspected())
+                .is_some_and(editor::supported),
             Open => n == 1,
             Other => {
                 n == 1

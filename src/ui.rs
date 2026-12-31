@@ -1272,6 +1272,9 @@ impl Tab {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.editor.is_some() {
+            return self.edit_surface(w, cx);
+        }
         let selected = self.tab().inspected().map(|e| (e.path.clone(), e.stamp));
         if selected != self.warm.selected {
             self.warm.selected = selected;
@@ -2018,6 +2021,20 @@ impl Browser {
                         .text_color(rgb(TEXT))
                         .flex_1(),
                 )
+                .when(entry.is_some_and(editor::supported), |d| {
+                    d.child(
+                        button("edit-photo")
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new("Edit image    Ctrl+E")
+                                    .build(w, cx)
+                            })
+                            .child(icon("pencil", 16., TEXT))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, w, cx| s.run(EditImage, w, cx)),
+                            ),
+                    )
+                })
                 .when(entry.is_some(), |d| {
                     d.child(
                         button("expand-preview")
@@ -3078,5 +3095,414 @@ impl Browser {
             .items_center()
             .justify_center()
             .child(panel.child(body))
+    }
+}
+
+impl Browser {
+    pub fn edit_undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        if ed.working || self.busy {
+            return;
+        }
+        if redo {
+            if let Some(op) = ed.redo.pop() {
+                ed.edits.push(op)
+            } else {
+                return;
+            }
+        } else if let Some(op) = ed.edits.pop() {
+            ed.redo.push(op)
+        } else {
+            return;
+        }
+        self.render_edit(cx)
+    }
+    pub fn edit_as(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        ed.saving_as = true;
+        ed.discard = false;
+        ed.error.clear();
+        let name = format!(
+            "{} - edited.{}",
+            ed.entry
+                .path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy(),
+            ed.entry.ext
+        );
+        ed.filename.update(cx, |input, cx| {
+            input.set_value(name, w, cx);
+            input.focus(w, cx);
+            input.select_all(w, cx)
+        });
+        cx.notify()
+    }
+    fn edit_surface(&self, w: &Window, cx: &Context<Self>) -> Div {
+        use editor::{Edit, Tool};
+        let ed = self.editor.as_ref().unwrap();
+        let mut header = strip()
+            .px_2()
+            .gap_2()
+            .child(
+                button("edit-close")
+                    .child(icon("x", 15., TEXT))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| s.end_edit(w, cx)),
+                    ),
+            )
+            .child(small(ed.entry.name.clone()).flex_1());
+        if ed.discard {
+            header = header
+                .child(small("Discard unsaved edits?"))
+                .child(
+                    button("keep")
+                        .w_auto()
+                        .px_2()
+                        .child("Keep editing")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| {
+                                s.editor.as_mut().unwrap().discard = false;
+                                cx.notify()
+                            }),
+                        ),
+                )
+                .child(
+                    button("discard")
+                        .w_auto()
+                        .px_2()
+                        .text_color(rgb(0xff9088))
+                        .child("Discard")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, cx| s.end_edit(w, cx)),
+                        ),
+                );
+        } else {
+            if ed.saving_as {
+                header = header.child(
+                    div()
+                        .w(px(264.))
+                        .child(Input::new(&ed.filename).appearance(false)),
+                )
+            }
+            header = header
+                .child(
+                    button("save")
+                        .w_auto()
+                        .px_3()
+                        .gap_2()
+                        .bg(rgb(self.accent()))
+                        .child(icon("content-save", 14., TEXT))
+                        .child(if ed.saving_as { "Save copy" } else { "Save" })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, cx| s.save_edit(w, cx)),
+                        ),
+                )
+                .when(!ed.saving_as, |d| {
+                    d.child(
+                        button("save-as")
+                            .w_auto()
+                            .px_2()
+                            .child("Save as…")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, w, cx| s.edit_as(w, cx)),
+                            ),
+                    )
+                });
+        }
+        let mut tools = row()
+            .h(px(42.))
+            .flex_shrink_0()
+            .bg(rgb(SIDE))
+            .px_2()
+            .gap_1()
+            .children(
+                [
+                    (Tool::Crop, "crop", "Crop"),
+                    (Tool::Pen, "draw", "Draw"),
+                    (Tool::Line, "vector-line", "Line"),
+                    (Tool::Text, "format-text", "Text"),
+                ]
+                .map(|(tool, glyph, title)| {
+                    button(glyph)
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(title).build(w, cx)
+                        })
+                        .when(ed.tool == tool, |d| d.bg(rgb(self.accent())))
+                        .child(icon(glyph, 17., TEXT))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                let ed = s.editor.as_mut().unwrap();
+                                ed.tool = tool;
+                                ed.drag.clear();
+                                ed.saving_as = false;
+                                ed.discard = false;
+                                if tool == Tool::Text {
+                                    ed.input.update(cx, |input, cx| {
+                                        input.set_value("", w, cx);
+                                        input.set_placeholder("Text to place…", w, cx);
+                                        input.focus(w, cx)
+                                    })
+                                } else {
+                                    s.focus.focus(w, cx)
+                                }
+                                cx.notify()
+                            }),
+                        )
+                }),
+            )
+            .child(div().w(px(1.)).h(px(19.)).bg(rgb(LINE)).mx_1());
+        if ed.tool == Tool::Text && !ed.saving_as {
+            tools = tools.child(
+                div()
+                    .w(px(150.))
+                    .child(Input::new(&ed.input).appearance(false)),
+            )
+        }
+        if ed.tool != Tool::Crop {
+            tools = tools
+                .children(
+                    [0xff685b, 0xffcd4a, 0x41c6ff, 0x65deab, 0xffffff, 0x161616]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            button(("ink", i))
+                                .size(px(18.))
+                                .rounded_full()
+                                .bg(rgb(c))
+                                .when(ed.color == c, |d| d.border_2().border_color(rgb(0xb6bfce)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _, _, cx| {
+                                        s.editor.as_mut().unwrap().color = c;
+                                        cx.notify()
+                                    }),
+                                )
+                        }),
+                )
+                .children([2., 5., 10.].into_iter().enumerate().map(|(i, weight)| {
+                    button(("weight", i))
+                        .w(px(19.))
+                        .when(ed.weight == weight, |d| d.bg(self.tint()))
+                        .child(div().rounded_full().bg(rgb(TEXT)).size(px(weight + 1.)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                s.editor.as_mut().unwrap().weight = weight;
+                                cx.notify()
+                            }),
+                        )
+                }));
+        }
+        tools = tools.child(div().flex_1()).children(
+            [
+                (false, "undo", ed.edits.is_empty()),
+                (true, "redo", ed.redo.is_empty()),
+            ]
+            .map(|(redo, glyph, off)| {
+                button(glyph)
+                    .when(off, |d| d.opacity(0.32))
+                    .child(icon(glyph, 17., TEXT))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| s.edit_undo(redo, cx)),
+                    )
+            }),
+        );
+        let (a, b) = ed.size;
+        let width = f32::from(w.viewport_size().width);
+        let height = f32::from(w.viewport_size().height) - 117.;
+        let scale = ((width - 44.) / a as f32).min((height - 38.) / b as f32);
+        let (iw, ih) = (a as f32 * scale, b as f32 * scale);
+        let left = (width - iw) * 0.5;
+        let top = (height - ih) * 0.5;
+        let position = move |at: Point<Pixels>| {
+            (
+                ((f32::from(at.x) - left) / iw).clamp(0., 1.),
+                ((f32::from(at.y) - 77. - top) / ih).clamp(0., 1.),
+            )
+        };
+        let mut stage = div()
+            .relative()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgb(0x101213));
+        if let Some(frame) = ed.frame.clone() {
+            let points = ed.drag.clone();
+            let tool = ed.tool;
+            let ink = ed.color;
+            let weight = ed.weight;
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(iw))
+                    .h(px(ih))
+                    .overflow_hidden()
+                    .cursor(CursorStyle::Crosshair)
+                    .child(img(frame).size_full())
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |area, _, w, _| {
+                                if points.len() < 2 {
+                                    return;
+                                }
+                                let p = |(x, y): editor::Pos| {
+                                    area.origin + point(px(x * iw), px(y * ih))
+                                };
+                                let start = points[0];
+                                let end = *points.last().unwrap();
+                                let mut path = PathBuilder::stroke(px(if tool == Tool::Crop {
+                                    1.5
+                                } else {
+                                    (weight * iw.max(ih) / 1000.).max(1.6)
+                                }));
+                                path.move_to(p(start));
+                                match tool {
+                                    Tool::Crop => {
+                                        path.line_to(p((end.0, start.1)));
+                                        path.line_to(p(end));
+                                        path.line_to(p((start.0, end.1)));
+                                        path.line_to(p(start))
+                                    }
+                                    Tool::Pen => {
+                                        for pt in points.iter().skip(1) {
+                                            path.line_to(p(*pt))
+                                        }
+                                    }
+                                    _ => path.line_to(p(end)),
+                                }
+                                if let Ok(path) = path.build() {
+                                    w.paint_path(
+                                        path,
+                                        rgb(if tool == Tool::Crop { 0xffffff } else { ink }),
+                                    )
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            let ed = s.editor.as_mut().unwrap();
+                            if ed.working || s.busy || ed.saving_as {
+                                return;
+                            }
+                            let pos = position(e.position);
+                            s.focus.focus(w, cx);
+                            if ed.tool == Tool::Text {
+                                let text = ed.input.read(cx).value().to_string();
+                                if text.is_empty() {
+                                    ed.input.update(cx, |input, cx| input.focus(w, cx));
+                                    return;
+                                }
+                                let op = Edit::Caption(pos, text, ed.color, ed.weight);
+                                s.edit_add(op, cx)
+                            } else {
+                                ed.drag = vec![pos];
+                                cx.notify()
+                            }
+                        }),
+                    ),
+            );
+        }
+        let bottom = row()
+            .h(px(40.))
+            .bg(rgb(SIDE))
+            .flex_shrink_0()
+            .px_2()
+            .gap_1()
+            .children(
+                [
+                    ("Rotate", Edit::Rotate),
+                    ("Mono", Edit::Gray),
+                    ("Brighten", Edit::Brighten),
+                    ("Contrast", Edit::Contrast),
+                    ("Invert", Edit::Invert),
+                ]
+                .map(|(label, edit)| {
+                    button(label).w_auto().px_2().child(label).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| s.edit_add(edit.clone(), cx)),
+                    )
+                }),
+            )
+            .child(div().flex_1())
+            .child(
+                small(if self.busy {
+                    "Saving…".into()
+                } else if ed.working {
+                    "Rendering…".into()
+                } else {
+                    ed.error.clone()
+                })
+                .text_color(rgb(0xffad97)),
+            );
+        col()
+            .size_full()
+            .bg(rgb(BG))
+            .font_family("Inter")
+            .text_size(px(12.5))
+            .text_color(rgb(TEXT))
+            .track_focus(&self.focus)
+            .child(header)
+            .child(tools)
+            .child(stage)
+            .child(bottom)
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                let ed = s.editor.as_mut().unwrap();
+                if !ed.drag.is_empty() && e.pressed_button == Some(MouseButton::Left) {
+                    if ed.tool != Tool::Pen {
+                        ed.drag.truncate(1)
+                    }
+                    ed.drag.push(position(e.position));
+                    cx.notify()
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseUpEvent, _, cx| {
+                    let ed = s.editor.as_mut().unwrap();
+                    if ed.drag.is_empty() {
+                        return;
+                    }
+                    let mut points = std::mem::take(&mut ed.drag);
+                    let a = points[0];
+                    let b = position(e.position);
+                    let op = if ed.tool == Tool::Crop {
+                        if (a.0 - b.0).abs() * iw < 3. || (a.1 - b.1).abs() * ih < 3. {
+                            cx.notify();
+                            return;
+                        }
+                        Edit::Crop(a, b)
+                    } else {
+                        if ed.tool == Tool::Line {
+                            points.truncate(1)
+                        }
+                        points.push(b);
+                        Edit::Stroke(points, ed.color, ed.weight)
+                    };
+                    s.edit_add(op, cx)
+                }),
+            )
     }
 }

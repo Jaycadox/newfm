@@ -15,7 +15,7 @@ async-channel = "2"
 notify = "8"
 chrono = "0.4"
 blake3 = "1"
-image = {version="0.25",default-features=false,features=["png","jpeg","ico"]}
+image = {version="0.25",default-features=false,features=["png","jpeg","ico","webp"]}
 lru="0.16"
 nucleo-matcher = "0.3"
 rustix = {version="1",features=["fs"]}
@@ -25,7 +25,7 @@ portable-pty="0.9"
 vt100="0.18"
 pelite = "0.10"
 libloading = "0.8"
-[dev-dependencies]
+ab_glyph="0.2"
 tempfile="3"
 [profile.dev]
 debug=0
