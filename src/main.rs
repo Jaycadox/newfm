@@ -239,6 +239,7 @@ struct Browser {
     context_menu: Option<ActionMenu>,
     // None when closed, otherwise the last folder the inspector followed.
     inspector_dir: Option<PathBuf>,
+    peek: Option<(usize, PathBuf)>,
     pinned: Option<Entry>,
     pinned_parent: Option<PathBuf>,
     pin_request: Arc<()>,
@@ -535,6 +536,7 @@ impl Browser {
             dialog: None,
             context_menu: None,
             inspector_dir: None,
+            peek: None,
             pinned: None,
             pinned_parent: None,
             pin_request: Arc::new(()),

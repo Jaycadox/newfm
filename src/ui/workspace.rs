@@ -603,7 +603,7 @@ impl Browser {
             Preview => self
                 .pinned
                 .as_ref()
-                .or_else(|| self.source_tab().inspected())
+                .or_else(|| self.source_tab().previewed(&self.peek))
                 .map(|e| e.name.to_string())
                 .unwrap_or_else(|| "Preview".into()),
         }
@@ -855,7 +855,7 @@ impl Browser {
                     && self
                         .pinned
                         .as_ref()
-                        .or_else(|| self.source_tab().inspected())
+                        .or_else(|| self.source_tab().previewed(&self.peek))
                         .is_some_and(editor::supported)
                 {
                     bar = bar.child(self.tool(EditImage, self.active, cx))
@@ -870,7 +870,7 @@ impl Browser {
                                     MouseButton::Left,
                                     cx.listener(|s, _, _, cx| {
                                         if s.pinned.take().is_none() {
-                                            s.pinned = s.source_tab().inspected().cloned()
+                                            s.pinned = s.source_tab().previewed(&s.peek).cloned()
                                         }
                                         cx.notify()
                                     }),

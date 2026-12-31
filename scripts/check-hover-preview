@@ -1,0 +1,50 @@
+# Hover is a fallback only. Moving away must neither retarget nor select.
+export XDG_CONFIG_HOME="$tmp/hover-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Hover"
+magick -size 400x400 xc:'#ea5a41' "$HOME/Hover/A.png"
+magick -size 400x400 xc:'#44cc88' "$HOME/Hover/B.png"
+touch -d yesterday "$HOME/Hover/B.png"
+"$app" "$HOME/Hover" >"$tmp/hover-log" 2>&1 &
+pid=$!
+sleep .9
+move_cursor 264 106
+wtype -k Shift_L -s 100 -k space -s 450
+move_cursor 264 78
+grim hover-row.png
+wtype -k Shift_L -s 100 -k space -s 250
+grim hover-closed.png
+click_at 264 78
+move_cursor 264 106
+wtype -k Shift_L -s 100 -k space -s 450
+grim hover-selection.png
+wtype -k Shift_L -s 100 -k space -s 200
+click_at 450 390
+wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 300
+move_cursor 260 128
+wtype -k Shift_L -s 100 -k space -s 450
+grim hover-grid.png
+wtype -k Shift_L -s 100 -k space -s 200
+move_cursor 470 480
+wtype -k Shift_L -s 100 -k space -s 250
+move_cursor 260 128
+wtype -k Shift_L -s 100 -k space -s 350
+grim hover-empty.png
+wtype -k Shift_L -s 100 -k space -s 200
+move_cursor 260 128
+wtype -k Shift_L -s 100 -M shift -k space -m shift -s 350
+grim hover-pin.png
+python - <<'PY'
+from PIL import Image
+def frame(name):
+    return Image.open("hover-"+name+".png").convert("RGB")
+red, green = (234,90,65), (68,204,136)
+center = (1070,425)
+assert frame("row").getpixel(center) == green
+assert frame("row").getpixel((330,106)) != (0,122,163)
+assert frame("closed").getpixel(center) != green
+assert frame("selection").getpixel(center) == red
+for mode in ("grid", "empty", "pin"):
+    assert frame(mode).getpixel(center) == red, mode
+PY
+kill "$pid"; wait "$pid" || true
+pid=

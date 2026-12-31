@@ -503,7 +503,7 @@ impl Browser {
                 if let Some(e) = self
                     .pinned
                     .as_ref()
-                    .or_else(|| self.tab().inspected())
+                    .or_else(|| self.tab().previewed(&self.peek))
                     .cloned()
                 {
                     self.start_edit(e, w, cx)
@@ -520,7 +520,12 @@ impl Browser {
                 self.refresh_git(idx, true, cx)
             }
             PinPreview => {
-                if let Some(e) = self.tab().inspected().cloned() {
+                if let Some(e) = self
+                    .tab()
+                    .previewed(&self.peek)
+                    .or_else(|| self.hovered_index(w).map(|j| self.tab().entry(j)))
+                    .cloned()
+                {
                     self.pinned = Some(e);
                     self.inspector_dir = Some(self.tab().path.clone())
                 }
@@ -534,14 +539,21 @@ impl Browser {
                     self.layout_select(Item::Preview, w, cx);
                     return;
                 }
+                let empty =
+                    self.pinned.is_none() && self.source_tab().previewed(&self.peek).is_none();
+                let hover = empty.then(|| self.hovered_index(w)).flatten();
+                if let Some(j) = hover {
+                    self.peek = Some((j, self.tab().entry(j).path.clone()));
+                }
                 let changed = self
                     .pinned
                     .as_ref()
                     .is_some_and(|p| self.tab().inspected().is_some_and(|e| e.path != p.path));
-                self.inspector_dir =
-                    (self.inspector_dir.is_none() || changed).then(|| self.tab().path.clone());
+                self.inspector_dir = (self.inspector_dir.is_none() || changed || hover.is_some())
+                    .then(|| self.tab().path.clone());
                 self.pinned = None;
                 if self.inspector_dir.is_none() {
+                    self.peek = None;
                     self.workspace.follow = None
                 }
             }
@@ -962,7 +974,7 @@ impl Browser {
                         if let Some(e) = self
                             .pinned
                             .as_ref()
-                            .or_else(|| self.source_tab().inspected())
+                            .or_else(|| self.source_tab().previewed(&self.peek))
                             && (thumbs::video(&e.ext) || media::audio(&e.ext))
                         {
                             self.player
@@ -1037,7 +1049,7 @@ impl Browser {
             && let Some(entry) = self
                 .pinned
                 .as_ref()
-                .or_else(|| self.source_tab().inspected())
+                .or_else(|| self.source_tab().previewed(&self.peek))
             && (thumbs::video(&entry.ext) || media::audio(&entry.ext))
         {
             use video::Control;
@@ -1301,7 +1313,7 @@ impl Browser {
             EditImage => self
                 .pinned
                 .as_ref()
-                .or_else(|| t.inspected())
+                .or_else(|| t.previewed(&self.peek))
                 .is_some_and(editor::supported),
             OpenTab | OpenPane | OpenWindow | ShellHere => self.action_folder().is_some(),
             Open | Other | CopyPath

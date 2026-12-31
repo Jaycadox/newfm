@@ -2050,6 +2050,14 @@ impl Browser {
     }
 }
 impl Tab {
+    // A Space preview is stable as the pointer moves, but never a file-operation target.
+    pub fn previewed(&self, peek: &Option<(usize, PathBuf)>) -> Option<&Entry> {
+        self.inspected().or_else(|| {
+            let (j, path) = peek.as_ref()?;
+            let e = &self.data[*self.ids.get(*j)?];
+            (&e.path == path).then_some(e)
+        })
+    }
     pub fn inspected(&self) -> Option<&Entry> {
         let t = self;
         t.cursor
@@ -2091,6 +2099,13 @@ impl Render for Browser {
             } else {
                 self.close_preview(w, cx);
             }
+        }
+        if self.peek.is_some()
+            && (self.inspector_dir.is_none()
+                || self.source_tab().inspected().is_some()
+                || self.source_tab().previewed(&self.peek).is_none())
+        {
+            self.peek = None;
         }
         if selected != self.warm.selected {
             self.warm.selected = selected;
@@ -2205,7 +2220,7 @@ impl Render for Browser {
             self.pinned.as_ref().or_else(|| {
                 self.panes[self.workspace.follow.unwrap_or(self.active)]
                     .tab()
-                    .inspected()
+                    .previewed(&self.peek)
             })
         } else {
             None
@@ -3058,6 +3073,7 @@ impl Browser {
         self.pinned = None;
         self.workspace.follow = None;
         self.inspector_dir = None;
+        self.peek = None;
         self.resizing_preview = false;
         if self.preview_focus.is_focused(w) {
             self.focus.focus(w, cx);
@@ -3078,7 +3094,7 @@ impl Browser {
             .border_color(rgb(LINE))
             .bg(rgb(BG));
         let t = self.source_tab();
-        let entry = self.pinned.as_ref().or_else(|| t.inspected());
+        let entry = self.pinned.as_ref().or_else(|| t.previewed(&self.peek));
         let controls = chrome::space(w, cx, false);
         let compact = self.inspect_width(w) - controls < 185.;
         if !self.tiled(w) {
@@ -4082,7 +4098,7 @@ impl Browser {
             return;
         }
         if !self.full {
-            if self.pinned.is_none() && self.source_tab().inspected().is_none() {
+            if self.pinned.is_none() && self.source_tab().previewed(&self.peek).is_none() {
                 return;
             }
             self.inspector_dir = Some(self.source_tab().path.clone());
@@ -4104,6 +4120,7 @@ impl Browser {
         self.pinned
             .as_ref()
             .and_then(|p| t.ids.iter().position(|&id| t.data[id].path == p.path))
+            .or_else(|| self.peek.as_ref().map(|(j, _)| *j))
             .or(t.cursor)
             .unwrap_or(0)
     }
@@ -4129,7 +4146,7 @@ impl Browser {
         let media = self
             .pinned
             .as_ref()
-            .or_else(|| self.source_tab().inspected())
+            .or_else(|| self.source_tab().previewed(&self.peek))
             .is_some_and(|e| thumbs::format(&e.ext).is_some());
         for k in 1..=n {
             let j = (current as isize + step * k as isize).rem_euclid(n as isize) as usize;

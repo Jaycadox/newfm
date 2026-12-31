@@ -81,6 +81,7 @@ pub struct Warm {
     // Keep speculative snapshots out of the navigation history cache.
     pub folders: VecDeque<CachedDirectory>,
     selection: Arc<()>,
+    row: Option<(WindowId, usize, usize)>,
     hover: Option<(PathBuf, Arc<()>)>,
 }
 
@@ -88,6 +89,7 @@ impl Warm {
     fn enter(&mut self, path: &Path) -> std::sync::Weak<()> {
         let ticket = Arc::new(());
         let token = Arc::downgrade(&ticket);
+        self.row = None;
         self.hover = Some((path.to_owned(), ticket));
         token
     }
@@ -96,6 +98,7 @@ impl Warm {
         // GPUI can deliver the old row's leave after the new row's enter.
         if self.hover.as_ref().is_some_and(|(p, _)| p == path) {
             self.hover = None;
+            self.row = None;
         }
     }
 }
@@ -107,10 +110,13 @@ pub fn hover(
     path: PathBuf,
     row: Option<(usize, usize)>,
 ) -> impl Fn(&bool, &mut Window, &mut App) {
-    move |inside, _, cx| {
+    move |inside, w, cx| {
         let _ = view.update(cx, |s, cx| {
+            let target = row.map(|(i, j)| (w.window_handle().window_id(), i, j));
             if !inside {
-                s.warm.leave(&path);
+                if s.warm.row == target {
+                    s.warm.leave(&path);
+                }
                 if s.lit_thumb.at(&path) {
                     s.lit_thumb.clear(cx);
                     cx.notify();
@@ -121,6 +127,7 @@ pub fn hover(
                 return;
             }
             let token = s.warm.enter(&path);
+            s.warm.row = target;
             if s.settings.no_previews || s.warm.selected.as_ref().is_some_and(|(p, _)| p == &path) {
                 return;
             }
@@ -130,6 +137,17 @@ pub fn hover(
 }
 
 impl Browser {
+    pub fn hovered_index(&self, w: &Window) -> Option<usize> {
+        let (window, pane, j) = self.warm.row?;
+        let (path, _) = self.warm.hover.as_ref()?;
+        let t = self.tab();
+        (window == w.window_handle().window_id()
+            && pane == self.active
+            && t.selection.is_empty()
+            && t.ids.get(j).is_some_and(|&id| &t.data[id].path == path))
+        .then_some(j)
+    }
+
     pub fn anticipate(&mut self, i: usize, j: usize, cx: &mut Context<Self>) {
         let t = self.view_tab(i);
         if j >= t.ids.len() {

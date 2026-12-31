@@ -574,6 +574,7 @@ kill "$pid"; wait "$pid" || true
 source scripts/check-terminals
 source scripts/check-clicks
 source scripts/check-single-entry
+source scripts/check-hover-preview
 source scripts/check-pins
 source scripts/check-layout-options
 source scripts/check-motion
