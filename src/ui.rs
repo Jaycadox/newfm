@@ -2380,7 +2380,7 @@ impl Browser {
             found = true;
             body = body.child(self.side_setting(true, cx))
         }
-        if "terminal when launching programs open terminal on program output don't open don’t open dont open without terminal executable".contains(&query) {
+        if "terminal when launching programs always open terminal on output open terminal on program output don't open don’t open dont open without terminal executable".contains(&query) {
             found = true;
             body = body.child(self.program_launch_setting(cx));
         }

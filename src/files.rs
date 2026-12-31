@@ -96,7 +96,11 @@ pub struct Settings {
     pub terminal_side: crate::layout::Side,
     pub preview_side: crate::layout::Side,
     pub split_below: bool,
-    pub no_program_terminal: bool,
+    #[serde(
+        alias = "no_program_terminal",
+        deserialize_with = "crate::terminal::read_launch"
+    )]
+    pub program_terminal: crate::terminal::ProgramTerminal,
     pub close_program: crate::terminal::CloseAction,
     pub columns: [Column; 7],
     pub side_by_side: bool,
@@ -538,7 +542,7 @@ impl Default for Settings {
             terminal_side: crate::layout::Side::Bottom,
             preview_side: crate::layout::Side::Right,
             split_below: false,
-            no_program_terminal: false,
+            program_terminal: Default::default(),
             close_program: Default::default(),
             columns: default_columns(),
             side_by_side: false,

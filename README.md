@@ -97,7 +97,7 @@ On local SSDs, NewFM checks the first four bytes of visible extensionless files 
 
 Open an executable to run it in its containing folder. The terminal appears on the first output to stdout or stderr. A command that finishes quickly leaves its output and exit code in the tab. If a program is silently waiting for input, open the dock with Ctrl+grave to reveal its tab.
 
-Choose **Settings → Terminal when launching programs → Don’t open** to start programs independently, with no terminal, input or output capture. Right-click an executable for the opposite launch mode just once. **Open with terminal** shows its tab immediately, even for a silent program. Both choices are also in the command palette when an executable is selected.
+In **Settings → Terminal when launching programs**, **On output** is the default. **Always** opens the terminal tab immediately, even for silent programs. **Don’t open** starts programs independently, with no terminal, input or output capture. Right-click an executable for the opposite launch mode just once. **Open with terminal** shows its tab immediately, even for a silent program. Both choices are also in the command palette when an executable is selected.
 
 The terminal icon in a pane footer opens a shell in that folder. Hiding the dock keeps sessions running. With a terminal focused, Ctrl+Shift+T creates a tab, Ctrl+Tab cycles tabs, Ctrl+Shift+D toggles a side-by-side split, Ctrl+Shift+V pastes and Ctrl+Shift+W closes the active tab. Drag the top edge to change the dock height or double-click it to reset. Ctrl+plus and Ctrl+minus change the terminal text size. Ctrl+0 restores the default size. In custom layouts Ctrl+Shift+D adds a terminal to the right.
 

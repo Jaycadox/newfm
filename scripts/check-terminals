@@ -134,3 +134,34 @@ for off in false true; do
 done
 cat "$HOME/modes"
 printf 'tty\noff\noff\ntty\n' | cmp - "$HOME/modes"
+
+# Select Always through Settings and relaunch. Even a silent program that
+# has already exited must have a visible tab, with a one-shot opt-out.
+sed -i '/^echo visible$/d' "$HOME/Launch/Test"
+"$app" "$HOME/Launch" >"$tmp/always-log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 300 -d 20 program -s 350
+for pair in '903 Never' '748 OnOutput' '824 Always'; do
+    read -r x mode <<<"$pair"
+    click_at "$x" 425
+    grep -q "\"program_terminal\": \"$mode\"" "$XDG_CONFIG_HOME/newfm/settings.json"
+done
+grim launch-always.png
+kill "$pid"; wait "$pid" || true
+"$app" "$HOME/Launch" >"$tmp/always-log" 2>&1 &
+pid=$!
+sleep .9
+click_at 305 78
+wtype -k Shift_L -s 100 -k Return -s 450
+grim program-always.png
+python - <<'PY'
+from PIL import Image
+assert Image.open('program-always.png').convert('RGB').getpixel((1040,700))==(16,18,19), 'silent program did not open a terminal'
+PY
+echo "305 78 5" >&3; sleep .1; echo "305 78 4" >&3; sleep .3
+click_at 425 160
+sleep .4
+printf 'tty\noff\n' | cmp - <(tail -2 "$HOME/modes")
+kill "$pid"; wait "$pid" || true
+pid=

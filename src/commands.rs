@@ -84,7 +84,9 @@ impl Browser {
                 WithTerminal | WithoutTerminal => {
                     self.available(a)
                         && (self.context_at.is_none()
-                            || (a == WithTerminal) == self.settings.no_program_terminal)
+                            || (a == WithTerminal)
+                                == (self.settings.program_terminal
+                                    == terminal::ProgramTerminal::Never))
                 }
                 _ => true,
             })

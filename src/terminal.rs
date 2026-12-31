@@ -486,6 +486,28 @@ impl Dock {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ProgramTerminal {
+    #[default]
+    OnOutput,
+    Always,
+    Never,
+}
+
+pub fn read_launch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ProgramTerminal, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Mode(ProgramTerminal),
+        LegacyOff(bool),
+    }
+    Ok(match serde::Deserialize::deserialize(d)? {
+        Stored::Mode(mode) => mode,
+        Stored::LegacyOff(true) => ProgramTerminal::Never,
+        Stored::LegacyOff(false) => ProgramTerminal::OnOutput,
+    })
+}
+
 pub enum LaunchMode {
     Auto(PtySize),
     Show(PtySize),
@@ -500,10 +522,11 @@ enum Launch {
 
 impl Browser {
     pub fn program_mode(&self, w: &Window) -> LaunchMode {
-        if self.settings.no_program_terminal {
-            LaunchMode::Off
-        } else {
-            LaunchMode::Auto(self.dock.dimensions(w, self.dock.share(self.dock.active)))
+        let size = || self.dock.dimensions(w, self.dock.share(self.dock.active));
+        match self.settings.program_terminal {
+            ProgramTerminal::Never => LaunchMode::Off,
+            ProgramTerminal::OnOutput => LaunchMode::Auto(size()),
+            ProgramTerminal::Always => LaunchMode::Show(size()),
         }
     }
     pub fn launch_file(&mut self, path: PathBuf, mode: LaunchMode, cx: &mut Context<Self>) {
@@ -740,6 +763,32 @@ fn color(c: vt100::Color, default: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{CloseAction, Replies, Settings};
+    #[test]
+    fn program_terminal_migrates_and_round_trips() {
+        use super::ProgramTerminal::*;
+        for (json, mode) in [
+            ("{}", OnOutput),
+            (r#"{"no_program_terminal":false}"#, OnOutput),
+            (r#"{"no_program_terminal":true}"#, Never),
+        ] {
+            let s: Settings = serde_json::from_str(json).unwrap();
+            assert_eq!(s.program_terminal, mode);
+        }
+        for mode in [OnOutput, Always, Never] {
+            let s = Settings {
+                program_terminal: mode,
+                ..Default::default()
+            };
+            let saved = serde_json::to_string(&s).unwrap();
+            assert!(!saved.contains("no_program_terminal"));
+            assert_eq!(
+                serde_json::from_str::<Settings>(&saved)
+                    .unwrap()
+                    .program_terminal,
+                mode
+            );
+        }
+    }
     #[test]
     fn close_preference_is_optional_and_persistent() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();

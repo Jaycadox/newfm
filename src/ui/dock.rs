@@ -318,19 +318,25 @@ impl Browser {
             .child(div().flex_1().child(label))
     }
     pub(super) fn program_launch_setting(&self, cx: &Context<Self>) -> Div {
+        use terminal::ProgramTerminal::*;
         Self::program_row("Terminal when launching programs").children(
-            [(false, "On output"), (true, "Don’t open")].map(|(off, name)| {
+            [
+                (OnOutput, "On output"),
+                (Always, "Always"),
+                (Never, "Don’t open"),
+            ]
+            .map(|(mode, name)| {
                 button(name)
                     .w_auto()
                     .px_2()
                     .child(name)
-                    .when(self.settings.no_program_terminal == off, |d| {
+                    .when(self.settings.program_terminal == mode, |d| {
                         d.bg(self.tint())
                     })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, _, cx| {
-                            s.settings.no_program_terminal = off;
+                            s.settings.program_terminal = mode;
                             s.persist(cx);
                         }),
                     )
