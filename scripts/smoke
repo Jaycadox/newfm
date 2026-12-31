@@ -183,12 +183,21 @@ img = Image.open("syntax.png").convert("RGB").crop((630,80,1095,610))
 colors = img.getcolors(1<<20)
 assert sum(n for n,c in colors if c[2]-c[0]>30 and c[1]>100)>60, "missing syntax colors"
 PY
+# Escape after selecting code closes the inspector without navigating.
+wtype -k Shift_L -s 100 -k Escape -s 250
+grim code-escape.png
+wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+[[ $(wl-paste -n) == "$HOME/Documents/demo.rs" ]] || { echo "Escape changed the selected file"; exit 1; }
+python - <<'PY'
+from PIL import Image
+assert Image.open("code-escape.png").convert("RGB").getpixel((616,500))!=(52,55,56), "code preview still open"
+PY
 # Exercise a pinned directory as a second copy target in both directions.
 swaymsg -q output HEADLESS-1 mode 1360x850
 mkdir "$HOME/Documents/preview"
 echo "from preview" >"$HOME/Documents/preview/inside.txt"
 sleep .5
-wtype -k Shift_L -s 100 -k space -s 200 -k Home -s 180 -M shift -k space -m shift -s 400
+wtype -k Shift_L -s 100 -k Home -s 180 -M shift -k space -m shift -s 400
 grim pinned.png
 click_at() { move_cursor "$1" "$2"; echo "$1 $2 1" >&3; sleep .08; echo "$1 $2 0" >&3; sleep .15; }
 click_at 815 79
@@ -214,7 +223,15 @@ from PIL import Image
 im=Image.open("wider.png").convert("RGB")
 assert im.getpixel((600,500))==(52,55,56), "inspector resize failed"
 PY
-click_at 620 17
+click_at 920 380
+wtype -k Shift_L -s 100 -k Escape -s 250
+grim folder-escape.png
+wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+[[ $(wl-paste -n) == "$HOME/Documents/demo.rs" ]] || { echo "Escape changed the selected file"; exit 1; }
+python - <<'PY'
+from PIL import Image
+assert Image.open("folder-escape.png").convert("RGB").getpixel((600,500))!=(52,55,56), "preview still open"
+PY
 ffmpeg -v error -f lavfi -i "testsrc2=s=480x270:r=24:d=6" -threads 1 "$HOME/Documents/movie.mp4"
 sleep .6
 wtype -k Shift_L -s 120 -k Home -s 100 -k Down -s 120 -k space -s 500
