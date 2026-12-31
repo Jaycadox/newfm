@@ -448,3 +448,17 @@ python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
 import json,sys
 assert json.load(open(sys.argv[1]))["columns"][3]["field"]=="Kind"
 PY
+
+# Sway supplies decorations while tiled, but negotiates client controls
+# when floating. Only Close is supported in this compositor.
+wtype -k Escape -s 200
+export SWAYSOCK=$(echo "$tmp"/sway-ipc.*.sock)
+swaymsg -q floating enable, resize set 940 610, move position 150 100
+sleep .4
+move_cursor 1073 117
+grim floating.png
+click_at 1073 117
+for _ in {1..30}; do kill -0 "$pid" 2>/dev/null || break; sleep .05; done
+if kill -0 "$pid" 2>/dev/null; then echo "Window close failed"; exit 1; fi
+wait "$pid"
+pid=
