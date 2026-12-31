@@ -253,7 +253,13 @@ impl Browser {
             d.relative().group("sortable-sidebar-row").child(
                 row()
                     .absolute()
-                    .left(dp(6.))
+                    .map(|d| {
+                        if matches!(key, Key::Place(_)) {
+                            d.right(dp(6.))
+                        } else {
+                            d.left(dp(6.))
+                        }
+                    })
                     .h_full()
                     .cursor(CursorStyle::OpenHand)
                     .opacity(0.)
@@ -316,31 +322,30 @@ impl Browser {
                     continue;
                 }
             };
-            places = places.child(
-                row()
-                    .id(("sidebar-heading", group))
-                    .cursor(CursorStyle::OpenHand)
-                    .map(|d| self.sortable(d, Key::Heading(category), section.into(), group, cx))
-                    .flex_shrink_0()
-                    .mt_1()
-                    .px_2()
-                    .h(dp(25.))
-                    .gap_2()
-                    .child(icon(
-                        if category == Places {
-                            "folder"
-                        } else {
-                            "bookmark"
-                        },
-                        15.,
-                        palette().soft,
-                    ))
-                    .child(small(section))
-                    .child(div().flex_1())
-                    .when(category == Bookmarks, |r| {
-                        r.child(self.tool(Pin, self.active, cx))
-                    }),
-            );
+            if category == Bookmarks {
+                places = places.child(
+                    row()
+                        .id(("sidebar-heading", group))
+                        .cursor(CursorStyle::OpenHand)
+                        .map(|d| {
+                            self.sortable(d, Key::Heading(category), section.into(), group, cx)
+                        })
+                        .flex_shrink_0()
+                        .mt_1()
+                        .px_2()
+                        .h(dp(25.))
+                        .gap_2()
+                        .child(icon("bookmark", 15., palette().soft))
+                        .child(small(section))
+                        .child(div().flex_1())
+                        .child(self.tool(Pin, self.active, cx)),
+                );
+            }
+            let indent = if category == Places {
+                8.
+            } else {
+                SIDEBAR_INDENT
+            };
             for (index, (name, glyph, path)) in items.into_iter().enumerate() {
                 let current = path == self.tab().path;
                 // The File system row already carries the root drive's capacity.
@@ -353,8 +358,8 @@ impl Browser {
                         .h(dp(30.))
                         .flex_shrink_0()
                         .rounded(dp(3.))
-                        .pl(dp(SIDEBAR_INDENT))
-                        .pr_2()
+                        .pl(dp(indent))
+                        .pr(dp(if category == Places { 24. } else { 8. }))
                         .gap_2()
                         .cursor_pointer()
                         .id((section, index))
@@ -369,7 +374,7 @@ impl Browser {
                                 d.relative().child(
                                     div()
                                         .absolute()
-                                        .left(dp(SIDEBAR_LABEL))
+                                        .left(dp(indent + 19. + 8.))
                                         .right(dp(9.))
                                         .bottom(px(1.))
                                         .child(meter(f, v.color(), 2.)),
