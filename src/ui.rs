@@ -476,7 +476,7 @@ impl Browser {
                 .child(self.tool(Forward, i, cx))
                 .child(self.tool(Up, i, cx))
         }
-        let max = (((room - if merged { 570. } else { 126. }) / 130.) as usize).max(1);
+        let max = (((room - if merged { 710. } else { 126. }) / 130.) as usize).max(1);
         let overflow = pane.tabs.len() > max;
         let reveal = overflow.then_some((pane.current, pane.tabs.len(), room as i32));
         if pane.revealed_tab.replace(reveal) != reveal && overflow {
@@ -528,7 +528,7 @@ impl Browser {
                     self.breadcrumb(
                         i,
                         if max == 1 || pane.tabs.len() == 1 {
-                            room - 500.
+                            room - 655.
                         } else {
                             225.
                         },
@@ -615,9 +615,9 @@ impl Browser {
                 cx,
             ));
         if merged {
-            strip = self.toolbar_end(strip, i, true, cx)
+            strip = self.toolbar_end(strip, i, room - 440., cx)
         }
-        if last {
+        if last && !(merged && self.searching(i)) {
             strip = strip
                 .when(room > 490., |d| {
                     d.child(self.layout_button(Item::Files(i), i, cx))
@@ -726,22 +726,116 @@ impl Browser {
             }),
         )
     }
+    fn searching(&self, i: usize) -> bool {
+        self.dialog == Some(Filter) && self.active == i
+    }
     fn toolbar(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
-        let wide = self.pane_width(w, i) > units(460.);
+        let room = self.pane_width(w, i) / units(1.);
+        if room < 465. && self.searching(i) {
+            return navigation();
+        }
         let bar = navigation()
             .px_2()
             .gap_1()
             .child(self.tool(Back, i, cx))
-            .when(
-                wide || self.workspace.custom() && self.pane_width(w, i) > units(300.),
-                |d| d.child(self.tool(Forward, i, cx)),
-            )
-            .child(self.tool(Up, i, cx))
+            .when(room >= 430., |d| d.child(self.tool(Forward, i, cx)))
+            .when(room >= 300., |d| d.child(self.tool(Up, i, cx)))
             .child(div().w(px(1.)).h(dp(16.)).bg(rgb(palette().line)))
-            .child(self.breadcrumb(i, self.pane_width(w, i) / units(1.) - 280., cx));
-        self.toolbar_end(bar, i, wide, cx)
+            .child(self.breadcrumb(i, room - if room >= 580. { 510. } else { 340. }, cx));
+        self.toolbar_end(bar, i, room, cx)
     }
-    fn toolbar_end(&self, bar: Div, i: usize, wide: bool, cx: &Context<Self>) -> Div {
+    fn toolbar_end(&self, bar: Div, i: usize, room: f32, cx: &Context<Self>) -> Div {
+        // Reserve the popup's space so no controls peek out from under it.
+        if self.searching(i) {
+            return bar.child(div().w(dp(328.)).flex_shrink_0());
+        }
+        let t = self.panes[i].tab();
+        let wide = room >= 650.;
+        let status = if i == self.active && !self.message.is_empty() {
+            self.message.clone()
+        } else if t.selection.len() > 1 || (room >= 700. && !t.selection.is_empty()) {
+            format!("{} selected", t.selection.len())
+        } else if t.loading {
+            "Refreshing…".into()
+        } else {
+            String::new()
+        };
+        let bar = bar
+            .when(!status.is_empty(), |d| {
+                d.child(
+                    small(status.clone())
+                        .max_w(dp(180.))
+                        .text_color(rgb(palette().text))
+                        .id(("pane-status", i))
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
+                        }),
+                )
+            })
+            .when_some(t.git.clone(), |d, g| {
+                let title = format!("{}   {}   {}", g.branch, g.ahead, g.last);
+                d.child(
+                    row()
+                        .id(("branch", i))
+                        .gap_1()
+                        .cursor_pointer()
+                        .max_w(dp(if room >= 760. { 132. } else { 22. }))
+                        .overflow_hidden()
+                        .hover(|d| d.bg(rgb(palette().hover)))
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
+                        })
+                        .child(icon("source-branch", 14., 0x88cba3))
+                        .when(room >= 760., |d| {
+                            d.child(small(g.branch.clone()).text_color(rgb(palette().text)))
+                        })
+                        .child(small(if g.changes.is_empty() {
+                            String::new()
+                        } else {
+                            g.changes.len().to_string()
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.active = i;
+                                s.run(Git, w, cx)
+                            }),
+                        ),
+                )
+            })
+            .when(!t.filter.is_empty(), |d| d.child(self.tool(Filter, i, cx)))
+            .when(room >= 400. && t.filter.is_empty(), |d| {
+                let dirs = t.ids.partition_point(|&id| t.data[id].dir);
+                d.child(
+                    row()
+                        .id(("counts", i))
+                        .gap_1()
+                        .px_1()
+                        .rounded(dp(4.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(palette().hover)))
+                        .tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new("Search this folder    /")
+                                .build(w, cx)
+                        })
+                        .child(icon("folder", 13., palette().soft))
+                        .child(small(dirs.to_string()).mr_1())
+                        .child(icon("file", 13., palette().soft))
+                        .child(small((t.ids.len() - dirs).to_string()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.active = i;
+                                s.run(Filter, w, cx)
+                            }),
+                        ),
+                )
+            })
+            .child(self.tool(Dock, i, cx))
+            .when(room >= 345., |d| d.child(self.tool(Refresh, i, cx)))
+            .child(div().w(px(1.)).h(dp(16.)).mx_1().bg(rgb(palette().line)));
         bar.child(
             button(("sort-by", i))
                 .w_auto()
@@ -774,12 +868,14 @@ impl Browser {
                     }),
                 ),
         )
-        .when(wide, |d| {
+        .when(room >= 530., |d| {
             d.child(self.tool(Pin, i, cx))
                 .child(self.tool(Folder, i, cx))
         })
-        .child(self.tool(List, i, cx))
-        .child(self.tool(Grid, i, cx))
+        .when(room >= 300., |d| {
+            d.child(self.tool(List, i, cx))
+                .child(self.tool(Grid, i, cx))
+        })
     }
     fn sort_menu(&self, w: &Window, cx: &Context<Self>) -> Div {
         let tile = self.workspace.rect(w, Item::Files(self.active));
@@ -1695,7 +1791,6 @@ impl Browser {
     fn pane(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let t = self.view_tab(i);
         let width = self.pane_width(w, i);
-        let n = t.ids.len();
         let mut d = col()
             .w(px(width))
             .on_pinch(cx.listener(move |s, e: &PinchEvent, w, cx| {
@@ -1775,90 +1870,7 @@ impl Browser {
                     }),
             );
         }
-        d = self.file_area(d, i, w, cx);
-        let count = t.selection.len();
-        let status = if i == self.active && !self.message.is_empty() {
-            self.message.clone()
-        } else if count > 0 {
-            format!("{count} selected")
-        } else if t.loading {
-            "Refreshing…".into()
-        } else {
-            String::new()
-        };
-        let dirs = if t.filter.is_empty() {
-            t.ids.partition_point(|&id| t.data[id].dir)
-        } else {
-            t.ids.iter().filter(|&&id| t.data[id].dir).count()
-        };
-        d.child(
-            footer()
-                .px_2()
-                .gap_2()
-                .child(
-                    row()
-                        .id(("filter", i))
-                        .tooltip(|w, cx| {
-                            gpui::component::tooltip::Tooltip::new("Search this folder    /")
-                                .build(w, cx)
-                        })
-                        .gap_2()
-                        .cursor_pointer()
-                        .child(icon("search", 14., palette().soft))
-                        .child(
-                            small(if t.filter.is_empty() {
-                                "Search…".to_string()
-                            } else {
-                                t.filter.clone()
-                            })
-                            .max_w(dp(150.)),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                s.active = i;
-                                s.run(Filter, w, cx)
-                            }),
-                        ),
-                )
-                .when_some(t.git.clone(), |d, g| {
-                    let title = format!("{}   {}   {}", g.branch, g.ahead, g.last);
-                    d.child(
-                        row()
-                            .id(("branch", i))
-                            .gap_1()
-                            .cursor_pointer()
-                            .max_w(dp(150.))
-                            .hover(|d| d.bg(rgb(palette().hover)))
-                            .tooltip(move |w, cx| {
-                                gpui::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
-                            })
-                            .child(icon("source-branch", 14., 0x88cba3))
-                            .child(small(g.branch.clone()).text_color(rgb(palette().text)))
-                            .child(small(if g.changes.is_empty() {
-                                String::new()
-                            } else {
-                                g.changes.len().to_string()
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, w, cx| {
-                                    cx.stop_propagation();
-                                    s.active = i;
-                                    s.run(Git, w, cx)
-                                }),
-                            ),
-                    )
-                })
-                .child(small(status).flex_1().text_color(rgb(palette().text)))
-                .child(icon("folder", 14., palette().soft))
-                .child(small(dirs.to_string()))
-                .child(icon("file", 14., palette().soft))
-                .child(small((n - dirs).to_string()))
-                .child(self.tool(Dock, i, cx))
-                .child(self.tool(Refresh, i, cx)),
-        )
+        self.file_area(d, i, w, cx)
     }
 }
 impl Tab {
@@ -2443,16 +2455,18 @@ impl Browser {
                 || self.side_width(w) + self.active as f32 * self.pane_width(w, 0),
                 |r| r.x,
             );
-            let bottom = tile.map_or_else(
-                || {
-                    if self.dock.visible {
-                        self.dock.height(w)
-                    } else {
-                        0.
-                    }
-                },
-                |r| f32::from(content_bounds(w).size.height) - r.y - r.h,
-            );
+            let merged = self.combined(self.active, w);
+            let top = tile.map_or(0., |r| r.y) + if merged { units(2.) } else { units(34.) };
+            let right = left + self.pane_width(w, self.active);
+            let inset = if merged
+                && top <= units(2.)
+                && right >= f32::from(content_bounds(w).size.width) - 1.
+            {
+                chrome::space(w, cx, false)
+            } else {
+                0.
+            };
+            let width = (right - left - inset - units(12.)).clamp(0., units(324.));
             return div()
                 .absolute()
                 .inset_0()
@@ -2466,20 +2480,31 @@ impl Browser {
                 .child(
                     row()
                         .absolute()
-                        .left(px(left))
-                        .bottom(px(bottom))
-                        .w(px(self.pane_width(w, self.active).min(370.)))
+                        .left(px(right - inset - width - units(6.)))
+                        .top(px(top))
+                        .w(px(width))
                         .h(dp(32.))
+                        .occlude()
+                        .rounded(dp(5.))
+                        .shadow_md()
                         .bg(rgb(palette().bar))
                         .border_1()
-                        .border_color(rgb(palette().line))
+                        .border_color(rgb(self.accent()))
                         .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
                         .child(
                             Input::new(&self.input)
+                                .flex_1()
                                 .prefix(icon("search", 14., palette().soft))
                                 .appearance(false)
                                 .cleanable(true),
-                        ),
+                        )
+                        .when(!self.query.is_empty(), |d| {
+                            d.child(
+                                small(self.tab().ids.len().to_string())
+                                    .pr_2()
+                                    .flex_shrink_0(),
+                            )
+                        }),
                 );
         }
         if matches!(a, Palette | Location | Settings | SyntaxTheme) {
@@ -3901,10 +3926,12 @@ impl Browser {
                 || f32::from(content_bounds(w).size.height) - terminal,
                 |r| r.h,
             )
-            - if i != PREVIEW && self.combined(i, w) {
-                units(64.)
-            } else {
+            - if i == PREVIEW {
                 units(94.)
+            } else if self.combined(i, w) {
+                units(35.)
+            } else {
+                units(65.)
             };
         let dirs = if t.filter.is_empty() {
             t.ids.partition_point(|&id| t.data[id].dir)

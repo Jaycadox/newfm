@@ -676,7 +676,7 @@ impl Browser {
             Preview if space > 230. => 54.,
             _ => 0.,
         };
-        let room = (space - controls - 54. - if merged { 306. } else { 0. }).max(74.);
+        let room = (space - controls - 54. - if merged { 450. } else { 0. }).max(74.);
         let mut tabs = row()
             .id(("tile-tabs", k))
             .track_scroll(&self.workspace.strips[&w.window_handle().window_id()][k])
@@ -830,7 +830,10 @@ impl Browser {
         match item {
             Files(i) => {
                 if merged {
-                    bar = self.toolbar_end(bar, i, true, cx)
+                    bar = self.toolbar_end(bar, i, space - 390., cx);
+                    if self.searching(i) {
+                        return bar;
+                    }
                 }
                 if space > 215. {
                     bar = bar.child(self.tool(NewTab, i, cx))

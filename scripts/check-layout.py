@@ -6,7 +6,8 @@ for name in sys.argv[1:]:
     image = Image.open(name).convert("RGB")
     width, height = image.size
     line = (52, 55, 56)
-    for y in (34, 64, height - 29):
+    assert sum(image.getpixel((x, height - 29)) == line for x in range(196, width)) < width // 2, "file footer returned"
+    for y in (34, 64):
         # Only the tab strip spans the full window. Places scrolls to the bottom.
         start = 0 if y == 34 else 195
         if start:

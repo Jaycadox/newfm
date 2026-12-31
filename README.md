@@ -72,7 +72,7 @@ On Wayland, each window follows its output’s scale, including fractional value
 | Ctrl+Shift+C | Copy paths as system clipboard text |
 | Delete | Confirm moving items to trash |
 
-Search ranks matches as you type. Enter opens the highlighted result immediately, including the first suggestion. Space types a space until you move the selection with the wheel or arrow keys, then it previews the selected item. Escape clears the filter.
+Start typing, press **/** or click the folder and file counts in the toolbar to search. A compact search field opens at the top right of the active pane and shows the match count. Search ranks matches as you type. Enter opens the highlighted result immediately, including the first suggestion. Space types a space until you move the selection with the wheel or arrow keys, then it previews the selected item. Escape clears the filter.
 
 Entering a directory with one visible item selects it automatically. Press Enter to open it or Space to preview it.
 
