@@ -49,9 +49,27 @@ pub fn scheme(name: &str) -> (Scheme, &'static str) {
         .find(|(s, _)| s.as_name() == name)
         .unwrap_or(SCHEMES[0])
 }
-pub fn matches(query: &str) -> Vec<usize> {
+// Keep the picker independent of theme decoding on the UI thread.
+// The catalog test verifies these tags against the actual backgrounds.
+pub fn is_light(scheme: Scheme) -> bool {
+    use Scheme::*;
+    matches!(
+        scheme,
+        GruvboxLight
+            | CatppuccinLatte
+            | ColdarkCold
+            | Github
+            | InspiredGithub
+            | MonokaiExtendedLight
+            | OneHalfLight
+            | SolarizedLight
+            | Base16OceanLight
+    )
+}
+
+pub fn matches(query: &str, light: bool) -> Vec<usize> {
     let query = query.to_lowercase();
-    SCHEMES
+    let mut indices: Vec<_> = SCHEMES
         .iter()
         .enumerate()
         .filter(|(_, (id, name))| {
@@ -61,7 +79,9 @@ pub fn matches(query: &str) -> Vec<usize> {
                 .all(|word| name.contains(word) || id.as_name().to_lowercase().contains(word))
         })
         .map(|(i, _)| i)
-        .collect()
+        .collect();
+    indices.sort_by_key(|&i| is_light(SCHEMES[i].0) != light);
+    indices
 }
 fn color(c: syntect::highlighting::Color) -> u32 {
     u32::from_be_bytes([0, c.r, c.g, c.b])
@@ -527,13 +547,23 @@ fn syntax_palette_catalog() {
     let settings: super::Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(scheme(&settings.syntax_theme).0, Scheme::GruvboxDark);
     assert_eq!(scheme("missing").0, Scheme::GruvboxDark);
-    assert_eq!(matches("catppuccin").len(), 4);
-    assert_eq!(matches("dark gruv"), [0]);
+    assert_eq!(matches("catppuccin", false).len(), 4);
+    assert_eq!(matches("dark gruv", false), [0]);
+    for light in [false, true] {
+        for query in ["", "catppuccin", "gruvbox"] {
+            let options = matches(query, light);
+            assert_eq!(is_light(SCHEMES[options[0]].0), light);
+            assert!(options.is_sorted_by_key(|&i| (is_light(SCHEMES[i].0) != light, i)));
+        }
+    }
     let previews = samples();
     assert_eq!(previews.len(), 29);
     for (&(id, name), sample) in SCHEMES.iter().zip(&previews) {
         assert_eq!(scheme(id.as_name()), (id, name));
         assert!(sample.code.len() > 60 && sample.code[1].colors.len() > 3);
+        let bg = sample.palette.bg;
+        let brightness = 299 * (bg >> 16) + 587 * ((bg >> 8) & 255) + 114 * (bg & 255);
+        assert_eq!(is_light(id), brightness >= 128_000, "{name}");
         assert_ne!(sample.palette.bg, sample.palette.fg, "{name}");
         assert!(
             sample.spans.iter().any(|(_, c)| *c != sample.palette.fg),

@@ -2464,7 +2464,7 @@ impl Render for Browser {
                         as usize;
                     if j != self.highlight
                         && j < if syntax {
-                            text::matches(&self.query).len()
+                            self.syntax_options().len()
                         } else {
                             self.font_options.len()
                         }
@@ -3080,7 +3080,7 @@ impl Browser {
             );
         }
         let filter_by_name = !"syntax theme highlighting code colors text preview".contains(&query);
-        if !filter_by_name || !text::matches(&query).is_empty() {
+        if !filter_by_name || !text::matches(&query, palette().light).is_empty() {
             let filter = if filter_by_name {
                 query.clone()
             } else {
@@ -3664,6 +3664,10 @@ impl Browser {
     }
 }
 impl Browser {
+    pub(crate) fn syntax_options(&self) -> Vec<usize> {
+        text::matches(&self.query, palette().light)
+    }
+
     fn picker(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
         let location = a == Location;
         let demo = matches!(a, MonoFont | SyntaxTheme);
@@ -3832,7 +3836,7 @@ impl Browser {
         }
         let themes = a == SyntaxTheme;
         let options = if themes {
-            text::matches(&self.query)
+            self.syntax_options()
         } else {
             vec![]
         };

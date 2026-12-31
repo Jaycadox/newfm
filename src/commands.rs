@@ -360,9 +360,12 @@ impl Browser {
             self.prepare_fonts(cx);
         }
         if a == SyntaxTheme {
-            if let Some(index) = text::matches(&self.query)
-                .iter()
-                .position(|&i| text::SCHEMES[i].0 == text::scheme(&self.settings.syntax_theme).0)
+            let selected = text::scheme(&self.settings.syntax_theme).0;
+            let options = self.syntax_options();
+            // Avoid scrolling past the preferred group to a saved theme of the opposite mode.
+            if let Some(&first) = options.first()
+                && text::is_light(text::SCHEMES[first].0) == text::is_light(selected)
+                && let Some(index) = options.iter().position(|&i| text::SCHEMES[i].0 == selected)
             {
                 self.highlight = index;
                 self.menu_scroll
@@ -531,7 +534,7 @@ impl Browser {
             return;
         }
         if a == SyntaxTheme {
-            if let Some(&i) = text::matches(&self.query).get(self.highlight) {
+            if let Some(&i) = self.syntax_options().get(self.highlight) {
                 self.choose_scheme(i, w, cx)
             }
             return;
@@ -1381,7 +1384,7 @@ impl Browser {
                 let n = if a.is_font() {
                     self.font_options.len()
                 } else if a == SyntaxTheme {
-                    text::matches(&self.query).len()
+                    self.syntax_options().len()
                 } else if a == Storage {
                     self.storage_matches().len()
                 } else if a == Location {
