@@ -168,20 +168,68 @@ fn small(text: impl Into<SharedString>) -> Div {
         .truncate()
         .child(text.into())
 }
-fn dependent_setting(label: impl IntoElement) -> Div {
+fn setting_defaults() -> &'static files::Settings {
+    static DEFAULTS: std::sync::LazyLock<files::Settings> =
+        std::sync::LazyLock::new(Default::default);
+    &DEFAULTS
+}
+
+impl Browser {
+    // Keep a slot beside the label even at the default, so changing a value
+    // never moves the control under the pointer.
+    fn setting_label(
+        &self,
+        name: &'static str,
+        changed: bool,
+        cx: &Context<Browser>,
+        reset: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
+    ) -> Div {
+        row()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(marked(name, &self.query, false)),
+            )
+            .child(div().size(dp(22.)).flex_shrink_0().when(changed, |slot| {
+                slot.child(
+                    button((ElementId::from("reset-setting"), name))
+                        .size(dp(22.))
+                        .opacity(0.58)
+                        .child(icon(
+                            "reset",
+                            13.,
+                            if palette().light { 0x555555 } else { 0xa5a5a5 },
+                        ))
+                        .hover(|d| d.opacity(1.).bg(rgb(palette().line)))
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(format!(
+                                "Reset {name} to default"
+                            ))
+                            .build(w, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                reset(s, w, cx);
+                            }),
+                        ),
+                )
+            }))
+    }
+}
+fn dependent_setting(label: Div) -> Div {
     row()
         .h(dp(36.))
         .flex_shrink_0()
         .pl(dp(32.))
         .pr_2()
         .gap_2()
-        .child(
-            div()
-                .flex_1()
-                .truncate()
-                .text_color(rgb(palette().soft))
-                .child(label),
-        )
+        .child(label.text_color(rgb(palette().soft)))
 }
 
 fn button(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -2660,6 +2708,22 @@ fn marked(text: &'static str, query: &str, on: bool) -> StyledText {
     StyledText::new(text).with_highlights(ranges)
 }
 impl Browser {
+    fn select_preset(&mut self, preset: Preset, cx: &mut Context<Self>) {
+        let hidden = self.settings.hidden;
+        self.settings.apply_preset(preset);
+        self.theme_gallery = false;
+        self.scale_drag = None;
+        appearance::apply(&self.settings, cx);
+        self.refresh_code_mode(cx);
+        self.color_code(cx);
+        if hidden != self.settings.hidden {
+            self.reproject(cx);
+        } else {
+            self.refresh_folder_order(cx);
+        }
+        self.persist(cx);
+    }
+
     fn preset_row(&self, cx: &Context<Self>) -> Div {
         let mut line = row()
             .h(dp(40.))
@@ -2669,7 +2733,12 @@ impl Browser {
             .border_b_1()
             .border_color(rgb(palette().line))
             .child(icon("layers", 16., palette().soft))
-            .child(div().flex_1().truncate().child("Preset"));
+            .child(self.setting_label(
+                "Preset",
+                !self.settings.matches_preset(Preset::Default),
+                cx,
+                |s, _, cx| s.select_preset(Preset::Default, cx),
+            ));
         let mut matched = false;
         let choices = [
             (
@@ -2698,19 +2767,7 @@ impl Browser {
                         if active {
                             return;
                         }
-                        let hidden = s.settings.hidden;
-                        s.settings.apply_preset(preset);
-                        s.theme_gallery = false;
-                        s.scale_drag = None;
-                        appearance::apply(&s.settings, cx);
-                        s.refresh_code_mode(cx);
-                        s.color_code(cx);
-                        if hidden != s.settings.hidden {
-                            s.reproject(cx);
-                        } else {
-                            s.refresh_folder_order(cx);
-                        }
-                        s.persist(cx);
+                        s.select_preset(preset, cx);
                     }),
                 )
         });
@@ -2773,7 +2830,12 @@ impl Browser {
             .border_t_1()
             .border_color(rgb(palette().line))
             .child(icon("rocket-launch", 16., palette().soft))
-            .child(div().flex_1().truncate().child("Background service"))
+            .child(self.setting_label(
+                "Background service",
+                p.enabled && !p.busy,
+                cx,
+                |s, _, cx| s.service_action(Action::Disable, cx),
+            ))
             .child(toggle);
         let mut body = col()
             .flex_shrink_0()
@@ -2801,6 +2863,7 @@ impl Browser {
             .overflow_y_scroll()
             .max_h(px(f32::from(content_bounds(w).size.height) - units(130.)));
         let query = self.query.to_lowercase();
+        let defaults = setting_defaults();
         let presets = "presets default advanced custom".contains(&query);
         let body = body.when(presets, |d| d.child(self.preset_row(cx)));
         let (mut body, mut found) = self.appearance(body, &query, w, cx);
@@ -2846,12 +2909,25 @@ impl Browser {
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(palette().hover)))
                 .child(icon(action.icon(), 16., palette().soft))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .child(marked(action.name(), &self.query, false)),
-                )
+                .child(self.setting_label(
+                    action.name(),
+                    !current.is_empty() || size != default,
+                    cx,
+                    move |s, _, cx| {
+                        if interface {
+                            s.settings.fonts.interface.clear();
+                            s.settings.fonts.interface_size = default;
+                            appearance::apply(&s.settings, cx);
+                        } else {
+                            s.settings.fonts.monospace.clear();
+                            s.settings.fonts.monospace_size = default;
+                            s.dock.family = SharedString::default();
+                            s.dock.font = None;
+                            s.dock.base_size = Some(default);
+                        }
+                        s.persist(cx);
+                    },
+                ))
                 .child(
                     small(name.to_owned())
                         .max_w(relative(0.44))
@@ -2937,7 +3013,16 @@ impl Browser {
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(palette().hover)))
                     .child(icon("code-json", 16., palette().soft))
-                    .child(div().flex_1().child("Syntax theme"))
+                    .child(self.setting_label(
+                        "Syntax theme",
+                        s.syntax_theme != defaults.syntax_theme,
+                        cx,
+                        |b, _, cx| {
+                            b.settings.syntax_theme = setting_defaults().syntax_theme.clone();
+                            b.color_code(cx);
+                            b.persist(cx);
+                        },
+                    ))
                     .child(small(text::scheme(&s.syntax_theme).1).text_color(rgb(palette().text)))
                     .child(icon("chevron-right", 15., palette().soft))
                     .on_mouse_down(
@@ -2946,86 +3031,90 @@ impl Browser {
                     ),
             );
         }
-        let toggles = [
-            (
-                "list",
-                "Compact rows",
-                "Fit more files in details view",
-                s.compact,
-            ),
-            (
-                "file-image",
-                "Show thumbnails",
-                "Images, videos and PDF covers",
-                !s.no_previews,
-            ),
-            (
-                "grid-2x2",
-                "Large tiles",
-                "Use a larger preview in grid view",
-                s.large,
-            ),
-            (
-                "eye",
-                "Show hidden files",
-                "Include names starting with a dot",
-                s.hidden,
-            ),
-            (
-                "folder-open",
-                "Single-click to open folders",
-                "Double-click directories when off",
-                s.single_click_folders,
-            ),
-            (
-                "file",
-                "Single-click to open files",
-                "Double-click files and executables when off",
-                s.single_click_files,
-            ),
-            (
-                "panel-left",
-                "Show sidebar",
-                "Places, bookmarks and storage",
-                !s.no_sidebar,
-            ),
-            (
-                "panels-top-left",
-                "Combine tabs and toolbar",
-                "Ribbon navigation path bar breadcrumbs in the active tab on wide panes",
-                s.combine_toolbar,
-            ),
-            (
-                "arrow-down",
-                "Split folders below",
-                "Stack new file panes vertically",
-                s.split_below,
-            ),
-            (
-                "shield-lock",
-                "Common sense",
-                "Safety checks for risky moves, renames, trash and system folders",
-                s.common_sense,
-            ),
-            (
-                "folder-network",
-                "Show mounted folders first",
-                "Sort network shares, mounts and drives below pinned folders",
-                s.mounts_first,
-            ),
-            (
-                "console",
-                "Vim mode",
-                "Modal editing in text previews",
-                s.vim,
-            ),
-            (
-                "flash",
-                "Fast startup",
-                "Fast reopening after closing",
-                self.prewarm.enabled || s.fast_reopen,
-            ),
-        ];
+        let toggle_rows = |s: &files::Settings| {
+            [
+                (
+                    "list",
+                    "Compact rows",
+                    "Fit more files in details view",
+                    s.compact,
+                ),
+                (
+                    "file-image",
+                    "Show thumbnails",
+                    "Images, videos and PDF covers",
+                    !s.no_previews,
+                ),
+                (
+                    "grid-2x2",
+                    "Large tiles",
+                    "Use a larger preview in grid view",
+                    s.large,
+                ),
+                (
+                    "eye",
+                    "Show hidden files",
+                    "Include names starting with a dot",
+                    s.hidden,
+                ),
+                (
+                    "folder-open",
+                    "Single-click to open folders",
+                    "Double-click directories when off",
+                    s.single_click_folders,
+                ),
+                (
+                    "file",
+                    "Single-click to open files",
+                    "Double-click files and executables when off",
+                    s.single_click_files,
+                ),
+                (
+                    "panel-left",
+                    "Show sidebar",
+                    "Places, bookmarks and storage",
+                    !s.no_sidebar,
+                ),
+                (
+                    "panels-top-left",
+                    "Combine tabs and toolbar",
+                    "Ribbon navigation path bar breadcrumbs in the active tab on wide panes",
+                    s.combine_toolbar,
+                ),
+                (
+                    "arrow-down",
+                    "Split folders below",
+                    "Stack new file panes vertically",
+                    s.split_below,
+                ),
+                (
+                    "shield-lock",
+                    "Common sense",
+                    "Safety checks for risky moves, renames, trash and system folders",
+                    s.common_sense,
+                ),
+                (
+                    "folder-network",
+                    "Show mounted folders first",
+                    "Sort network shares, mounts and drives below pinned folders",
+                    s.mounts_first,
+                ),
+                (
+                    "console",
+                    "Vim mode",
+                    "Modal editing in text previews",
+                    s.vim,
+                ),
+                (
+                    "flash",
+                    "Fast startup",
+                    "Fast reopening after closing",
+                    s.fast_reopen,
+                ),
+            ]
+        };
+        let toggles = toggle_rows(s);
+        let default_toggles = toggle_rows(defaults);
         let matches = toggles.map(|(_, title, detail, _)| {
             format!("{title} {detail}").to_lowercase().contains(&query)
         });
@@ -3041,7 +3130,44 @@ impl Browser {
                 continue;
             }
             found = true;
-            let label = marked(title, &self.query, false);
+            let forced = i == 12 && self.prewarm.enabled;
+            let locked = forced || (i == 12 && self.prewarm.busy);
+            let on = forced || on;
+            let toggle = move |b: &mut Browser, cx: &mut Context<Browser>| {
+                let s = &mut b.settings;
+                match i {
+                    0 => s.compact = !on,
+                    1 => s.no_previews = on,
+                    2 => s.large = !on,
+                    3 => s.hidden = !on,
+                    4 => s.single_click_folders = !on,
+                    5 => s.single_click_files = !on,
+                    6 => s.no_sidebar = on,
+                    7 => s.combine_toolbar = !on,
+                    8 => s.split_below = !on,
+                    9 => s.common_sense = !on,
+                    10 => s.mounts_first = !on,
+                    11 => s.vim = !on,
+                    _ => {
+                        s.fast_reopen = !on;
+                        standby::rearm(s.fast_reopen);
+                    }
+                }
+                b.persist(cx);
+                if i == 11 {
+                    b.refresh_code_mode(cx)
+                } else if i == 3 {
+                    b.reproject(cx)
+                } else if i == 10 {
+                    b.refresh_folder_order(cx)
+                }
+            };
+            let label = self.setting_label(
+                title,
+                !locked && on != default_toggles[i].3,
+                cx,
+                move |b, _, cx| toggle(b, cx),
+            );
             let timed = i == 12
                 && on
                 && !self.prewarm.enabled
@@ -3058,7 +3184,7 @@ impl Browser {
                     .border_t_1()
                     .border_color(rgb(palette().line))
                     .child(icon(glyph, 16., palette().soft))
-                    .child(row().flex_1().gap_1().child(label).when(timed, |d| {
+                    .child(label.when(timed, |d| {
                         d.child(icon(
                             "alert",
                             15.,
@@ -3066,8 +3192,6 @@ impl Browser {
                         ))
                     }))
             };
-            let forced = i == 12 && self.prewarm.enabled;
-            let locked = forced || (i == 12 && self.prewarm.busy);
             let tick = if forced {
                 palette().soft
             } else {
@@ -3114,31 +3238,7 @@ impl Browser {
                     .when(!locked, |d| d.on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |b, _, _, cx| {
-                            let s = &mut b.settings;
-                            match i {
-                                0 => s.compact = !on,
-                                1 => s.no_previews = on,
-                                2 => s.large = !on,
-                                3 => s.hidden = !on,
-                                4 => s.single_click_folders = !on,
-                                5 => s.single_click_files = !on,
-                                6 => s.no_sidebar = on,
-                                7 => s.combine_toolbar = !on,
-                                8 => s.split_below = !on,
-                                9 => s.common_sense = !on,
-                                10 => s.mounts_first = !on,
-                                11 => s.vim = !on,
-                                _=> {
-                                    s.fast_reopen = !on;
-                                    standby::rearm(s.fast_reopen);
-                                },
-                            }
-                            b.persist(cx);
-                            if i == 11 {b.refresh_code_mode(cx)} else if i == 3 {
-                                b.reproject(cx)
-                            } else if i == 10 {
-                                b.refresh_folder_order(cx)
-                            }
+                            toggle(b,cx);
                         }),
                     )),
             );
@@ -3180,7 +3280,11 @@ impl Browser {
                 row().h(dp(40.)).flex_shrink_0().px_2().gap_2()
                     .border_t_1().border_color(rgb(palette().line))
                     .child(icon("pin", 16., palette().soft))
-                    .child(div().flex_1().truncate().child("Pinned folders"))
+                    .child(self.setting_label("Pinned folders", s.pin_mode != defaults.pin_mode, cx, |b, _, cx| {
+                        b.settings.pin_mode = setting_defaults().pin_mode;
+                        b.persist(cx);
+                        b.refresh_folder_order(cx);
+                    }))
                     .children(choices),
             );
         }
@@ -3209,7 +3313,11 @@ impl Browser {
                 row().h(dp(40.)).flex_shrink_0().px_2().gap_2()
                     .border_t_1().border_color(rgb(palette().line))
                     .child(icon("columns-2", 16., palette().soft))
-                    .child(div().flex_1().truncate().child("Folders and files"))
+                    .child(self.setting_label("Folders and files", s.folder_layout != defaults.folder_layout, cx, |b, w, cx| {
+                        b.settings.folder_layout = setting_defaults().folder_layout;
+                        b.persist(cx);
+                        if let Some(j) = b.tab().cursor { b.reveal(j, w); }
+                    }))
                     .children(choices),
             );
             if s.folder_layout != FolderLayout::None {
@@ -3229,7 +3337,11 @@ impl Browser {
                             }
                         }))
                 });
-                body = body.child(dependent_setting("Split when").children(choices));
+                body = body.child(dependent_setting(self.setting_label("Split when", s.split_on_overflow != defaults.split_on_overflow, cx, |b, w, cx| {
+                        b.settings.split_on_overflow = setting_defaults().split_on_overflow;
+                        b.persist(cx);
+                        if let Some(j) = b.tab().cursor { b.reveal(j, w); }
+                    })).children(choices));
             }
         }
         if "new terminals dock layout position".contains(&query) {

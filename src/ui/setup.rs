@@ -178,13 +178,21 @@ impl Browser {
             .cursor_pointer()
             .hover(|d| d.bg(rgb(palette().hover)))
             .child(icon("check-check", 16., palette().soft))
-            .child(div().flex_1().truncate().child("Quick setup"))
+            .child(self.setting_label(
+                "Quick setup",
+                self.settings.setup_dismissed,
+                cx,
+                |s, w, cx| s.toggle_setup(w, cx),
+            ))
             .child(small(if self.settings.setup_dismissed {
                 "Show"
             } else {
                 "Dismiss"
             }))
-            .on_click(cx.listener(|s, _, w, cx| s.toggle_setup(w, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, w, cx| s.toggle_setup(w, cx)),
+            )
     }
     pub(super) fn doctor_setting(&self, cx: &Context<Self>) -> Stateful<Div> {
         row()

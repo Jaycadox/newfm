@@ -312,7 +312,7 @@ impl Browser {
             )
     }
 
-    fn program_row(label: &'static str) -> Div {
+    fn program_row(label: Div) -> Div {
         row()
             .h(dp(40.))
             .flex_shrink_0()
@@ -321,11 +321,20 @@ impl Browser {
             .border_t_1()
             .border_color(rgb(palette().line))
             .child(icon("terminal", 16., palette().soft))
-            .child(div().flex_1().child(label))
+            .child(label)
     }
     pub(super) fn program_launch_setting(&self, cx: &Context<Self>) -> Div {
         use terminal::ProgramTerminal::*;
-        Self::program_row("Terminal when launching programs").children(
+        Self::program_row(self.setting_label(
+            "Terminal when launching programs",
+            self.settings.program_terminal != Default::default(),
+            cx,
+            |s, _, cx| {
+                s.settings.program_terminal = Default::default();
+                s.persist(cx)
+            },
+        ))
+        .children(
             [
                 (OnOutput, "On output"),
                 (Always, "Always"),
@@ -350,7 +359,16 @@ impl Browser {
         )
     }
     pub(super) fn program_setting(&self, cx: &Context<Self>) -> Div {
-        dependent_setting("Closing a program tab").children(
+        dependent_setting(self.setting_label(
+            "Closing a program tab",
+            self.settings.close_program != Default::default(),
+            cx,
+            |s, _, cx| {
+                s.settings.close_program = Default::default();
+                s.persist(cx)
+            },
+        ))
+        .children(
             [(Ask, "Ask"), (Detach, "Detach"), (Terminate, "Terminate")].map(|(action, name)| {
                 button(name)
                     .w_auto()

@@ -1690,6 +1690,17 @@ impl Browser {
         } else {
             self.settings.terminal_side
         };
+        let title = if preview {
+            "New previews"
+        } else {
+            "New terminals"
+        };
+        let defaults = setting_defaults();
+        let default = if preview {
+            defaults.preview_side
+        } else {
+            defaults.terminal_side
+        };
         let mut r = row()
             .h(dp(40.))
             .flex_shrink_0()
@@ -1702,11 +1713,16 @@ impl Browser {
                 16.,
                 palette().soft,
             ))
-            .child(div().flex_1().child(if preview {
-                "New previews"
-            } else {
-                "New terminals"
-            }));
+            .child(
+                self.setting_label(title, selected != default, cx, move |s, _, cx| {
+                    if preview {
+                        s.settings.preview_side = default
+                    } else {
+                        s.settings.terminal_side = default
+                    }
+                    s.persist(cx)
+                }),
+            );
         for side in [Side::Left, Side::Right, Side::Top, Side::Bottom, Side::Tab] {
             r = r.child(
                 button((side.name(), preview as usize))

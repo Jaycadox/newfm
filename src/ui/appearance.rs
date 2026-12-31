@@ -183,7 +183,16 @@ impl Browser {
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(p.hover)))
                     .child(icon("panels-top-left", 16., p.soft))
-                    .child(div().flex_1().child("Interface theme"))
+                    .child(self.setting_label(
+                        "Interface theme",
+                        self.settings.ui_theme != setting_defaults().ui_theme,
+                        cx,
+                        |s, _, cx| {
+                            s.settings.ui_theme = setting_defaults().ui_theme.clone();
+                            apply(&s.settings, cx);
+                            s.persist(cx);
+                        },
+                    ))
                     .child(p.name)
                     .child(icon(
                         if expanded {
@@ -271,7 +280,16 @@ impl Browser {
                 .gap_1()
                 .px_2()
                 .when(!compact, |d| d.child(icon("settings", 16., p.soft)))
-                .child(div().flex_1().truncate().child("Accent"));
+                .child(self.setting_label(
+                    "Accent",
+                    self.settings.accent != setting_defaults().accent,
+                    cx,
+                    |s, _, cx| {
+                        s.settings.accent = setting_defaults().accent;
+                        apply(&s.settings, cx);
+                        s.persist(cx);
+                    },
+                ));
             for i in 0..ACCENTS.len() {
                 colors = colors.child(self.accent_button(
                     "accent",
@@ -408,11 +426,19 @@ impl Browser {
                 row()
                     .gap_1()
                     .when(self.scale_drag.is_none(), |d| {
-                        d.w(dp(if compact { 80. } else { 100. }))
+                        d.w(dp(if compact { 106. } else { 130. }))
                     })
                     .when(self.scale_drag.is_some(), |d| d.flex_1())
                     .when(!compact, |d| d.child(icon("monitor", 16., p.soft)))
-                    .child(div().flex_1().truncate().child("UI scale"))
+                    .child(self.setting_label(
+                        "UI scale",
+                        self.settings.ui_scale != setting_defaults().ui_scale,
+                        cx,
+                        |s, _, cx| {
+                            s.set_ui_scale(100, cx);
+                            s.persist(cx);
+                        },
+                    ))
                     .child(step("scale-down", "minus", -5)),
             )
             .child(track)
@@ -420,7 +446,7 @@ impl Browser {
                 row()
                     .justify_between()
                     .when(self.scale_drag.is_none(), |d| {
-                        d.w(dp(if compact { 80. } else { 100. }))
+                        d.w(dp(if compact { 106. } else { 130. }))
                     })
                     .when(self.scale_drag.is_some(), |d| d.flex_1())
                     .child(step("scale-up", "plus", 5))

@@ -153,6 +153,7 @@ impl AssetSource for Icons {
             "icons/draw.svg" => include_bytes!("../assets/mdi/draw.svg"),
             "icons/vector-line.svg" => include_bytes!("../assets/mdi/vector-line.svg"),
             "icons/format-text.svg" => include_bytes!("../assets/mdi/format-text.svg"),
+            "icons/reset.svg" => include_bytes!("../assets/reset.svg"),
             "icons/undo.svg" => include_bytes!("../assets/mdi/undo.svg"),
             "icons/redo.svg" => include_bytes!("../assets/mdi/redo.svg"),
             "icons/content-save.svg" => include_bytes!("../assets/mdi/content-save.svg"),

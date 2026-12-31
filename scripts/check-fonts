@@ -45,9 +45,15 @@ click_at 936 425
 check_sizes 13 12
 click_at 858 465
 check_sizes 13 11.5
-click_at 898 425
+# Reset the interface row without opening its picker or changing monospace.
+click_at 539 425
 check_sizes 12.5 11.5
 click_at 898 465
 check_sizes 12.5 12
+font_keys -M ctrl -k a -m ctrl -d 15 "compact rows"
+click_at 930 445
+grep -q '"compact": true' "$XDG_CONFIG_HOME/newfm/settings.json"
+click_at 541 445
+grep -q '"compact": false' "$XDG_CONFIG_HOME/newfm/settings.json"
 kill "$pid"; wait "$pid" || true
 pid=
