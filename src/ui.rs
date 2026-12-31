@@ -12,6 +12,30 @@ const ACCENTS: [u32; 4] = [0x007aa3, 0x147665, 0x6055a1, 0x9d5534];
 fn row() -> Div {
     div().flex().items_center().min_w_0()
 }
+// Each shared edge has one owner. Keep these fixed even when content overflows.
+fn strip() -> Div {
+    row()
+        .h(px(35.))
+        .flex_shrink_0()
+        .bg(rgb(BAR))
+        .border_b_1()
+        .border_color(rgb(LINE))
+}
+fn navigation() -> Div {
+    row()
+        .h(px(30.))
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(rgb(LINE))
+}
+fn footer() -> Div {
+    row()
+        .h(px(29.))
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .bg(rgb(SIDE))
+}
 fn col() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
@@ -129,6 +153,7 @@ impl Browser {
         }
         (f32::from(w.viewport_size().width) * if self.panes.len() == 1 { 0.44 } else { 0.30 })
             .min(670.)
+            .round()
     }
     fn side_width(&self, w: &Window) -> f32 {
         if self.settings.no_sidebar
@@ -203,19 +228,14 @@ impl Browser {
             .border_color(rgb(LINE))
             .flex_shrink_0()
             .child(
-                row()
-                    .h(px(35.))
-                    .bg(rgb(BAR))
+                strip()
                     .px_2()
                     .child(icon("panels-top-left", 16., SOFT))
                     .child(div().flex_1())
                     .child(self.tool(Sidebar, self.active, cx)),
             )
             .child(
-                row()
-                    .h(px(30.))
-                    .border_y_1()
-                    .border_color(rgb(LINE))
+                navigation()
                     .px_3()
                     .gap_2()
                     .cursor_pointer()
@@ -295,12 +315,9 @@ impl Browser {
         }
         side = side.child(places);
         side.child(
-            row()
-                .h(px(30.))
+            footer()
                 .px_4()
                 .gap_3()
-                .border_t_1()
-                .border_color(rgb(LINE))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(HOVER)))
                 .child(icon("settings", 16., SOFT))
@@ -315,15 +332,7 @@ impl Browser {
     fn tabs(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let pane = &self.panes[i];
         let active = i == self.active;
-        let mut strip = row()
-            .h(px(35.))
-            .bg(rgb(BAR))
-            .px_1()
-            .pt(px(4.))
-            .gap_1()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(LINE));
+        let mut strip = strip().px_1().pt(px(4.)).gap_1();
         if i == 0 && self.side_width(w) == 0. {
             strip = strip.child(self.tool(Sidebar, i, cx))
         }
@@ -457,13 +466,9 @@ impl Browser {
                 crumbs = crumbs.child(icon("chevron-right", 13., 0x666a6b))
             }
         }
-        row()
-            .h(px(30.))
-            .flex_shrink_0()
+        navigation()
             .px_2()
             .gap_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
             .child(self.tool(Back, i, cx))
             .when(wide, |d| d.child(self.tool(Forward, i, cx)))
             .child(self.tool(Up, i, cx))
@@ -719,8 +724,7 @@ impl Browser {
             .flex_shrink_0()
             .h_full()
             .overflow_hidden()
-            .border_l_1()
-            .border_color(rgb(if i == 1 { LINE } else { BG }))
+            .when(i == 1, |d| d.border_l_1().border_color(rgb(LINE)))
             .on_drop(cx.listener(move |s, drag: &Dragged, _, cx| {
                 s.active = i;
                 s.operate(
@@ -847,14 +851,9 @@ impl Browser {
         };
         let dirs = t.ids.partition_point(|&id| t.data[id].dir);
         d.child(
-            row()
-                .h(px(29.))
+            footer()
                 .px_2()
                 .gap_2()
-                .flex_shrink_0()
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(SIDE))
                 .child(
                     row()
                         .id(("filter", i))
@@ -1444,11 +1443,9 @@ impl Browser {
                     .and_then(|path| t.data.iter().find(|e| &e.path == path))
             });
         panel = panel.child(
-            row()
-                .h(px(35.))
+            strip()
                 .px_2()
                 .gap_2()
-                .bg(rgb(BAR))
                 .child(button().child(icon("x", 14., SOFT)).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|s, _, w, cx| s.run(Info, w, cx)),
@@ -1457,6 +1454,11 @@ impl Browser {
                     small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))
                         .text_color(rgb(TEXT)),
                 ),
+        );
+        panel = panel.child(
+            navigation()
+                .px_3()
+                .child(small(t.path.display().to_string())),
         );
         if let Some(e) = entry {
             let visual = if let Some(t) = self.preview.get(e).or_else(|| self.thumbs.get(e)) {
@@ -1480,19 +1482,17 @@ impl Browser {
                 ("Type", e.kind()),
                 ("Size", e.bytes()),
                 ("Modified", e.date()),
-                ("Location", t.path.display().to_string()),
             ] {
                 panel = panel.child(
-                    row()
-                        .h(px(28.))
+                    footer()
                         .gap_2()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
                         .px_3()
                         .child(small(k))
                         .child(div().flex_1().truncate().text_right().child(v)),
                 )
             }
+        } else {
+            panel = panel.child(div().flex_1()).child(footer())
         }
         panel
     }

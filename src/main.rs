@@ -1,5 +1,6 @@
 mod commands;
 mod files;
+mod icons;
 mod thumbs;
 mod ui;
 use commands::*;
@@ -558,7 +559,7 @@ fn main() {
         paths.push(home())
     }
     gpui::application()
-        .with_assets(gpui::assets::AllAssets)
+        .with_assets(icons::Icons)
         .run(move |cx| {
             if std::env::var_os("NEWFM_TIMING").is_some() {
                 eprintln!("Platform: {:?}", start.elapsed());

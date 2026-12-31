@@ -71,6 +71,16 @@ sleep .6
 grim drop.png
 cat "$tmp/log"
 cmp "$HOME/Pictures/orange.png" "$HOME/Documents/orange.png"
+move_cursor 605 200
+wtype -k Shift_L -s 150 -k Down -s 120 -k space
+sleep .6
+grim inspect.png
+wtype -k Shift_L -s 150 -k space
+sleep .3
+export SWAYSOCK=$(echo "$tmp"/sway-ipc.*.sock)
+swaymsg -q output HEADLESS-1 mode 1100x690
+sleep .5
+grim resized.png
 kill "$pid"; wait "$pid" || true
 NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
 pid=$!
@@ -79,3 +89,7 @@ echo 'Second launch'
 cat "$tmp/log2"
 grep -q 'first frame' "$tmp/log2"
 kill -0 "$pid"
+
+sleep .5
+grim single.png
+python scripts/check-layout.py screen.png inspect.png resized.png single.png
