@@ -143,6 +143,11 @@ struct Browser {
     dialog: Option<Cmd>,
     context_at: Option<Point<Pixels>>,
     inspector: bool,
+    pinned: Option<Entry>,
+    folder_preview: Option<Tab>,
+    folder_focus: FocusHandle,
+    inspector_width: Option<f32>,
+    resizing_preview: bool,
     split: f32,
     resizing: bool,
     preview: thumbs::Thumbs,
@@ -292,6 +297,12 @@ impl Browser {
                 }
                 if this
                     .update(cx, |s, cx| {
+                        if s.folder_preview
+                            .as_ref()
+                            .is_some_and(|t| changed.contains(&t.path))
+                        {
+                            s.load_target(None, true, cx)
+                        }
                         for i in 0..s.panes.len() {
                             if changed.contains(&s.panes[i].tab().path) {
                                 s.load(i, true, cx)
@@ -325,6 +336,11 @@ impl Browser {
             dialog: None,
             context_at: None,
             inspector: false,
+            pinned: None,
+            folder_preview: None,
+            folder_focus: cx.focus_handle(),
+            inspector_width: None,
+            resizing_preview: false,
             split: 0.5,
             resizing: false,
             preview,
@@ -375,12 +391,28 @@ impl Browser {
         self.panes[self.active].tab_mut()
     }
     fn load(&mut self, i: usize, rescan: bool, cx: &mut Context<Self>) {
-        let _ = self
-            .watch
-            .send(self.panes.iter().map(|p| p.tab().path.clone()).collect());
+        self.load_target(Some(i), rescan, cx)
+    }
+    fn watch_visible(&self) {
+        let _ = self.watch.send(
+            self.panes
+                .iter()
+                .map(|p| p.tab().path.clone())
+                .chain(self.folder_preview.iter().map(|t| t.path.clone()))
+                .collect(),
+        );
+    }
+    fn load_target(&mut self, target: Option<usize>, rescan: bool, cx: &mut Context<Self>) {
+        self.watch_visible();
         self.serial += 1;
         let req = self.serial;
-        let t = self.panes[i].tab_mut();
+        let t = match target {
+            Some(i) => self.panes[i].tab_mut(),
+            None => match self.folder_preview.as_mut() {
+                Some(t) => t,
+                None => return,
+            },
+        };
         t.request = req;
         t.loading = true;
         let path = t.path.clone();
@@ -429,6 +461,7 @@ impl Browser {
                         .panes
                         .iter_mut()
                         .map(Pane::tab_mut)
+                        .chain(s.folder_preview.iter_mut())
                         .find(|t| t.request == req)
                     {
                         t.data = data;
@@ -443,6 +476,7 @@ impl Browser {
                     .panes
                     .iter_mut()
                     .flat_map(|p| p.tabs.iter_mut())
+                    .chain(s.folder_preview.iter_mut())
                     .find(|t| t.request == req)
                 else {
                     return;
@@ -562,6 +596,9 @@ impl Browser {
                     Ok(()) => "Done".into(),
                     Err(e) => format!("{e:#}"),
                 };
+                if s.folder_preview.is_some() {
+                    s.load_target(None, true, cx)
+                }
                 for i in 0..s.panes.len() {
                     s.load(i, true, cx)
                 }

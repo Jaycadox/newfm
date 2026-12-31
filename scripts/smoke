@@ -168,3 +168,34 @@ img = Image.open("syntax.png").convert("RGB").crop((630,80,1095,610))
 colors = img.getcolors(1<<20)
 assert sum(n for n,c in colors if c[2]-c[0]>30 and c[1]>100)>60, "missing syntax colors"
 PY
+# Exercise a pinned directory as a second copy target in both directions.
+swaymsg -q output HEADLESS-1 mode 1360x850
+mkdir "$HOME/Documents/preview"
+echo "from preview" >"$HOME/Documents/preview/inside.txt"
+sleep .5
+wtype -k Shift_L -s 100 -k space -s 200 -k Home -s 180 -M shift -k space -m shift -s 400
+grim pinned.png
+click_at() { move_cursor "$1" "$2"; echo "$1 $2 1" >&3; sleep .08; echo "$1 $2 0" >&3; sleep .15; }
+click_at 815 79
+wtype -k Shift_L -s 100 -M ctrl -k c -m ctrl -s 100 -k Tab -s 150 -M ctrl -k v -m ctrl -s 450
+grim from-preview.png
+cmp "$HOME/Documents/preview/inside.txt" "$HOME/Documents/inside.txt"
+wtype -k Shift_L -s 100 -k Home -k Down -k Down -s 120 -M ctrl -k c -m ctrl
+click_at 940 300
+wtype -k Shift_L -s 120 -M ctrl -k v -m ctrl -s 500
+grim to-preview.png
+cmp "$HOME/Documents/demo.rs" "$HOME/Documents/preview/demo.rs"
+move_cursor 762 390
+echo "762 390 1" >&3
+sleep .12
+move_cursor 740 390
+move_cursor 600 390
+echo "600 390 0" >&3
+sleep .3
+move_cursor 450 390
+grim wider.png
+python - <<'PY'
+from PIL import Image
+im=Image.open("wider.png").convert("RGB")
+assert im.getpixel((600,500))==(52,55,56), "inspector resize failed"
+PY

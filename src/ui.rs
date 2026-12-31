@@ -209,8 +209,11 @@ impl Browser {
         if !self.inspector {
             return 0.;
         }
-        (f32::from(w.viewport_size().width) * if self.panes.len() == 1 { 0.44 } else { 0.30 })
-            .min(670.)
+        let width = f32::from(w.viewport_size().width);
+        let max = (width - 300. * self.panes.len() as f32).max(width * 0.32);
+        self.inspector_width
+            .unwrap_or_else(|| (width * if self.panes.len() == 1 { 0.44 } else { 0.30 }).min(670.))
+            .clamp(220f32.min(max), max)
             .round()
     }
     fn side_width(&self, w: &Window) -> f32 {
@@ -1023,7 +1026,7 @@ impl Browser {
     }
 }
 impl Tab {
-    fn inspected(&self) -> Option<&Entry> {
+    pub fn inspected(&self) -> Option<&Entry> {
         let t = self;
         t.cursor
             .filter(|&j| j < t.ids.len() && t.selection.contains(&t.entry(j).path))
@@ -1050,6 +1053,13 @@ impl Render for Browser {
             .child(self.gestures(cx))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.motion.stop()))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                if s.resizing_preview {
+                    s.resizing_preview = e.pressed_button == Some(MouseButton::Left);
+                    if s.resizing_preview {
+                        s.inspector_width = Some(f32::from(w.viewport_size().width - e.position.x));
+                        cx.notify()
+                    }
+                }
                 if s.resizing {
                     if e.pressed_button != Some(MouseButton::Left) {
                         s.resizing = false;
@@ -1064,6 +1074,7 @@ impl Render for Browser {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.resizing = false;
+                    s.resizing_preview = false;
                     cx.notify()
                 }),
             );
@@ -1099,13 +1110,47 @@ impl Render for Browser {
                     ),
             );
         }
-        let entry = self
-            .inspector
-            .then(|| self.panes[self.active].tab().inspected())
-            .flatten();
+        let entry = if self.inspector {
+            self.pinned
+                .as_ref()
+                .or_else(|| self.panes[self.active].tab().inspected())
+        } else {
+            None
+        };
         self.text.request(entry, cx);
+        let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
+        if self.folder_preview.as_ref().map(|t| &t.path) != folder.as_ref() {
+            self.folder_preview = folder.map(|p| Tab::new(p, false));
+            if self.folder_preview.is_some() {
+                self.load_target(None, true, cx)
+            } else {
+                self.watch_visible()
+            }
+        }
         if self.inspector {
-            root = root.child(self.inspect(w, cx))
+            root = root.child(self.inspect(w, cx)).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right(px(self.inspect_width(w) - 4.))
+                    .w(px(8.))
+                    .h_full()
+                    .occlude()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .id("preview-divider")
+                    .hover(|d| d.bg(self.tint()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            s.resizing_preview = e.click_count == 1;
+                            if !s.resizing_preview {
+                                s.inspector_width = None
+                            }
+                            cx.notify()
+                        }),
+                    ),
+            )
         }
         let mut root = col()
             .size_full()
@@ -1682,7 +1727,7 @@ impl Browser {
             .border_color(rgb(LINE))
             .bg(rgb(BG));
         let t = self.tab();
-        let entry = t.inspected();
+        let entry = self.pinned.as_ref().or_else(|| t.inspected());
         panel = panel.child(
             strip()
                 .px_2()
@@ -1692,19 +1737,51 @@ impl Browser {
                         .child(icon("x", 14., SOFT))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|s, _, w, cx| s.run(Info, w, cx)),
+                            cx.listener(|s, _, w, cx| {
+                                s.pinned = None;
+                                s.run(Info, w, cx)
+                            }),
                         ),
                 )
                 .child(
                     small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))
-                        .text_color(rgb(TEXT)),
-                ),
+                        .text_color(rgb(TEXT))
+                        .flex_1(),
+                )
+                .when(entry.is_some(), |d| {
+                    d.child(
+                        button("pin-preview")
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new("Pin preview    Shift+Space")
+                                    .build(w, cx)
+                            })
+                            .when(self.pinned.is_some(), |d| d.bg(self.tint()))
+                            .child(icon("pin", 15., TEXT))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, w, cx| {
+                                    if s.pinned.take().is_some() {
+                                        cx.notify()
+                                    } else {
+                                        s.run(PinPreview, w, cx)
+                                    }
+                                }),
+                            ),
+                    )
+                }),
         );
         panel = panel.child(
-            navigation()
-                .px_3()
-                .child(small(t.path.display().to_string())),
+            navigation().px_3().child(small(
+                entry
+                    .and_then(|e| e.path.parent())
+                    .unwrap_or(&t.path)
+                    .display()
+                    .to_string(),
+            )),
         );
+        if let Some(folder) = &self.folder_preview {
+            return self.folder_panel(panel, folder, w, cx);
+        }
         if let Some(e) = entry {
             if let Some(doc) = self.text.document() {
                 let name = format!(
@@ -1934,4 +2011,194 @@ fn place_icon(glyph: &'static str, n: f32) -> AnyElement {
                 )),
         )
         .into_any_element()
+}
+impl Browser {
+    pub fn folder_action(
+        &mut self,
+        key: &str,
+        m: Modifiers,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(t) = self.folder_preview.as_mut() else {
+            return false;
+        };
+        match key {
+            "escape" | "tab" => self.focus.focus(w, cx),
+            "space" => {
+                self.pinned = None;
+                self.inspector = false;
+                self.focus.focus(w, cx)
+            }
+            "a" if m.control => {
+                t.selection = t.ids.iter().map(|&i| t.data[i].path.clone()).collect()
+            }
+            "c" | "x" if m.control && !t.selection.is_empty() => {
+                self.clipboard = Some((t.selection.iter().cloned().collect(), key == "x"));
+                self.message = format!("{} ready to transfer", t.selection.len());
+            }
+            "v" if m.control && !self.busy => {
+                if let Some((items, cut)) = self.clipboard.clone() {
+                    let path = t.path.clone();
+                    self.operate(Operation::Paste(items, path, cut), cx);
+                    if cut {
+                        self.clipboard = None
+                    }
+                }
+            }
+            "up" | "down" | "home" | "end" if !t.ids.is_empty() => {
+                let j = match key {
+                    "home" => 0,
+                    "end" => t.ids.len() - 1,
+                    "up" => t.cursor.unwrap_or(0).saturating_sub(1),
+                    _ => t.cursor.map_or(0, |i| (i + 1).min(t.ids.len() - 1)),
+                };
+                t.pick(j, m.control, m.shift);
+                t.scroll.scroll_to_item(j, ScrollStrategy::Nearest);
+            }
+            "enter" if t.cursor.is_some() => {
+                let e = t.entry(t.cursor.unwrap()).clone();
+                self.pinned = Some(e);
+                self.focus.focus(w, cx)
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+    fn folder_panel(&self, panel: Div, t: &Tab, w: &Window, cx: &Context<Self>) -> Div {
+        let entity = cx.weak_entity();
+        let n = t.ids.len();
+        let list = uniform_list("preview-folder", n, move |range, _, cx| {
+            let Some(view) = entity.upgrade() else {
+                return vec![];
+            };
+            let s = view.read(cx);
+            let Some(t) = &s.folder_preview else {
+                return vec![];
+            };
+            range
+                .map(|j| {
+                    let e = t.entry(j);
+                    let target = entity.clone();
+                    let visual = if !s.settings.no_previews
+                        && let Some(data) = s.thumbs.get(e)
+                    {
+                        img(data)
+                            .size(px(18.))
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    } else {
+                        s.file_icon(e, 18.)
+                    };
+                    row()
+                        .id(("preview-file", j))
+                        .w_full()
+                        .h(px(27.))
+                        .px_2()
+                        .gap_2()
+                        .when(t.selection.contains(&e.path), |d| d.bg(s.tint()))
+                        .hover(|d| d.bg(rgb(HOVER)))
+                        .child(visual)
+                        .child(div().flex_1().truncate().child(e.name.clone()))
+                        .child(small(e.bytes()))
+                        .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
+                            cx.stop_propagation();
+                            let _ = target.update(cx, |s, cx| {
+                                s.folder_focus.focus(w, cx);
+                                if let Some(t) = s.folder_preview.as_mut() {
+                                    t.pick(j, ev.modifiers.control, ev.modifiers.shift);
+                                    if ev.click_count == 2 {
+                                        s.pinned = Some(t.entry(j).clone());
+                                        s.focus.focus(w, cx)
+                                    }
+                                }
+                                cx.notify()
+                            });
+                        })
+                        .on_drag(Dragged(e.path.clone(), e.dir), |drag, _, _, cx| {
+                            cx.new(|_| drag.clone())
+                        })
+                })
+                .collect()
+        })
+        .track_scroll(&t.scroll)
+        .size_full();
+        let status = if let Some(err) = &t.error {
+            err.clone()
+        } else if t.loading {
+            "Loading…".into()
+        } else if t.selection.is_empty() {
+            format!("{n} items")
+        } else {
+            format!("{} selected", t.selection.len())
+        };
+        panel
+            .track_focus(&self.folder_focus)
+            .on_drop(cx.listener(|s, drag: &Dragged, _, cx| {
+                if let Some(t) = &s.folder_preview {
+                    s.operate(
+                        Operation::Paste(vec![drag.0.clone()], t.path.clone(), false),
+                        cx,
+                    )
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            s.folder_focus.focus(w, cx);
+                            cx.notify()
+                        }),
+                    )
+                    .child(list)
+                    .child(Scrollbar::vertical(&t.scroll)),
+            )
+            .child(
+                footer()
+                    .px_2()
+                    .gap_2()
+                    .when(self.folder_focus.is_focused(w), |d| d.bg(self.tint()))
+                    .child(small(status).flex_1())
+                    .children(
+                        [
+                            ("copy", "Copy from preview", "c", !t.selection.is_empty()),
+                            (
+                                "clipboard-paste",
+                                "Paste into preview",
+                                "v",
+                                self.clipboard.is_some(),
+                            ),
+                        ]
+                        .map(|(ic, title, key, on)| {
+                            button(("preview-action", key.as_bytes()[0] as usize))
+                                .tooltip(move |w, cx| {
+                                    gpui::component::tooltip::Tooltip::new(title).build(w, cx)
+                                })
+                                .child(icon(ic, 15., if on { TEXT } else { SOFT }))
+                                .when(on, |d| {
+                                    d.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, _, w, cx| {
+                                            s.folder_action(
+                                                key,
+                                                Modifiers {
+                                                    control: true,
+                                                    ..Default::default()
+                                                },
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                })
+                        }),
+                    ),
+            )
+    }
 }

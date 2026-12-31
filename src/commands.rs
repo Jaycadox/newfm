@@ -33,6 +33,7 @@ commands! {
  Paste,"Paste here","clipboard-paste","ctrl-v";
  CopyPath,"Copy path","link","ctrl-shift-c";
  Trash,"Move to trash","trash-2","delete";
+ PinPreview,"Pin preview","pin","shift-space";
  Info,"Toggle inspector","panel-right","space";
  Select,"Select all","check-check","ctrl-a";
  Other,"Open folder in other pane","columns-2","ctrl-enter";
@@ -235,6 +236,9 @@ impl Browser {
         cx.notify()
     }
     pub fn reproject(&mut self, cx: &mut Context<Self>) {
+        if self.folder_preview.is_some() {
+            self.load_target(None, true, cx)
+        }
         for i in 0..self.panes.len() {
             self.load(i, self.panes[i].tab().loading, cx)
         }
@@ -255,7 +259,20 @@ impl Browser {
             return;
         }
         match a {
-            Info => self.inspector = !self.inspector,
+            PinPreview => {
+                if let Some(e) = self.tab().inspected().cloned() {
+                    self.pinned = Some(e);
+                    self.inspector = true
+                }
+            }
+            Info => {
+                let changed = self
+                    .pinned
+                    .as_ref()
+                    .is_some_and(|p| self.tab().inspected().is_some_and(|e| e.path != p.path));
+                self.inspector = !self.inspector || changed;
+                self.pinned = None;
+            }
             Open | Other => {
                 let p = self.selected().remove(0);
                 if a == Other {
@@ -485,6 +502,14 @@ impl Browser {
             cx.notify();
             return;
         }
+        if self.dialog.is_none() && self.folder_focus.is_focused(w) && self.folder_preview.is_some()
+        {
+            if self.folder_action(key, m, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
         if key == "escape" {
             if self.dialog == Some(Filter) {
                 self.tab_mut().filter.clear();
@@ -637,6 +662,7 @@ impl Cmd {
             Paste => ("Edit", "Transfer clipboard items into this folder."),
             CopyPath => ("Edit", "Copy absolute paths to the system clipboard."),
             Trash => ("File", "Send selected items to the desktop trash."),
+            PinPreview => ("File", "Keep this preview while browsing other items."),
             Info => ("File", "Show the preview, location and metadata."),
             Select => ("Edit", "Select every visible entry."),
             Other => ("Folder", "Open the selected folder in the opposite pane."),
