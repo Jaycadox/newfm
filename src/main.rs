@@ -1,3 +1,4 @@
+mod admin;
 mod commands;
 mod editor;
 mod executable;
@@ -83,6 +84,7 @@ struct Tab {
     error: Option<String>,
     loading: bool,
     scanning: bool,
+    access: admin::Access,
 }
 impl Tab {
     fn new(path: PathBuf, grid: bool) -> Self {
@@ -113,6 +115,7 @@ impl Tab {
             error: None,
             loading: true,
             scanning: false,
+            access: admin::Access::Normal,
         }
     }
     fn scale(&self) -> f32 {
@@ -627,6 +630,37 @@ impl Browser {
         );
     }
     fn load_target(&mut self, target: Option<usize>, rescan: bool, cx: &mut Context<Self>) {
+        let Some(tab) = self.view_tab_mut(target.unwrap_or(PREVIEW)) else {
+            return;
+        };
+        // Watchers, filters and mount changes must never initiate authorization.
+        if tab.access == admin::Access::Requesting
+            || (!rescan && tab.access == admin::Access::Locked)
+        {
+            return;
+        }
+        self.load_access(target, rescan, false, cx)
+    }
+    fn request_access(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.view_tab_mut(i) else {
+            return;
+        };
+        if !matches!(tab.access, admin::Access::Locked | admin::Access::Listing) {
+            return;
+        }
+        let path = tab.path.clone();
+        if !admin::local(&path, &self.mounts) {
+            return;
+        }
+        self.load_access((i != PREVIEW).then_some(i), true, true, cx);
+    }
+    fn load_access(
+        &mut self,
+        target: Option<usize>,
+        rescan: bool,
+        authorize: bool,
+        cx: &mut Context<Self>,
+    ) {
         // A new filter or sort must not make the first 256 entries a complete snapshot.
         let rescan = rescan || self.view_tab(target.unwrap_or(PREVIEW)).scanning;
         self.watch_visible();
@@ -646,6 +680,20 @@ impl Browser {
         t.request = req;
         t.loading = true;
         t.scanning = rescan;
+        let private = authorize || (!rescan && t.access == admin::Access::Listing);
+        if authorize {
+            t.access = admin::Access::Requesting;
+            t.error = None;
+        } else if rescan {
+            if t.access == admin::Access::Listing {
+                // A filter change during relock must never cache the previous listing.
+                t.data = Arc::default();
+                t.ids = Arc::default();
+                t.selection.clear();
+                t.cursor = None;
+            }
+            t.access = admin::Access::Normal;
+        }
         let path = t.path.clone();
         let filter = t.filter.clone();
         let s = &self.settings;
@@ -654,6 +702,7 @@ impl Browser {
         let options = (hidden, sort, reverse, filter.clone(), pins.clone());
         t.pins = pins.clone();
         if rescan
+            && !private
             && t.data.is_empty()
             && let Some(cached) = self
                 .cache
@@ -668,6 +717,7 @@ impl Browser {
         let token = Arc::downgrade(&t.token);
         let current = t.data.clone();
         let fresh = current.is_empty() && rescan;
+        let options_filter = filter.clone();
         let (first, rx) = async_channel::bounded(1);
         let task = cx.background_executor().spawn(async move {
             let project_visible = |entries: &[Entry]| {
@@ -675,7 +725,9 @@ impl Browser {
                 pins.arrange(entries, &mut ids);
                 Arc::new(ids)
             };
-            let data = if rescan {
+            let data = if authorize {
+                admin::scan(&path, || token.strong_count() > 0)?
+            } else if rescan {
                 scan(
                     &path,
                     || token.strong_count() > 0,
@@ -725,6 +777,11 @@ impl Browser {
                 t.error = None;
                 match result {
                     Ok((data, ids)) => {
+                        t.access = if private {
+                            admin::Access::Listing
+                        } else {
+                            admin::Access::Normal
+                        };
                         if !t.selection.is_empty() {
                             let selected: HashSet<_> = ids
                                 .iter()
@@ -750,7 +807,7 @@ impl Browser {
                         }
                         s.warm.folders.retain(|c| c.path != t.path);
                         s.cache.retain(|c| c.path != t.path);
-                        if data.len() <= 150000 {
+                        if !private && data.len() <= 150000 {
                             s.cache.push_front(CachedDirectory {
                                 path: t.path.clone(),
                                 data,
@@ -765,11 +822,29 @@ impl Browser {
                         }
                     }
                     Err(e) => {
-                        t.error = Some(format!("{e:#}"));
+                        if authorize || admin::denied(&e) {
+                            t.access = admin::Access::Locked;
+                            s.cache.retain(|c| c.path != t.path);
+                            s.warm.folders.retain(|c| c.path != t.path);
+                            t.error = Some(if authorize {
+                                format!("{e:#}")
+                            } else if admin::local(&t.path, &s.mounts) {
+                                "This folder requires administrator access.".into()
+                            } else {
+                                "Access denied. Check the mount or account permissions.".into()
+                            });
+                        } else {
+                            t.error = Some(format!("{e:#}"));
+                        }
                         t.data = Arc::default();
                         t.ids = Arc::default();
                         t.selection.clear();
                         t.cursor = None;
+                    }
+                }
+                if authorize && t.access == admin::Access::Listing && t.filter != options_filter {
+                    if let Some(i) = s.panes.iter().position(|p| p.tab().request == req) {
+                        s.load(i, false, cx);
                     }
                 }
                 if rescan && s.tab().request == req {
@@ -848,6 +923,9 @@ impl Browser {
         .detach()
     }
     fn execute(&mut self, op: Operation, cx: &mut Context<Self>) {
+        self.execute_access(op, false, cx)
+    }
+    fn execute_access(&mut self, op: Operation, authorize: bool, cx: &mut Context<Self>) {
         if self.busy {
             self.message = "Wait for the current operation to finish".into();
             return;
@@ -859,20 +937,44 @@ impl Browser {
             Operation::Paste(paths, _, true) => Some(paths.clone()),
             _ => None,
         };
+        let mounts = self.mounts.clone();
         let copy = self.begin_transfer(&op, cx);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            if let (Some(progress), Operation::Paste(paths, dir, false)) = (&copy, &op) {
-                let result = progress.run(paths, dir).map(|_| progress.message());
-                (result, true)
+            let result = if authorize {
+                admin::run(&op, copy.as_deref()).map(|_| {
+                    copy.as_ref()
+                        .map_or_else(|| "Done".to_owned(), |p| p.message())
+                })
+            } else if let (Some(progress), Operation::Paste(paths, dir, false)) = (&copy, &op) {
+                progress.run(paths, dir).map(|_| progress.message())
             } else {
-                (op.run().map(|_| "Done".to_string()), false)
-            }
+                op.run().map(|_| "Done".to_string())
+            };
+            let review = if !authorize && result.as_ref().is_err_and(admin::denied) {
+                admin::review(&op, &mounts)
+            } else {
+                None
+            };
+            (result, copy.is_some(), op, review)
         });
         cx.spawn(async move |this, cx| {
-            let (result, copy) = task.await;
+            let (result, copy, op, review) = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if let Some(review) = review {
+                    if copy {
+                        s.transfer = None;
+                    }
+                    s.pending = Some(safety::Pending {
+                        review,
+                        operation: op,
+                        authorize: true,
+                    });
+                    s.message.clear();
+                    cx.notify();
+                    return;
+                }
                 let ok = result.is_ok();
                 if ok
                     && let Some(paths) = moved
@@ -899,11 +1001,17 @@ impl Browser {
                     }
                 }
                 cx.notify();
-                if s.folder_preview.is_some() {
+                // Do not discard an authorized listing for changes in other panes.
+                let refresh = |tab: &Tab| {
+                    tab.access == admin::Access::Normal || (ok && admin::affects(&op, &tab.path))
+                };
+                if s.folder_preview.as_ref().is_some_and(refresh) {
                     s.load_target(None, true, cx)
                 }
                 for i in 0..s.panes.len() {
-                    s.load(i, true, cx)
+                    if refresh(s.panes[i].tab()) {
+                        s.load(i, true, cx)
+                    }
                 }
             });
         })

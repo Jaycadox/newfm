@@ -36,6 +36,7 @@ glam="0.34"
 gltf={version="1.4",default-features=false,features=["utils"]}
 base64="0.22"
 roxmltree="0.21"
+gio = "0.22"
 [profile.dev]
 debug=0
 [profile.release]

@@ -762,6 +762,25 @@ impl Browser {
             String::new()
         };
         let bar = bar
+            .when(t.access == admin::Access::Listing, |d| {
+                d.child(
+                    button(("relock", i))
+                        .child(icon("shield-lock", 16., 0xe8b16a))
+                        .tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new(
+                                "Administrator listing · Return to normal access",
+                            )
+                            .build(w, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.load(i, true, cx);
+                            }),
+                        ),
+                )
+            })
             .when(!status.is_empty(), |d| {
                 d.child(
                     small(status.clone())
@@ -1643,6 +1662,85 @@ impl Browser {
         let (sections, layout, available) = self.sections(i, w);
         let parallel = layout == FolderLayout::Vertical;
         let stacked = layout == FolderLayout::Horizontal;
+        if matches!(t.access, admin::Access::Locked | admin::Access::Requesting) {
+            let waiting = t.access == admin::Access::Requesting;
+            let local = admin::local(&t.path, &self.mounts);
+            let path = t.path.display().to_string();
+            let message = t
+                .error
+                .clone()
+                .unwrap_or_else(|| "Waiting for authorization…".into());
+            let actions = row()
+                .gap_2()
+                .justify_center()
+                .child(
+                    button(("retry-read", i))
+                        .w_auto()
+                        .px_3()
+                        .child("Retry")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.load_target((i != PREVIEW).then_some(i), true, cx);
+                            }),
+                        ),
+                )
+                .when(local, |d| {
+                    d.child(
+                        button(("unlock-folder", i))
+                            .w_auto()
+                            .px_3()
+                            .gap_1()
+                            .bg(rgb(self.accent()))
+                            .text_color(rgb(0xffffff))
+                            .hover(|d| d.opacity(0.85))
+                            .child(icon("shield-lock", 15., 0xffffff))
+                            .child("Authorize")
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new(
+                                    "List this folder as administrator",
+                                )
+                                .build(w, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.request_access(i, cx);
+                                }),
+                            ),
+                    )
+                });
+            return d.child(
+                col()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .child(icon("shield-lock", 26., palette().soft))
+                    .child(
+                        div()
+                            .max_w(relative(0.94))
+                            .truncate()
+                            .child(path.clone())
+                            .id(("locked-path", i))
+                            .tooltip(move |w, cx| {
+                                gpui::component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .max_w(dp(396.))
+                            .text_center()
+                            .text_size(dp(12.))
+                            .text_color(rgb(palette().soft))
+                            .child(message),
+                    )
+                    .when(!waiting, |d| d.child(actions)),
+            );
+        }
         if n == 0 && (layout == FolderLayout::None || t.loading || t.error.is_some()) {
             let msg = t.error.clone().unwrap_or_else(|| {
                 if t.loading {
@@ -5241,7 +5339,11 @@ impl Browser {
                                 .w_auto()
                                 .px_3()
                                 .text_color(rgb(warning))
-                                .child(r.action)
+                                .child(if pending.authorize {
+                                    "Authorize"
+                                } else {
+                                    r.action
+                                })
                                 .tooltip(|w, cx| {
                                     gpui::component::tooltip::Tooltip::new("Confirm    Ctrl+Enter")
                                         .build(w, cx)

@@ -497,10 +497,10 @@ fn copy_new(src: &Path, dst: &Path) -> Result<()> {
     crate::transfer::Progress::default().copy(src, dst, &mut buf)
 }
 impl Operation {
-    pub fn run(self) -> Result<()> {
+    pub fn run(&self) -> Result<()> {
         match self {
             Self::Create(p, folder) => {
-                if folder {
+                if *folder {
                     fs::create_dir(p)?
                 } else {
                     fs::File::create_new(p)?;
@@ -508,7 +508,7 @@ impl Operation {
             }
             Self::Batch(pairs) => {
                 let mut seen = std::collections::HashSet::new();
-                for (src, dst) in &pairs {
+                for (src, dst) in pairs {
                     ensure!(seen.insert(dst), "Duplicate target {}", dst.display());
                     src.symlink_metadata()?;
                     if src != dst {
@@ -527,7 +527,7 @@ impl Operation {
                     }
                 }
             }
-            Self::Rename(a, b) => move_new(&a, &b)?,
+            Self::Rename(a, b) => move_new(a, b)?,
             Self::Trash(paths) => {
                 for p in paths {
                     let out = Command::new("gio").arg("trash").arg("--").arg(p).output()?;
@@ -540,8 +540,8 @@ impl Operation {
             }
             Self::Paste(paths, dir, cut) => {
                 let dir = dir.canonicalize()?;
-                if !cut {
-                    return crate::transfer::Progress::default().run(&paths, &dir);
+                if !*cut {
+                    return crate::transfer::Progress::default().run(paths, &dir);
                 }
                 for src in paths {
                     let dst = dir.join(src.file_name().context("Missing name")?);
@@ -551,7 +551,7 @@ impl Operation {
                             "Cannot put a folder inside itself"
                         )
                     }
-                    move_new(&src, &dst)
+                    move_new(src, &dst)
                         .with_context(|| format!("Cannot transfer {}", src.display()))?;
                 }
             }

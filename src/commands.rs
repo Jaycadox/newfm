@@ -445,10 +445,14 @@ impl Browser {
                 };
                 let mode = self.program_mode(w);
                 let task = cx.background_executor().spawn(async move {
-                    p.canonicalize().map(|p| {
-                        let dir = p.is_dir();
-                        (p, dir)
-                    })
+                    match p.canonicalize() {
+                        Ok(p) => {
+                            let dir = p.is_dir();
+                            Ok((p, dir))
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok((p, true)),
+                        Err(e) => Err(e),
+                    }
                 });
                 cx.spawn(async move |this, cx| {
                     let res = task.await;
@@ -767,6 +771,7 @@ impl Browser {
                 self.persist(cx);
                 self.reproject(cx)
             }
+            Refresh if self.tab().access == admin::Access::Listing => self.request_access(idx, cx),
             Refresh => self.load(idx, true, cx),
             Grid | List => {
                 self.settings.set_grid(&dir, a == Grid);

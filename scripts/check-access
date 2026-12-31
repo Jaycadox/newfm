@@ -1,0 +1,36 @@
+# Exercise permission recovery without invoking the desktop authentication agent.
+mkdir "$HOME/restricted"
+touch "$HOME/restricted/visible"
+chmod 000 "$HOME/restricted"
+XDG_CONFIG_HOME="$tmp/access-config" XDG_CACHE_HOME="$tmp/access-cache" GIO_USE_VFS=local "$app" "$HOME/restricted" >"$tmp/access.log" 2>&1 &
+pid=$!
+sleep .9
+grim locked-folder.png
+click_at 812 496
+sleep .45
+grim locked-no-agent.png
+chmod 500 "$HOME/restricted"
+wtype -k Shift_L -s 100 -k F5 -s 450
+grim locked-retry.png
+wtype -k Shift_L -s 100 -M ctrl -k n -m ctrl -s 200 -d 14 'blocked' -k Return -s 400
+grim locked-write.png
+wtype -k Shift_L -s 100 -k Escape -s 200
+grim locked-cancel.png
+test ! -e "$HOME/restricted/blocked"
+chmod 700 "$HOME/restricted"
+cat "$tmp/access.log"
+kill "$pid"; wait "$pid" || true
+pid=
+python3 - <<'PY'
+from PIL import Image, ImageChops
+def shot(name):
+    return Image.open(f"locked-{name}.png").convert("RGB")
+locked = shot("folder")
+button = locked.crop((758,486,860,518))
+assert any(n > 1500 and c == (0, 122, 163) for n, c in button.getcolors(4096))
+assert ImageChops.difference(locked,shot("no-agent")).crop((565,444,955,480)).getbbox()
+area = (450,350,910,485)
+assert shot("retry").crop(area).getcolors(1)
+assert not shot("write").crop(area).getcolors(1)
+assert shot("cancel").crop(area).getcolors(1)
+PY

@@ -45,6 +45,42 @@ pub struct Progress {
     unsupported: AtomicBool,
 }
 impl Progress {
+    pub fn unconfirmed(&self) {
+        self.unsupported.store(true, Relaxed);
+    }
+    pub fn stream(&self, reader: &mut impl Read, writer: &mut impl Write, len: u64) -> Result<()> {
+        self.total.store(len, Relaxed);
+        self.scanned.store(1, Relaxed);
+        self.ready.store(true, Relaxed);
+        let mut buf = vec![0; 1024 * 1024];
+        let mut remaining = len;
+        while remaining > 0 {
+            self.check()?;
+            let take = remaining.min(buf.len() as u64) as usize;
+            reader.read_exact(&mut buf[..take])?;
+            writer.write_all(&buf[..take])?;
+            self.written.fetch_add(take as u64, Relaxed);
+            remaining -= take as u64;
+        }
+        ensure!(
+            reader.read(&mut buf[..1])? == 0,
+            "Source changed while copying"
+        );
+        self.check()
+    }
+    pub fn copy_private(&self, reader: &mut impl Read, dst: &Path, len: u64) -> Result<()> {
+        let parent = dst.parent().context("Missing destination")?;
+        let folder = File::open(parent)?;
+        let mut temp = tempfile::Builder::new()
+            .prefix(".newfm-")
+            .tempfile_in(parent)?;
+        let _stage = Staging::register(temp.path());
+        self.stream(reader, &mut temp, len)?;
+        self.sync(temp.as_file())?;
+        self.check()?;
+        temp.persist_noclobber(dst)?;
+        self.sync(&folder)
+    }
     fn check(&self) -> Result<()> {
         ensure!(
             !self.cancel.load(Relaxed),
@@ -181,7 +217,7 @@ impl Transfer {
         if elapsed < 0.1 {
             return;
         }
-        let speed = (written - self.previous) as f32 / elapsed;
+        let speed = written.saturating_sub(self.previous) as f32 / elapsed;
         self.last = Instant::now();
         self.previous = written;
         if self.rates.len() == 80 {

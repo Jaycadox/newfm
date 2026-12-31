@@ -19,6 +19,7 @@ pub struct Review {
 pub struct Pending {
     pub review: Review,
     pub operation: Operation,
+    pub authorize: bool,
 }
 
 struct Policy {
@@ -255,7 +256,11 @@ impl Browser {
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
                 if let Some(review) = review {
-                    s.pending = Some(Pending { review, operation });
+                    s.pending = Some(Pending {
+                        review,
+                        operation,
+                        authorize: false,
+                    });
                     cx.notify();
                 } else {
                     s.execute(operation, cx)
@@ -270,7 +275,7 @@ impl Browser {
             && approve
             && !p.review.blocked
         {
-            self.execute(p.operation, cx);
+            self.execute_access(p.operation, p.authorize, cx);
         }
         cx.notify();
     }

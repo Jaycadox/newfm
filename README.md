@@ -129,6 +129,14 @@ There is one preview across all windows. It follows the active file tab by defau
 
 Settings remembers where new terminal and preview panels open and whether to split folders below. The live arrangement lasts for the current session. **Reset layout** brings tabs back to the main window and restores the default panel positions.
 
+### Restricted folders
+
+Choose **Authorize** in a locked folder or folder preview to request an administrator listing. **Retry** checks your ordinary permissions again. Use the shield in the toolbar to return to normal access. NewFM keeps administrator listings out of its directory cache. Background scans, previews and launched programs run as your user.
+
+Administrator access requires the GVfs admin backend and a running desktop Polkit agent. The agent may show its own authentication window. NewFM never asks for your password.
+
+A denied local create, rename, single-item move or single regular file copy can be reviewed and retried individually. Copies use private staging files and never replace an existing destination. NewFM skips administrator retries for known network shares, batch operations, recursive copies and trash.
+
 ### Properties
 
 Right-click a file, folder or selection and choose **Properties**, or press **Alt+Enter**. **Access** edits Linux read, write and execute permissions. Use the grid, a preset or a three-digit octal mode such as `640`. A dash indicates mixed values. Applying changes to a folder leaves its contents alone. **Reset** discards edits, **Ctrl+Enter** applies them, and **Escape** cancels. Click a row under **Details** to copy its value.
