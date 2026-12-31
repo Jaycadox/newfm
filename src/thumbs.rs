@@ -80,6 +80,7 @@ pub fn format(ext: &str) -> Option<&'static str> {
         "ppm" | "pgm" | "pnm" | "pbm" => "pnm",
         "dng" | "nef" | "cr2" | "cr3" | "arw" | "orf" | "raf" | "rw2" => "dng",
         "svg" | "svgz" => "svg",
+        "appimage" | "snap" | "flatpak" | "flatpakref" => "package",
         "exe" | "dll" => "pe",
         "ico" => "ico",
         _ => return None,
@@ -165,7 +166,13 @@ impl Thumbs {
     fn cache_key(&self, e: &Entry, page: u32) -> Key {
         let mut h = blake3::Hasher::new();
         // A single envelope on disk serves the inspector and all grid sizes.
-        let size = if media::audio(&e.ext) { 960 } else { self.edge };
+        let size = if media::audio(&e.ext) {
+            960
+        } else if format(&e.ext) == Some("package") {
+            192
+        } else {
+            self.edge
+        };
         h.update(&size.to_le_bytes());
         if media::audio(&e.ext) {
             h.update(b"rms-v2");
@@ -186,7 +193,7 @@ impl Thumbs {
             return t.0.clone();
         }
         let mut pending = self.pending.borrow_mut();
-        let queue = if matches!(format, "audio" | "document" | "model") {
+        let queue = if matches!(format, "audio" | "document" | "model" | "package") {
             &self.slow
         } else {
             &self.tx
@@ -359,7 +366,7 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
     let dst = root.join(format!("{}.png", j.key));
     // Coalesce simultaneous waveform requests without blocking other tracks.
     static WAVES: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
-    let guard = (j.format == "audio" && !dst.exists())
+    let guard = (matches!(j.format, "audio" | "package") && !dst.exists())
         .then(|| WAVES[j.key.as_bytes()[0] as usize % 16].lock().unwrap());
     if !dst.exists() {
         let tmp = dst.with_extension(format!("{}.tmp.png", std::process::id()));
@@ -367,6 +374,9 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
         let custom = match j.format {
             "audio" => Some(media::waveform(&j.path, &tmp)),
             "font" => Some(media::specimen(&j.path, &tmp, edge)),
+            "package" => {
+                Some(crate::packages::icon(&j.path, &ext).and_then(|im| im.save(&tmp).ok()))
+            }
             "pe" => Some(windows_icon(&j.path).and_then(|im| im.save(&tmp).ok())),
             "document" if media::book(&ext) => {
                 Some(media::cover(&j.path, &ext, j.page, &tmp, edge))

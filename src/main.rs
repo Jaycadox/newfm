@@ -12,6 +12,7 @@ mod layout;
 mod media;
 mod model;
 mod motion;
+mod packages;
 mod paths;
 mod prefetch;
 mod properties;

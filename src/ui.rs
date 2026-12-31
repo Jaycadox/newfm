@@ -321,6 +321,9 @@ impl Browser {
                 v if thumbs::video(v) => ("file-play", 0xc194f8),
                 v if model::supported(v) => ("package-variant-closed", 0x7acde4),
                 v if media::audio(v) => ("file-music", 0xfb93b0),
+                "appimage" => ("application", 0x80baff),
+                "snap" => ("package-variant-closed", 0x78caae),
+                "flatpak" | "flatpakref" => ("package-variant-closed", 0x81b8f9),
                 "exe" | "dll" => {
                     let resource = match (e.ext.as_str(), base <= 24.) {
                         ("exe", true) => "windows/exe-32.png",
