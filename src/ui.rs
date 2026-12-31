@@ -2727,6 +2727,14 @@ impl Render for Browser {
                     cx.notify()
                 }
             }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    if s.marquee.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {

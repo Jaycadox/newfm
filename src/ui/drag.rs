@@ -148,6 +148,44 @@ mod tests {
     use super::{Arc, Entry, Tab};
 
     #[test]
+    fn rectangle_delta_only_visits_changed_cells() {
+        use super::Cells;
+        let all = Cells {
+            top: 2,
+            bottom: 100_002,
+            left: 1,
+            right: 4,
+        };
+        let inner = Cells {
+            top: 3,
+            bottom: 100_001,
+            ..all
+        };
+        let mut seen = vec![];
+        all.except(inner, |r, c| seen.push((r, c)));
+        assert_eq!(
+            seen,
+            [
+                (2, 1),
+                (2, 2),
+                (2, 3),
+                (100_001, 1),
+                (100_001, 2),
+                (100_001, 3)
+            ]
+        );
+        let corner = Cells {
+            top: 1,
+            bottom: 4,
+            left: 2,
+            right: 5,
+        };
+        seen.clear();
+        corner.except(all, |r, c| seen.push((r, c)));
+        assert_eq!(seen, [(1, 2), (1, 3), (1, 4), (2, 4), (3, 4)]);
+        inner.except(all, |_, _| panic!("no change"));
+    }
+    #[test]
     fn drag_in_view_order_ignores_filtered_items_and_preserves_types() {
         let mut t = Tab::new("/tmp".into(), false);
         t.data = Arc::new(
@@ -212,6 +250,35 @@ pub(super) fn platform(root: Div, w: &Window, cx: &Context<Browser>) -> Div {
 
 // The anchor lives in list coordinates. Moving the viewport during a drag
 // must not move the first selected row.
+#[derive(Clone, Copy, Default)]
+struct Cells {
+    top: usize,
+    bottom: usize,
+    left: usize,
+    right: usize,
+}
+impl Cells {
+    // Only visit the strips added or removed by this motion. A long
+    // auto-scroll must not rehash thousands of unchanged paths per frame.
+    fn except(self, old: Self, mut visit: impl FnMut(usize, usize)) {
+        let mut strip = |rows: std::ops::Range<usize>, cols: std::ops::Range<usize>| {
+            if cols.is_empty() {
+                return;
+            }
+            for row in rows {
+                for col in cols.clone() {
+                    visit(row, col);
+                }
+            }
+        };
+        strip(self.top..self.bottom.min(old.top), self.left..self.right);
+        strip(self.top.max(old.bottom)..self.bottom, self.left..self.right);
+        let shared = self.top.max(old.top)..self.bottom.min(old.bottom);
+        strip(shared.clone(), self.left..self.right.min(old.left));
+        strip(shared, self.left.max(old.right)..self.right);
+    }
+}
+
 pub(crate) struct Marquee {
     pane: usize,
     window: WindowId,
@@ -226,6 +293,7 @@ pub(crate) struct Marquee {
     pointer: Point<Pixels>,
     initial: HashSet<PathBuf>,
     toggle: bool,
+    cells: Cells,
     pub(super) active: bool,
     tick: Option<Instant>,
 }
@@ -238,13 +306,7 @@ impl Marquee {
             p.y.clamp(px(0.), b.size.height),
         ) - self.scroll.offset()
     }
-    fn cells(
-        &self,
-        to: Point<Pixels>,
-    ) -> (
-        std::ops::RangeInclusive<usize>,
-        std::ops::RangeInclusive<usize>,
-    ) {
+    fn cells(&self, to: Point<Pixels>) -> Cells {
         let col = |x: Pixels| {
             let width = (f32::from(self.scroll.bounds().size.width) - units(4.) - 1.).max(1.);
             (((f32::from(x) - units(2.)) * self.columns as f32 / width) as usize)
@@ -252,10 +314,12 @@ impl Marquee {
         };
         let row = |y: Pixels| (f32::from(y) / self.height) as usize;
         let a = self.origin;
-        (
-            row(a.y.min(to.y))..=row(a.y.max(to.y)),
-            col(a.x.min(to.x))..=col(a.x.max(to.x)),
-        )
+        Cells {
+            top: row(a.y.min(to.y)),
+            bottom: row(a.y.max(to.y)) + 1,
+            left: col(a.x.min(to.x)),
+            right: col(a.x.max(to.x)) + 1,
+        }
     }
     pub(super) fn overlay(&self, i: usize, key: &str, accent: u32, w: &Window) -> Option<Div> {
         if !self.active
@@ -317,6 +381,7 @@ impl Browser {
                 HashSet::new()
             },
             toggle: ev.modifiers.control,
+            cells: Cells::default(),
             active: false,
             tick: None,
         });
@@ -343,6 +408,10 @@ impl Browser {
             self.marquee = Some(drag);
             return;
         }
+        if !drag.active {
+            t.last_click = None;
+            t.selection.clone_from(&drag.initial);
+        }
         drag.active = true;
         drag.pointer = at;
         let b = drag.scroll.bounds();
@@ -351,7 +420,7 @@ impl Browser {
         let edge = units(24.).min(h / 4.);
         let speed = (y - edge).min(0.) + (y - h + edge).max(0.);
         let offset = drag.scroll.offset();
-        let limit = drag.scroll.max_offset().y;
+        let limit = drag.scroll.max_offset().y.max(px(0.));
         if (speed < 0. && offset.y < px(0.)) || (speed > 0. && offset.y > -limit) {
             if drag.tick.is_none() {
                 drag.tick = Some(Instant::now());
@@ -376,33 +445,41 @@ impl Browser {
                         s.move_marquee(w.mouse_position(), w, cx);
                     });
                 });
-                w.request_animation_frame();
             }
         } else {
             drag.tick = None;
         }
         let to = drag.local();
-        let (rows, columns) = drag.cells(to);
-        t.last_click = None;
-        t.selection.clone_from(&drag.initial);
-        t.cursor = None;
-        for r in rows {
-            for c in columns.clone() {
-                let j = drag.start + r * drag.columns + c;
-                if j >= drag.end {
-                    break;
-                }
-                let path = &t.data[t.ids[j]].path;
-                if drag.toggle && drag.initial.contains(path) {
-                    t.selection.remove(path);
-                } else {
-                    t.selection.insert(path.clone());
-                    if t.cursor.is_none() || to.y >= drag.origin.y {
-                        t.cursor = Some(j);
-                    }
-                }
+        let cells = drag.cells(to);
+        let mut change = |row: usize, col: usize, inside: bool| {
+            let j = drag.start + row * drag.columns + col;
+            if j >= drag.end {
+                return;
             }
-        }
+            let path = &t.data[t.ids[j]].path;
+            let was = drag.initial.contains(path);
+            let selected = if inside { !drag.toggle || !was } else { was };
+            if selected {
+                t.selection.insert(path.clone());
+            } else {
+                t.selection.remove(path);
+            }
+        };
+        drag.cells.except(cells, |r, c| change(r, c, false));
+        cells.except(drag.cells, |r, c| change(r, c, true));
+        drag.cells = cells;
+        let row = if to.y >= drag.origin.y {
+            cells.bottom - 1
+        } else {
+            cells.top
+        };
+        let col = if to.x >= drag.origin.x {
+            cells.right - 1
+        } else {
+            cells.left
+        };
+        let tip = (drag.start + row * drag.columns + col).min(drag.end - 1);
+        t.cursor = t.selection.contains(&t.entry(tip).path).then_some(tip);
         if let Some(j) = t.cursor {
             t.anchor = j;
         }

@@ -127,6 +127,8 @@ In Details, **Folders and files** defaults to **None** for one scrolling list. *
 
 Press F5 or click Refresh to reread the folder. The refreshed pane briefly brightens in dark themes or dims in light themes.
 
+Drag from a filename, icon or thumbnail to transfer files. Drag across blank space or metadata to draw a selection rectangle. Hold Shift to add to the selection or Ctrl to toggle items. Pause near the top or bottom to scroll within that section.
+
 Click the current sort in the path bar. Select a field again to reverse its order. In the same menu drag column handles, click the eye to toggle a field, or use minus and plus to adjust widths. Name uses the remaining space. Narrow windows temporarily omit fields without altering your saved arrangement.
 
 Drag the inspector’s left edge to resize it or double-click to reset. Select a folder and press Shift+Space to keep its contents open. Click inside the preview to give it keyboard focus. Ctrl+C and Ctrl+V work in either direction, as do drag and drop and the preview footer buttons. Tab returns focus to the file list. Double-click a preview entry to inspect it.
