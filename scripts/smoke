@@ -124,8 +124,18 @@ python scripts/check-layout.py screen.png inspect.png resized.png single.png
 # Fuzzy search, history and shell state across hide/show.
 wtype -k Shift_L -s 120 -d 30 "dcmts" -s 350
 grim search-popup.png
-wtype -k Return -s 350
+wtype -k Shift_L -s 100 -k Return -s 350
 grim search-result.png
+python - <<'CHECK'
+from PIL import Image
+popup = Image.open("search-popup.png").convert("RGB")
+after = Image.open("search-result.png").convert("RGB")
+accent = (0, 122, 163)
+# Search occupies the right end of the toolbar, above the first selected row.
+for x in range(popup.width - 300, popup.width - 20):
+    assert popup.getpixel((x, 34)) == accent and after.getpixel((x, 34)) != accent
+assert popup.getpixel((450, 78)) == accent
+CHECK
 wtype -k Shift_L -s 100 -k Escape -s 200 -M alt -k Right -m alt -s 300 -M ctrl -k grave -m ctrl -s 600
 grim shell.png
 wtype -k Shift_L -s 100 -d 15 "set -gx NFM working" -k Return -s 200 -M ctrl -k grave -m ctrl -s 200 -M ctrl -k grave -m ctrl -s 250 -d 15 'echo $NFM > shell.txt' -k Return -s 400
@@ -322,7 +332,7 @@ assert top("folders-scrolled")!=top("grouped")
 assert bottom("folders-scrolled")==bottom("grouped"),"files moved with folders"
 assert bottom("files-scrolled")!=bottom("grouped")
 assert top("files-scrolled")==top("folders-scrolled"),"folders moved with files"
-assert part("files-scrolled",66,26)!=part("grouped",66,26),"bookmark did not scroll with folders"
+assert part("files-scrolled",66,26)==part("grouped",66,26),"sticky bookmark moved with folders"
 PY
 
 wtype -k Shift_L -s 100 -k End -s 300
