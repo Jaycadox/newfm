@@ -36,7 +36,8 @@ commands! {
  Info,"Toggle inspector","panel-right","space";
  Select,"Select all","check-check","ctrl-a";
  Other,"Open folder in other pane","columns-2","ctrl-enter";
- Terminal,"Open terminal here","terminal","ctrl-shift-t";
+ Dock,"Toggle terminal","terminal","ctrl-`";
+ Terminal,"Open external terminal","terminal","ctrl-shift-t";
  Sidebar,"Toggle sidebar","panel-left","ctrl-b";
  Refresh,"Refresh","refresh-cw","f5";
  Up,"Parent folder","arrow-up","alt-up";
@@ -392,6 +393,16 @@ impl Browser {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.message = "Path copied".into()
             }
+            Dock => {
+                if self.dock.visible.is_some() {
+                    self.dock.visible = None
+                } else {
+                    match self.dock.show(dir, w, cx) {
+                        Ok(()) => self.term_focus.focus(w, cx),
+                        Err(err) => self.message = err.to_string(),
+                    }
+                }
+            }
             Terminal => {
                 let bin = [
                     "xdg-terminal-exec",
@@ -437,6 +448,22 @@ impl Browser {
     pub fn key(&mut self, e: &KeystrokeEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if self.dialog.is_none() && m.control && matches!(key, "`" | "grave" | "backtick") {
+            self.run(Dock, w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.dialog.is_none()
+            && self.term_focus.is_focused(w)
+            && let Some(sh) = self.dock.current()
+        {
+            sh.key(&e.keystroke, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            cx.notify();
+            return;
+        }
         if key == "escape" {
             if self.dialog == Some(Filter) {
                 self.tab_mut().filter.clear();
@@ -579,6 +606,7 @@ impl Cmd {
             Info => ("File", "Show the preview, location and metadata."),
             Select => ("Edit", "Select every visible entry."),
             Other => ("Folder", "Open the selected folder in the opposite pane."),
+            Dock => ("Tools", "Toggle the embedded shell for this folder."),
             Terminal => ("Tools", "Open a terminal in this folder."),
             Sidebar => ("View", "Show or hide the navigation sidebar."),
             Refresh => ("Folder", "Read this directory again from disk."),

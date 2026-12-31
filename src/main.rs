@@ -1,6 +1,7 @@
 mod commands;
 mod files;
 mod icons;
+mod terminal;
 mod thumbs;
 mod ui;
 use commands::*;
@@ -120,6 +121,8 @@ struct CachedDirectory {
     options: (bool, Sort, bool, String),
 }
 struct Browser {
+    dock: terminal::Dock,
+    term_focus: FocusHandle,
     places: Vec<(String, &'static str, PathBuf)>,
     panes: Vec<Pane>,
     active: usize,
@@ -297,6 +300,8 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            dock: Default::default(),
+            term_focus: cx.focus_handle(),
             places: vec![],
             panes,
             active: 0,

@@ -200,6 +200,7 @@ impl Browser {
         let t = self.panes[i].tab();
         let on = match a {
             Info => self.inspector,
+            Dock => self.dock.visible.is_some(),
             List => !t.grid,
             Grid => t.grid,
             Split => self.panes.len() > 1,
@@ -904,6 +905,7 @@ impl Browser {
                 .child(small(dirs.to_string()))
                 .child(icon("file", 14., SOFT))
                 .child(small((n - dirs).to_string()))
+                .child(self.tool(Dock, i, cx))
                 .child(self.tool(Refresh, i, cx)),
         )
     }
@@ -971,6 +973,85 @@ impl Render for Browser {
         }
         if self.inspector {
             root = root.child(self.inspect(w, cx))
+        }
+        let mut root = col()
+            .size_full()
+            .relative()
+            .text_color(rgb(TEXT))
+            .font_family("Inter")
+            .text_size(px(12.5))
+            .child(root.flex_1().min_h_0());
+        if let (Some(path), Some(sh)) = (&self.dock.visible, self.dock.current()) {
+            let lines = sh.lines(w, self.term_focus.is_focused(w));
+            root = root.child(
+                col()
+                    .flex_shrink_0()
+                    .bg(rgb(0x101213))
+                    .track_focus(&self.term_focus)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            s.term_focus.focus(w, cx);
+                            cx.notify()
+                        }),
+                    )
+                    .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+                        if let Some(sh) = s.dock.current() {
+                            sh.scroll(f32::from(e.delta.pixel_delta(px(51.)).y) / 17.);
+                            cx.notify()
+                        }
+                    }))
+                    .child(
+                        footer()
+                            .px_2()
+                            .gap_2()
+                            .child(icon("terminal", 16., SOFT))
+                            .child(small(path.display().to_string()).flex_1())
+                            .child(
+                                button("hide-shell")
+                                    .child(icon("chevron-down", 15., SOFT))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|s, _, w, cx| {
+                                            cx.stop_propagation();
+                                            s.run(Dock, w, cx)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                button("close-shell")
+                                    .tooltip(|w, cx| {
+                                        gpui::component::tooltip::Tooltip::new("End shell session")
+                                            .build(w, cx)
+                                    })
+                                    .child(icon("x", 15., SOFT))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|s, _, w, cx| {
+                                            cx.stop_propagation();
+                                            s.dock.close();
+                                            s.focus.focus(w, cx);
+                                            cx.notify()
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        col()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .font_family("monospace")
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .children(lines.into_iter().map(|l| {
+                                div()
+                                    .h(px(17.))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child(l)
+                            })),
+                    ),
+            );
         }
         if let Some(a) = self.dialog {
             root = root.child(self.overlay(a, w, cx))
