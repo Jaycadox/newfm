@@ -6,6 +6,7 @@ pub(crate) mod code;
 mod dock;
 mod drag;
 pub(crate) mod property_panel;
+mod setup;
 pub(crate) mod workspace;
 use super::*;
 use crate::layout::Item;
@@ -2991,6 +2992,14 @@ impl Browser {
             found = true;
             body = body.child(self.service_controls(cx));
         }
+        if "quick setup checklist first launch getting started places onboarding".contains(&query) {
+            found = true;
+            body = body.child(self.setup_setting(cx));
+        }
+        if "doctor dependencies helpers programs services".contains(&query) {
+            found = true;
+            body = body.child(self.doctor_setting(cx));
+        }
         if "pinned folders keep pinned folders visible always on top scroll with list scroll past pins sort normally icon only".contains(&query) {
             found = true;
             let choices = [
@@ -3166,7 +3175,7 @@ impl Browser {
                         }),
                 );
         }
-        if matches!(a, Palette | Location | Settings | SyntaxTheme) {
+        if matches!(a, Palette | Location | Settings | Doctor | SyntaxTheme) {
             return self.picker(a, w, cx);
         }
         let n = self.tab().selection.len();
@@ -3276,6 +3285,9 @@ impl Browser {
                     ),
             );
         }
+        if a == Doctor {
+            top = top.child(small(self.score()));
+        }
         top = top
             .child(div().w(px(1.)).h(dp(17.)).bg(rgb(palette().line)))
             .child(
@@ -3353,7 +3365,7 @@ impl Browser {
                 .justify_center()
                 .child(panel);
         }
-        if a == Settings {
+        if matches!(a, Settings | Doctor) {
             return div()
                 .absolute()
                 .inset_0()
@@ -3372,7 +3384,11 @@ impl Browser {
                                     .map_or(0., |r| f32::from(r.size.width) + units(248.)),
                             ),
                         )))
-                        .child(self.preferences(w, cx)),
+                        .child(if a == Doctor {
+                            self.doctor_panel(w, cx)
+                        } else {
+                            self.preferences(w, cx)
+                        }),
                 );
         }
         let themes = a == SyntaxTheme;

@@ -437,7 +437,9 @@ impl Browser {
             self.workspace.full_window = None
         }
         if self.workspace.input_window == Some(id) {
-            self.dialog = None;
+            if self.dialog.take() == Some(Doctor) {
+                self.refresh_doctor(cx);
+            }
             self.context_menu = None;
             self.workspace.input_window = None
         }
@@ -1023,6 +1025,17 @@ impl Browser {
             bar = bar.child(self.fold_button(g.active, k, side, !g.collapsed, cx));
         }
         bar.child(self.layout_button(item, k, cx))
+    }
+    pub(super) fn show_places(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.settings.no_sidebar = false;
+        self.workspace.places_folded = false;
+        self.layout_sync(w, cx);
+        self.workspace.select(Places);
+        if let Some(id) = self.workspace.owner(Places)
+            && id != w.window_handle().window_id()
+        {
+            self.focus_in_window(id, Places, cx);
+        }
     }
     pub fn toggle_places(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.settings.no_sidebar {

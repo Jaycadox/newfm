@@ -166,6 +166,7 @@ pub struct Settings {
     #[serde(alias = "sticky_pins", deserialize_with = "read_pin_mode")]
     pub pin_mode: PinMode,
     pub common_sense: bool,
+    pub setup_dismissed: bool,
     pub fast_reopen: bool,
     pub vim: bool,
     pub sidebar: crate::ui::sidebar::Order,
@@ -683,6 +684,7 @@ impl Settings {
     // Only preferences exposed in the settings panel belong to a preset.
     pub fn apply_preset(&mut self, preset: Preset) {
         *self = Self {
+            setup_dismissed: self.setup_dismissed,
             fast_reopen: self.fast_reopen,
             views: std::mem::take(&mut self.views),
             bookmarks: std::mem::take(&mut self.bookmarks),
@@ -784,6 +786,7 @@ impl Default for Settings {
             mounts_first: true,
             pin_mode: PinMode::default(),
             common_sense: true,
+            setup_dismissed: false,
             fast_reopen: true,
             vim: false,
             sidebar: Default::default(),
@@ -1026,6 +1029,18 @@ fn toolbar_and_folder_layout_are_independent() {
                 (folder_layout, combine_toolbar)
             );
         }
+    }
+}
+
+#[test]
+fn quick_setup_dismissal_survives_presets_and_relaunch() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.setup_dismissed);
+    settings.setup_dismissed = true;
+    for preset in [Preset::Advanced, Preset::Default] {
+        settings.apply_preset(preset);
+        settings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(settings.setup_dismissed);
     }
 }
 

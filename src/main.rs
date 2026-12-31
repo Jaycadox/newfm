@@ -4,6 +4,7 @@ mod checks;
 mod code_io;
 mod commands;
 mod create;
+mod doctor;
 mod editor;
 mod executable;
 mod files;
@@ -230,6 +231,8 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = usize::MAX;
 struct Browser {
+    doctor: Vec<doctor::Check>,
+    doctor_task: Option<Task<()>>,
     prewarm: service::Panel,
     workspace: ui::workspace::Workspace,
     xdnd: Option<xdnd::Export>,
@@ -385,7 +388,10 @@ impl Browser {
         settings.ui_scale = settings.ui_scale.clamp(75, 175);
         ui::appearance::apply(&settings, cx);
         cx.observe_window_activation(w, |s, w, cx| {
-            if w.is_window_active() && s.dialog == Some(Cmd::Settings) && standby::available() {
+            if w.is_window_active()
+                && (s.dialog == Some(Cmd::Settings) || !s.settings.setup_dismissed)
+                && standby::available()
+            {
                 s.service_action(service::Action::Inspect, cx);
             }
         })
@@ -414,6 +420,9 @@ impl Browser {
                 }
                 if this.dialog == Some(Cmd::Location) {
                     this.suggest(cx)
+                }
+                if this.dialog == Some(Cmd::Doctor) {
+                    this.scrolls.settings.set_offset(Default::default());
                 }
                 this.highlight = 0;
                 this.menu_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -551,6 +560,8 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            doctor: vec![],
+            doctor_task: None,
             prewarm: Default::default(),
             workspace: ui::workspace::Workspace::new(w),
             xdnd: None,
@@ -633,6 +644,12 @@ impl Browser {
                     }
                 })
                 .detach();
+        }
+        if !b.settings.setup_dismissed {
+            b.refresh_doctor(cx);
+            if standby::available() {
+                b.service_action(service::Action::Inspect, cx);
+            }
         }
         sidebar.attach(&mut b, cx);
         for (i, scan) in scans.into_iter().enumerate() {

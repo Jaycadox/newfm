@@ -427,6 +427,9 @@ impl Browser {
             }
         }
         side.child(self.viewport(Surface::Places, Some(&self.scrolls.places), places, cx))
+            .when(!self.settings.setup_dismissed, |d| {
+                d.child(self.setup_tile(cx))
+            })
     }
     fn storage_rows(
         &self,

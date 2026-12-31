@@ -36,6 +36,7 @@ commands! {
  Grid,"Thumbnail grid","grid-2x2","ctrl-2";
  List,"Details view","list","ctrl-1";
  Hidden,"Toggle hidden files","eye","ctrl-h";
+ Doctor,"Doctor","pulse","";
  Settings,"Settings","settings","ctrl-,";
  SyntaxTheme,"Syntax theme","code-json","";
  Properties,"Properties","file-cog","alt-enter";
@@ -260,7 +261,11 @@ impl Browser {
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.motion.stop();
         self.edit_names = Default::default();
+        let doctor = self.dialog == Some(Doctor);
         self.dialog = None;
+        if doctor {
+            self.refresh_doctor(cx);
+        }
         self.properties = None;
         self.finish_scale(cx);
         self.theme_gallery = false;
@@ -277,6 +282,12 @@ impl Browser {
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
         self.workspace.input_window = Some(w.window_handle().window_id());
         self.dialog = Some(a);
+        if matches!(a, Settings | Doctor) {
+            self.scrolls.settings.set_offset(Default::default());
+        }
+        if a == Doctor {
+            self.refresh_doctor(cx);
+        }
         if a == Settings && standby::available() {
             self.service_action(service::Action::Inspect, cx);
         }
@@ -298,13 +309,23 @@ impl Browser {
         }
         if matches!(
             a,
-            Storage | Settings | SyntaxTheme | Palette | Location | Filter | Rename | File | Folder
+            Storage
+                | Settings
+                | Doctor
+                | SyntaxTheme
+                | Palette
+                | Location
+                | Filter
+                | Rename
+                | File
+                | Folder
         ) {
             self.input.update(cx, |s, cx| {
                 s.set_placeholder(
                     match a {
                         Storage => "Search drives, mounts and shares…",
                         Settings => "Search settings…",
+                        Doctor => "Doctor · Search features and helpers…",
                         SyntaxTheme => "Search syntax themes…",
                         Palette if self.context_menu.is_some() => "Search actions…",
                         Palette => "Command palette…",
@@ -439,7 +460,7 @@ impl Browser {
             }
             return;
         }
-        if a == Settings {
+        if matches!(a, Settings | Doctor) {
             return;
         }
         let dir = self.tab().path.clone();
@@ -877,19 +898,11 @@ impl Browser {
                 }
             }
             Terminal => {
-                let bin = [
-                    "xdg-terminal-exec",
-                    "foot",
-                    "kitty",
-                    "alacritty",
-                    "ghostty",
-                    "konsole",
-                    "gnome-terminal",
-                    "xterm",
-                ]
-                .into_iter()
-                .find(|b| std::path::Path::new("/usr/bin").join(b).exists())
-                .unwrap_or("xterm");
+                let bin = doctor::TERMINALS
+                    .iter()
+                    .copied()
+                    .find(|b| doctor::executable(&std::path::Path::new("/usr/bin").join(b)))
+                    .unwrap_or("xterm");
                 self.external(bin, dir, cx)
             }
             _ => {
@@ -1407,6 +1420,7 @@ impl Cmd {
                 "View",
                 "Change syntax highlighting colors for code and text previews.",
             ),
+            Doctor => ("Tools", "Check installed programs and services."),
             Settings => ("Tools", "Open appearance and behavior preferences."),
             Rename => ("File", "Rename one item or preview a batch pattern."),
             Copy => ("Edit", "Copy selected items to the NewFM clipboard."),

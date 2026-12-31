@@ -111,6 +111,43 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
 }
 
 impl Browser {
+    pub(super) fn accent_button(
+        &self,
+        id: &'static str,
+        i: usize,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let p = palette();
+        let mut color = ACCENTS[i];
+        if i == 0 {
+            color = THEMES.iter().find(|t| t.name == p.name).unwrap().accent;
+        }
+        button((id, i))
+            .size(dp(size))
+            .rounded_full()
+            .bg(rgb(color))
+            .hover(move |d| d.bg(rgb(color)).border_2().border_color(rgb(p.text)))
+            .when(i == 0, |d| {
+                d.mr_1()
+                    .border_2()
+                    .border_color(rgb(p.soft))
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Follow theme").build(w, cx)
+                    })
+            })
+            .when(self.settings.accent == i, |d| {
+                d.child(icon("check", 14., 0xffffff))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, cx| {
+                    s.settings.accent = i;
+                    apply(&s.settings, cx);
+                    s.persist(cx)
+                }),
+            )
+    }
     pub(super) fn appearance(
         &self,
         mut body: Stateful<Div>,
@@ -228,36 +265,13 @@ impl Browser {
                 .px_2()
                 .when(!compact, |d| d.child(icon("settings", 16., p.soft)))
                 .child(div().flex_1().truncate().child("Accent"));
-            for (i, mut color) in ACCENTS.into_iter().enumerate() {
-                if i == 0 {
-                    color = THEMES.iter().find(|t| t.name == p.name).unwrap().accent;
-                }
-                colors = colors.child(
-                    button(("accent", i))
-                        .size(dp(if compact { 15. } else { 20. }))
-                        .rounded_full()
-                        .bg(rgb(color))
-                        .when(i == 0, |d| {
-                            d.mr_1()
-                                .border_2()
-                                .border_color(rgb(p.soft))
-                                .tooltip(|w, cx| {
-                                    gpui::component::tooltip::Tooltip::new("Follow theme")
-                                        .build(w, cx)
-                                })
-                        })
-                        .when(self.settings.accent == i, |d| {
-                            d.child(icon("check", 14., 0xffffff))
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
-                                s.settings.accent = i;
-                                apply(&s.settings, cx);
-                                s.persist(cx)
-                            }),
-                        ),
-                );
+            for i in 0..ACCENTS.len() {
+                colors = colors.child(self.accent_button(
+                    "accent",
+                    i,
+                    if compact { 15. } else { 20. },
+                    cx,
+                ));
             }
             body = body.child(colors);
         }

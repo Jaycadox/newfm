@@ -29,6 +29,12 @@ The launcher uses the build in `target/release`. On hybrid laptops with a connec
 
 NewFM runs executable ELF files and scripts with a shebang directly. Other files open with xdg-open. Trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv git fontconfig` plus a working graphics driver.
 
+## Quick setup
+
+At the bottom of Places, choose a theme, pick an accent, or enable the background service. Dismiss the tile with **×** and bring it back from **Settings → Quick setup → Show**.
+
+Open **Doctor** from the tile, Settings or the command palette. Its score counts detected helpers and services, including optional ones. Search by feature or helper, or click a row to copy the helper name. Missing entries appear first. The report refreshes every two seconds while open. Checks cover availability only. A detected tool can still lack codecs, permissions or a working desktop session.
+
 ## Fast startup
 
 With **Fast startup** enabled (the default), closing the main window starts a fresh renderer for up to three minutes. It prepares fonts, icons and graphics pipelines offscreen. It holds no directory listings or file monitors. The next compatible launch transfers one or two absolute paths to it over a same-user Linux socket, then the launcher exits. The renderer reads current settings and permissions and becomes the interactive window. Requests for a different display, GPU, build or configuration root launch independently.
