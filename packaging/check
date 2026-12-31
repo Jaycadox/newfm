@@ -7,8 +7,9 @@ test -s notices
 root=$PWD/squashfs-root/usr
 export FONTCONFIG_FILE="$root/share/fonts.conf"
 export PATH="$root/bin:$PATH"
-# Exercise the same bounded member read used by the file list.
-unsquashfs -o "$(stat -c %s "$2/runtime")" -processors 1 -cat "$1" newfm.svg | cmp - "$PWD/squashfs-root/newfm.svg"
+# Read the packaged SVG through its .DirIcon symlink without external tools.
+PATH=/nonexistent "$root/bin/newfm" --newfm-package "$1" > icon.rgba
+test "$(stat -c %s icon.rgba)" = 147464
 [[ $(fc-match -f '%{file}' Inter) == "$root"/share/fonts/* ]]
 [[ $(fc-match -f '%{file}' 'DejaVu Sans Mono') == "$root"/share/fonts/* ]]
 git --version

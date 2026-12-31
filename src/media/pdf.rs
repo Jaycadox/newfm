@@ -1,5 +1,5 @@
 //! One inspector document stays open across metadata, scrolling and prefetch.
-//! Keep Poppler and Cairo in a disposable child. The UI never waits for it.
+//! Keep each renderer in a disposable child. The UI never waits for it.
 use image::RgbaImage;
 use std::{
     io::{Read, Write},
@@ -12,6 +12,7 @@ use std::{
 struct Session {
     key: (PathBuf, i64),
     child: Child,
+    native: bool,
     pages: u32,
     aspect: f32,
 }
@@ -37,10 +38,17 @@ fn receive(child: &mut Child, mut bytes: &mut [u8]) -> Option<()> {
 }
 impl Session {
     fn open(key: (PathBuf, i64)) -> Option<Self> {
+        Self::start(key.clone(), true).or_else(|| Self::start(key, false))
+    }
+    fn start(key: (PathBuf, i64), native: bool) -> Option<Self> {
         let mut command = Command::new(std::env::current_exe().ok()?);
         crate::helper::limits(&mut command, 1024 << 20, None, Some(0));
         let child = command
-            .arg("--newfm-pdf")
+            .arg(if native {
+                "--newfm-pdf"
+            } else {
+                "--newfm-pdf-poppler"
+            })
             .arg(&key.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -50,6 +58,7 @@ impl Session {
         let mut session = Self {
             key,
             child,
+            native,
             pages: 0,
             aspect: 0.,
         };
@@ -61,6 +70,16 @@ impl Session {
             .then_some(session)
     }
     fn render(&mut self, page: u32, edge: u32) -> Option<RgbaImage> {
+        if let Some(im) = self.read_page(page, edge) {
+            return Some(im);
+        }
+        if !self.native {
+            return None;
+        }
+        *self = Self::start(self.key.clone(), false)?;
+        self.read_page(page, edge)
+    }
+    fn read_page(&mut self, page: u32, edge: u32) -> Option<RgbaImage> {
         let input = self.child.stdin.as_mut()?;
         input.write_all(&page.to_le_bytes()).ok()?;
         input.write_all(&edge.to_le_bytes()).ok()?;
@@ -130,10 +149,14 @@ pub fn info(path: &Path) -> Option<(u32, f32)> {
     Some((pages, aspect))
 }
 pub fn render(path: &Path, page: u32, edge: u32) -> Option<RgbaImage> {
+    if edge <= 320 {
+        let key = (path.to_owned(), crate::files::stamp(&path.metadata().ok()?));
+        return Session::open(key)?.render(page, edge);
+    }
     request(path, Some((page, edge)))?.2
 }
 
-// Only entered via --newfm-pdf. All symbols use the stable Poppler GLib 8
+// Only entered via --newfm-pdf-poppler. All symbols use the stable Poppler GLib 8
 // and Cairo 2 ABIs. Process exit releases the document and library state.
 pub fn worker(path: &Path) -> Option<()> {
     use std::ffi::{CString, c_char, c_void};
@@ -246,6 +269,73 @@ pub fn worker(path: &Path) -> Option<()> {
         release(doc);
         // Poppler registers static GTypes. Never unload them before exit.
         std::mem::forget(lib);
+    }
+    Some(())
+}
+
+// Keep parser, interpreter and glyph caches inside the resource-limited
+// worker. Files beyond the in-memory budget go to Poppler's file reader.
+pub fn native(path: &Path) -> Option<()> {
+    use hayro::{PixmapSettings, RenderCache, hayro_syntax::Pdf, render};
+    let file = std::fs::File::open(path).ok()?;
+    const MAX: u64 = 96 << 20;
+    if file.metadata().ok()?.len() > MAX {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX {
+        return None;
+    }
+    let pdf = Pdf::new(bytes).ok()?;
+    let pages = pdf.pages();
+    let n = u32::try_from(pages.len()).ok()?;
+    let (w, h) = pages.first()?.render_dimensions();
+    if !w.is_finite() || !h.is_finite() || w.min(h) <= 0. {
+        return None;
+    }
+    let mut output = std::io::stdout().lock();
+    output.write_all(&n.to_le_bytes()).ok()?;
+    output
+        .write_all(&(h / w).clamp(0.3, 3.).to_le_bytes())
+        .ok()?;
+    output.flush().ok()?;
+    let mut input = std::io::stdin().lock();
+    let mut request = [0; 8];
+    let cache = RenderCache::new();
+    let interpreter = Default::default();
+    let settings = Default::default();
+    while input.read_exact(&mut request).is_ok() {
+        let index = u32::from_le_bytes(request[..4].try_into().ok()?).checked_sub(1)?;
+        let edge = u32::from_le_bytes(request[4..].try_into().ok()?);
+        if !(1..=2048).contains(&edge) {
+            return None;
+        }
+        let page = pages.get(index as usize)?;
+        let (w, h) = page.render_dimensions();
+        let scale = edge as f32 / w.max(h);
+        if !scale.is_finite() || !w.is_finite() || !h.is_finite() || w.min(h) * scale < 1. {
+            return None;
+        }
+        let pixmap = render(
+            page,
+            &cache,
+            &interpreter,
+            &settings,
+            &PixmapSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+            },
+        );
+        output
+            .write_all(&u32::from(pixmap.width()).to_le_bytes())
+            .ok()?;
+        output
+            .write_all(&u32::from(pixmap.height()).to_le_bytes())
+            .ok()?;
+        output.write_all(pixmap.data_as_u8_slice()).ok()?;
+        output.flush().ok()?;
     }
     Some(())
 }

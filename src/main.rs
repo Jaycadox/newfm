@@ -1215,13 +1215,20 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--newfm-pdf")
+    if let Some(mode) = std::env::args_os().nth(1)
+        && matches!(
+            mode.to_str(),
+            Some("--newfm-pdf" | "--newfm-pdf-poppler" | "--newfm-package")
+        )
     {
-        let ok = std::env::args_os()
-            .nth(2)
-            .and_then(|path| media::pdf::worker(std::path::Path::new(&path)));
+        let ok = std::env::args_os().nth(2).and_then(|path| {
+            let path = std::path::Path::new(&path);
+            match mode.to_str()? {
+                "--newfm-pdf" => media::pdf::native(path),
+                "--newfm-package" => packages::worker(path),
+                _ => media::pdf::worker(path),
+            }
+        });
         std::process::exit(if ok.is_some() { 0 } else { 1 });
     }
     if let Some(arg) = std::env::args_os().nth(1)

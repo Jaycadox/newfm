@@ -339,11 +339,7 @@ fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
 // Poppler and then open and decode it again before the first paint.
 fn pdf_page(pdf: &Path, page: u32, edge: u32, dst: &Path) -> Thumb {
     // One-shot grid jobs should not evict an open inspector document.
-    let rgba = if edge > 320 {
-        media::pdf::render(pdf, page, edge).or_else(|| pdf_once(pdf, page, edge))
-    } else {
-        pdf_once(pdf, page, edge).or_else(|| media::pdf::render(pdf, page, edge))
-    }?;
+    let rgba = media::pdf::render(pdf, page, edge).or_else(|| pdf_once(pdf, page, edge))?;
     native::cache(dst, &rgba);
     render(rgba)
 }

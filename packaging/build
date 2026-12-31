@@ -18,7 +18,7 @@ cp target/dist/{newfm,newfm-launch} packaging/{magick,lsblk} "$bin/"
 cp /usr/bin/lsblk "$bin/lsblk.bin"
 cp -L "$media"/bin/{ffmpeg,ffprobe} "$bin/"
 cp -L "$media/lib/libmpv.so.2" "$lib/"
-cp -L /usr/bin/{git,unsquashfs,gio,xdg-open,ffmpegthumbnailer,pdfinfo,pdftoppm,convert-im6.q16,udisksctl,umount} "$bin/"
+cp -L /usr/bin/{git,gio,xdg-open,ffmpegthumbnailer,pdfinfo,pdftoppm,convert-im6.q16,udisksctl,umount} "$bin/"
 chmod 755 "$bin/umount"
 cp -L "$system"/{libpoppler-glib.so.8,libwayland-client.so.0,libwayland-cursor.so.0,libX11.so.6,libXcursor.so.1} "$lib/"
 cp "$system"/ImageMagick-6*/modules-Q16/coders/{jpeg,png,webp,gif,heic,bmp,tiff,psd,tga,dds,pnm,icon}.{so,la} "$lib/coders/"
@@ -29,7 +29,7 @@ cp packaging/fonts.conf "$share/"
 cp /usr/share/fonts/opentype/inter/Inter-{Regular,Medium,SemiBold,Bold}.otf \
    /usr/share/fonts/truetype/dejavu/DejaVuSans{,-Bold,Mono,Mono-Bold}.ttf "$share/fonts/"
 cp assets/mdi/{LICENSE,Apache-2.0.txt} "$share/licenses/"
-for pkg in git squashfs-tools libglib2.0-bin xdg-utils fontconfig ffmpeg ffmpegthumbnailer poppler-utils \
+for pkg in git libglib2.0-bin xdg-utils fontconfig ffmpeg ffmpegthumbnailer poppler-utils \
            imagemagick-6.q16 udisks2 mount util-linux libmpv2 libplacebo338 libpoppler-glib8t64 fonts-inter fonts-dejavu-core; do
   cp "/usr/share/doc/$pkg/copyright" "$share/licenses/$pkg"
 done

@@ -33,6 +33,7 @@ fn squash_offset(path: &Path) -> Option<usize> {
 struct Archive<'a> {
     path: &'a Path,
     offset: Option<usize>,
+    native: Option<backhand::FilesystemReader<'static>>,
     files: Vec<String>,
 }
 impl<'a> Archive<'a> {
@@ -52,6 +53,7 @@ impl<'a> Archive<'a> {
                 .collect();
             return Some(Self {
                 path,
+                native: None,
                 offset: Some(offset),
                 files,
             });
@@ -68,6 +70,7 @@ impl<'a> Archive<'a> {
                     .collect();
                 return Some(Self {
                     path,
+                    native: None,
                     offset: None,
                     files,
                 });
@@ -80,6 +83,29 @@ impl<'a> Archive<'a> {
             || name.contains(['*', '?', '['])
             || !self.files.iter().any(|s| s == name)
         {
+            return None;
+        }
+        if let Some(reader) = &self.native {
+            let mut target = Path::new("/").join(name);
+            for _ in 0..8 {
+                let node = reader.files().find(|n| n.fullpath == target)?;
+                match &node.inner {
+                    backhand::InnerNode::File(file) if file.file_len() <= limit => {
+                        let mut buf = Vec::new();
+                        reader
+                            .file(file)
+                            .reader()
+                            .take(limit as u64 + 1)
+                            .read_to_end(&mut buf)
+                            .ok()?;
+                        return (buf.len() <= limit).then_some(buf);
+                    }
+                    backhand::InnerNode::Symlink(link) => {
+                        target = target.parent()?.join(&link.link);
+                    }
+                    _ => return None,
+                }
+            }
             return None;
         }
         if let Some(offset) = self.offset {
@@ -212,10 +238,56 @@ fn flatpak(path: &Path, reference: bool) -> Option<image::RgbaImage> {
 
 pub fn icon(path: &Path, ext: &str) -> Option<image::RgbaImage> {
     match ext {
-        "appimage" | "snap" => Archive::open(path)?.icon(ext == "snap"),
+        "appimage" | "snap" => {
+            native_icon(path).or_else(|| Archive::open(path)?.icon(ext == "snap"))
+        }
         "flatpak" | "flatpakref" => flatpak(path, ext == "flatpakref"),
         _ => None,
     }
+}
+
+// Limit the memory and lifetime of the filesystem index even on corrupt
+// packages. Symlinks resolve against archive nodes only, never host paths.
+fn native_icon(path: &Path) -> Option<image::RgbaImage> {
+    let mut cmd = Command::new(std::env::current_exe().ok()?);
+    crate::helper::limits(&mut cmd, 384 << 20, Some(4), Some(0));
+    let bytes = crate::helper::output(cmd.arg("--newfm-package").arg(path), 5, 192 * 192 * 4 + 8)?;
+    let w = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+    let h = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+    if w.min(h) == 0 || w.max(h) > 192 {
+        return None;
+    }
+    image::RgbaImage::from_raw(w, h, bytes[8..].to_vec())
+}
+pub fn worker(path: &Path) -> Option<()> {
+    use std::io::{BufReader, Write};
+    let offset = squash_offset(path)?;
+    let reader = backhand::FilesystemReader::from_reader_with_offset(
+        BufReader::new(fs::File::open(path).ok()?),
+        offset as u64,
+    )
+    .ok()?;
+    let files = reader
+        .files()
+        .filter_map(|n| {
+            n.fullpath
+                .strip_prefix("/")
+                .ok()?
+                .to_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    let archive = Archive {
+        path,
+        offset: Some(offset),
+        native: Some(reader),
+        files,
+    };
+    let im = archive.icon(path.extension()?.eq_ignore_ascii_case("snap"))?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(&im.width().to_le_bytes()).ok()?;
+    out.write_all(&im.height().to_le_bytes()).ok()?;
+    out.write_all(&im).ok()
 }
 
 #[cfg(test)]
