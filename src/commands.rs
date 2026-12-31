@@ -613,6 +613,12 @@ impl Browser {
             return;
         }
         if self.dialog.is_none() && !self.term_focus.is_focused(w) {
+            if key == "escape" && !self.full && self.inspector && self.preview_focus.is_focused(w) {
+                self.close_preview(w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
             if m.control && key == "e" && self.available(EditImage) {
                 self.run(EditImage, w, cx);
                 cx.stop_propagation();
@@ -630,7 +636,7 @@ impl Browser {
             }
             if key == "f11"
                 || (self.full
-                    && !(self.folder_focus.is_focused(w)
+                    && !(self.preview_focus.is_focused(w)
                         && self.folder_preview.is_some()
                         && key != "escape"))
             {
@@ -676,7 +682,9 @@ impl Browser {
             cx.notify();
             return;
         }
-        if self.dialog.is_none() && self.folder_focus.is_focused(w) && self.folder_preview.is_some()
+        if self.dialog.is_none()
+            && self.preview_focus.is_focused(w)
+            && self.folder_preview.is_some()
         {
             if self.folder_action(key, m, w, cx) {
                 cx.stop_propagation();

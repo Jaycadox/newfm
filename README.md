@@ -26,7 +26,7 @@ File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegt
 | Ctrl+G | Git changes, history and worktrees |
 | Ctrl+E | Edit the selected image |
 | F11 | Fullscreen preview. Left and Right cycle files |
-| Escape | Go back in the current tab when no dialog or search is active |
+| Escape | Close a focused preview, dialog or search. From the file list, go back in the current tab |
 | Alt+Left / Alt+Right | Go back or forward and restore the scroll position |
 | Ctrl+grave | Show or hide the embedded terminal |
 | Ctrl+Shift+T | Open an external terminal |

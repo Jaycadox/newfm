@@ -732,12 +732,10 @@ impl Browser {
                 cx.stop_propagation();
                 let _ = entity.update(cx, |s, cx| {
                     if i == PREVIEW {
-                        s.folder_focus.focus(w, cx);
                         if let Some(t) = s.folder_preview.as_mut() {
                             t.pick(j, ev.modifiers.control, ev.modifiers.shift);
                             if ev.click_count == 2 {
                                 s.pinned = Some(t.entry(j).clone());
-                                s.focus.focus(w, cx)
                             }
                         }
                         cx.notify();
@@ -1993,8 +1991,22 @@ impl Render for Dragged {
     }
 }
 impl Browser {
+    pub fn close_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.full {
+            self.toggle_full(w, cx);
+        }
+        self.pinned = None;
+        self.inspector = false;
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
     fn inspect(&self, w: &Window, cx: &Context<Self>) -> Div {
         let mut panel = col()
+            .track_focus(&self.preview_focus)
+            .capture_any_mouse_down(cx.listener(|s, _, w, cx| {
+                s.preview_focus.focus(w, cx);
+                cx.notify();
+            }))
             .w(px(self.inspect_width(w)))
             .h_full()
             .flex_shrink_0()
@@ -2012,13 +2024,7 @@ impl Browser {
                         .child(icon("x", 14., SOFT))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|s, _, w, cx| {
-                                if s.full {
-                                    s.toggle_full(w, cx)
-                                }
-                                s.pinned = None;
-                                s.run(Info, w, cx)
-                            }),
+                            cx.listener(|s, _, w, cx| s.close_preview(w, cx)),
                         ),
                 )
                 .child(
@@ -2185,7 +2191,6 @@ impl Browser {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                                    s.focus.focus(w, cx);
                                     let pos = s.text_point(e.position, w);
                                     if let Some(doc) = s.text.document() {
                                         s.text.selection = Some(if e.click_count > 1 {
@@ -2413,15 +2418,8 @@ impl Browser {
             return false;
         };
         match key {
-            "escape" | "tab" => self.focus.focus(w, cx),
-            "space" => {
-                if self.full {
-                    self.toggle_full(w, cx);
-                }
-                self.pinned = None;
-                self.inspector = false;
-                self.focus.focus(w, cx)
-            }
+            "tab" => self.focus.focus(w, cx),
+            "space" => self.close_preview(w, cx),
             "a" if m.control => {
                 t.selection = t.ids.iter().map(|&i| t.data[i].path.clone()).collect()
             }
@@ -2453,7 +2451,6 @@ impl Browser {
             "enter" if t.cursor.is_some() => {
                 let e = t.entry(t.cursor.unwrap()).clone();
                 self.pinned = Some(e);
-                self.focus.focus(w, cx)
             }
             _ => return false,
         }
@@ -2473,7 +2470,6 @@ impl Browser {
             format!("{} selected", t.selection.len())
         };
         panel
-            .track_focus(&self.folder_focus)
             .on_drop(cx.listener(|s, drag: &Dragged, _, cx| {
                 if let Some(t) = &s.folder_preview {
                     s.operate(
@@ -2482,18 +2478,12 @@ impl Browser {
                     )
                 }
             }))
-            .child(area.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| {
-                    s.folder_focus.focus(w, cx);
-                    cx.notify()
-                }),
-            ))
+            .child(area)
             .child(
                 footer()
                     .px_2()
                     .gap_2()
-                    .when(self.folder_focus.is_focused(w), |d| d.bg(self.tint()))
+                    .when(self.preview_focus.is_focused(w), |d| d.bg(self.tint()))
                     .child(small(status).flex_1())
                     .children(
                         [
@@ -2774,6 +2764,8 @@ impl Browser {
             self.inspector = true;
             self.restore_full = !w.is_fullscreen();
             self.focus.focus(w, cx);
+        } else {
+            self.preview_focus.focus(w, cx);
         }
         if self.restore_full {
             w.toggle_fullscreen()
