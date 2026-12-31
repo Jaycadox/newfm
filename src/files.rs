@@ -300,18 +300,29 @@ impl DirectoryPins {
     pub fn contains(&self, p: &Path) -> bool {
         self.0.contains_key(p)
     }
-    // Shortcuts point into the sorted view. They never change its order,
-    // selection indices, keyboard range or file-operation counts.
-    pub fn rows(&self, entries: &[Entry], ids: &[usize]) -> Vec<usize> {
+    // Group pinned folders first without reversing either group when sorting
+    // descending. Only the shortcuts use the special system-folder ranking.
+    pub fn arrange(&self, entries: &[Entry], ids: &mut [usize]) -> Vec<usize> {
         if self.0.is_empty() {
             return Vec::new();
         }
-        let mut rows: Vec<_> = ids
-            .iter()
-            .take_while(|&&id| entries[id].dir)
-            .enumerate()
-            .filter_map(|(row, &id)| self.0.get(&entries[id].path).map(|&rank| (rank, row)))
-            .collect();
+        let dirs = ids.partition_point(|&id| entries[id].dir);
+        let mut pinned = Vec::new();
+        let mut rows = Vec::new();
+        // Compact ordinary directories in place, with scratch space only for pins.
+        for i in 0..dirs {
+            let id = ids[i];
+            if let Some(&rank) = self.0.get(&entries[id].path) {
+                rows.push((rank, pinned.len()));
+                pinned.push(id);
+            } else if !pinned.is_empty() {
+                ids[i - pinned.len()] = id;
+            }
+        }
+        if !pinned.is_empty() {
+            ids.copy_within(..dirs - pinned.len(), pinned.len());
+            ids[..pinned.len()].copy_from_slice(&pinned);
+        }
         rows.sort_unstable();
         rows.into_iter().map(|(_, row)| row).collect()
     }
@@ -736,28 +747,31 @@ fn system_pins_follow_location_and_preserve_search_order() {
         "tmp", "opt", "mnt", "srv", "boot", "home", "dev", "usr", "var", "etc",
     ]
     .map(|n| Entry::draft(root, n, true));
-    let ids = (0..entries.len()).collect::<Vec<_>>();
+    let mut ids = (0..entries.len()).collect::<Vec<_>>();
     let pins = DirectoryPins::for_path(root, personal, &bookmarks, "");
-    let rows = pins.rows(&entries, &ids);
+    let rows = pins.arrange(&entries, &mut ids);
+    assert_eq!(ids, [1, 2, 3, 4, 5, 7, 8, 9, 0, 6]);
     assert_eq!(
         rows.iter()
             .map(|&i| entries[ids[i]].name.as_str())
             .collect::<Vec<_>>(),
         ["home", "boot", "mnt", "usr", "etc", "var", "opt", "srv"]
     );
-    let matches = vec![0, 5, 1];
+    let mut matches = vec![0, 5, 1];
     assert!(
         DirectoryPins::for_path(root, personal, &bookmarks, "t")
-            .rows(&entries, &matches)
+            .arrange(&entries, &mut matches)
             .is_empty()
     );
+    assert_eq!(matches, [0, 5, 1]);
     let parent = personal.parent().unwrap();
     let homes = ["another", "shared", "me"].map(|n| Entry::draft(parent, n, true));
-    let ids = [0, 1, 2];
+    let mut ids = [0, 1, 2];
     assert_eq!(
-        DirectoryPins::for_path(parent, personal, &bookmarks, "").rows(&homes, &ids),
-        [2, 1]
+        DirectoryPins::for_path(parent, personal, &bookmarks, "").arrange(&homes, &mut ids),
+        [1, 0]
     );
+    assert_eq!(ids, [1, 2, 0]);
     assert!(
         !DirectoryPins::for_path(personal, personal, &bookmarks, "")
             .contains(&personal.join("etc"))

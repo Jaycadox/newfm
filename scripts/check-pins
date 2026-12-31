@@ -19,14 +19,14 @@ test "$(wl-paste -n)" = "$HOME/Grouped/Beta"
 wtype -k Shift_L -s 100 -k F2 -s 250
 grim pins-edit.png
 wtype -k Shift_L -s 100 -k Escape -s 150 -k Down -s 150 -M ctrl -M shift -k c -m shift -m ctrl -s 200
-test "$(wl-paste -n)" = "$HOME/Grouped/Gamma"
+test "$(wl-paste -n)" = "$HOME/Grouped/Alpha"
 wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -s 150 -M ctrl -M shift -k c -m shift -m ctrl -s 200
 printf '%s\n' "$HOME"/Grouped/{Alpha,Beta,Gamma,file.txt} | cmp - <(wl-paste -n | LC_ALL=C sort)
 python - <<'PY'
 from PIL import Image
 im = Image.open("pins-selected.png").convert("RGB")
 assert im.getpixel((410,63))==(0,122,163) and im.getpixel((880,63))!=(0,122,163), "pin section should end at the column divider"
-assert im.getpixel((330,50))==im.getpixel((330,106))==(0,122,163), "pin and row must share selection"
+assert im.getpixel((330,50))==im.getpixel((330,78))==(0,122,163), "pin and row must share selection"
 PY
 kill "$pid"; wait "$pid" || true
 pid=

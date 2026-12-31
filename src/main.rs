@@ -618,8 +618,8 @@ impl Browser {
         let (first, rx) = async_channel::bounded(1);
         let task = cx.background_executor().spawn(async move {
             let project_visible = |entries: &[Entry]| {
-                let ids = project(entries, hidden, &filter, sort, reverse);
-                let pinned_rows = pins.rows(entries, &ids);
+                let mut ids = project(entries, hidden, &filter, sort, reverse);
+                let pinned_rows = pins.arrange(entries, &mut ids);
                 (Arc::new(ids), Arc::new(pinned_rows))
             };
             let data = if rescan {

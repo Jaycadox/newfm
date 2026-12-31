@@ -237,8 +237,8 @@ impl Browser {
                     entries.push(Entry::read(item.path()));
                 }
                 let (hidden, sort, reverse, filter, pins) = &options;
-                let ids = project(&entries, *hidden, filter, *sort, *reverse);
-                let pinned_rows = Arc::new(pins.rows(&entries, &ids));
+                let mut ids = project(&entries, *hidden, filter, *sort, *reverse);
+                let pinned_rows = Arc::new(pins.arrange(&entries, &mut ids));
                 folder = Some(CachedDirectory {
                     path,
                     data: Arc::new(entries),
