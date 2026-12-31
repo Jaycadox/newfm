@@ -264,7 +264,8 @@ impl Browser {
                     entries.push(Entry::read(item.path()));
                 }
                 let (hidden, sort, reverse, filter, pins) = &options;
-                let mut ids = project(&entries, *hidden, filter, *sort, *reverse);
+                let mut ids =
+                    project_view(pins.archives, &entries, *hidden, filter, *sort, *reverse);
                 pins.arrange(&entries, &mut ids);
                 folder = Some(CachedDirectory {
                     path,

@@ -1,7 +1,7 @@
 //! Start the actual requested listings in parallel with platform / GPU setup.
 //! Never serialize filenames or reuse a previous process's permissions.
 use super::{
-    Arc, HashSet, PathBuf, Settings, Snapshot, config, fs, project, scan, storage, watch_dirs,
+    Arc, HashSet, PathBuf, Settings, Snapshot, config, fs, project_view, scan, storage, watch_dirs,
 };
 
 use std::{
@@ -65,6 +65,7 @@ impl Scan {
         let (batch, preview) = async_channel::bounded(1);
         let token = Arc::new(());
         let live = Arc::downgrade(&token);
+        let archives = settings.archives_as_folders;
         let (hidden, sort, reverse) = (settings.hidden, settings.sort, settings.reverse);
         std::thread::spawn(move || {
             let data = scan(
@@ -75,7 +76,7 @@ impl Scan {
                 },
             );
             let _ = tx.try_send(data.map(|data| {
-                let ids = project(&data, hidden, "", sort, reverse);
+                let ids = project_view(archives, &data, hidden, "", sort, reverse);
                 (data, ids)
             }));
             drop(done);

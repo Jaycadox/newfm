@@ -17,6 +17,11 @@ macro_rules! commands{
  }}
 commands! {
  Open,"Open","folder-open","enter";
+ ExtractFolderHere,"Extract folder here","folder-plus","";
+ ExtractHere,"Extract here","archive","";
+ ExtractFolderTo,"Extract folder to…","folder-open","";
+ ExtractTo,"Extract to…","arrow-up","";
+ Compress,"Create archive…","archive","";
  WithTerminal,"Open with terminal","terminal","";
  WithoutTerminal,"Open without terminal","play-circle","";
  File,"New file","file-plus","ctrl-n";
@@ -154,6 +159,11 @@ impl Browser {
                 WithoutTerminal,
                 Other,
                 Info,
+                ExtractFolderHere,
+                ExtractHere,
+                ExtractFolderTo,
+                ExtractTo,
+                Compress,
                 Properties,
                 ShellHere,
                 Terminal,
@@ -316,6 +326,7 @@ impl Browser {
         if doctor {
             self.refresh_doctor(cx);
         }
+        self.archives.panel = None;
         self.properties = None;
         self.finish_scale(cx);
         self.theme_gallery = false;
@@ -687,7 +698,44 @@ impl Browser {
             self.message = "Select files or folders first".into();
             return;
         }
+        if explicit.is_none()
+            && matches!(a, OpenTab | OpenPane | OpenWindow)
+            && n == 1
+            && self.tab().inspected().is_some_and(archives::supported)
+            && self.archives.find(&dir).is_none()
+        {
+            self.archive_start(a, self.selected(), w, cx);
+            return;
+        }
+        if self.archives.find(&dir).is_some()
+            && matches!(
+                a,
+                File | Folder
+                    | Trash
+                    | Rename
+                    | Cut
+                    | Compress
+                    | Properties
+                    | ShellHere
+                    | ExtractFolderHere
+                    | ExtractFolderTo
+                    | ExtractTo
+                    | ExtractHere
+            )
+        {
+            self.message = "Copy items out of the archive to modify them".into();
+            cx.notify();
+            return;
+        }
         match a {
+            ExtractFolderHere | ExtractHere | ExtractFolderTo | ExtractTo | Compress => {
+                if self.available(a) {
+                    self.archive_start(a, self.selected(), w, cx)
+                } else {
+                    self.message = "Select an archive or files first".into();
+                    cx.notify()
+                }
+            }
             Properties => {
                 let paths = explicit
                     .map(|path| vec![path])
@@ -1311,6 +1359,14 @@ impl Browser {
             return;
         }
         if let Some(a) = self.dialog {
+            if self.archives.panel.is_some() {
+                if key == "enter" {
+                    self.archive_submit(w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+                return;
+            }
             if a == Properties && m.control && key == "enter" {
                 self.apply_properties(cx);
                 cx.stop_propagation();
@@ -1491,6 +1547,15 @@ impl Browser {
 impl Cmd {
     pub fn details(self) -> (&'static str, &'static str) {
         match self {
+            Compress => (
+                "Archive",
+                "Compress selected files and folders. ZIP supports AES-256 passwords.",
+            ),
+            ExtractHere | ExtractTo => ("Archive", "Extract the contents directly into a folder."),
+            ExtractFolderHere | ExtractFolderTo => (
+                "Archive",
+                "Keep one root folder or wrap loose files in a named folder.",
+            ),
             WithTerminal => ("File", "Run once in a visible terminal tab."),
             WithoutTerminal => ("File", "Run once without a terminal or output capture."),
             Properties => (
@@ -1567,7 +1632,13 @@ impl Browser {
     pub fn available(&self, a: Cmd) -> bool {
         let t = self.tab();
         let n = t.selection.len();
+        let inside = self.archives.find(&t.path).is_some();
+        let archive = !inside && n == 1 && t.inspected().is_some_and(archives::supported);
         match a {
+            ExtractHere | ExtractTo | ExtractFolderHere | ExtractFolderTo => archive,
+            Compress => n > 0 && !inside,
+            File | Folder | Trash | Rename | Cut | Properties | ShellHere if inside => false,
+            OpenTab | OpenPane | OpenWindow if archive => true,
             EditImage => self
                 .pinned
                 .as_ref()

@@ -287,7 +287,7 @@ impl Browser {
                 }
             };
             let ids = visible.unwrap_or_else(|| {
-                let mut ids = project(&data, hidden, "", sort, reverse);
+                let mut ids = project_view(pins.archives, &data, hidden, "", sort, reverse);
                 pins.arrange(&data, &mut ids);
                 Arc::new(ids)
             });

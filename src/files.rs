@@ -159,6 +159,7 @@ pub struct Settings {
     #[serde(alias = "single")]
     pub single_click_folders: bool,
     pub single_click_files: bool,
+    pub archives_as_folders: bool,
     pub no_previews: bool,
     pub no_sidebar: bool,
     pub large: bool,
@@ -339,6 +340,7 @@ enum Priority {
 }
 #[derive(Default, PartialEq, Eq)]
 pub struct DirectoryPins {
+    pub archives: bool,
     promoted: std::collections::HashMap<PathBuf, Priority>,
     icons_only: std::collections::HashSet<PathBuf>,
 }
@@ -352,6 +354,7 @@ impl DirectoryPins {
         mounts: &crate::storage::Mounts,
     ) -> Self {
         let mut pins = Self::for_path(parent, &home(), &settings.bookmarks, query);
+        pins.archives = settings.archives_as_folders;
         // A pin can still be a mount. Apply mount ordering independently
         // after separating the paths that only need an icon.
         if settings.pin_mode == PinMode::IconOnly {
@@ -391,6 +394,9 @@ impl DirectoryPins {
         }
         pins
     }
+    pub fn folder(&self, e: &Entry) -> bool {
+        e.dir || (self.archives && crate::archives::supported(e))
+    }
     pub fn contains(&self, p: &Path) -> bool {
         self.promoted
             .get(p)
@@ -402,7 +408,7 @@ impl DirectoryPins {
         if self.promoted.is_empty() {
             return;
         }
-        let dirs = ids.partition_point(|&id| entries[id].dir);
+        let dirs = ids.partition_point(|&id| self.folder(&entries[id]));
         let mut pinned = Vec::new();
         for i in 0..dirs {
             let id = ids[i];
@@ -443,7 +449,7 @@ pub fn scan(path: &Path, live: impl Fn() -> bool, preview: impl Fn(&[Entry])) ->
     Ok(Arc::new(all))
 }
 fn compare(a: &Entry, b: &Entry, sort: Sort, reverse: bool) -> std::cmp::Ordering {
-    b.dir.cmp(&a.dir).then_with(|| {
+    {
         let cmp = match sort {
             Sort::Name => std::cmp::Ordering::Equal,
             Sort::Kind => a.ext.cmp(&b.ext),
@@ -453,11 +459,14 @@ fn compare(a: &Entry, b: &Entry, sort: Sort, reverse: bool) -> std::cmp::Orderin
         .then_with(|| a.lower.cmp(&b.lower))
         .then_with(|| a.path.cmp(&b.path));
         if reverse { cmp.reverse() } else { cmp }
-    })
+    }
 }
 impl DirectoryPins {
     pub fn precedes(&self, a: &Entry, b: &Entry, sort: Sort, reverse: bool) -> bool {
-        if a.dir && b.dir {
+        if self.folder(a) != self.folder(b) {
+            return self.folder(a);
+        }
+        if self.folder(a) {
             let rank = |e: &Entry| self.promoted.get(&e.path);
             match (rank(a), rank(b)) {
                 (Some(x), Some(y)) if x != y => return x < y,
@@ -469,7 +478,18 @@ impl DirectoryPins {
         compare(a, b, sort, reverse).is_lt()
     }
 }
+#[cfg(test)]
 pub fn project(data: &[Entry], hidden: bool, query: &str, sort: Sort, reverse: bool) -> Vec<usize> {
+    project_view(false, data, hidden, query, sort, reverse)
+}
+pub fn project_view(
+    archives: bool,
+    data: &[Entry],
+    hidden: bool,
+    query: &str,
+    sort: Sort,
+    reverse: bool,
+) -> Vec<usize> {
     use nucleo_matcher::{
         Config, Matcher, Utf32Str,
         pattern::{AtomKind, CaseMatching, Normalization, Pattern},
@@ -513,9 +533,16 @@ pub fn project(data: &[Entry], hidden: bool, query: &str, sort: Sort, reverse: b
             }
         }
     }
+    let folders: Vec<bool> = data
+        .iter()
+        .map(|e| e.dir || (archives && crate::archives::supported(e)))
+        .collect();
     ids.sort_unstable_by(|&a, &b| {
         if !scores.is_empty() && scores[a] != scores[b] {
             return scores[b].cmp(&scores[a]);
+        }
+        if folders[a] != folders[b] {
+            return folders[b].cmp(&folders[a]);
         }
         let (a, b) = (&data[a], &data[b]);
         compare(a, b, sort, reverse)
@@ -707,6 +734,7 @@ impl Settings {
             && self.no_previews == p.no_previews
             && self.large == p.large
             && self.hidden == p.hidden
+            && self.archives_as_folders == p.archives_as_folders
             && self.single_click_folders == p.single_click_folders
             && self.single_click_files == p.single_click_files
             && self.no_sidebar == p.no_sidebar
@@ -779,6 +807,7 @@ impl Default for Settings {
             views: vec![],
             compact: false,
             single_click_folders: false,
+            archives_as_folders: true,
             single_click_files: false,
             no_previews: false,
             no_sidebar: false,

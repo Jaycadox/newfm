@@ -1,0 +1,52 @@
+export XDG_CONFIG_HOME="$tmp/archive-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Pack"
+printf '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+python - "$HOME/Pack/sample.zip" <<'PY'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1],'w') as z:
+    z.writestr('inside/readme.txt','Hello from the archive')
+    z.writestr('loose.txt','extra')
+PY
+"$app" "$HOME/Pack" >"$tmp/archive-log" 2>&1 &
+pid=$!
+sleep 1
+ark() { wtype -k Shift_L -s 100 "$@" -s 380; }
+ark -k Return
+grim archive-list.png
+ark -k Home -s 100 -k Return
+grim archive-inside.png
+ark -k space
+grim archive-preview.png
+ark -k Escape
+ark -M ctrl -k c -m ctrl
+ark -k BackSpace -s 250 -k BackSpace
+ark -M ctrl -k v -m ctrl
+grim archive-out.png
+grep -q 'Hello from the archive' "$HOME/Pack/readme.txt"
+ark -M ctrl -k c -m ctrl
+ark -d 20 'sample.zip' -s 250 -k Return
+ark -M ctrl -k v -m ctrl
+grim archive-back.png
+python - "$HOME/Pack/sample.zip" <<'PY'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1]) as z:
+    assert z.read("readme.txt")==z.read("inside/readme.txt")
+PY
+ark -k BackSpace
+ark -k Home
+ark -M ctrl -k p -m ctrl -s 200 -d 15 'extract folder to' -s 200 -k Return
+grim archive-picker.png
+ark -k Return
+grep -q 'Hello from the archive' "$HOME/Pack/sample/inside/readme.txt"
+ark -M ctrl -k p -m ctrl -s 200 -d 15 'create archive' -s 200 -k Return
+grim archive-create.png
+ark -d 15 'sealed'
+click_at 595 460
+ark -d 15 'example'
+grim archive-password.png
+ark -k Return
+grim archive-made.png
+test -f "$HOME/Pack/sealed.zip"
+finish_sample

@@ -143,6 +143,10 @@ pub struct Index {
     key: Zeroizing<String>,
 }
 impl Index {
+    pub fn refresh(&self) -> Result<Self> {
+        Self::read(self.root.clone(), self.key.clone(), &Progress::default())
+    }
+
     pub fn list(&self, dir: &Path) -> Option<Snapshot> {
         self.folders.get(dir).cloned()
     }

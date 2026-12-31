@@ -1,6 +1,7 @@
 pub(crate) mod appearance;
 pub(crate) mod sidebar;
 use appearance::{dp, palette, text_dp, units};
+pub(crate) mod archive_panel;
 mod chrome;
 pub(crate) mod code;
 mod dock;
@@ -1072,7 +1073,7 @@ impl Browser {
             })
             .when(!t.filter.is_empty(), |d| d.child(self.tool(Filter, i, cx)))
             .when(room >= 400. && t.filter.is_empty(), |d| {
-                let dirs = t.ids.partition_point(|&id| t.by_id(id).dir);
+                let dirs = t.ids.partition_point(|&id| t.pins.folder(t.by_id(id)));
                 d.child(
                     row()
                         .id(("counts", i))
@@ -1369,7 +1370,7 @@ impl Browser {
         let note = draft.and_then(create::Draft::note);
         let invalid = draft.is_some_and(|d| d.error.is_some());
         let selected = t.selection.contains(&e.path);
-        let single_click = self.settings.single_click(e.dir);
+        let single_click = self.settings.single_click(t.pins.folder(e));
         let pinned = e.dir && t.pins.contains(&e.path);
         let pin_boundary = self.settings.pin_mode != PinMode::IconOnly
             && pinned
@@ -2625,6 +2626,7 @@ impl Render for Browser {
             self.pinned_parent = parent.map(ToOwned::to_owned);
             self.watch_visible();
         }
+        self.archive_preview(cx);
         let entry = if self.inspector_dir.is_some() {
             self.pinned.as_ref().or_else(|| {
                 self.panes[self.workspace.follow.unwrap_or(self.active)]
@@ -2634,6 +2636,7 @@ impl Render for Browser {
         } else {
             None
         };
+        let entry = entry.and_then(|e| self.archives.mapped(e));
         let video_width = self.inspect_width(w) * w.scale_factor();
         if !tiled || video_width > 0. || entry.is_none() {
             self.player.sync(entry, video_width, cx);
@@ -3445,6 +3448,30 @@ impl Browser {
                 choices,
             ));
         }
+        if "treat archives as folders files zip rar 7z".contains(&query) {
+            let select = |b: &mut Browser, on: bool, cx: &mut Context<Browser>| {
+                b.settings.archives_as_folders = on;
+                b.persist(cx);
+                b.refresh_folder_order(cx);
+            };
+            listing.add(groups.line(
+                Some("archive"),
+                self.setting_label(
+                    "Treat archives as",
+                    !s.archives_as_folders,
+                    cx,
+                    move |b, _, cx| select(b, true, cx),
+                ),
+                [(true, "Folders"), (false, "Files")].map(|(on, label)| {
+                    segment(("archives", on as usize), label)
+                        .when(s.archives_as_folders == on, |d| d.bg(self.tint()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |b, _, _, cx| select(b, on, cx)),
+                        )
+                }),
+            ));
+        }
         let layout_keywords = "folders and files folder/file split folder layout side-by-side split vertically split horizontally stacked none split when always only when needed automatic overflow";
         if layout_keywords.contains(&query) {
             let modes = [
@@ -3576,6 +3603,9 @@ impl Browser {
             .into_any_element()
     }
     fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
+        if self.archives.panel.is_some() {
+            return self.archive_panel(w, cx);
+        }
         if a == Properties {
             return self.property_panel(w, cx);
         }
@@ -4314,7 +4344,7 @@ impl Browser {
             .border_color(rgb(palette().line))
             .bg(rgb(palette().bg));
         let t = self.source_tab();
-        let entry = self.preview_entry();
+        let entry = self.preview_entry().and_then(|e| self.archives.mapped(e));
         if !self.tiled(w) {
             panel = panel.child(self.preview_tabs(w, cx));
         }
@@ -4322,7 +4352,10 @@ impl Browser {
             return self.code_panel(panel, w, cx);
         }
         if !self.settings.combine_toolbar {
-            let parent = entry.and_then(|e| e.path.parent()).unwrap_or(&t.path);
+            let parent = self
+                .preview_entry()
+                .and_then(|e| e.path.parent())
+                .unwrap_or(&t.path);
             let mut bar = navigation().px_2().gap_2().child(
                 small(parent.display().to_string())
                     .min_w_0()
@@ -5255,7 +5288,7 @@ impl Browser {
                 units(65.)
             };
         let dirs = if t.filter.is_empty() {
-            t.ids.partition_point(|&id| t.by_id(id).dir)
+            t.ids.partition_point(|&id| t.pins.folder(t.by_id(id)))
         } else {
             0
         };
@@ -6503,7 +6536,7 @@ impl Browser {
                     gpui::component::tooltip::Tooltip::new(if error {
                         "Dismiss"
                     } else {
-                        "Cancel copy · Completed items will be kept"
+                        "Cancel operation"
                     })
                     .build(w, cx)
                 })

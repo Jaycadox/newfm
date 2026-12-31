@@ -62,7 +62,13 @@ impl Browser {
             .pinned
             .as_ref()
             .or_else(|| self.source_tab().previewed(&self.peek))
-            .filter(|e| e.regular && !e.link && !media::archive(&e.ext) && !media::office(&e.ext))
+            .filter(|e| {
+                self.archives.member(&e.path).is_none()
+                    && e.regular
+                    && !e.link
+                    && !media::archive(&e.ext)
+                    && !media::office(&e.ext)
+            })
             .cloned()
         else {
             return;

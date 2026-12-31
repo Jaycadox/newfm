@@ -724,7 +724,8 @@ impl Browser {
             &self.workspace.places_strip
         };
         let preview = (item == Preview).then(|| self.preview_entry()).flatten();
-        let edit = space > 265.
+        let edit = preview.is_none_or(|e| self.archives.member(&e.path).is_none())
+            && space > 265.
             && self.code.is_none()
             && preview.is_some_and(|e| {
                 editor::supported(e)

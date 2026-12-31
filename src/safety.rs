@@ -231,6 +231,11 @@ impl Browser {
             cx.notify();
             return;
         }
+        if let Operation::Paste(paths, dir, cut) = &op
+            && self.archive_paste(paths, dir, *cut, cx)
+        {
+            return;
+        }
         if !self.settings.common_sense {
             self.execute(op, cx);
             return;

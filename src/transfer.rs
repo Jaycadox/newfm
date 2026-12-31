@@ -45,6 +45,9 @@ pub struct Progress {
     unsupported: AtomicBool,
 }
 impl Progress {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Relaxed);
+    }
     pub fn prepare(&self, bytes: u64, items: usize) {
         self.total.store(bytes, Relaxed);
         self.scanned.store(items as u64, Relaxed);

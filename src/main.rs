@@ -314,6 +314,7 @@ struct Browser {
     mounts: storage::Mounts,
     storage_refresh: std::sync::mpsc::Sender<storage::Request>,
     storage_note: String,
+    archives: ui::archive_panel::State,
     transfer: Option<transfer::Transfer>,
     pending: Option<safety::Pending>,
     busy: bool,
@@ -669,6 +670,7 @@ impl Browser {
             mounts: Default::default(),
             storage_refresh: sidebar.refresh.clone(),
             storage_note: String::new(),
+            archives: Default::default(),
             transfer: None,
             pending: None,
             busy: false,
@@ -815,6 +817,7 @@ impl Browser {
             t.access = admin::Access::Normal;
         }
         let path = t.path.clone();
+        let archive = self.archives.find(&path).and_then(|a| a.list(&path));
         let filter = t.filter.clone();
         let s = &self.settings;
         let (hidden, sort, reverse) = (s.hidden, s.sort, s.reverse);
@@ -952,7 +955,7 @@ impl Browser {
         }
         let task = cx.background_executor().spawn(async move {
             let project_visible = |entries: &[Entry]| {
-                let mut ids = project(entries, hidden, &filter, sort, reverse);
+                let mut ids = project_view(pins.archives, entries, hidden, &filter, sort, reverse);
                 pins.arrange(entries, &mut ids);
                 Arc::new(ids)
             };
@@ -969,7 +972,9 @@ impl Browser {
                 pins.arrange(&data, &mut ids);
                 return Ok((data, Arc::new(ids)));
             }
-            let data = if authorize {
+            let data = if let Some(entries) = archive {
+                entries
+            } else if authorize {
                 admin::scan(&path, || token.strong_count() > 0)?
             } else if rescan {
                 scan(
@@ -1036,7 +1041,7 @@ impl Browser {
         self.message.clear();
         self.load(self.active, true, cx)
     }
-    fn open(&mut self, i: usize, w: &Window, cx: &mut Context<Self>) {
+    fn open(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         if i >= self.tab().ids.len() {
             return;
         }
@@ -1044,6 +1049,10 @@ impl Browser {
         let p = e.path.clone();
         if e.dir {
             self.go(p, true, cx)
+        } else if let Some(index) = self.archives.member(&p).cloned() {
+            self.archive_open_member(index, p, cx)
+        } else if self.settings.archives_as_folders && archives::supported(e) {
+            self.archive_start(Cmd::Open, vec![p], w, cx)
         } else if e.mode & 0o111 != 0 && (e.regular || e.link) {
             self.launch_file(p, self.program_mode(w), cx)
         } else {
