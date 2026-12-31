@@ -297,7 +297,7 @@ mkdir "$HOME/Documents/sub-"{001..110}
 sleep .7
 choose_folder_layout() {
     wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 250 -d 12 'folders and files' -s 200
-    click_at "$1" 446
+    click_at "$1" "${2:-446}"
     wtype -k Shift_L -s 100 -k Escape -s 250
 }
 choose_folder_layout 885
@@ -349,7 +349,7 @@ def files(name):
 assert files("bottom")!=files("bottom-spring")
 assert files("bottom")==files("bottom-settled")
 PY
-choose_folder_layout 688
+choose_folder_layout 688 428
 # Exercise the repository panel against real staged, dirty and ignored files.
 (
     cd "$HOME/Documents"

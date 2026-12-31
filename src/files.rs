@@ -151,6 +151,7 @@ pub struct Settings {
     pub columns: [Column; 7],
     #[serde(alias = "side_by_side", deserialize_with = "read_layout")]
     pub folder_layout: FolderLayout,
+    pub split_on_overflow: bool,
     pub combine_toolbar: bool,
     pub hidden: bool,
     pub views: Vec<(PathBuf, bool)>,
@@ -713,6 +714,8 @@ impl Settings {
             && self.pin_mode == p.pin_mode
             && self.vim == p.vim
             && self.folder_layout == p.folder_layout
+            && (self.folder_layout == FolderLayout::None
+                || self.split_on_overflow == p.split_on_overflow)
             && self.terminal_side == p.terminal_side
             && self.preview_side == p.preview_side
             && self.program_terminal == p.program_terminal
@@ -766,6 +769,7 @@ impl Default for Settings {
             close_program: Default::default(),
             columns: default_columns(),
             folder_layout: Default::default(),
+            split_on_overflow: false,
             combine_toolbar: false,
             hidden: true,
             views: vec![],
@@ -998,6 +1002,7 @@ fn toolbar_and_folder_layout_are_independent() {
     let old: Settings = serde_json::from_str(r#"{"side_by_side":true}"#).unwrap();
     assert_eq!(old.folder_layout, FolderLayout::Vertical);
     assert!(!old.combine_toolbar);
+    assert!(!old.split_on_overflow);
     for folder_layout in [
         FolderLayout::None,
         FolderLayout::Vertical,
@@ -1006,11 +1011,13 @@ fn toolbar_and_folder_layout_are_independent() {
         for combine_toolbar in [false, true] {
             let settings = Settings {
                 folder_layout,
+                split_on_overflow: true,
                 combine_toolbar,
                 ..Default::default()
             };
             let saved: Settings =
                 serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert!(saved.split_on_overflow);
             assert_eq!(
                 (saved.folder_layout, saved.combine_toolbar),
                 (folder_layout, combine_toolbar)

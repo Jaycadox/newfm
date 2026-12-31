@@ -2881,7 +2881,7 @@ impl Browser {
                     .children(choices),
             );
         }
-        if "folders and files folder layout side-by-side split vertically split horizontally stacked none".contains(&query) {
+        if "folders and files folder layout side-by-side split vertically split horizontally stacked none split when always only when needed automatic overflow large folders".contains(&query) {
             found = true;
             let modes = [
                 (FolderLayout::None, "None"),
@@ -2909,6 +2909,29 @@ impl Browser {
                     .child(div().flex_1().truncate().child("Folders and files"))
                     .children(choices),
             );
+            if s.folder_layout != FolderLayout::None {
+                let choices = [
+                    (false, "Always", "Keep the split even when one side is empty"),
+                    (true, "Only when needed", "Split when the list needs scrolling and contains both folders and files"),
+                ].map(|(automatic, label, hint)| {
+                    button(("split-when", automatic as usize))
+                        .w_auto().px_2().child(label)
+                        .when(s.split_on_overflow == automatic, |r| r.bg(self.tint()))
+                        .tooltip(move |w,cx| gpui::component::tooltip::Tooltip::new(hint).build(w,cx))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |b, _, w, cx| {
+                            b.settings.split_on_overflow = automatic;
+                            b.persist(cx);
+                            if let Some(j) = b.tab().cursor {
+                                b.reveal(j,w);
+                            }
+                        }))
+                });
+                body = body.child(
+                    row().h(dp(36.)).flex_shrink_0().pl(dp(32.)).pr_2().gap_2()
+                        .child(div().flex_1().truncate().text_color(rgb(palette().soft)).child("Split when"))
+                        .children(choices),
+                );
+            }
         }
         if "new terminals dock layout position".contains(&query) {
             found = true;
@@ -4436,6 +4459,12 @@ impl Browser {
         };
         let layout = match self.settings.folder_layout {
             _ if t.grid || !t.filter.is_empty() => FolderLayout::None,
+            // Measure the unsplit list, so the split cannot change its own threshold.
+            _ if self.settings.split_on_overflow
+                && (dirs == 0 || dirs == n || n as f32 * self.row_height(i) <= available) =>
+            {
+                FolderLayout::None
+            }
             FolderLayout::Vertical if self.pane_width(w, i) >= units(760.) => {
                 FolderLayout::Vertical
             }
