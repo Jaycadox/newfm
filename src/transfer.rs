@@ -15,9 +15,9 @@ use std::{
 
 // Only suppress our own live temporary files. Never hide unrelated dotfiles.
 static STAGING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-struct Staging(PathBuf);
+pub(crate) struct Staging(PathBuf);
 impl Staging {
-    fn register(path: &Path) -> Self {
+    pub(crate) fn register(path: &Path) -> Self {
         STAGING.lock().unwrap().push(path.to_owned());
         Self(path.to_owned())
     }
@@ -45,6 +45,21 @@ pub struct Progress {
     unsupported: AtomicBool,
 }
 impl Progress {
+    pub fn prepare(&self, bytes: u64, items: usize) {
+        self.total.store(bytes, Relaxed);
+        self.scanned.store(items as u64, Relaxed);
+        self.ready.store(true, Relaxed);
+    }
+    pub fn current(&self, path: &Path) {
+        *self.current.lock().unwrap() = label(path);
+    }
+    pub fn item_done(&self) {
+        self.done.fetch_add(1, Relaxed);
+    }
+    pub fn advance(&self, n: usize) {
+        self.written.fetch_add(n as u64, Relaxed);
+    }
+
     pub fn unconfirmed(&self) {
         self.unsupported.store(true, Relaxed);
     }
@@ -81,7 +96,7 @@ impl Progress {
         temp.persist_noclobber(dst)?;
         self.sync(&folder)
     }
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         ensure!(
             !self.cancel.load(Relaxed),
             "Copy stopped. Completed items were kept."
@@ -103,7 +118,7 @@ impl Progress {
         }
         Ok(())
     }
-    fn sync(&self, f: &File) -> Result<()> {
+    pub(crate) fn sync(&self, f: &File) -> Result<()> {
         self.syncing.store(true, Relaxed);
         #[cfg(feature = "ui-test")]
         if std::env::var_os("NEWFM_SLOW_COPY").is_some() {
@@ -202,6 +217,7 @@ impl Progress {
     }
 }
 pub struct Transfer {
+    pub action: &'static str,
     progress: Arc<Progress>,
     pub destination: String,
     pub rates: VecDeque<f32>,
@@ -249,7 +265,7 @@ impl Transfer {
         }
         if !p.ready.load(Relaxed) {
             return (
-                "Preparing copy…".into(),
+                format!("{}…", self.action),
                 format!("{items} items · {}", bytes(total)),
                 0.,
             );
@@ -262,7 +278,7 @@ impl Transfer {
         } else if p.syncing.load(Relaxed) || (total > 0 && written >= total) {
             "Syncing writes…".into()
         } else {
-            format!("Copying  {}%  ·  {filename}", (ratio * 100.) as u32)
+            format!("{}  {}%  ·  {filename}", self.action, (ratio * 100.) as u32)
         };
         (
             title,
@@ -285,8 +301,17 @@ impl Browser {
         let Operation::Paste(_, dir, false) = op else {
             return None;
         };
+        Some(self.start_progress("Copying", dir, cx))
+    }
+    pub fn start_progress(
+        &mut self,
+        action: &'static str,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Arc<Progress> {
         let progress = Arc::new(Progress::default());
         self.transfer = Some(Transfer {
+            action,
             progress: progress.clone(),
             destination: dir.display().to_string(),
             rates: VecDeque::new(),
@@ -321,7 +346,7 @@ impl Browser {
             }
         })
         .detach();
-        Some(progress)
+        progress
     }
 }
 #[cfg(test)]

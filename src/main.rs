@@ -1,5 +1,6 @@
 mod activation;
 mod admin;
+mod archives;
 mod checks;
 mod code_io;
 mod commands;

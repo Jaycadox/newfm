@@ -6473,7 +6473,7 @@ impl Browser {
             .gap_2()
             .child(icon("copy", 15., color))
             .child(div().flex_1().truncate().child(if error {
-                "Copy stopped".to_owned()
+                format!("{} stopped", t.action)
             } else {
                 title.clone()
             }));

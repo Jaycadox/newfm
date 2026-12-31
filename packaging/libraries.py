@@ -42,7 +42,7 @@ for binary in list((root / "usr").rglob("*")):
                         binary], check=True)
 
 # Load playback and PDF libraries by soname only in their respective consumers.
-for name in ("libmpv.so.2", "libpoppler-glib.so.8"):
+for name in ("libmpv.so.2", "libpoppler-glib.so.8", "libarchive.so.13"):
     plugin = (lib / name).rename(ui / name)
     subprocess.run(["patchelf", "--force-rpath", "--set-rpath", "$ORIGIN/..", plugin], check=True)
 
