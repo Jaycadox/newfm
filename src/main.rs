@@ -35,6 +35,7 @@ struct Tab {
     scroll: UniformListScrollHandle,
     filter: String,
     request: u64,
+    token: Arc<()>,
     error: Option<String>,
     loading: bool,
 }
@@ -53,6 +54,7 @@ impl Tab {
             scroll: UniformListScrollHandle::new(),
             filter: String::new(),
             request: 0,
+            token: Arc::new(()),
             error: None,
             loading: true,
         }
@@ -100,6 +102,12 @@ impl Pane {
         &mut self.tabs[self.current]
     }
 }
+struct CachedDirectory {
+    path: PathBuf,
+    data: Snapshot,
+    ids: Arc<Vec<usize>>,
+    options: (bool, Sort, bool, String),
+}
 struct Browser {
     places: Vec<(String, &'static str, PathBuf)>,
     panes: Vec<Pane>,
@@ -116,7 +124,7 @@ struct Browser {
     message: String,
     busy: bool,
     thumbs: thumbs::Thumbs,
-    cache: VecDeque<(PathBuf, Snapshot)>,
+    cache: VecDeque<CachedDirectory>,
     serial: u64,
     watch: std::sync::mpsc::Sender<HashSet<PathBuf>>,
 }
@@ -162,6 +170,19 @@ impl Browser {
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
             .unwrap_or_default();
+        let view = cx.weak_entity();
+        w.on_window_should_close(cx, move |_, cx| {
+            view.update(cx, |s, cx| {
+                if s.busy {
+                    s.message = "Waiting for file operation to finish".into();
+                    cx.notify();
+                    false
+                } else {
+                    true
+                }
+            })
+            .unwrap_or(true)
+        });
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let input = cx.new(|cx| InputState::new(w, cx));
@@ -305,21 +326,56 @@ impl Browser {
         let filter = t.filter.clone();
         let s = &self.settings;
         let (hidden, sort, reverse) = (s.hidden, s.sort, s.reverse);
+        let options = (hidden, sort, reverse, filter.clone());
         if rescan
             && t.data.is_empty()
-            && let Some((_, data)) = self.cache.iter().find(|(p, _)| p == &path)
-            && data.len() < 10000
+            && let Some(cached) = self
+                .cache
+                .iter()
+                .find(|c| c.path == path && c.options == options)
         {
-            t.data = data.clone();
-            t.ids = Arc::new(project(data, hidden, &filter, sort, reverse));
+            t.data = cached.data.clone();
+            t.ids = cached.ids.clone();
         }
+        t.token = Arc::new(());
+        let token = Arc::downgrade(&t.token);
         let current = t.data.clone();
+        let fresh = current.is_empty() && rescan;
+        let (first, rx) = async_channel::bounded(1);
         let task = cx.background_executor().spawn(async move {
-            let data = if rescan { scan(&path)? } else { current };
+            let data = if rescan {
+                scan(
+                    &path,
+                    || token.strong_count() > 0,
+                    |entries| {
+                        if fresh {
+                            let ids = project(entries, hidden, &filter, sort, reverse);
+                            let _ = first.try_send((Arc::new(entries.to_vec()), Arc::new(ids)));
+                        }
+                    },
+                )?
+            } else {
+                current
+            };
+            anyhow::ensure!(token.strong_count() > 0, "Scan superseded");
             let ids = project(&data, hidden, &filter, sort, reverse);
             Ok::<_, anyhow::Error>((data, ids))
         });
         cx.spawn(async move |this, cx| {
+            if let Ok((data, ids)) = rx.recv().await {
+                let _ = this.update(cx, |s, cx| {
+                    if let Some(t) = s
+                        .panes
+                        .iter_mut()
+                        .map(Pane::tab_mut)
+                        .find(|t| t.request == req)
+                    {
+                        t.data = data;
+                        t.ids = ids;
+                        cx.notify()
+                    }
+                });
+            }
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 let Some(t) = s
@@ -353,12 +409,17 @@ impl Browser {
                         t.anchor = t.cursor.unwrap_or(0);
                         t.data = data.clone();
                         t.ids = Arc::new(ids);
-                        s.cache.retain(|(p, _)| p != &t.path);
+                        s.cache.retain(|c| c.path != t.path);
                         if data.len() <= 150000 {
-                            s.cache.push_front((t.path.clone(), data));
+                            s.cache.push_front(CachedDirectory {
+                                path: t.path.clone(),
+                                data,
+                                ids: t.ids.clone(),
+                                options,
+                            });
                         }
                         while s.cache.len() > 24
-                            || s.cache.iter().map(|(_, d)| d.len()).sum::<usize>() > 200000
+                            || s.cache.iter().map(|c| c.data.len()).sum::<usize>() > 200000
                         {
                             s.cache.pop_back();
                         }

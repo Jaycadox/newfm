@@ -55,7 +55,7 @@ pub fn save(s: &Settings) -> Result<()> {
     fs::rename(tmp, path)?;
     Ok(())
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
@@ -152,9 +152,17 @@ pub fn label(path: &Path) -> String {
         .into_owned()
 }
 pub type Snapshot = Arc<Vec<Entry>>;
-pub fn scan(path: &Path) -> Result<Snapshot> {
+// One preview batch limits reordering to a single transition. A tab owns the
+// only strong request token, so closing or navigating cancels stale scans.
+pub fn scan(path: &Path, live: impl Fn() -> bool, preview: impl Fn(&[Entry])) -> Result<Snapshot> {
     let mut all = Vec::new();
     for item in fs::read_dir(path).with_context(|| format!("Cannot read {}", path.display()))? {
+        if all.len() % 64 == 0 {
+            ensure!(live(), "Scan superseded");
+        }
+        if all.len() == 256 {
+            preview(&all)
+        }
         all.push(Entry::read(item?.path()))
     }
     Ok(Arc::new(all))
@@ -301,7 +309,7 @@ mod tests {
         fs::create_dir(d.join("z"))?;
         fs::write(d.join("A"), "")?;
         symlink("A", d.join(".link"))?;
-        let data = scan(d)?;
+        let data = scan(d, || true, |_| {})?;
         let ids = project(&data, false, "", Sort::Name, false);
         assert_eq!(ids.len(), 2);
         assert!(data[ids[0]].dir);
@@ -331,5 +339,48 @@ impl Default for Settings {
             sort: Sort::Name,
             reverse: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+    #[test]
+    fn dotfiles_default_and_override() {
+        assert!(Settings::default().hidden);
+        let s: Settings = serde_json::from_str(r#"{"hidden":false}"#).unwrap();
+        assert!(!s.hidden)
+    }
+    #[test]
+    fn progress_and_cancellation() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let d = t.path();
+        for i in 0..520 {
+            fs::File::create(d.join(i.to_string()))?;
+        }
+        let first = std::cell::Cell::new(0);
+        let data = scan(d, || true, |batch| first.set(batch.len()))?;
+        assert_eq!(first.get(), 256);
+        assert_eq!(data.len(), 520);
+        assert!(scan(d, || false, |_| unreachable!()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn transfers_preserve_links_and_source() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let d = t.path();
+        let src = d.join("src");
+        let dest = d.join("dest");
+        fs::create_dir(&src)?;
+        fs::create_dir(&dest)?;
+        fs::write(src.join("note"), "note")?;
+        symlink("note", src.join("link"))?;
+        Operation::Paste(vec![src.clone()], dest.clone(), false).run()?;
+        assert!(dest.join("src/link").is_symlink());
+        assert!(src.join("note").exists());
+        Operation::Paste(vec![src.join("note")], dest.clone(), true).run()?;
+        assert_eq!(fs::read(dest.join("note"))?, b"note");
+        assert!(!src.join("note").exists());
+        Ok(())
     }
 }
