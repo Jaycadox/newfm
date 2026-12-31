@@ -51,7 +51,7 @@ commands! {
 use Cmd::*;
 impl Browser {
     pub fn new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let grid = self.tab().grid;
+        let grid = self.settings.grid_for(&path);
         let pane = &mut self.panes[self.active];
         pane.tabs.push(Tab::new(path, grid));
         pane.current = pane.tabs.len() - 1;
@@ -257,7 +257,8 @@ impl Browser {
                         return;
                     }
                     if self.panes.len() == 1 {
-                        self.panes.push(Pane::new(p.clone(), grid));
+                        self.panes
+                            .push(Pane::new(p.clone(), self.settings.grid_for(&p)));
                     }
                     self.active = 1 - idx;
                     self.go(p, true, cx)
@@ -297,7 +298,7 @@ impl Browser {
                     self.panes.remove(1 - idx);
                     self.active = 0;
                 } else {
-                    self.panes.push(Pane::new(dir, !grid));
+                    self.panes.push(Pane::new(dir, grid));
                 }
                 self.load(self.active, true, cx);
                 if self.panes.len() == 2 {
@@ -339,9 +340,13 @@ impl Browser {
             }
             Refresh => self.load(idx, true, cx),
             Grid | List => {
-                self.tab_mut().grid = a == Grid;
-                self.tab_mut().scroll = UniformListScrollHandle::new();
-                self.settings.grid = a == Grid;
+                self.settings.set_grid(&dir, a == Grid);
+                for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+                    if tab.path == dir && tab.grid != (a == Grid) {
+                        tab.grid = a == Grid;
+                        tab.scroll = UniformListScrollHandle::new();
+                    }
+                }
                 self.persist(cx)
             }
             Hidden => {
@@ -645,7 +650,8 @@ impl Browser {
         self.dismiss(w, cx);
         if other {
             if self.panes.len() == 1 {
-                self.panes.push(Pane::new(p.clone(), self.tab().grid))
+                self.panes
+                    .push(Pane::new(p.clone(), self.settings.grid_for(&p)))
             }
             self.active = 1 - self.active
         }

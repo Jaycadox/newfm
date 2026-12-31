@@ -284,17 +284,7 @@ impl Browser {
         .detach();
         let panes = paths
             .into_iter()
-            .enumerate()
-            .map(|(i, p)| {
-                Pane::new(
-                    p,
-                    if i == 0 {
-                        settings.grid
-                    } else {
-                        !settings.grid
-                    },
-                )
-            })
+            .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
             places: vec![],
@@ -482,12 +472,13 @@ impl Browser {
         cx.notify()
     }
     fn go(&mut self, path: PathBuf, history: bool, cx: &mut Context<Self>) {
+        let grid = self.settings.grid_for(&path);
         let t = self.tab_mut();
         if history && path != t.path {
             t.back.push(t.path.clone());
             t.forward.clear()
         }
-        let mut next = Tab::new(path, t.grid);
+        let mut next = Tab::new(path, grid);
         std::mem::swap(&mut next.back, &mut t.back);
         std::mem::swap(&mut next.forward, &mut t.forward);
         *t = next;

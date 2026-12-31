@@ -21,7 +21,7 @@ pub enum Sort {
 #[serde(default)]
 pub struct Settings {
     pub hidden: bool,
-    pub grid: bool,
+    pub views: Vec<(PathBuf, bool)>,
     pub compact: bool,
     pub single: bool,
     pub no_previews: bool,
@@ -350,7 +350,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hidden: true,
-            grid: false,
+            views: vec![],
             compact: false,
             single: false,
             no_previews: false,
@@ -459,4 +459,43 @@ mod batch_tests {
         );
         Ok(())
     }
+}
+
+impl Settings {
+    pub fn grid_for(&self, path: &Path) -> bool {
+        self.views
+            .iter()
+            .rev()
+            .find(|(p, _)| p == path)
+            .map_or_else(|| path == home().join("Videos"), |(_, grid)| *grid)
+    }
+    pub fn set_grid(&mut self, path: &Path, grid: bool) {
+        // JSON cannot represent non-UTF-8 paths. Keep the current tab usable.
+        if path.to_str().is_none() {
+            return;
+        }
+        self.views.retain(|(p, _)| p != path);
+        if grid != (path == home().join("Videos")) {
+            self.views.push((path.to_owned(), grid));
+            if self.views.len() > 512 {
+                self.views.remove(0);
+            }
+        }
+    }
+}
+#[test]
+fn view_defaults_and_persistence() {
+    let mut s = Settings::default();
+    let videos = home().join("Videos");
+    let docs = home().join("Documents");
+    assert!(s.grid_for(&videos));
+    assert!(!s.grid_for(&docs));
+    assert!(!s.grid_for(&docs.join("Videos")));
+    s.set_grid(&videos, false);
+    s.set_grid(&docs, true);
+    let mut saved: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    assert!(!saved.grid_for(&videos));
+    assert!(saved.grid_for(&docs));
+    saved.set_grid(&docs, false);
+    assert!(!saved.grid_for(&docs));
 }

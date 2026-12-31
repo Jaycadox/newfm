@@ -29,17 +29,17 @@ sleep .2
 export HOME=$tmp/Home
 mkdir -p "$HOME"/{Documents,Downloads,Pictures,Music,Desktop,Videos,Projects,Public}
 for file in .hidden Notes.txt Report.pdf Cargo.toml map.json Sample.mp4 Album.flac Archive.zip; do touch "$HOME/$file"; done
-for color in orange slateblue steelblue tomato; do magick -size 400x300 "gradient:$color-black" "$HOME/Pictures/$color.png"; done
-touch "$HOME/Pictures/Unavailable.mp4"
-ffmpeg -v error -f lavfi -i "color=c=0x22dd99:s=320x180:r=8:d=1" -an -threads 1 "$HOME/Pictures/Video.mp4"
-cp "$HOME/Pictures/Video.mp4" "$HOME/Video.mp4"
+for color in orange slateblue steelblue tomato; do magick -size 400x300 "gradient:$color-black" "$HOME/Videos/$color.png"; done
+touch "$HOME/Videos/Unavailable.mp4"
+ffmpeg -v error -f lavfi -i "color=c=0x22dd99:s=320x180:r=8:d=1" -an -threads 1 "$HOME/Videos/Video.mp4"
+cp "$HOME/Videos/Video.mp4" "$HOME/Video.mp4"
 # Stable descending mtimes for the pixel and pointer fixtures.
 stamp=2100000000
-for file in .hidden Album.flac Archive.zip Cargo.toml map.json Notes.txt Report.pdf Sample.mp4 Video.mp4 Pictures/{orange,slateblue,steelblue,tomato}.png Pictures/{Unavailable,Video}.mp4; do
+for file in .hidden Album.flac Archive.zip Cargo.toml map.json Notes.txt Report.pdf Sample.mp4 Video.mp4 Videos/{orange,slateblue,steelblue,tomato}.png Videos/{Unavailable,Video}.mp4; do
     touch -d "@$stamp" "$HOME/$file"
     stamp=$((stamp-10))
 done
-NEWFM_TIMING=1 "$app" "$HOME" "$HOME/Pictures" >"$tmp/log" 2>&1 &
+NEWFM_TIMING=1 "$app" "$HOME" "$HOME/Videos" >"$tmp/log" 2>&1 &
 pid=$!
 for _ in {1..150};do grep -q 'first frame' "$tmp/log" && break; kill -0 "$pid" 2>/dev/null || break; sleep .1;done
 cat "$tmp/log"
@@ -75,7 +75,7 @@ grim path.png
 wait "$keys"
 grim transfer.png
 cat "$tmp/log"
-[[ -f $HOME/Documents/transfer.txt && -f $HOME/Pictures/transfer.txt ]] || { echo "Path picker or split-pane copy failed" >&2; exit 1; }
+[[ -f $HOME/Documents/transfer.txt && -f $HOME/Videos/transfer.txt ]] || { echo "Path picker or split-pane copy failed" >&2; exit 1; }
 # Copy an image from the first grid tile to the empty area of the details pane.
 move_cursor() { echo "$1 $2 -1" >&3; sleep .13; }
 move_cursor 868 120
@@ -89,7 +89,7 @@ echo "480 255 0" >&3
 sleep .6
 grim drop.png
 cat "$tmp/log"
-cmp "$HOME/Pictures/orange.png" "$HOME/Documents/orange.png"
+cmp "$HOME/Videos/orange.png" "$HOME/Documents/orange.png"
 move_cursor 605 200
 wtype -k Shift_L -s 150 -k Down -s 120 -k space
 sleep .6
@@ -105,7 +105,7 @@ keys=$!
 sleep .65
 grim rename.png
 wait "$keys"
-cmp "$HOME/Pictures/orange.png" "$HOME/Documents/01 - orange.png"
+cmp "$HOME/Videos/orange.png" "$HOME/Documents/01 - orange.png"
 [[ -f "$HOME/Documents/02 - transfer.txt" ]]
 kill "$pid"; wait "$pid" || true
 NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
