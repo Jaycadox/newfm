@@ -2294,6 +2294,12 @@ impl Browser {
                     .border_color(rgb(palette().line))
                     .cursor_pointer()
                     .id(("preference", i))
+                    .when(i == 9, |d| {
+                        d.tooltip(|w, cx| {
+                            let hint = "Protect Home and system folders. Confirm risky changes before writing.";
+                            gpui::component::tooltip::Tooltip::new(hint).build(w,cx)
+                        })
+                    })
                     .hover(|d| d.bg(rgb(palette().hover)))
                     .child(icon(glyph, 16., palette().soft))
                     .child(div().flex_1().child(marked(title, &self.query, false)))
@@ -5135,6 +5141,10 @@ impl Browser {
                                 .px_3()
                                 .text_color(rgb(warning))
                                 .child(r.action)
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new("Confirm    Ctrl+Enter")
+                                        .build(w, cx)
+                                })
                                 .on_click(cx.listener(|s, _, _, cx| s.answer_review(true, cx))),
                         )
                     }),

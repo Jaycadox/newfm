@@ -853,6 +853,8 @@ impl Browser {
         if self.pending.is_some() {
             if key == "escape" {
                 self.answer_review(false, cx);
+            } else if key == "enter" && m.control && !m.shift && !m.alt && !m.platform {
+                self.answer_review(true, cx);
             }
             cx.stop_propagation();
             w.prevent_default();

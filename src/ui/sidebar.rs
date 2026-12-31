@@ -96,6 +96,69 @@ fn drive_key(v: &storage::Volume) -> String {
     }
 }
 
+// A saved position also remembers which side of More volumes the row belongs to.
+// Keep offline keys in the settings, never materialize them as phantom drives.
+type DriveRows = Vec<(String, Option<usize>)>;
+impl Order {
+    fn volume_rows(&self, volumes: &[storage::Volume]) -> (DriveRows, DriveRows) {
+        let mut main = vec![];
+        let mut extra = vec![];
+        for (i, v) in volumes.iter().enumerate() {
+            let key = drive_key(v);
+            let hidden =
+                self.extra.contains(&key) || (v.secondary() && !self.drives.contains(&key));
+            let rows = if hidden { &mut extra } else { &mut main };
+            rows.push((key, Some(i)));
+        }
+        if !extra.is_empty() {
+            main.push((MORE.into(), None));
+        }
+        main.sort_by_key(|(key, _)| rank(&self.drives, key));
+        extra.sort_by_key(|(key, _)| rank(&self.extra, key));
+        (main, extra)
+    }
+    fn move_drive(&mut self, volumes: &[storage::Volume], from: &Key, to: &Key) -> bool {
+        let (Key::Drive(a) | Key::Extra(a), Key::Drive(b) | Key::Extra(b)) = (from, to) else {
+            return false;
+        };
+        let (main, extra) = self.volume_rows(volumes);
+        let source_extra = matches!(from, Key::Extra(_));
+        let target_extra = matches!(to, Key::Extra(_));
+        let (source, target) = if source_extra {
+            (&extra, &main)
+        } else {
+            (&main, &extra)
+        };
+        if !source.iter().any(|(key, _)| key == a) {
+            return false;
+        }
+        let (src, dst) = if source_extra {
+            (&mut self.extra, &mut self.drives)
+        } else {
+            (&mut self.drives, &mut self.extra)
+        };
+        if source_extra == target_extra {
+            let current = source
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            return reorder(src, &current, a, b);
+        }
+        if a == MORE || !target.iter().any(|(key, _)| key == b) {
+            return false;
+        }
+        for (key, _) in target {
+            if !dst.contains(key) {
+                dst.push(key.clone())
+            }
+        }
+        src.retain(|key| key != a);
+        let index = rank(dst, b) + usize::from(target_extra);
+        dst.insert(index, a.clone());
+        true
+    }
+}
+
 impl Browser {
     fn scroll_sidebar(
         &self,
@@ -159,28 +222,8 @@ impl Browser {
                 let current = self.settings.bookmarks.clone();
                 reorder(&mut self.settings.bookmarks, &current, a, b)
             }
-            (Key::Drive(a), Key::Drive(b)) | (Key::Extra(a), Key::Extra(b)) => {
-                let extra = matches!(from, Key::Extra(_));
-                let mut current = self
-                    .volumes
-                    .iter()
-                    .filter(|v| v.secondary() == extra)
-                    .map(drive_key)
-                    .collect::<Vec<_>>();
-                if !extra && self.volumes.iter().any(|v| v.secondary()) {
-                    current.push(MORE.into());
-                }
-                let sidebar = &mut self.settings.sidebar;
-                reorder(
-                    if extra {
-                        &mut sidebar.extra
-                    } else {
-                        &mut sidebar.drives
-                    },
-                    &current,
-                    a,
-                    b,
-                )
+            (Key::Drive(_) | Key::Extra(_), _) => {
+                self.settings.sidebar.move_drive(&self.volumes, from, to)
             }
             _ => false,
         };
@@ -206,13 +249,29 @@ impl Browser {
         };
         let target = key.clone();
         let color = self.accent();
-        d.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+        let row = d.when(!matches!(key, Key::Heading(_)), |d| {
+            d.relative().group("sortable-sidebar-row").child(
+                row()
+                    .absolute()
+                    .left(dp(6.))
+                    .h_full()
+                    .cursor(CursorStyle::OpenHand)
+                    .opacity(0.)
+                    .group_hover("sortable-sidebar-row", |d| d.opacity(1.))
+                    .child(icon("drag", 15., palette().soft)),
+            )
+        });
+        row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .drag_over::<SidebarDrag>(move |d, source, _, _| {
                 let down = if matches!(source.key, Key::Heading(_)) {
                     if source.group == group {
                         return d;
                     }
                     source.group < group
+                } else if matches!((&source.key, &target), (Key::Extra(_), Key::Drive(_))) {
+                    false
+                } else if matches!((&source.key, &target), (Key::Drive(key), Key::Extra(_)) if key != MORE) {
+                    true
                 } else if std::mem::discriminant(&source.key) == std::mem::discriminant(&target)
                     && source.key != target
                 {
@@ -454,18 +513,10 @@ impl Browser {
                 .map(|d| self.sortable(d, Key::Heading(Storage), "Storage".into(), group, cx))
                 .on_click(cx.listener(|s, _, w, cx| s.run(Cmd::Storage, w, cx))),
         );
-        let top = self.volumes.partition_point(|v| !v.secondary());
-        let mut rows = self.volumes[..top]
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (drive_key(v), Some((i, v))))
-            .collect::<Vec<_>>();
-        if top < self.volumes.len() {
-            rows.push((MORE.into(), None));
-        }
-        rows.sort_by_key(|(key, _)| rank(&self.settings.sidebar.drives, key));
+        let (rows, extra) = self.settings.sidebar.volume_rows(&self.volumes);
         for (position, (key, volume)) in rows.into_iter().enumerate() {
-            if let Some((idx, v)) = volume {
+            if let Some(idx) = volume {
+                let v = &self.volumes[idx];
                 places = places.child(self.sortable(
                     self.volume_row(idx, v, true, cx),
                     Key::Drive(key),
@@ -495,7 +546,7 @@ impl Browser {
                         ))
                         .child(small("More volumes"))
                         .child(div().flex_1())
-                        .child(small((self.volumes.len() - top).to_string()))
+                        .child(small(extra.len().to_string()))
                         .map(|d| {
                             self.sortable(d, Key::Drive(key), "More volumes".into(), position, cx)
                         })
@@ -505,18 +556,12 @@ impl Browser {
                         })),
                 );
                 if self.more_volumes {
-                    let mut extra = self
-                        .volumes
-                        .iter()
-                        .enumerate()
-                        .skip(top)
-                        .map(|(i, v)| (drive_key(v), i, v))
-                        .collect::<Vec<_>>();
-                    extra.sort_by_key(|(key, _, _)| rank(&self.settings.sidebar.extra, key));
-                    for (j, (key, i, v)) in extra.into_iter().enumerate() {
+                    for (j, (key, index)) in extra.iter().enumerate() {
+                        let Some(i) = *index else { continue };
+                        let v = &self.volumes[i];
                         places = places.child(self.sortable(
                             self.volume_row(i, v, true, cx),
-                            Key::Extra(key),
+                            Key::Extra(key.clone()),
                             v.name.clone(),
                             j,
                             cx,
@@ -526,5 +571,34 @@ impl Browser {
             }
         }
         places
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Key, Order, drive_key, reorder, storage::Volume};
+    #[test]
+    fn saved_order_ignores_stale_targets_and_keeps_offline_entries() {
+        let mut list = vec![1, 2, 3];
+        assert!(!reorder(&mut list, &[1, 3], &1, &2));
+        assert!(reorder(&mut list, &[1, 3], &3, &1));
+        assert_eq!(list, [3, 1, 2]);
+    }
+    #[test]
+    fn move_drives_across_disclosure_and_reconnect() {
+        let mut root = Volume::default();
+        root.path = Some("/".into());
+        let mut disk = Volume::default();
+        disk.device = "/dev/example".into();
+        let a = Key::Drive(drive_key(&root));
+        let b = drive_key(&disk);
+        let mut order = Order::default();
+        let volumes = [root, disk];
+        assert!(order.move_drive(&volumes, &Key::Extra(b.clone()), &a));
+        assert_eq!(order.volume_rows(&volumes[..1]).0.len(), 1);
+        let (main, extra) = order.volume_rows(&volumes);
+        assert_eq!(main[0].0, b);
+        assert!(extra.is_empty());
+        assert!(!order.move_drive(&volumes, &Key::Extra(b), &a));
     }
 }

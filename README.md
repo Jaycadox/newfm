@@ -138,6 +138,10 @@ When you close a running program’s tab or quit NewFM, **Detach** keeps it runn
 
 ### File operations
 
+Drag a sidebar heading to move its entire section. Drag a row to change its position within Places, Bookmarks or Storage. Expand **More volumes** to move drives between that group and the main storage list. NewFM saves the order. A drag that starts in the sidebar can only rearrange shortcuts. To copy files, drag them from a file list onto a sidebar destination.
+
+**Settings → Common sense** is on by default. It blocks moving, renaming or trashing Home, its ancestors, system roots and mounted volumes. It asks before changing a bookmarked folder or Place, nesting neighboring folders, writing to sensitive system locations, and moving, renaming or trashing 100 or more items. Escape cancels and preserves cut items. Click the named action or use Ctrl+Enter to confirm. Disabling the setting leaves sidebar reordering and the usual collision and recursive-copy checks in place.
+
 Create and rename directly in the file list. The icon, type, hidden status and collision warning follow the current name. Enter commits the name and Escape cancels. Drag the split divider to resize panes or double-click it to reset. Middle-click a folder to open it in a new tab. Drag a file into another pane to copy it. Right-click to search applicable actions.
 
 Batch rename follows the visible sort order. Use `{n}` for the sequence number and `{name}` for the original stem. File extensions are preserved. Existing destinations block the batch. Operations are not transactional, so a later I/O error can leave partially completed work. Moves across filesystems are unsupported. Copy first and verify before removing originals.
