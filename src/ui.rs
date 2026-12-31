@@ -876,7 +876,7 @@ impl Browser {
                     row()
                         .id(("filter", i))
                         .tooltip(|w, cx| {
-                            gpui::component::tooltip::Tooltip::new("Filter folder    Ctrl+F")
+                            gpui::component::tooltip::Tooltip::new("Search this folder    /")
                                 .build(w, cx)
                         })
                         .gap_2()
@@ -884,7 +884,7 @@ impl Browser {
                         .child(icon("search", 14., SOFT))
                         .child(
                             small(if t.filter.is_empty() {
-                                "Filter…".to_string()
+                                "Search…".to_string()
                             } else {
                                 t.filter.clone()
                             })

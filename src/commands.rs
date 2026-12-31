@@ -18,7 +18,7 @@ commands! {
  Open,"Open","folder-open","enter";
  NewTab,"New tab","plus","ctrl-t";
  Split,"Toggle split view","columns-2","f3";
- Filter,"Filter this folder","search","ctrl-f";
+ Filter,"Search this folder","search","ctrl-f";
  Location,"Go to path","corner-down-right","ctrl-l";
  Folder,"New folder","folder-plus","ctrl-shift-n";
  File,"New file","file-plus","ctrl-n";
@@ -119,7 +119,7 @@ impl Browser {
                         Settings => "Search settings…",
                         Palette if self.context_at.is_some() => "Search actions…",
                         Palette => "Command palette…",
-                        Filter => "Part of a file name…",
+                        Filter => "Search this folder…",
                         Location => "Folder or file path",
                         _ => "Name",
                     },
@@ -172,9 +172,10 @@ impl Browser {
         self.dismiss(w, cx);
         match a {
             Filter => {
-                self.tab_mut().filter = text;
-                self.tab_mut().scroll = UniformListScrollHandle::new();
-                self.load(self.active, self.tab().loading, cx)
+                if self.tab().filter != text {
+                    self.tab_mut().filter = text;
+                    self.reproject(cx)
+                }
             }
             Location => {
                 let p = if text == "~" {
@@ -452,6 +453,26 @@ impl Browser {
             return;
         }
         if let Some(a) = self.dialog {
+            if a == Filter && matches!(key, "up" | "down") {
+                let cols = self.columns(w, self.active);
+                let t = self.tab_mut();
+                if !t.loading && !t.ids.is_empty() {
+                    let next = t.cursor.map_or(0, |j| {
+                        if key == "up" {
+                            j.saturating_sub(cols)
+                        } else {
+                            (j + cols).min(t.ids.len() - 1)
+                        }
+                    });
+                    t.pick(next, false, false);
+                    t.scroll
+                        .scroll_to_item(next / cols, ScrollStrategy::Nearest);
+                }
+                cx.stop_propagation();
+                w.prevent_default();
+                cx.notify();
+                return;
+            }
             if a == Location
                 && matches!(key, "tab" | "enter")
                 && let Some(p) = self.suggestions.get(self.highlight).cloned()
@@ -491,7 +512,9 @@ impl Browser {
             if m.shift { "shift-" } else { "" },
             key.to_lowercase()
         );
-        if let Some(&a) = ALL.iter().find(|a| a.key() == combo) {
+        if matches!(combo.as_str(), "/" | "slash") {
+            self.run(Filter, w, cx)
+        } else if let Some(&a) = ALL.iter().find(|a| a.key() == combo) {
             self.run(a, w, cx)
         } else if key == "backspace" {
             self.run(Up, w, cx)
@@ -533,7 +556,7 @@ impl Cmd {
                 "View",
                 "Show two folders side by side or keep the active pane.",
             ),
-            Filter => ("Folder", "Show only names containing the filter text."),
+            Filter => ("Folder", "Fuzzy search by name in the current folder."),
             Location => ("Folder", "Open a path or browse matching folders."),
             Folder => ("Folder", "Create a directory here."),
             File => ("File", "Create an empty file in this folder."),

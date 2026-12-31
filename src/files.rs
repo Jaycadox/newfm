@@ -168,14 +168,53 @@ pub fn scan(path: &Path, live: impl Fn() -> bool, preview: impl Fn(&[Entry])) ->
     Ok(Arc::new(all))
 }
 pub fn project(data: &[Entry], hidden: bool, query: &str, sort: Sort, reverse: bool) -> Vec<usize> {
-    let q = query.to_lowercase();
-    let mut ids: Vec<_> = data
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| (hidden || !e.name.starts_with('.')) && e.lower.contains(&q))
-        .map(|(i, _)| i)
-        .collect();
+    use nucleo_matcher::{
+        Config, Matcher, Utf32Str,
+        pattern::{AtomKind, CaseMatching, Normalization, Pattern},
+    };
+    let q = query.trim().to_lowercase();
+    let mut ids = Vec::with_capacity(data.len());
+    let mut scores = Vec::new();
+    if q.is_empty() {
+        ids.extend(
+            data.iter()
+                .enumerate()
+                .filter(|(_, e)| hidden || !e.name.starts_with('.'))
+                .map(|(i, _)| i),
+        );
+    } else {
+        let pattern = Pattern::new(
+            &q,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let mut buf = Vec::new();
+        scores.resize(data.len(), (0u8, 0u32));
+        for (i, e) in data.iter().enumerate() {
+            if !hidden && e.name.starts_with('.') {
+                continue;
+            }
+            if let Some(score) = pattern.score(Utf32Str::new(&e.lower, &mut buf), &mut matcher) {
+                let tier = if e.lower == q {
+                    3
+                } else if e.lower.starts_with(&q) {
+                    2
+                } else if e.lower.contains(&q) {
+                    1
+                } else {
+                    0
+                };
+                scores[i] = (tier, score);
+                ids.push(i);
+            }
+        }
+    }
     ids.sort_unstable_by(|&a, &b| {
+        if !scores.is_empty() && scores[a] != scores[b] {
+            return scores[b].cmp(&scores[a]);
+        }
         let (a, b) = (&data[a], &data[b]);
         b.dir.cmp(&a.dir).then_with(|| {
             let cmp = match sort {
@@ -498,4 +537,15 @@ fn view_defaults_and_persistence() {
     assert!(saved.grid_for(&docs));
     saved.set_grid(&docs, false);
     assert!(!saved.grid_for(&docs));
+}
+
+#[test]
+fn ranked_search() {
+    let entries = ["file-browser.rs", "fbr", "Fbr.md", ".fbr", "foo bar readme"]
+        .map(|p| Entry::read(p.into()));
+    let hits = project(&entries, false, "fbr", Sort::Name, false);
+    assert_eq!(&hits[..2], &[1, 2]);
+    assert!(hits.contains(&0));
+    assert!(!hits.contains(&3));
+    assert_eq!(project(&entries, true, "rs file", Sort::Name, false), [0]);
 }
