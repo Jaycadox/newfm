@@ -182,7 +182,12 @@ struct Started {
     done: async_channel::Receiver<u32>,
 }
 
-fn start(dir: PathBuf, program: Option<PathBuf>, size: PtySize) -> anyhow::Result<Started> {
+fn start(
+    dir: PathBuf,
+    program: Option<PathBuf>,
+    args: &[String],
+    size: PtySize,
+) -> anyhow::Result<Started> {
     let pair = portable_pty::native_pty_system().openpty(size)?;
     let mut cmd = match &program {
         Some(path) => CommandBuilder::new(path),
@@ -197,6 +202,7 @@ fn start(dir: PathBuf, program: Option<PathBuf>, size: PtySize) -> anyhow::Resul
             cmd.env("FONTCONFIG_FILE", fonts);
         }
     }
+    cmd.args(args);
     cmd.cwd(&dir);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -370,6 +376,7 @@ impl Dock {
         let job = start(
             dir,
             None,
+            &[],
             self.dimensions(
                 w,
                 if split {
@@ -512,7 +519,7 @@ pub fn read_launch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ProgramTerm
 }
 
 pub enum LaunchMode {
-    Auto(PtySize),
+    Default(PtySize),
     Show(PtySize),
     Off,
 }
@@ -525,14 +532,10 @@ enum Launch {
 
 impl Browser {
     pub fn program_mode(&self, w: &Window) -> LaunchMode {
-        let size = || self.dock.dimensions(w, self.dock.share(self.dock.active));
-        match self.settings.program_terminal {
-            ProgramTerminal::Never => LaunchMode::Off,
-            ProgramTerminal::OnOutput => LaunchMode::Auto(size()),
-            ProgramTerminal::Always => LaunchMode::Show(size()),
-        }
+        LaunchMode::Default(self.dock.dimensions(w, self.dock.share(self.dock.active)))
     }
     pub fn launch_file(&mut self, path: PathBuf, mode: LaunchMode, cx: &mut Context<Self>) {
+        let default_terminal = self.settings.program_terminal;
         let task = cx.background_executor().spawn(async move {
             use std::os::unix::fs::PermissionsExt;
             let meta = fs::metadata(&path)?;
@@ -541,28 +544,39 @@ impl Browser {
                 if fs::File::open(&path)?.read_exact(&mut magic).is_ok()
                     && (magic == *b"\x7fELF" || magic.starts_with(b"#!"))
                 {
-                    let dir = path.parent().unwrap().to_path_buf();
-                    let size = match mode {
-                        LaunchMode::Off => {
-                            use std::{os::unix::process::CommandExt, process::Stdio};
-                            let mut cmd = Command::new(&path);
-                            Self::host_environment(&mut cmd);
-                            let mut child = cmd
-                                .current_dir(dir)
-                                .process_group(0)
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn()?;
-                            thread::spawn(move || {
-                                let _ = child.wait();
-                            });
-                            return Ok(Launch::Independent);
+                    let profile = properties::profile(&path, &meta)?;
+                    let args = profile.args()?;
+                    let dir = profile.cwd(&path)?;
+                    let (size, show) = match mode {
+                        LaunchMode::Default(size) => {
+                            match profile.terminal.unwrap_or(default_terminal) {
+                                ProgramTerminal::Never => (None, false),
+                                ProgramTerminal::Always => (Some(size), true),
+                                ProgramTerminal::OnOutput => (Some(size), false),
+                            }
                         }
-                        LaunchMode::Show(size) | LaunchMode::Auto(size) => size,
+                        LaunchMode::Show(size) => (Some(size), true),
+                        LaunchMode::Off => (None, false),
                     };
-                    let mut job = start(dir, Some(path), size)?;
-                    job.shell.revealed = matches!(mode, LaunchMode::Show(_));
+                    let Some(size) = size else {
+                        use std::{os::unix::process::CommandExt, process::Stdio};
+                        let mut cmd = Command::new(&path);
+                        Self::host_environment(&mut cmd);
+                        let mut child = cmd
+                            .args(&args)
+                            .current_dir(dir)
+                            .process_group(0)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()?;
+                        thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                        return Ok(Launch::Independent);
+                    };
+                    let mut job = start(dir, Some(path), &args, size)?;
+                    job.shell.revealed = show;
                     return Ok(Launch::Program(job));
                 }
             }

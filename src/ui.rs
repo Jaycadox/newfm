@@ -4,6 +4,7 @@ use appearance::{dp, palette, units};
 mod chrome;
 mod dock;
 mod drag;
+pub(crate) mod property_panel;
 pub(crate) mod workspace;
 use super::*;
 use crate::layout::Item;
@@ -2437,6 +2438,9 @@ impl Browser {
             .into_any_element()
     }
     fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
+        if a == Properties {
+            return self.property_panel(w, cx);
+        }
         if a == Storage {
             return self.picker(a, w, cx);
         }

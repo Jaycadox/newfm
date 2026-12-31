@@ -38,6 +38,7 @@ commands! {
  Hidden,"Toggle hidden files","eye","ctrl-h";
  Settings,"Settings","settings","ctrl-,";
  SyntaxTheme,"Syntax theme","code-json","";
+ Properties,"Properties","file-cog","alt-enter";
  Rename,"Rename","pencil","f2";
  Copy,"Copy","copy","ctrl-c";
  Cut,"Cut","scissors","ctrl-x";
@@ -119,6 +120,7 @@ impl Browser {
             None => ALL,
             Some(menu) if menu.folder.is_some() => &[
                 Open, OpenTab, OpenPane, OpenWindow, Other, ShellHere, Pin, CopyPath, Paste,
+                Properties,
             ],
             Some(_) => &[
                 Open,
@@ -129,6 +131,7 @@ impl Browser {
                 WithoutTerminal,
                 Other,
                 Info,
+                Properties,
                 ShellHere,
                 Terminal,
                 Pin,
@@ -229,6 +232,7 @@ impl Browser {
         self.motion.stop();
         self.edit_names = Default::default();
         self.dialog = None;
+        self.properties = None;
         self.finish_scale(cx);
         self.theme_gallery = false;
         self.suggestions = Default::default();
@@ -501,6 +505,16 @@ impl Browser {
             return;
         }
         match a {
+            Properties => {
+                let paths = explicit
+                    .map(|path| vec![path])
+                    .unwrap_or_else(|| self.selected());
+                if paths.is_empty() {
+                    self.message = "Select files or folders first".into();
+                    return;
+                }
+                self.show_properties(paths, w, cx);
+            }
             EditImage => {
                 if let Some(e) = self
                     .pinned
@@ -1114,6 +1128,19 @@ impl Browser {
             return;
         }
         if let Some(a) = self.dialog {
+            if a == Properties && m.control && key == "enter" {
+                self.apply_properties(cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+            if self.context_menu.is_some() && m.alt && key == "enter" && self.available(Properties)
+            {
+                self.run(Properties, w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
             if self.context_menu.is_some() && m.control && !m.alt {
                 let command = match (key, m.shift) {
                     ("enter", false) => Some(Other),
@@ -1269,6 +1296,10 @@ impl Cmd {
         match self {
             WithTerminal => ("File", "Run once in a visible terminal tab."),
             WithoutTerminal => ("File", "Run once without a terminal or output capture."),
+            Properties => (
+                "File",
+                "Edit permissions, access, executable flags and launch options.",
+            ),
             Open => ("File", "Open the selected file or folder."),
             OpenTab => ("Tabs", "Open the folder in a new tab."),
             OpenPane => ("Panels", "Open the folder in a new split pane."),
@@ -1334,7 +1365,7 @@ impl Browser {
                 .or_else(|| t.previewed(&self.peek))
                 .is_some_and(editor::supported),
             OpenTab | OpenPane | OpenWindow | ShellHere => self.action_folder().is_some(),
-            Open | Other | CopyPath
+            Open | Other | CopyPath | Properties
                 if self
                     .context_menu
                     .as_ref()
@@ -1349,7 +1380,7 @@ impl Browser {
                         .is_some_and(|e| !e.dir && (e.regular || e.link) && e.mode & 0o111 != 0)
             }
             Other => n == 1 && t.inspected().is_some_and(|e| e.dir),
-            Rename | Cut | Copy | CopyPath | Trash => n > 0,
+            Rename | Cut | Copy | CopyPath | Trash | Properties => n > 0,
             Paste => self.clipboard.is_some(),
             Back => !t.back.is_empty(),
             Forward => !t.forward.is_empty(),

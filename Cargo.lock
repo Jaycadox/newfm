@@ -4348,6 +4348,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "shell-words",
  "syntect",
  "tempfile",
  "two-face",

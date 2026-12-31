@@ -15,6 +15,7 @@ pub enum Surface {
     Code,
     Places,
     Settings,
+    Properties,
     Sort,
     Panels,
     Git(usize),

@@ -10,6 +10,7 @@ mod model;
 mod motion;
 mod paths;
 mod prefetch;
+mod properties;
 mod safety;
 mod storage;
 mod terminal;
@@ -243,6 +244,7 @@ struct Browser {
     rename_indices: std::collections::HashMap<PathBuf, usize>,
     rename_items: Vec<(PathBuf, bool)>,
     dialog: Option<Cmd>,
+    properties: Option<ui::property_panel::Panel>,
     context_menu: Option<ActionMenu>,
     // None when closed, otherwise the last folder the inspector followed.
     inspector_dir: Option<PathBuf>,
@@ -546,6 +548,7 @@ impl Browser {
             rename_indices: Default::default(),
             rename_items: vec![],
             dialog: None,
+            properties: None,
             context_menu: None,
             inspector_dir: None,
             peek: None,
