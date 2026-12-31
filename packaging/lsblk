@@ -1,0 +1,4 @@
+#!/bin/bash
+# Noble's util-linux predates --properties-by and already consults udev first.
+if [[ ${1-} == --properties-by && ${2-} == udev ]]; then shift 2; fi
+exec "$(dirname "$(realpath "$0")")/lsblk.bin" "$@"

@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+cd "$2"
+"$1" --appimage-extract-and-run --syntax-licenses > notices
+test -s notices
+"$1" --appimage-extract >/dev/null
+root=$PWD/squashfs-root/usr
+export FONTCONFIG_FILE="$root/share/fonts.conf"
+export PATH="$root/bin:$PATH"
+[[ $(fc-match -f '%{file}' Inter) == "$root"/share/fonts/* ]]
+[[ $(fc-match -f '%{file}' 'DejaVu Sans Mono') == "$root"/share/fonts/* ]]
+timeout 7 git --version
+gio version
+lsblk --properties-by udev -Jbp -o NAME,TYPE,SIZE >/dev/null
+udisksctl help >/dev/null
+pdftoppm -v
+magick -size 32x32 xc:blue test.png
+magick 'png:-[0]' -thumbnail '16x16>' thumb.png < test.png
+ffmpeg -loglevel error -loop 1 -i test.png -t 1 -c:v mpeg4 test.mp4
+ffmpegthumbnailer -i test.mp4 -o video.png -s 16
+test -s video.png
+LD_LIBRARY_PATH="$root/lib" python3 -c 'import ctypes; ctypes.CDLL("libmpv.so.2").mpv_client_api_version()'

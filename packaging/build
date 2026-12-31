@@ -1,0 +1,45 @@
+#!/bin/bash
+# Run from the checkout root on Ubuntu 24.04 after cargo build --release --locked.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+app=$work/NewFM.AppDir
+bin=$app/usr/bin
+lib=$app/usr/lib
+share=$app/usr/share
+system=/usr/lib/x86_64-linux-gnu
+mkdir -p "$bin" "$lib"/{coders,heif} "$share"/{fonts,licenses} dist
+desktop-file-validate packaging/newfm.desktop
+cp packaging/{AppRun,newfm.desktop} "$app/"
+cp assets/icon.svg "$app/newfm.svg"
+ln -s newfm.svg "$app/.DirIcon"
+# Reuse the development launcher's hybrid GPU selection.
+sed 's@/target/release/newfm@/usr/bin/newfm@' newfm > "$app/newfm"
+chmod +x "$app/newfm"
+cp target/release/newfm packaging/{magick,lsblk} "$bin/"
+cp /usr/bin/lsblk "$bin/lsblk.bin"
+cp -L /usr/bin/{git,timeout,gio,xdg-open,fc-match,ffmpeg,ffmpegthumbnailer,pdftoppm,convert-im6.q16,udisksctl,umount} "$bin/"
+chmod 755 "$bin/umount"
+cp -L "$system"/{libmpv.so.2,libwayland-client.so.0,libwayland-cursor.so.0,libX11.so.6,libXcursor.so.1} "$lib/"
+cp "$system"/ImageMagick-6*/modules-Q16/coders/{jpeg,png,webp,gif,heic,bmp,tiff,icon}.so "$lib/coders/"
+cp "$system"/libheif/plugins/*.so "$lib/heif/"
+cp -r /etc/ImageMagick-6 "$share/"
+cp packaging/fonts.conf "$share/"
+cp /usr/share/fonts/opentype/inter/Inter-{Regular,Medium,SemiBold,Bold}.otf \
+   /usr/share/fonts/truetype/dejavu/DejaVuSans{,-Bold,Mono,Mono-Bold}.ttf "$share/fonts/"
+cp assets/mdi/{LICENSE,Apache-2.0.txt} "$share/licenses/"
+for pkg in git coreutils libglib2.0-bin xdg-utils fontconfig ffmpeg ffmpegthumbnailer poppler-utils \
+           imagemagick-6.q16 udisks2 mount util-linux libmpv2 fonts-inter fonts-dejavu-core; do
+  cp "/usr/share/doc/$pkg/copyright" "$share/licenses/$pkg"
+done
+python3 packaging/libraries.py "$app"
+
+# Static Type 2 runtime, followed by a single XZ-compressed SquashFS.
+curl -fLsS --retry 3 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o "$work/runtime"
+echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $work/runtime" | sha256sum -c -
+mksquashfs "$app" "$work/rootfs" -noappend -all-root -comp xz -b 1M -no-progress
+name=NewFM-x86_64.AppImage
+cat "$work/runtime" "$work/rootfs" > "dist/$name"
+chmod +x "dist/$name"
+(cd dist && sha256sum "$name" > "$name.sha256" && du -h "$name")
+packaging/check "$PWD/dist/$name" "$work"

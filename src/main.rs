@@ -716,6 +716,17 @@ impl Browser {
     fn external(&mut self, bin: &'static str, path: PathBuf, cx: &mut Context<Self>) {
         let task = cx.background_executor().spawn(async move {
             let mut cmd = Command::new(bin);
+            if bin == "xdg-open" && std::env::var_os("NEWFM_HOST_PATH").is_some() {
+                cmd = Command::new(std::env::current_exe()?.with_file_name(bin));
+            }
+            if let Some(path) = std::env::var_os("NEWFM_HOST_PATH") {
+                cmd.env("PATH", path).env_remove("FONTCONFIG_FILE");
+                cmd.env_remove("NEWFM_HOST_PATH")
+                    .env_remove("NEWFM_HOST_FONTS");
+                if let Some(fonts) = std::env::var_os("NEWFM_HOST_FONTS") {
+                    cmd.env("FONTCONFIG_FILE", fonts);
+                }
+            }
             if bin == "xdg-open" {
                 cmd.arg(path);
             } else {

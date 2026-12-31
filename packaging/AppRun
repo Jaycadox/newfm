@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+root=$(dirname "$(realpath "$0")")
+unset NEWFM_HOST_FONTS
+export NEWFM_HOST_PATH="$PATH"
+if [[ -v FONTCONFIG_FILE ]]; then export NEWFM_HOST_FONTS="$FONTCONFIG_FILE"; fi
+export PATH="$root/usr/bin:$PATH" FONTCONFIG_FILE="$root/usr/share/fonts.conf"
+exec "$root/newfm" "$@"

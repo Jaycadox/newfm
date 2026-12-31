@@ -80,6 +80,16 @@ impl Dock {
             let size = dimensions(w);
             let pair = portable_pty::native_pty_system().openpty(size)?;
             let mut cmd = CommandBuilder::new_default_prog();
+            // Keep packaged tools out of interactive shell sessions.
+            if let Some(host) = std::env::var_os("NEWFM_HOST_PATH") {
+                cmd.env("PATH", host);
+                cmd.env_remove("FONTCONFIG_FILE");
+                cmd.env_remove("NEWFM_HOST_PATH");
+                cmd.env_remove("NEWFM_HOST_FONTS");
+                if let Some(fonts) = std::env::var_os("NEWFM_HOST_FONTS") {
+                    cmd.env("FONTCONFIG_FILE", fonts);
+                }
+            }
             cmd.cwd(&path);
             cmd.env("TERM", "xterm-256color");
             cmd.env("COLORTERM", "truecolor");

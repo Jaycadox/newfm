@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NewFM
+Exec=newfm %F
+Icon=newfm
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Terminal=false

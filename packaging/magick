@@ -1,0 +1,7 @@
+#!/bin/bash
+# Noble ships ImageMagick 6. NewFM uses the convert subset of the IM7 CLI.
+root=$(dirname "$(realpath "$0")")/..
+export MAGICK_CODER_MODULE_PATH="$root/lib/coders"
+export MAGICK_CONFIGURE_PATH="$root/share/ImageMagick-6"
+export LIBHEIF_PLUGIN_PATH="$root/lib/heif"
+exec "$root/bin/convert-im6.q16" "$@"
