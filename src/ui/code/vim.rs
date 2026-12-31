@@ -79,6 +79,84 @@ fn class(s: &str, p: usize, big: bool) -> u8 {
 fn line_range(s: &str, a: usize, b: usize) -> Range<usize> {
     start(s, a.min(b))..after(s, a.max(b))
 }
+// Quoted values stay on one line. Bracket pairs may span multiple lines.
+fn object(s: &str, p: usize, key: &str, around: bool) -> Option<Range<usize>> {
+    let pair = |a: usize, b: usize| if around { a..b + 1 } else { a + 1..b };
+    let (open, close) = match key {
+        "(" | ")" | "b" => ('(', ')'),
+        "[" | "]" => ('[', ']'),
+        "{" | "}" | "B" => ('{', '}'),
+        "<" | ">" => ('<', '>'),
+        "\"" | "'" | "`" => {
+            let mut left = None;
+            let mut escaped = false;
+            let a = start(s, p);
+            for (i, ch) in s[a..end(s, p)].char_indices() {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if key.starts_with(ch) {
+                    if let Some(l) = left.take() {
+                        if a + i >= p {
+                            return Some(pair(l, a + i));
+                        }
+                    } else {
+                        left = Some(a + i);
+                    }
+                }
+            }
+            return None;
+        }
+        _ => return None,
+    };
+    let mut depth = 0;
+    let (a, _) = s[..next(s, p)].char_indices().rev().find(|&(i, c)| {
+        if c == close && i != p {
+            depth += 1;
+        }
+        if c == open {
+            if depth == 0 {
+                return true;
+            }
+            depth -= 1;
+        }
+        false
+    })?;
+    for (i, c) in s[a..].char_indices() {
+        if c == open {
+            depth += 1;
+        }
+        if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(pair(a, a + i));
+            }
+        }
+    }
+    None
+}
+
+#[::core::prelude::v1::test]
+fn unicode_objects_and_motions() {
+    let s = "β (one [λ]\n(two))";
+    let p = s.find('λ').unwrap();
+    assert_eq!(&s[object(s, p, "]", false).unwrap()], "λ");
+    assert_eq!(&s[object(s, p, "(", true).unwrap()], "(one [λ]\n(two))");
+    assert_eq!(
+        &s[object(s, s.rfind(')').unwrap(), ")", false).unwrap()],
+        "one [λ]\n(two)"
+    );
+    let quoted = r#"a="α" b="a\"b""#;
+    assert_eq!(
+        &quoted[object(quoted, quoted.find("b=").unwrap(), "\"", false).unwrap()],
+        r#"a\"b"#
+    );
+    assert!(object("(unclosed", 3, ")", true).is_none());
+    assert_eq!(motion("β🙂\n犬字", 2, "j", 1), Some("β🙂\n犬".len()));
+    assert_eq!(search("β🙂β", 0, "β", false), Some("β🙂".len()));
+}
+
 fn word(s: &str, mut p: usize, key: &str) -> usize {
     let big = key.as_bytes()[0].is_ascii_uppercase();
     let kind = |i| class(s, i, big);
@@ -349,7 +427,7 @@ impl Browser {
             return true;
         } else if prefix.starts_with(['d', 'y', 'c']) {
             operation = &prefix[..1];
-            if k == operation {
+            if prefix.len() == 1 && k == operation {
                 linewise = true;
                 let to = if count == 1 {
                     p
@@ -372,6 +450,19 @@ impl Browser {
                     }
                 }
                 range = Some(a..b);
+            } else if matches!(&prefix[1..], "i" | "a") {
+                range = object(s, p, k, prefix.ends_with('a'));
+            } else if operation == "c"
+                && matches!(k, "w" | "W")
+                && count == 1
+                && class(s, p, false) > 1
+            {
+                let big = k == "W";
+                let mut b = next(s, p);
+                while class(s, b, big) == class(s, p, big) {
+                    b = next(s, b);
+                }
+                range = Some(p..b);
             } else {
                 let dir = if prefix.ends_with('g') && k == "g" {
                     "gg"
