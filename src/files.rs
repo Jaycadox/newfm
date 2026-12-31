@@ -69,6 +69,30 @@ pub struct Entry {
     pub regular: bool,
 }
 impl Entry {
+    pub fn draft(parent: &Path, name: &str, dir: bool) -> Self {
+        let path = parent.join(name);
+        let ext = if dir {
+            String::new()
+        } else {
+            Path::new(name)
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+        };
+        Self {
+            path,
+            name: name.into(),
+            lower: name.to_lowercase(),
+            dir,
+            link: false,
+            ext,
+            size: 0,
+            stamp: 0,
+            modified: None,
+            regular: false,
+        }
+    }
     pub fn read(path: PathBuf) -> Self {
         let name = label(&path);
         let lower = name.to_lowercase();
@@ -109,6 +133,11 @@ impl Entry {
             "Link".into()
         } else if self.dir {
             "Folder".into()
+        } else if matches!(
+            self.lower.as_str(),
+            "dockerfile" | "makefile" | "justfile" | ".gitignore" | ".env" | ".bashrc" | ".zshrc"
+        ) {
+            self.name.clone()
         } else if self.ext.is_empty() {
             "File".into()
         } else {

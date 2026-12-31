@@ -124,6 +124,7 @@ impl Browser {
         cx.notify();
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit_names = Default::default();
         self.dialog = None;
         self.rename_indices.clear();
         self.rename_items.clear();
@@ -132,6 +133,11 @@ impl Browser {
         cx.notify()
     }
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit_names.clear();
+        if matches!(a, File | Folder | Rename) {
+            let data = self.tab().data.clone();
+            self.edit_names.extend(data.iter().map(|e| e.name.clone()));
+        }
         self.dialog = Some(a);
         self.search_moved = false;
         self.search_pixels = 0.;
@@ -171,9 +177,37 @@ impl Browser {
         }
         cx.notify()
     }
+    pub fn name_error(
+        &self,
+        t: &Tab,
+        draft: &Entry,
+        original: Option<&Entry>,
+    ) -> Option<&'static str> {
+        if named(&t.path, &draft.name).is_err() {
+            return Some("Invalid name");
+        }
+        if draft.name.len() > 255 {
+            return Some("Name too long");
+        }
+        if !original.is_some_and(|e| e.path == draft.path) && self.edit_names.contains(&draft.name)
+        {
+            return Some("Already exists");
+        }
+        None
+    }
     pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = self.dialog else { return };
         let text = self.query.clone();
+        if matches!(a, File | Folder | Rename) && self.rename_items.len() <= 1 {
+            let t = self.tab();
+            let draft = Entry::draft(&t.path, &text, a == Folder);
+            if self
+                .name_error(t, &draft, if a == Rename { t.inspected() } else { None })
+                .is_some()
+            {
+                return;
+            }
+        }
         if a == Palette {
             if let Some(&act) = self.matches().get(self.highlight)
                 && self.available(act)

@@ -622,6 +622,24 @@ impl Browser {
         }
         header
     }
+    fn name_hint(&self, t: &Tab, draft: &Entry, original: Option<&Entry>) -> Div {
+        if draft.name.is_empty() {
+            return div();
+        }
+        if let Some(error) = self.name_error(t, draft, original) {
+            return small(error).text_color(rgb(0xff9585));
+        }
+        small(format!(
+            "{}{}",
+            if draft.name.starts_with('.') {
+                "Hidden · "
+            } else {
+                ""
+            },
+            draft.kind()
+        ))
+        .max_w(px(145.))
+    }
     fn name_editor(&self, view: WeakEntity<Self>) -> Div {
         div()
             .flex_1()
@@ -650,17 +668,21 @@ impl Browser {
             None
         };
         if edit.is_some() && self.rename_items.len() == 1 {
+            let draft = Entry::draft(&t.path, &self.query, e.dir);
+            let hint = self.name_hint(t, &draft, Some(e));
             let mut editor = row().flex_1().h_full().px_2().gap_2().bg(self.tint());
             if t.grid {
                 editor = editor
                     .flex_col()
                     .justify_center()
-                    .child(self.file_icon(e, 48.))
+                    .child(self.file_icon(&draft, 48.))
                     .child(div().w_full().child(self.name_editor(entity)))
+                    .child(hint)
             } else {
                 editor = editor
-                    .child(self.file_icon(e, 18.))
+                    .child(self.file_icon(&draft, 18.))
                     .child(self.name_editor(entity))
+                    .child(hint)
             }
             return editor;
         }
@@ -1047,6 +1069,7 @@ impl Browser {
             && (matches!(self.dialog, Some(File | Folder)) || self.rename_items.len() > 1)
         {
             let action = self.dialog.unwrap();
+            let draft = Entry::draft(&t.path, &self.query, action == Folder);
             d = d.child(
                 row()
                     .h(px(34.))
@@ -1054,13 +1077,15 @@ impl Browser {
                     .px_2()
                     .gap_2()
                     .bg(self.tint())
-                    .child(if action == Folder {
-                        folder(18.).into_any_element()
+                    .child(if action == Rename {
+                        icon("pencil", 17., SOFT).into_any_element()
                     } else {
-                        icon(if action == Rename { "pencil" } else { "file" }, 17., SOFT)
-                            .into_any_element()
+                        self.file_icon(&draft, 18.)
                     })
                     .child(self.name_editor(cx.weak_entity()))
+                    .when(action != Rename, |d| {
+                        d.child(self.name_hint(t, &draft, None))
+                    })
                     .when(action == Rename && width > 440., |d| {
                         d.child(small("{n} number   {name} stem"))
                     }),

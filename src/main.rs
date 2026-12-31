@@ -154,6 +154,7 @@ fn standard_places() -> Vec<(String, &'static str, PathBuf)> {
 }
 const PREVIEW: usize = 2;
 struct Browser {
+    edit_names: HashSet<String>,
     full: bool,
     restore_full: bool,
     strip_visible: bool,
@@ -355,6 +356,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            edit_names: Default::default(),
             full: false,
             restore_full: false,
             strip_visible: false,
