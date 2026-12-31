@@ -209,3 +209,204 @@ pub(super) fn platform(root: Div, w: &Window, cx: &Context<Browser>) -> Div {
             }),
         )
 }
+
+// The anchor lives in list coordinates. Moving the viewport during a drag
+// must not move the first selected row.
+pub(crate) struct Marquee {
+    pane: usize,
+    window: WindowId,
+    request: u64,
+    key: &'static str,
+    scroll: ScrollHandle,
+    start: usize,
+    end: usize,
+    columns: usize,
+    height: f32,
+    origin: Point<Pixels>,
+    pointer: Point<Pixels>,
+    initial: HashSet<PathBuf>,
+    toggle: bool,
+    pub(super) active: bool,
+    tick: Option<Instant>,
+}
+impl Marquee {
+    fn local(&self) -> Point<Pixels> {
+        let b = self.scroll.bounds();
+        let p = self.pointer - b.origin;
+        point(
+            p.x.clamp(px(0.), b.size.width),
+            p.y.clamp(px(0.), b.size.height),
+        ) - self.scroll.offset()
+    }
+    fn cells(
+        &self,
+        to: Point<Pixels>,
+    ) -> (
+        std::ops::RangeInclusive<usize>,
+        std::ops::RangeInclusive<usize>,
+    ) {
+        let col = |x: Pixels| {
+            let width = (f32::from(self.scroll.bounds().size.width) - units(4.) - 1.).max(1.);
+            (((f32::from(x) - units(2.)) * self.columns as f32 / width) as usize)
+                .min(self.columns - 1)
+        };
+        let row = |y: Pixels| (f32::from(y) / self.height) as usize;
+        let a = self.origin;
+        (
+            row(a.y.min(to.y))..=row(a.y.max(to.y)),
+            col(a.x.min(to.x))..=col(a.x.max(to.x)),
+        )
+    }
+    pub(super) fn overlay(&self, i: usize, key: &str, accent: u32, w: &Window) -> Option<Div> {
+        if !self.active
+            || self.pane != i
+            || self.key != key
+            || self.window != w.window_handle().window_id()
+        {
+            return None;
+        }
+        let a = self.origin + self.scroll.offset();
+        let b = self.local() + self.scroll.offset();
+        Some(
+            div()
+                .absolute()
+                .left(a.x.min(b.x))
+                .top(a.y.min(b.y))
+                .w((a.x - b.x).abs().max(px(1.)))
+                .h((a.y - b.y).abs().max(px(1.)))
+                .border_1()
+                .border_color(rgb(accent))
+                .bg(rgba((accent << 8) | 0x26)),
+        )
+    }
+}
+impl Browser {
+    pub(super) fn arm_marquee(&mut self, i: usize, ev: &MouseDownEvent, w: &Window) {
+        if self.creation.is_some() || self.dialog == Some(Rename) || ev.click_count != 1 {
+            return;
+        }
+        let t = self.view_tab(i);
+        let Some(section) = self.sections(i, w).0.into_iter().find(|s| {
+            s.end > s.start
+                && s.handle
+                    .0
+                    .borrow()
+                    .base_handle
+                    .bounds()
+                    .contains(&ev.position)
+        }) else {
+            return;
+        };
+        let scroll = section.handle.0.borrow().base_handle.clone();
+        let origin = ev.position - scroll.bounds().origin - scroll.offset();
+        self.marquee = Some(Marquee {
+            pane: i,
+            window: w.window_handle().window_id(),
+            request: t.request,
+            key: section.key,
+            start: section.start,
+            end: section.end,
+            scroll,
+            origin,
+            pointer: ev.position,
+            columns: self.columns(w, i),
+            height: self.row_height(i),
+            initial: if ev.modifiers.control || ev.modifiers.shift {
+                t.selection.clone()
+            } else {
+                HashSet::new()
+            },
+            toggle: ev.modifiers.control,
+            active: false,
+            tick: None,
+        });
+    }
+    pub(super) fn move_marquee(
+        &mut self,
+        at: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.marquee.take() else {
+            return;
+        };
+        if drag.window != w.window_handle().window_id() || cx.has_active_drag() {
+            return;
+        }
+        let Some(t) = self.view_tab_mut(drag.pane) else {
+            return;
+        };
+        if t.request != drag.request || t.ids.len() < drag.end {
+            return;
+        }
+        if !drag.active && (at - drag.pointer).magnitude() < 4. {
+            self.marquee = Some(drag);
+            return;
+        }
+        drag.active = true;
+        drag.pointer = at;
+        let b = drag.scroll.bounds();
+        let y = f32::from(at.y - b.origin.y);
+        let h = f32::from(b.size.height);
+        let edge = units(24.).min(h / 4.);
+        let speed = (y - edge).min(0.) + (y - h + edge).max(0.);
+        let offset = drag.scroll.offset();
+        let limit = drag.scroll.max_offset().y;
+        if (speed < 0. && offset.y < px(0.)) || (speed > 0. && offset.y > -limit) {
+            if drag.tick.is_none() {
+                drag.tick = Some(Instant::now());
+                let view = cx.weak_entity();
+                w.on_next_frame(move |w, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        let Some(m) = &mut s.marquee else {
+                            return;
+                        };
+                        if m.window != w.window_handle().window_id() {
+                            return;
+                        }
+                        let Some(time) = m.tick.take() else {
+                            return;
+                        };
+                        let delta =
+                            time.elapsed().as_secs_f32().min(0.05) * speed.clamp(-55., 55.) * 30.;
+                        m.scroll.set_offset(point(
+                            offset.x,
+                            (offset.y - px(delta)).clamp(-limit, px(0.)),
+                        ));
+                        s.move_marquee(w.mouse_position(), w, cx);
+                    });
+                });
+                w.request_animation_frame();
+            }
+        } else {
+            drag.tick = None;
+        }
+        let to = drag.local();
+        let (rows, columns) = drag.cells(to);
+        t.last_click = None;
+        t.selection.clone_from(&drag.initial);
+        t.cursor = None;
+        for r in rows {
+            for c in columns.clone() {
+                let j = drag.start + r * drag.columns + c;
+                if j >= drag.end {
+                    break;
+                }
+                let path = &t.data[t.ids[j]].path;
+                if drag.toggle && drag.initial.contains(path) {
+                    t.selection.remove(path);
+                } else {
+                    t.selection.insert(path.clone());
+                    if t.cursor.is_none() || to.y >= drag.origin.y {
+                        t.cursor = Some(j);
+                    }
+                }
+            }
+        }
+        if let Some(j) = t.cursor {
+            t.anchor = j;
+        }
+        self.marquee = Some(drag);
+        cx.notify();
+    }
+}

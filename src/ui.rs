@@ -5,7 +5,7 @@ pub(crate) mod archive_panel;
 mod chrome;
 pub(crate) mod code;
 mod dock;
-mod drag;
+pub(crate) mod drag;
 pub(crate) mod property_panel;
 mod setup;
 mod specimen;
@@ -1602,6 +1602,7 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
                 cx.stop_propagation();
                 let _ = entity.update(cx, |s, cx| {
+                    s.arm_marquee(i, ev, w);
                     if i == PREVIEW {
                         if let Some(t) = s.folder_preview.as_mut() {
                             if ev.modifiers.control
@@ -1814,6 +1815,16 @@ impl Browser {
                 .child(visual(1. + growth));
             slot.relative().child(deferred(ghost))
         };
+        let draggable = |d: Div, id: &'static str| {
+            d.map(|d| {
+                if drafting {
+                    d.into_any_element()
+                } else {
+                    drag::source(d.id((id, j)), source.clone(), i, e.path.clone(), e.dir)
+                        .into_any_element()
+                }
+            })
+        };
         let content = if t.grid {
             cell.flex()
                 .flex_col()
@@ -1827,9 +1838,25 @@ impl Browser {
                         .flex_1()
                         .min_h_0()
                         .justify_center()
-                        .map(show_icon),
+                        .map(show_icon)
+                        .relative()
+                        .child(draggable(
+                            div()
+                                .absolute()
+                                .h_full()
+                                .w(dp(icon_size + 24.))
+                                .max_w_full(),
+                            "drag-thumbnail",
+                        )),
                 )
-                .child(filename.w_full().text_center())
+                .child(draggable(
+                    filename
+                        .max_w_full()
+                        .px_2()
+                        .text_center()
+                        .when(creating, |d| d.w_full()),
+                    "drag-label",
+                ))
                 .map(|d| {
                     // Reuse the metadata line so small tiles never cover the model or filename.
                     let meta = small(match mount {
@@ -1887,14 +1914,24 @@ impl Browser {
                     .flex_1()
                     .gap_3()
                     .pr_3()
-                    .child(
+                    .child(draggable(
                         row()
-                            .justify_center()
-                            .size(dp(20. * scale))
-                            .flex_shrink_0()
-                            .map(show_icon),
-                    )
-                    .child(filename.when(execute.is_some(), |d| d.min_w_0().flex_1()))
+                            .h_full()
+                            .max_w_full()
+                            .gap_3()
+                            .pr_2()
+                            .when(creating, |d| d.flex_1())
+                            .child(
+                                row()
+                                    .justify_center()
+                                    .size(dp(20. * scale))
+                                    .flex_shrink_0()
+                                    .map(show_icon),
+                            )
+                            .child(filename.min_w_0()),
+                        "drag-name",
+                    ))
+                    .when(execute.is_some(), |d| d.child(div().flex_1()))
                     .children(execute)
                     .when(pinned, |d| {
                         d.child(icon(
@@ -2099,6 +2136,11 @@ impl Browser {
                         return;
                     }
                     let _ = click.update(cx, |s, cx| {
+                        if s.marquee.as_ref().is_some_and(|m| m.active)
+                            || (event.up.position - event.down.position).magnitude() >= 4.
+                        {
+                            return;
+                        }
                         let t = if i == PREVIEW {
                             let Some(t) = s.folder_preview.as_mut() else {
                                 return;
@@ -2118,8 +2160,7 @@ impl Browser {
                             s.open(j, w, cx);
                         }
                     });
-                })
-                .map(|d| drag::source(d, source, i, e.path.clone(), e.dir)),
+                }),
         )
     }
     fn folder_grip(
@@ -2340,7 +2381,26 @@ impl Browser {
                 )
                 .track_scroll(handle)
                 .size_full();
-                let region = div().relative().min_h_0().overflow_hidden();
+                let region = div().relative().min_h_0().overflow_hidden().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, ev, w, cx| {
+                        s.arm_marquee(i, ev, w);
+                        if i != PREVIEW {
+                            s.active = i;
+                            s.focus.focus(w, cx);
+                        } else {
+                            s.preview_focus.focus(w, cx);
+                        }
+                        if !ev.modifiers.control && !ev.modifiers.shift {
+                            if let Some(t) = s.view_tab_mut(i) {
+                                t.selection.clear();
+                                t.cursor = None;
+                            }
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
                 // Long pin lists scroll independently without crowding out regular rows.
                 let region = if section.key == "pins" {
                     region
@@ -2377,6 +2437,11 @@ impl Browser {
                             )
                         })
                 });
+                let region = region.children(
+                    self.marquee
+                        .as_ref()
+                        .and_then(|m| m.overlay(i, section.key, self.accent(), w)),
+                );
                 if documents {
                     files = files.child(region);
                 } else if parallel || stacked {
@@ -2614,11 +2679,17 @@ impl Render for Browser {
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
                 s.motion.stop();
+                s.marquee = None;
                 if s.text.selection.take().is_some() {
                     cx.notify()
                 }
             }))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    s.move_marquee(e.position, w, cx);
+                } else if s.marquee.take().is_some() {
+                    cx.notify();
+                }
                 if let Some(drag) = s.folder_drag
                     && drag.window == w.window_handle().window_id()
                 {
@@ -2660,6 +2731,7 @@ impl Render for Browser {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.resizing = false;
+                    s.marquee = None;
                     s.folder_drag = None;
                     s.resizing_preview = false;
                     cx.notify()

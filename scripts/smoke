@@ -612,6 +612,7 @@ source scripts/check-native-previews
 source scripts/check-model
 source scripts/check-archives
 source scripts/check-trash
+source scripts/check-marquee
 source scripts/check-formats
 source scripts/check-workspace
 kill "$pid"; wait "$pid" || true
