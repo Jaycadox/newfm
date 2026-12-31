@@ -18,6 +18,7 @@ mod paths;
 mod prefetch;
 mod properties;
 mod safety;
+mod service;
 mod standby;
 mod startup;
 mod storage;
@@ -229,6 +230,7 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = usize::MAX;
 struct Browser {
+    prewarm: service::Panel,
     workspace: ui::workspace::Workspace,
     xdnd: Option<xdnd::Export>,
     window_drag: Option<Point<Pixels>>,
@@ -543,6 +545,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            prewarm: Default::default(),
             workspace: ui::workspace::Workspace::new(w),
             xdnd: None,
             window_drag: None,
@@ -616,6 +619,15 @@ impl Browser {
             serial: 0,
             watch,
         };
+        if standby::available() && !cfg!(feature = "ui-test") {
+            cx.background_executor()
+                .spawn(async {
+                    if let Err(e) = service::opened() {
+                        eprintln!("NewFM prewarm: {e:#}");
+                    }
+                })
+                .detach();
+        }
         sidebar.attach(&mut b, cx);
         for (i, scan) in scans.into_iter().enumerate() {
             b.load_access(Some(i), true, false, Some(scan), cx)
@@ -1137,6 +1149,15 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
+    if let Some(arg) = std::env::args_os().nth(1)
+        && let Some(result) = service::dispatch(&arg)
+    {
+        if let Err(error) = result {
+            eprintln!("NewFM prewarm: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--newfm-apply")
@@ -1165,7 +1186,7 @@ fn main() {
     let paths = activation::paths();
     let standby = std::env::args_os()
         .nth(1)
-        .is_some_and(|arg| arg == "--prewarm" || arg == "--standby");
+        .is_some_and(|arg| arg == "--prewarm" || arg == "--standby" || arg == "--managed-standby");
     if !standby::available() && standby {
         return;
     }

@@ -2690,6 +2690,105 @@ impl Browser {
         line.children(choices)
     }
 
+    pub(crate) fn service_action(&mut self, action: service::Action, cx: &mut Context<Self>) {
+        if self.prewarm.busy {
+            return;
+        }
+        self.prewarm.busy = true;
+        let work = cx
+            .background_executor()
+            .spawn(async move { service::update(action) });
+        cx.spawn(async move |this, cx| {
+            let panel = work.await;
+            let _ = this.update(cx, |s, cx| {
+                s.prewarm = panel;
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn service_controls(&self, cx: &Context<Self>) -> Div {
+        use service::Action;
+        let p = &self.prewarm;
+        let status = p.label.clone();
+        let mut line = row()
+            .h(dp(40.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_2()
+            .border_t_1()
+            .border_color(rgb(palette().line))
+            .child(icon("rocket-launch", 16., palette().soft))
+            .child(
+                div()
+                    .id("prewarm-status")
+                    .flex_1()
+                    .truncate()
+                    .child("Prewarm at login")
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
+                    }),
+            )
+            .when(p.busy, |d| d.child(small("Working…")));
+        let action = |label: &'static str, a: Action| {
+            button(label).w_auto().px_2().child(label).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, cx| s.service_action(a, cx)),
+            )
+        };
+        if !p.busy {
+            if p.enabled {
+                line = line
+                    .child(if p.running {
+                        action("Stop", Action::Stop)
+                            .bg(rgba(0xe74c4226))
+                            .text_color(rgb(if palette().light { 0xb62020 } else { 0xff8982 }))
+                            .hover(|d| d.bg(rgba(0xe74c4240)))
+                    } else {
+                        action("Start", Action::Start)
+                    })
+                    .child(action("Disable", Action::Disable));
+            } else {
+                line = line.child(
+                    action(
+                        if p.installed {
+                            "Enable"
+                        } else {
+                            "Install & enable"
+                        },
+                        Action::Enable,
+                    )
+                    .bg(self.tint()),
+                );
+                if p.installed {
+                    line = line.child(action("Remove", Action::Remove));
+                }
+            }
+        }
+        let hint = if p.enabled && !p.running {
+            "Stopped until next login."
+        } else {
+            "Pauses after 7 days unused."
+        };
+        let mut body = col()
+            .flex_shrink_0()
+            .child(line)
+            .child(small(hint).pl(dp(32.)).pb_2());
+        if let Some(e) = &p.error {
+            body = body.child(
+                div()
+                    .pl(dp(32.))
+                    .pb_2()
+                    .text_size(dp(11.))
+                    .text_color(rgb(0xff9585))
+                    .child(e.clone()),
+            );
+        }
+        body
+    }
+
     fn preferences(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
         let s = &self.settings;
         let body = col()
@@ -2903,6 +3002,13 @@ impl Browser {
                         }),
                     ),
             );
+        }
+        if standby::available()
+            && "prewarm at login user service startup fast reopening systemd runit openrc autostart"
+                .contains(&query)
+        {
+            found = true;
+            body = body.child(self.service_controls(cx));
         }
         if "pinned folders keep pinned folders visible always on top scroll with list scroll past pins sort normally icon only".contains(&query) {
             found = true;

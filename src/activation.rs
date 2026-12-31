@@ -26,6 +26,35 @@ pub fn paths() -> Vec<PathBuf> {
     paths
 }
 
+pub const SESSION_KEYS: &[&str] = &[
+    "HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
+    "SSH_AUTH_SOCK",
+    "FONTCONFIG_FILE",
+    "GPUI_X11_SCALE_FACTOR",
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "PATH",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "VK_DRIVER_FILES",
+    "VK_ICD_FILENAMES",
+    "DRI_PRIME",
+    "__NV_PRIME_RENDER_OFFLOAD",
+    "__GLX_VENDOR_LIBRARY_NAME",
+    "NEWFM_SYSTEM_GPU",
+    "GPUI_DEVICE_ID",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
 const HANDSHAKE: Duration = Duration::from_millis(300);
 
 pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
@@ -60,34 +89,7 @@ pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
         .update(&display.dev().to_le_bytes())
         .update(&display.ino().to_le_bytes());
     // Isolate sessions, GPU overrides, shells and configuration roots.
-    for key in [
-        "HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_DATA_HOME",
-        "XDG_DATA_DIRS",
-        "XDG_CONFIG_DIRS",
-        "SSH_AUTH_SOCK",
-        "FONTCONFIG_FILE",
-        "GPUI_X11_SCALE_FACTOR",
-        "WAYLAND_DISPLAY",
-        "DISPLAY",
-        "XAUTHORITY",
-        "PATH",
-        "SHELL",
-        "LANG",
-        "LC_ALL",
-        "TZ",
-        "VK_DRIVER_FILES",
-        "VK_ICD_FILENAMES",
-        "DRI_PRIME",
-        "__NV_PRIME_RENDER_OFFLOAD",
-        "__GLX_VENDOR_LIBRARY_NAME",
-        "NEWFM_SYSTEM_GPU",
-        "GPUI_DEVICE_ID",
-        "DBUS_SESSION_BUS_ADDRESS",
-    ] {
+    for &key in SESSION_KEYS {
         digest
             .update(env::var_os(key).unwrap_or_default().as_bytes())
             .update(&[0]);

@@ -48,6 +48,8 @@ pub fn prepare() {
     if !REARM.load(std::sync::atomic::Ordering::Relaxed)
         || cfg!(feature = "ui-test")
         || !available()
+        || managed()
+        || service::active()
     {
         return;
     }
@@ -243,6 +245,12 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     slot
 }
 
+fn managed() -> bool {
+    env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--managed-standby")
+}
+
 pub fn persistent() -> bool {
     env::args_os().nth(1).is_some_and(|arg| arg == "--prewarm")
 }
@@ -251,7 +259,9 @@ fn wait_for_launch() -> Option<(UnixStream, startup::Launch, Instant)> {
     let address = initial_endpoint()?;
     let listener = UnixListener::bind_addr(address).ok()?;
     let start = Instant::now();
-    let session = persistent();
+    let session = persistent() || managed();
+    let owner = std::io::stdin();
+    let count = if managed() { 2 } else { 1 };
     if env::var_os("NEWFM_TIMING").is_some() {
         eprintln!("NewFM standby ready");
     }
@@ -262,14 +272,20 @@ fn wait_for_launch() -> Option<(UnixStream, startup::Launch, Instant)> {
             IDLE.checked_sub(start.elapsed())?
         };
         let timeout = Timespec::try_from(left).ok()?;
-        let mut fds = [PollFd::new(&listener, PollFlags::IN)];
-        match poll(&mut fds, Some(&timeout)) {
+        // Only the parked renderer observes the controller's lifetime pipe.
+        // After handoff, stopping the service cannot terminate a live browser.
+        let mut fds = [
+            PollFd::new(&listener, PollFlags::IN),
+            PollFd::new(&owner, PollFlags::IN),
+        ];
+        match poll(&mut fds[..count], Some(&timeout)) {
             Err(rustix::io::Errno::INTR) => continue,
             // Drop an obsolete session renderer after a binary or display replacement.
             Ok(0) if session && endpoint()?.as_abstract_name() == address.as_abstract_name() => {
                 continue;
             }
             Ok(0) | Err(_) => return None,
+            Ok(_) if !fds[1].revents().is_empty() => return None,
             Ok(_) => {}
         }
         let (stream, _) = listener.accept().ok()?;

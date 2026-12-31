@@ -277,6 +277,9 @@ impl Browser {
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
         self.workspace.input_window = Some(w.window_handle().window_id());
         self.dialog = Some(a);
+        if a == Settings && standby::available() {
+            self.service_action(service::Action::Inspect, cx);
+        }
         self.suggestions = Default::default();
         self.index_names(cx);
         self.search_moved = false;
