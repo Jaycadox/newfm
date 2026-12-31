@@ -25,6 +25,8 @@ pub(crate) struct Panel {
     scroll: ScrollHandle,
     error: String,
     saving: bool,
+    queried: bool,
+    description: Option<String>,
 }
 
 impl Panel {
@@ -119,6 +121,8 @@ impl Browser {
             page: Page::Access,
             error: String::new(),
             saving: false,
+            queried: false,
+            description: None,
         });
         let window = w.window_handle();
         let task = cx
@@ -139,12 +143,50 @@ impl Browser {
                             }
                             panel.info = Some(Arc::new(info));
                             panel.reset(w, cx);
+                            s.identify_details(cx);
                         }
                         Err(e) => panel.error = format!("{e:#}"),
                     }
                     cx.notify();
                 })
             });
+        })
+        .detach();
+    }
+    fn identify_details(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self
+            .properties
+            .as_mut()
+            .filter(|p| p.page == Page::Details && !p.queried)
+        else {
+            return;
+        };
+        let Some(info) = &panel.info else {
+            return;
+        };
+        let [target] = info.targets.as_slice() else {
+            return;
+        };
+        if !target.meta.is_file() {
+            return;
+        }
+        panel.queried = true;
+        let key = panel.args.entity_id();
+        let path = target.path.clone();
+        let stamp = files::stamp(&target.meta);
+        let task = cx
+            .background_executor()
+            .spawn(async move { executable::describe(&path, stamp) });
+        cx.spawn(async move |view, cx| {
+            if let Some(description) = task.await {
+                let _ = view.update(cx, |s, cx| {
+                    if let Some(panel) = s.properties.as_mut().filter(|p| p.args.entity_id() == key)
+                    {
+                        panel.description = Some(description);
+                        cx.notify();
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -295,6 +337,7 @@ impl Browser {
                                     p.page = page;
                                     p.scroll = ScrollHandle::new();
                                 }
+                                s.identify_details(cx);
                                 cx.notify();
                             }),
                         ),
@@ -503,6 +546,35 @@ impl Browser {
                 }
                 Page::Details => {
                     for (k, (name, value)) in info.details.iter().enumerate() {
+                        if k == 0
+                            && let Some(description) = p.description.clone()
+                        {
+                            body = body.child(
+                                row()
+                                    .id("property-signature")
+                                    .flex_shrink_0()
+                                    .gap_2()
+                                    .p_2()
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(rgb(theme.hover)))
+                                    .child(small("Type").w(dp(104.)).flex_shrink_0())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(dp(12.))
+                                            .line_height(dp(18.))
+                                            .child(description.clone()),
+                                    )
+                                    .child(icon("copy", 13., theme.soft))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            description.clone(),
+                                        ))
+                                    }),
+                            );
+                            continue;
+                        }
                         let v = value.clone();
                         let hint = v.clone();
                         body = body.child(

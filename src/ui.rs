@@ -306,7 +306,10 @@ impl Browser {
                 {
                     ("file-cog", 0xb8a0f1)
                 }
-                _ => ("file-text", 0xb1bdce),
+                _ => self
+                    .probes
+                    .get(e, true)
+                    .map_or(("file-text", 0xb1bdce), |v| v.icon),
             }
         };
         icon(name, n, color).into_any_element()
@@ -1425,7 +1428,7 @@ impl Browser {
                         }
                         continue;
                     }
-                    Field::Kind => mount.map_or_else(|| e.kind(), |v| v.kind().into()),
+                    Field::Kind => mount.map_or_else(|| self.probes.kind(e), |v| v.kind().into()),
                     Field::Size => mount
                         .filter(|v| v.total > 0 && v.free.is_some())
                         .map_or_else(|| e.bytes(), |v| bytes(v.total)),
@@ -3336,7 +3339,7 @@ impl Browser {
                     .child(visual),
             );
             for (k, v) in [
-                ("Type", e.kind()),
+                ("Type", self.probes.kind(e)),
                 ("Size", e.bytes()),
                 ("Modified", e.date()),
             ] {

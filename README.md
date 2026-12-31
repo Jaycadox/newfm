@@ -145,7 +145,9 @@ For ELF programs and scripts with a shebang, **Launch** saves arguments, the wor
 
 ### Programs and terminals
 
-On local SSDs, NewFM checks the first four bytes of visible extensionless files and common Linux binary downloads such as AppImages. **+x** gives the file owner execute permission. Clicking it does not launch the program. Only enable executables you trust.
+On recognized local SSDs, NewFM identifies ambiguous files from up to 4 KiB of their contents. The Type column and inspector show compact labels such as **ELF · x86-64**. A background worker caches results until the file changes. Open **Properties → Details** for a copyable description from the optional `file` utility. Network shares, hard drives and unknown storage skip these extra reads.
+
+For ELF programs such as AppImages, **+x** gives the file owner execute permission. Clicking it does not launch the program. Only enable executables you trust.
 
 Open an executable to run it in its containing folder. The terminal appears on the first output to stdout or stderr. A command that finishes quickly leaves its output and exit code in the tab. If a program is silently waiting for input, open the dock with Ctrl+grave to reveal its tab.
 

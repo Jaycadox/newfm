@@ -248,15 +248,18 @@ impl Entry {
             regular: meta.is_some_and(|m| m.is_file()),
         }
     }
+    pub fn named_format(&self) -> bool {
+        matches!(
+            self.lower.as_str(),
+            "dockerfile" | "makefile" | "justfile" | ".gitignore" | ".env" | ".bashrc" | ".zshrc"
+        )
+    }
     pub fn kind(&self) -> String {
         if self.link {
             "Link".into()
         } else if self.dir {
             "Folder".into()
-        } else if matches!(
-            self.lower.as_str(),
-            "dockerfile" | "makefile" | "justfile" | ".gitignore" | ".env" | ".bashrc" | ".zshrc"
-        ) {
+        } else if self.named_format() {
             self.name.clone()
         } else if self.ext.is_empty() {
             "File".into()
