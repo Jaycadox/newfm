@@ -457,6 +457,16 @@ impl Browser {
     fn scaled_file_icon(&self, e: &Entry, base: f32, factor: f32, selected: bool) -> AnyElement {
         let n = base * factor;
         if e.dir {
+            if let Some(game) = self.steam.games.get(&e.path) {
+                if let Some(art) = &game.art {
+                    return img(art.clone())
+                        .size(dp(n))
+                        .flex_shrink_0()
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element();
+                }
+                return place_icon("disc", n);
+            }
             return folder_for(&self.places, &self.mounts, &e.path, n);
         }
         if thumbs::video(&e.ext) && base > 24. {

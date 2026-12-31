@@ -3,19 +3,22 @@ use super::*;
 use crate::layout::Side;
 use std::collections::HashMap;
 mod search;
+mod windows;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Search,
     Usage,
+    Windows,
 }
 use Kind::*;
 impl Kind {
-    pub const ALL: &'static [Self] = &[Search, Usage];
+    pub const ALL: &'static [Self] = &[Search, Usage, Windows];
     pub fn command(self) -> Cmd {
         match self {
             Search => SystemSearch,
             Usage => DiskUsage,
+            Windows => WindowsApps,
         }
     }
     pub fn title(self) -> &'static str {
@@ -28,12 +31,14 @@ impl Kind {
         match self {
             Search => "Search names · ext:pdf  size:>1m  path:work",
             Usage => "Filter items…",
+            Windows => "Executable path or search Steam games…",
         }
     }
 }
 #[derive(Default)]
 pub struct Tools {
     pages: HashMap<Kind, Page>,
+    wine: windows::Manager,
 }
 struct Page {
     input: Entity<InputState>,
@@ -41,15 +46,25 @@ struct Page {
     scroll: UniformListScrollHandle,
     selected: usize,
     report: search::Report,
+    fields: Vec<Entity<InputState>>,
+    body: ScrollHandle,
 }
 impl Tools {
     pub fn close(&mut self, k: Kind) {
         self.pages.remove(&k);
+        if k == Windows {
+            self.wine = Default::default();
+        }
     }
     pub fn focused(&self, w: &Window, cx: &App) -> Option<Kind> {
         self.pages
             .iter()
-            .find(|(_, p)| p.input.read(cx).focus_handle(cx).is_focused(w))
+            .find(|(_, p)| {
+                p.input.read(cx).focus_handle(cx).is_focused(w)
+                    || p.fields
+                        .iter()
+                        .any(|f| f.read(cx).focus_handle(cx).is_focused(w))
+            })
             .map(|(&k, _)| k)
     }
     pub fn focus(&self, k: Kind, w: &mut Window, cx: &mut Context<Browser>) {
@@ -144,6 +159,7 @@ impl Browser {
                 p.selected = 0;
                 match k {
                     Search | Usage => s.query_index(k, cx),
+                    Windows => {}
                 }
                 cx.notify();
             })
@@ -156,6 +172,8 @@ impl Browser {
                     scroll: UniformListScrollHandle::new(),
                     selected: 0,
                     report: Default::default(),
+                    fields: vec![],
+                    body: Default::default(),
                 },
             );
             self.workspace.add(target, item, side);
@@ -169,6 +187,7 @@ impl Browser {
             self.layout_select(item, w, cx);
         }
         match k {
+            Windows if new || path.is_some() => self.windows_load(path, w, cx),
             Search | Usage if new || path.is_some() => {
                 let root = path.unwrap_or_else(|| {
                     if k == Search {
@@ -197,9 +216,15 @@ impl Browser {
         if !self.workspace.active_here(w, Item::Tool(k)) {
             return false;
         }
+        let editing = self.tools.pages[&k]
+            .fields
+            .iter()
+            .any(|f| f.read(cx).focus_handle(cx).is_focused(w));
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         match key {
+            "escape" if editing => self.tools.focus(k, w, cx),
+            _ if editing => return true,
             "w" if m.control => self.layout_close(Item::Tool(k), w, cx),
             "tab" if m.control => self.layout_cycle(Item::Tool(k), m.shift, w, cx),
             "l" if m.control && m.shift => {
@@ -213,12 +238,16 @@ impl Browser {
             "f" if m.control => self.tools.pages[&k]
                 .input
                 .update(cx, |i, cx| i.select_all(w, cx)),
-            "escape" if !self.tools.pages[&k].text.is_empty() => self.tools.pages[&k]
-                .input
-                .update(cx, |i, cx| i.set_value("", w, cx)),
+            "escape" if !self.tools.pages[&k].text.is_empty() => {
+                self.set_tool_input(k, String::new(), w, cx);
+                if matches!(k, Search | Usage) {
+                    self.query_index(k, cx)
+                }
+            }
             _ => {
                 let used = match k {
                     Search | Usage => self.index_key(k, key, m, w, cx),
+                    Windows => self.windows_key(key, w, cx),
                 };
                 if !used {
                     return true;
@@ -265,6 +294,7 @@ impl Browser {
         let _ = w;
         let view = match k {
             Search | Usage => self.index_panel(k, width, cx),
+            Windows => self.windows_panel(width, cx),
         };
         div()
             .size_full()
@@ -291,4 +321,105 @@ impl Browser {
             self.tab_mut().created = Some(path)
         }
     }
+}
+
+impl Browser {
+    fn set_tool_input(&mut self, k: Kind, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        let p = self.tools.pages.get_mut(&k).unwrap();
+        p.text = text.clone();
+        p.selected = 0;
+        p.input.update(cx, |i, cx| i.set_value(text, w, cx));
+        cx.notify()
+    }
+    fn form_fields(
+        &mut self,
+        k: Kind,
+        fields: &[(&str, &str)],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools.pages.get_mut(&k).unwrap().fields = fields
+            .iter()
+            .map(|(placeholder, value)| {
+                cx.new(|cx| {
+                    let mut input = InputState::new(w, cx).context_menu(false);
+                    input.set_placeholder(placeholder.to_string(), w, cx);
+                    input.set_value(value.to_string(), w, cx);
+                    input
+                })
+            })
+            .collect()
+    }
+    fn form_value(&self, k: Kind, i: usize, cx: &App) -> String {
+        self.tools.pages[&k]
+            .fields
+            .get(i)
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+    fn form_field(&self, k: Kind, i: usize, title: &'static str) -> Div {
+        let Some(input) = self.tools.pages[&k].fields.get(i) else {
+            return div();
+        };
+        row()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(small(title).min_w(dp(83.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(dp(29.))
+                    .bg(rgb(palette().bar))
+                    .rounded(dp(4.))
+                    .px_1()
+                    .child(Input::new(input).appearance(false)),
+            )
+    }
+    fn tool_scroll(&self, k: Kind, body: Div, cx: &Context<Self>) -> Div {
+        let h = &self.tools.pages[&k].body;
+        let contents = body
+            .id(("tool-scroll", k as usize))
+            .track_scroll(h)
+            .size_full()
+            .overflow_y_scroll();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(self.viewport(Surface::Tools(k), Some(h), contents, cx))
+            .child(Scrollbar::vertical(h).id(("tools-scroll", k as usize)))
+    }
+}
+fn section(title: impl Into<SharedString>) -> Div {
+    row()
+        .h(dp(27.))
+        .flex_shrink_0()
+        .gap_2()
+        .child(small(title).font_weight(FontWeight::SEMIBOLD))
+}
+fn form_toggle(id: impl Into<ElementId>, title: &'static str, on: bool) -> Stateful<Div> {
+    row()
+        .id(id)
+        .px_1()
+        .gap_2()
+        .h(dp(29.))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .rounded(dp(4.))
+        .hover(|d| d.bg(rgb(palette().hover)))
+        .child(
+            row()
+                .size(dp(15.))
+                .rounded(dp(3.))
+                .border_1()
+                .border_color(rgb(if on { palette().accent } else { palette().soft }))
+                .when(on, |d| {
+                    d.bg(rgb(palette().accent))
+                        .child(icon("check", 13., 0xffffff))
+                }),
+        )
+        .child(div().truncate().child(title))
 }

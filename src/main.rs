@@ -23,10 +23,12 @@ mod paths;
 mod prefetch;
 mod properties;
 mod recycle;
+mod runner;
 mod safety;
 mod service;
 mod standby;
 mod startup;
+mod steam;
 mod storage;
 mod terminal;
 mod text;
@@ -241,6 +243,8 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = usize::MAX;
 struct Browser {
+    steam: Arc<steam::Steam>,
+    steam_ticket: Arc<()>,
     tools: ui::tools::Tools,
     database: ui::database_view::Database,
     picker_history: Vec<PickerPage>,
@@ -601,6 +605,8 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            steam: Arc::default(),
+            steam_ticket: Arc::new(()),
             tools: Default::default(),
             database: Default::default(),
             picker_history: Vec::new(),
@@ -704,6 +710,7 @@ impl Browser {
             }
         }
         sidebar.attach(&mut b, cx);
+        b.refresh_steam(cx);
         for (i, scan) in scans.into_iter().enumerate() {
             b.load_access(Some(i), true, false, Some(scan), cx)
         }
@@ -1048,6 +1055,9 @@ impl Browser {
         std::mem::swap(&mut next.forward, &mut t.forward);
         *t = next;
         self.message.clear();
+        if self.tab().path.ends_with("steamapps/common") {
+            self.refresh_steam(cx)
+        }
         self.load(self.active, true, cx)
     }
     fn open(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -1062,6 +1072,8 @@ impl Browser {
             self.archive_start(Cmd::Open, vec![p], w, cx)
         } else if let Some(index) = self.archives.member(&p).cloned() {
             self.archive_open_member(index, p, cx)
+        } else if runner::windows(e) {
+            self.launch_windows(p, w, cx)
         } else if e.mode & 0o111 != 0 && (e.regular || e.link) {
             self.launch_file(p, self.program_mode(w), cx)
         } else {

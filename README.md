@@ -51,6 +51,14 @@ Both tools share a scan for the same root. Scans skip nested mounts, avoid follo
 
 **Keep Home index** is off by default. Turning it on allows NewFM to store a compressed, user-private snapshot of names and sizes in the XDG cache on a local SSD. The background service refreshes it every six hours if enabled. Without the service, refreshes happen on demand. Turning it off removes the saved index.
 
+### Steam, Proton and Wine
+
+NewFM reads native, Flatpak and Snap Steam libraries from local Steam configuration. Registered libraries appear in Places. When artwork is available, game folders use cached icons. F5 refreshes the inventory. Sleeping and network libraries are inspected for game manifests only when you open them.
+
+Open an EXE or MSI normally, or choose **Windows launch options** to pick a runner, prefix, arguments, frame limit and compatibility switches. **Run** uses the current choices once. **Save** associates them with this file and its identity. Automatic mode prefers Steam for registered games and Wine for utilities. It can also use umu-run or an installed Proton build. Steam launches the registered title, including its configured launch options. Choose a direct runner to run a specific executable inside a game directory.
+
+**Proton & Wine** lists saved profiles, known prefixes, Steam titles and detected runners. Wine and UMU installation commands are shown for review on supported distributions and run in the embedded terminal. UMU may fetch the Steam runtime and Proton on first use. Applications inherit your user permissions. A separate Wine prefix separates settings and installed components and provides no security sandbox.
+
 ### SQLite preview
 
 Select a SQLite file and press Space. Click the table name to switch tables, click a column to toggle sort order, and click a cell to copy its displayed value. The arrows at the bottom page through columns and rows. Large text is shortened and binary values show their size. The viewer reads ordinary tables with a read-only connection and a query deadline. It does not evaluate views or load extensions.

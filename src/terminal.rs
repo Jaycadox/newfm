@@ -206,8 +206,17 @@ fn start(
     args: &[String],
     size: PtySize,
 ) -> anyhow::Result<Started> {
+    start_plan(dir, program, args, size, None)
+}
+fn start_plan(
+    dir: PathBuf,
+    program: Option<PathBuf>,
+    args: &[String],
+    size: PtySize,
+    plan: Option<&runner::Plan>,
+) -> anyhow::Result<Started> {
     let pair = portable_pty::native_pty_system().openpty(size)?;
-    let mut cmd = match &program {
+    let mut cmd = match plan.map(|p| &p.program).or(program.as_ref()) {
         Some(path) => CommandBuilder::new(path),
         None => CommandBuilder::new_default_prog(),
     };
@@ -221,6 +230,12 @@ fn start(
         }
     }
     cmd.args(args);
+    if let Some(p) = plan {
+        cmd.args(&p.args);
+        for (name, value) in &p.env {
+            cmd.env(name, value);
+        }
+    }
     cmd.cwd(&dir);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -551,6 +566,66 @@ enum Launch {
 impl Browser {
     pub fn program_mode(&self, w: &Window) -> LaunchMode {
         LaunchMode::Default(self.dock.dimensions(w, self.dock.share(self.dock.active)))
+    }
+    pub fn launch_plan(
+        &mut self,
+        plan: runner::Plan,
+        title: PathBuf,
+        mode: ProgramTerminal,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let size = self.dock.dimensions(w, self.dock.share(self.dock.active));
+        let task = cx.background_executor().spawn(async move {
+            if let Some(prefix) = plan.env.get("WINEPREFIX") {
+                let base = xdg("XDG_DATA_HOME", ".local/share").join("prefixes");
+                if std::path::Path::new(prefix).starts_with(&base) {
+                    fs::create_dir_all(&base)?;
+                }
+            }
+            if mode == ProgramTerminal::Never {
+                use std::{os::unix::process::CommandExt, process::Stdio};
+                let mut command = Command::new(&plan.program);
+                Self::host_environment(&mut command);
+                let mut child = command
+                    .envs(&plan.env)
+                    .args(&plan.args)
+                    .current_dir(plan.cwd)
+                    .process_group(0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok::<_, anyhow::Error>(None);
+            }
+            let mut job = start_plan(plan.cwd.clone(), Some(title), &[], size, Some(&plan))?;
+            job.shell.revealed = mode == ProgramTerminal::Always;
+            Ok(Some(job))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |s, cx| {
+                match result {
+                    Ok(Some(job)) => s.dock.attach(job, false, cx),
+                    Ok(None) => {}
+                    Err(e) => s.message = format!("Could not start program · {e:#}"),
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    pub fn tool_command(
+        &mut self,
+        plan: runner::Plan,
+        title: &str,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.launch_plan(plan, title.into(), ProgramTerminal::Always, w, cx)
     }
     pub fn launch_file(&mut self, path: PathBuf, mode: LaunchMode, cx: &mut Context<Self>) {
         self.animate_open(&path, cx);

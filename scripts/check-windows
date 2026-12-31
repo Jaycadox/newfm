@@ -1,0 +1,53 @@
+# Use a read-only fixture runner. No external games, clients or installers.
+(
+export HOME="$tmp/win-home" XDG_DATA_HOME="$tmp/win-data" XDG_CONFIG_HOME="$tmp/win-config"
+client="$HOME/.local/share/Steam"
+common="$client/steamapps/common"
+mkdir -p "$tmp/win-bin" "$HOME/Tools" "$common/Sample Game" "$client/appcache/librarycache/42" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true,"program_terminal":"Never"}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+printf '"AppState" { "appid" "42" "installdir" "Sample Game" "name" "Sample Game" }' > "$client/steamapps/appmanifest_42.acf"
+magick -size 32x32 xc:'#3aee7f' "$client/appcache/librarycache/42/1111111111111111111111111111111111111111.jpg"
+python - "$HOME/Tools/Test Utility.exe" <<'PY'
+import sys
+data=bytearray(100)
+data[:2]=b'MZ'
+data[60]=64
+data[64:66]=b'PE'
+open(sys.argv[1],'wb').write(data)
+PY
+cat >"$tmp/win-bin/wine" <<'SCRIPT'
+#!/bin/sh
+printf '%s\n' "$WINEPREFIX" "$@" "$DXVK_HUD" >"$HOME/wine-call"
+SCRIPT
+chmod +x "$tmp/win-bin/wine"
+PATH="$tmp/win-bin:$PATH" "$app" "$HOME/Tools" >windows.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+win_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
+win_keys -k Return
+grep -Fx "$XDG_DATA_HOME/newfm/prefixes/Windows" "$HOME/wine-call"
+grep -Fx "$HOME/Tools/Test Utility.exe" "$HOME/wine-call"
+win_keys -M ctrl -k p -m ctrl -s 200 -d 15 'windows launch' -s 200 -k Return
+grim win-manager.png
+click_at 698 308
+click_at 1283 52
+sleep .4
+grim win-save.png
+cat windows.log
+grep -q '"hud":true' "$XDG_CONFIG_HOME"/newfm/windows/*
+click_at 1334 52
+sleep .4
+grep -q 'fps,frametimes' "$HOME/wine-call"
+click_at 401 53
+win_keys -M ctrl -k w -m ctrl
+click_at 61 114
+sleep .55
+grim steam-library.png
+python - <<'CHECK'
+from PIL import Image
+im=Image.open('steam-library.png')
+assert any(g>210 and r<100 and b<150 for r,g,b in im.convert('RGB').crop((197,55,250,150)).getdata())
+CHECK
+cat windows.log
+)

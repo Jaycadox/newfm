@@ -54,6 +54,8 @@ commands! {
 
  Home,"Home folder","house","alt-home";
  Pin,"Toggle bookmark","bookmark","ctrl-d";
+ WindowsApps,"Proton & Wine","application","";
+ WindowsOptions,"Windows launch options…","application","";
  SystemSearch,"System search","search","ctrl-shift-f";
  DiskUsage,"Disk usage","hard-drive","";
  Storage,"Storage","hard-drive","ctrl-shift-d";
@@ -163,6 +165,7 @@ impl Browser {
             Some(_) => &[
                 Open,
                 RestoreTrash,
+                WindowsOptions,
                 OpenArchive,
                 OpenTab,
                 OpenPane,
@@ -770,6 +773,14 @@ impl Browser {
             return;
         }
         match a {
+            WindowsApps | WindowsOptions => {
+                let path = self
+                    .tab()
+                    .inspected()
+                    .filter(|e| runner::windows(e))
+                    .map(|e| e.path.clone());
+                self.open_tool(ui::tools::Kind::Windows, Side::Tab, path, w, cx)
+            }
             SystemSearch => self.open_tool(ui::tools::Kind::Search, Side::Tab, None, w, cx),
             DiskUsage => self.open_tool(
                 ui::tools::Kind::Usage,
@@ -1045,7 +1056,10 @@ impl Browser {
                 self.persist(cx);
                 self.reproject(cx)
             }
-            Refresh => self.reload_folder(idx, cx),
+            Refresh => {
+                self.refresh_steam(cx);
+                self.reload_folder(idx, cx)
+            }
             Grid | List => {
                 self.settings.set_grid(&dir, a == Grid);
                 for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {
@@ -1626,6 +1640,10 @@ impl Browser {
 impl Cmd {
     pub fn details(self) -> (&'static str, &'static str) {
         match self {
+            WindowsApps | WindowsOptions => (
+                "Tools",
+                "Select runners, prefixes and game compatibility options.",
+            ),
             SystemSearch => (
                 "Tools",
                 "Search across a local filesystem by name, size, extension or path.",
@@ -1748,6 +1766,7 @@ impl Browser {
             {
                 false
             }
+            WindowsOptions => n == 1 && !inside && t.inspected().is_some_and(runner::windows),
             OpenArchive => archive,
             ExtractHere | ExtractTo | ExtractFolderHere | ExtractFolderTo => archive && !inside,
             Compress => n > 0 && !inside,
