@@ -1,5 +1,6 @@
 mod commands;
 mod files;
+mod git;
 mod icons;
 mod motion;
 mod prefetch;
@@ -35,6 +36,8 @@ struct Visit {
     pin_scroll: UniformListScrollHandle,
 }
 struct Tab {
+    git: Option<Arc<git::Repo>>,
+    git_ticket: Arc<()>,
     path: PathBuf,
     back: Vec<Visit>,
     forward: Vec<Visit>,
@@ -61,6 +64,8 @@ impl Tab {
             path,
             grid,
             zoom: [1.; 2],
+            git: None,
+            git_ticket: Arc::new(()),
             back: vec![],
             forward: vec![],
             data: Arc::default(),
@@ -154,6 +159,9 @@ fn standard_places() -> Vec<(String, &'static str, PathBuf)> {
 }
 const PREVIEW: usize = 2;
 struct Browser {
+    scrub: video::Scrub,
+    git_page: usize,
+    git_wait: bool,
     edit_names: HashSet<String>,
     full: bool,
     restore_full: bool,
@@ -341,6 +349,13 @@ impl Browser {
                         for i in 0..s.panes.len() {
                             if changed.contains(&s.panes[i].tab().path) {
                                 s.load(i, true, cx)
+                            } else if s.panes[i]
+                                .tab()
+                                .git
+                                .as_ref()
+                                .is_some_and(|g| changed.contains(&g.git_dir))
+                            {
+                                s.refresh_git(i, s.dialog == Some(Cmd::Git) && i == s.active, cx)
                             }
                         }
                     })
@@ -356,6 +371,9 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            scrub: Default::default(),
+            git_page: 0,
+            git_wait: false,
             edit_names: Default::default(),
             full: false,
             restore_full: false,
@@ -442,11 +460,20 @@ impl Browser {
                 .iter()
                 .map(|p| p.tab().path.clone())
                 .chain(self.folder_preview.iter().map(|t| t.path.clone()))
+                .chain(
+                    self.panes
+                        .iter()
+                        .filter_map(|p| p.tab().git.as_ref().map(|g| g.git_dir.clone())),
+                )
                 .collect(),
         );
     }
     fn load_target(&mut self, target: Option<usize>, rescan: bool, cx: &mut Context<Self>) {
         self.watch_visible();
+        if rescan {
+            let i = target.unwrap_or(PREVIEW);
+            self.refresh_git(i, self.dialog == Some(Cmd::Git) && i == self.active, cx)
+        }
         self.serial += 1;
         let req = self.serial;
         let t = match target {
@@ -602,6 +629,7 @@ impl Browser {
         cx.notify()
     }
     fn go(&mut self, path: PathBuf, history: bool, cx: &mut Context<Self>) {
+        self.scrub.clear(cx);
         let grid = self.settings.grid_for(&path);
         let t = self.tab_mut();
         if history && path != t.path {

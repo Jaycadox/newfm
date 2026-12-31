@@ -299,3 +299,53 @@ def files(name):
 assert files("bottom")!=files("bottom-spring")
 assert files("bottom")==files("bottom-settled")
 PY
+# Exercise the repository panel against real staged, dirty and ignored files.
+(
+    cd "$HOME/Documents"
+    git init -q -b fixture
+    printf 'sub-002/\n' >.gitignore
+    git add .gitignore demo.rs
+    git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "Import demo"
+    echo "// staged" >>demo.rs
+    git add demo.rs
+    echo "// local" >>demo.rs
+)
+sleep .5
+wtype -k Shift_L -s 100 -M ctrl -k g -m ctrl -s 550
+grim git.png
+click_at 485 194
+grim git-history.png
+wtype -k Shift_L -s 100 -k Escape -s 200 -M ctrl -k n -m ctrl -s 180 -d 20 'example.rs' -s 150
+grim draft-rust.png
+wtype -k Shift_L -s 80 -k BackSpace -k BackSpace -d 25 'py' -s 160
+grim draft-python.png
+wtype -k Shift_L -s 100 -k Escape
+python - <<'PY'
+from PIL import Image
+def draft(name):
+    return Image.open(name+".png").crop((198,95,228,126)).tobytes()
+assert draft("draft-rust") != draft("draft-python"), "stale draft icon"
+PY
+# Use the builder's local SSD for hover reads, since /tmp may be tmpfs.
+kill "$pid"; wait "$pid" || true
+local_dir=$(mktemp -d "$PWD/media.XXXXXXXX")
+cp "$HOME/Documents/movie.mp4" "$local_dir/test.mp4"
+"$app" "$local_dir" >"$tmp/log3" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 350
+move_cursor 229 126
+sleep .65
+grim scrub-start.png
+move_cursor 333 126
+sleep .55
+grim scrub-end.png
+cat "$tmp/log3"
+python - <<'PY'
+from PIL import Image, ImageChops
+def thumb(name):
+    return Image.open(name+".png").convert("RGB").crop((224,104,336,145))
+a,b=thumb("scrub-start"),thumb("scrub-end")
+assert ImageChops.difference(a,b).getbbox(),"hover position did not seek"
+PY
+rm -rf -- "$local_dir"

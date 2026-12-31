@@ -693,8 +693,12 @@ impl Browser {
         } else {
             e.name.clone()
         };
+        let git = t.git.as_ref().and_then(|g| g.files.get(&e.path)).copied();
         let scale = t.scale();
         let mut cell = div()
+            .when(git.is_some_and(|state| state.ignored) && !selected, |d| {
+                d.opacity(0.46)
+            })
             .text_size(px((12.5 * scale).clamp(11., 19.)))
             .min_w_0()
             .flex_1()
@@ -711,6 +715,7 @@ impl Browser {
                 })
                 .border_color(rgba((self.accent() << 8) | 0xb0))
             });
+        let scrub_view = entity.clone();
         let hover = entity.clone();
         let hover_path = e.path.clone();
         let middle = entity.clone();
@@ -789,7 +794,10 @@ impl Browser {
                     });
                 });
         }
-        let thumb = if !self.settings.no_previews {
+        let active_scrub = self.scrub.path.as_ref() == Some(&e.path) && self.scrub.frame.is_some();
+        let thumb = if active_scrub {
+            self.scrub.frame.clone()
+        } else if !self.settings.no_previews {
             self.thumbs.get(e)
         } else {
             None
@@ -869,6 +877,21 @@ impl Browser {
         };
         wrapper.child(
             content
+                .when_some(git.filter(|g| !g.ignored), |d, g| {
+                    d.relative().child(
+                        row()
+                            .absolute()
+                            .left(px(2.))
+                            .top(px(3.))
+                            .gap(px(1.))
+                            .when(g.staged, |d| {
+                                d.child(div().w(px(3.)).h(px(12.)).bg(rgb(0x72d795)))
+                            })
+                            .when(g.modified || g.new || g.conflict, |d| {
+                                d.child(div().w(px(3.)).h(px(12.)).bg(rgb(g.color())))
+                            }),
+                    )
+                })
                 .id((
                     match i {
                         0 => "left-entry",
@@ -877,6 +900,59 @@ impl Browser {
                     },
                     j,
                 ))
+                .when(thumbs::video(&e.ext) && !self.settings.no_previews, |d| {
+                    let bounds =
+                        std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+                    let b = bounds.clone();
+                    let path = e.path.clone();
+                    d.relative()
+                        .child(
+                            canvas(move |area, _, _| b.set(area), |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        )
+                        .when(active_scrub, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .w(relative(self.scrub.pos))
+                                    .h(px(2.))
+                                    .bg(rgb(0x25bdea)),
+                            )
+                            .when(t.grid, |d| {
+                                d.child(
+                                    small(format!(
+                                        "{}:{:02}",
+                                        self.scrub.seconds as usize / 60,
+                                        self.scrub.seconds as usize % 60
+                                    ))
+                                    .absolute()
+                                    .top_1()
+                                    .right_1()
+                                    .bg(rgba(0x111314cc))
+                                    .text_color(rgb(TEXT))
+                                    .px_1(),
+                                )
+                            })
+                        })
+                        .on_mouse_move(move |ev, _, cx| {
+                            let area = bounds.get();
+                            if ev.pressed_button.is_none() && area.size.width > px(0.) {
+                                let pos = (f32::from(ev.position.x - area.origin.x)
+                                    / f32::from(area.size.width))
+                                .clamp(0., 1.);
+                                let _ =
+                                    scrub_view.update(cx, |s, cx| s.scrub.hover(&path, pos, cx));
+                            }
+                        })
+                })
+                .when_some(git, |d, g| {
+                    d.tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(g.label()).build(w, cx)
+                    })
+                })
                 .on_hover(move |inside, _, cx| {
                     let _ = hover.update(cx, |s, cx| {
                         if *inside {
@@ -885,7 +961,10 @@ impl Browser {
                                 s.anticipate(i, j, cx)
                             }
                         } else if s.warm.hover.as_ref() == Some(&hover_path) {
-                            s.warm.hover = None
+                            s.warm.hover = None;
+                            if s.scrub.path.as_ref() == Some(&hover_path) {
+                                s.scrub.clear(cx)
+                            }
                         }
                     });
                 })
@@ -1138,6 +1217,35 @@ impl Browser {
                             }),
                         ),
                 )
+                .when_some(t.git.clone(), |d, g| {
+                    let title = format!("{}   {}   {}", g.branch, g.ahead, g.last);
+                    d.child(
+                        row()
+                            .id(("branch", i))
+                            .gap_1()
+                            .cursor_pointer()
+                            .max_w(px(150.))
+                            .hover(|d| d.bg(rgb(HOVER)))
+                            .tooltip(move |w, cx| {
+                                gpui::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
+                            })
+                            .child(icon("source-branch", 14., 0x88cba3))
+                            .child(small(g.branch.clone()).text_color(rgb(TEXT)))
+                            .child(small(if g.changes.is_empty() {
+                                String::new()
+                            } else {
+                                g.changes.len().to_string()
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.active = i;
+                                    s.run(Git, w, cx)
+                                }),
+                            ),
+                    )
+                })
                 .child(small(status).flex_1().text_color(rgb(TEXT)))
                 .child(icon("folder", 14., SOFT))
                 .child(small(dirs.to_string()))
@@ -1566,6 +1674,9 @@ impl Browser {
         body.into_any_element()
     }
     fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
+        if a == Git {
+            return self.git_panel(w, cx);
+        }
         if let Some(pos) = self.context_at {
             return self.context_menu(pos, w, cx);
         }
@@ -2764,5 +2875,208 @@ impl Browser {
                 .nth(col)
                 .map_or(content.len(), |p| p.0),
         )
+    }
+}
+impl Browser {
+    fn git_panel(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let t = self.tab();
+        let repo = t.git.as_ref();
+        let mut panel = col()
+            .w(px((f32::from(w.viewport_size().width) - 40.).min(810.)))
+            .h(px((f32::from(w.viewport_size().height) - 54.).min(565.)))
+            .bg(rgb(0x191b1c))
+            .border_1()
+            .border_color(rgb(LINE))
+            .shadow_lg()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
+            .child(
+                strip()
+                    .px_3()
+                    .gap_2()
+                    .child(icon("source-branch", 17., 0x86d6ad))
+                    .child(div().child(repo.map_or("Git".into(), |g| g.branch.clone())))
+                    .child(
+                        small(
+                            repo.map_or(String::new(), |g| format!("{}   {}", g.upstream, g.ahead)),
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        button("git-refresh")
+                            .child(icon("refresh-cw", 15., TEXT))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, _, cx| s.refresh_git(s.active, true, cx)),
+                            ),
+                    )
+                    .child(
+                        button("close-git")
+                            .child(icon("x", 15., TEXT))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                navigation().gap_1().px_2().children(
+                    ["Changes", "File history", "History", "Worktrees"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(page, name)| {
+                            let enabled = page != 1 || t.inspected().is_some();
+                            row()
+                                .id(("git-page", page))
+                                .px_2()
+                                .h_full()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(rgb(HOVER)))
+                                .when(self.git_page == page, |d| d.bg(self.tint()))
+                                .when(!enabled, |d| d.opacity(0.4))
+                                .child(name)
+                                .when(enabled, |d| {
+                                    d.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, _, _, cx| {
+                                            s.git_page = page;
+                                            s.refresh_git(s.active, true, cx);
+                                            cx.notify()
+                                        }),
+                                    )
+                                })
+                        }),
+                ),
+            );
+        let mut body = col()
+            .id(("git-scroll", self.git_page))
+            .p_2()
+            .flex_1()
+            .overflow_y_scroll();
+        if self.git_wait {
+            body = body.child(small("Reading repository…"))
+        } else if let Some(g) = repo {
+            let line = |j: usize| {
+                row()
+                    .id(("git-row", j))
+                    .px_2()
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .hover(|d| d.bg(rgb(HOVER)))
+            };
+            match self.git_page {
+                0 => {
+                    if g.changes.is_empty() {
+                        body = body.child(small("Working tree clean").p_2())
+                    }
+                    for (j, (p, state)) in g.changes.iter().take(1000).enumerate() {
+                        let dst = p.clone();
+                        body = body.child(
+                            line(j)
+                                .cursor_pointer()
+                                .child(
+                                    small(state.label())
+                                        .text_color(rgb(state.color()))
+                                        .w(px(130.)),
+                                )
+                                .child(div().flex_1().truncate().child(
+                                    p.strip_prefix(&g.root).unwrap_or(p).display().to_string(),
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _, w, cx| {
+                                        s.dismiss(w, cx);
+                                        if let Some(parent) = dst.parent() {
+                                            s.go(parent.to_owned(), true, cx);
+                                            s.tab_mut().selection = HashSet::from([dst.clone()]);
+                                        }
+                                    }),
+                                ),
+                        );
+                    }
+                    if g.changes.len() > 1000 {
+                        body = body.child(small("Showing the first 1,000 changes"))
+                    }
+                }
+                1 | 2 => {
+                    if let Some(p) = &g.scope {
+                        body = body.child(small(p.display().to_string()).p_2())
+                    }
+                    if g.history.is_empty() {
+                        body = body.child(small("No commits yet").p_2())
+                    }
+                    for (j, (hash, when, author, title)) in g.history.iter().enumerate() {
+                        let id = hash.clone();
+                        body = body.child(
+                            line(j)
+                                .cursor_pointer()
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new("Copy commit ID")
+                                        .build(w, cx)
+                                })
+                                .child(
+                                    small(hash.clone())
+                                        .font_family(mono(w))
+                                        .text_color(rgb(0x87c5ef))
+                                        .w(px(82.)),
+                                )
+                                .child(div().truncate().flex_1().child(title.clone()))
+                                .child(small(author.clone()).w(px(124.)))
+                                .child(small(when.clone()).w(px(110.)))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
+                                }),
+                        );
+                    }
+                }
+                _ => {
+                    for (j, (path, branch)) in g.worktrees.iter().enumerate() {
+                        let dst = path.clone();
+                        body = body.child(
+                            line(j)
+                                .cursor_pointer()
+                                .child(icon("source-repository", 15., SOFT))
+                                .child(div().w(px(156.)).truncate().child(branch.clone()))
+                                .child(small(path.display().to_string()).flex_1())
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _, w, cx| {
+                                        s.dismiss(w, cx);
+                                        s.new_tab(dst.clone(), cx)
+                                    }),
+                                ),
+                        );
+                    }
+                }
+            }
+            panel = panel.child(body).child(
+                footer()
+                    .px_3()
+                    .child(small(g.last.clone()).flex_1())
+                    .child(small(g.root.display().to_string()).max_w(px(270.))),
+            );
+            return div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(panel);
+        } else {
+            body = body.child(small("No Git repository available here").p_2())
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel.child(body))
     }
 }

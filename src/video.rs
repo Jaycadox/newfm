@@ -89,7 +89,7 @@ impl Player {
                 0.
             };
             thread::spawn(move || {
-                if let Err(err) = play(path, width, mute, start, rx, &out) {
+                if let Err(err) = play(path, width, mute, start, rx, &out, None) {
                     let _ = out.send_blocking(Update::Error(err.to_string()));
                 }
             });
@@ -145,6 +145,7 @@ fn play(
     start: f64,
     rx: mpsc::Receiver<Control>,
     out: &async_channel::Sender<Update>,
+    scrub: Option<std::sync::Weak<std::sync::atomic::AtomicU32>>,
 ) -> Result<()> {
     use libloading::Library;
     static LIB: std::sync::OnceLock<Option<Library>> = std::sync::OnceLock::new();
@@ -208,6 +209,11 @@ fn play(
         ] {
             mpv_set_option_string(ctx, k.as_ptr(), v.as_ptr());
         }
+        if scrub.is_some() {
+            mpv_set_option_string(ctx, c"pause".as_ptr(), c"yes".as_ptr());
+            mpv_set_option_string(ctx, c"audio".as_ptr(), c"no".as_ptr());
+            mpv_set_option_string(ctx, c"sub".as_ptr(), c"no".as_ptr());
+        }
         if start > 0. {
             let value = CString::new(start.to_string())?;
             mpv_set_option_string(ctx, c"start".as_ptr(), value.as_ptr());
@@ -237,7 +243,28 @@ fn play(
         ensure!(command(&[c"loadfile", &file]) >= 0, "Cannot open video");
         let mut decoded = false;
         let mut dirty = false;
+        let mut previous = u32::MAX;
+        let mut last = Instant::now() - Duration::from_secs(1);
         loop {
+            if let Some(token) = &scrub {
+                let Some(latest) = token.upgrade() else {
+                    return Ok(());
+                };
+                let wanted = latest.load(std::sync::atomic::Ordering::Relaxed);
+                if wanted != previous && last.elapsed() > Duration::from_millis(55) {
+                    let duration = number(c"duration");
+                    if duration > 0. {
+                        let pos = CString::new(
+                            (duration * want_fraction(wanted))
+                                .min((duration - 0.07).max(0.))
+                                .to_string(),
+                        )?;
+                        command(&[c"seek", &pos, c"absolute+exact"]);
+                        previous = wanted;
+                        last = Instant::now()
+                    }
+                }
+            }
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
                     Control::Stop => return Ok(()),
@@ -313,4 +340,79 @@ fn play(
         mpv_terminate_destroy(ctx);
     }
     result
+}
+
+fn want_fraction(v: u32) -> f64 {
+    v as f64 / 256.
+}
+#[derive(Default)]
+pub struct Scrub {
+    pub path: Option<PathBuf>,
+    pub frame: Option<Arc<RenderImage>>,
+    pub pos: f32,
+    pub seconds: f64,
+    target: Arc<std::sync::atomic::AtomicU32>,
+}
+impl Scrub {
+    pub fn clear(&mut self, cx: &mut Context<Browser>) {
+        if let Some(frame) = self.frame.take() {
+            cx.drop_image(frame, None);
+            cx.notify()
+        }
+        *self = Self::default();
+    }
+    pub fn hover(&mut self, path: &PathBuf, pos: f32, cx: &mut Context<Browser>) {
+        use std::sync::atomic::Ordering;
+        if self.path.as_ref() == Some(path) {
+            self.pos = pos;
+            self.target
+                .store((pos * 256.).round() as u32, Ordering::Relaxed);
+            if self.frame.is_some() {
+                cx.notify()
+            }
+            return;
+        }
+        self.clear(cx);
+        self.path = Some(path.clone());
+        self.pos = pos;
+        self.target
+            .store((pos * 256.).round() as u32, Ordering::Relaxed);
+        let token = Arc::downgrade(&self.target);
+        let file = path.clone();
+        let check = token.clone();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            if token.strong_count() == 0 {
+                return;
+            }
+            let (out, updates) = async_channel::bounded(2);
+            thread::spawn(move || {
+                if check.strong_count() == 0 || !prefetch::local(&file) {
+                    return;
+                }
+                let (_tx, rx) = mpsc::channel();
+                let _ = play(file, 384, true, 0., rx, &out, Some(check));
+            });
+            while let Ok(Update::Frame(frame, seconds, _)) = updates.recv().await {
+                if token.strong_count() == 0 {
+                    break;
+                }
+                if view
+                    .update(cx, |s, cx| {
+                        if let Some(old) = s.scrub.frame.replace(frame) {
+                            cx.drop_image(old, None)
+                        }
+                        s.scrub.seconds = seconds;
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
 }

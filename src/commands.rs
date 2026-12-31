@@ -34,6 +34,7 @@ commands! {
  CopyPath,"Copy path","link","ctrl-shift-c";
  Trash,"Move to trash","trash-2","delete";
  PinPreview,"Pin preview","pin","shift-space";
+ Git,"Git changes and history","source-branch","ctrl-g";
  Info,"Toggle inspector","panel-right","space";
  Select,"Select all","check-check","ctrl-a";
  Other,"Open folder in other pane","columns-2","ctrl-enter";
@@ -322,6 +323,11 @@ impl Browser {
             return;
         }
         match a {
+            Git => {
+                self.git_page = 0;
+                self.dialog = Some(Git);
+                self.refresh_git(idx, true, cx)
+            }
             PinPreview => {
                 if let Some(e) = self.tab().inspected().cloned() {
                     self.pinned = Some(e);
@@ -801,6 +807,7 @@ impl Cmd {
             CopyPath => ("Edit", "Copy absolute paths to the system clipboard."),
             Trash => ("File", "Send selected items to the desktop trash."),
             PinPreview => ("File", "Keep this preview while browsing other items."),
+            Git => ("Tools", "Branch, staged changes, history and worktrees."),
             Info => ("File", "Show the preview, location and metadata."),
             Select => ("Edit", "Select every visible entry."),
             Other => ("Folder", "Open the selected folder in the opposite pane."),
