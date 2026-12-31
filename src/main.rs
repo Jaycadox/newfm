@@ -234,6 +234,9 @@ fn watch_dirs() -> (
                     && !e.kind.is_access()
                 {
                     for path in e.paths {
+                        if transfer::staging(&path) {
+                            continue;
+                        }
                         if let Some(dir) = path.parent() {
                             let _ = events.try_send(dir.to_owned());
                         }

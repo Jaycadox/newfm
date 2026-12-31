@@ -497,12 +497,39 @@ impl Browser {
         self.dialog = Some(Cmd::Storage);
 
         cx.notify();
+        let detached = v.path.clone();
         let v = v.clone();
         let task = cx.background_executor().spawn(async move { change(&v) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
+                if result.is_ok()
+                    && let Some(root) = detached
+                {
+                    // A former mountpoint can now be an ordinary writable directory.
+                    // Keep open tabs from silently writing to the underlying filesystem.
+                    let home = home();
+                    for pane in &mut s.panes {
+                        for t in &mut pane.tabs {
+                            if t.path.starts_with(&root) {
+                                *t = Tab::new(home.clone(), s.settings.grid_for(&home));
+                            }
+                            t.back.retain(|v| !v.path.starts_with(&root));
+                            t.forward.retain(|v| !v.path.starts_with(&root));
+                        }
+                    }
+                    if s.pinned.as_ref().is_some_and(|e| e.path.starts_with(&root)) {
+                        s.pinned = None;
+                        s.inspector = false
+                    }
+                    s.cache.retain(|c| !c.path.starts_with(&root));
+                    for i in 0..s.panes.len() {
+                        if s.panes[i].tab().request == 0 {
+                            s.load(i, true, cx)
+                        }
+                    }
+                }
                 s.storage_note = result.unwrap_or_else(|e| format!("{e:#}"));
                 s.message = s.storage_note.clone();
                 let _ = s.storage_refresh.send(());

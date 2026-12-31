@@ -269,7 +269,10 @@ pub fn scan(path: &Path, live: impl Fn() -> bool, preview: impl Fn(&[Entry])) ->
         if all.len() == 256 {
             preview(&all)
         }
-        all.push(Entry::read(item?.path()))
+        let path = item?.path();
+        if !crate::transfer::staging(&path) {
+            all.push(Entry::read(path))
+        }
     }
     Ok(Arc::new(all))
 }

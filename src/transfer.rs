@@ -13,6 +13,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Only suppress our own live temporary files. Never hide unrelated dotfiles.
+static STAGING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+struct Staging(PathBuf);
+impl Staging {
+    fn register(path: &Path) -> Self {
+        STAGING.lock().unwrap().push(path.to_owned());
+        Self(path.to_owned())
+    }
+}
+impl Drop for Staging {
+    fn drop(&mut self) {
+        STAGING.lock().unwrap().retain(|p| p != &self.0)
+    }
+}
+pub fn staging(p: &Path) -> bool {
+    p.file_name()
+        .is_some_and(|n| n.as_encoded_bytes().starts_with(b".newfm-"))
+        && STAGING.lock().unwrap().iter().any(|v| v == p)
+}
 #[derive(Default)]
 pub struct Progress {
     total: AtomicU64,
@@ -84,6 +103,7 @@ impl Progress {
             let mut temp = tempfile::Builder::new()
                 .prefix(".newfm-")
                 .tempfile_in(dst.parent().context("Missing destination")?)?;
+            let _stage = Staging::register(temp.path());
             let mut remaining = m.len();
             while remaining > 0 {
                 self.check()?;
