@@ -336,7 +336,16 @@ impl Browser {
             Up => t.path.parent().is_none(),
             _ => false,
         };
+        let destination = match a {
+            Back => t.back.last().map(|v| v.path.as_path()),
+            Forward => t.forward.last().map(|v| v.path.as_path()),
+            Up => t.path.parent(),
+            _ => None,
+        };
         button((a.key(), i))
+            .when_some(destination, |d, p| {
+                d.on_hover(prefetch::hover(cx.weak_entity(), p.to_owned(), None))
+            })
             .tooltip(move |w, cx| {
                 gpui::component::tooltip::Tooltip::new(format!("{}    {}", a.name(), key_label(a)))
                     .build(w, cx)
@@ -436,6 +445,7 @@ impl Browser {
                         .gap_2()
                         .cursor_pointer()
                         .id((section, index))
+                        .on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
                         .hover(|s| s.bg(rgb(HOVER)))
                         .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
                         .child(if section == "Bookmarks" {
@@ -692,6 +702,9 @@ impl Browser {
                     .text_color(rgb(if j == 0 { TEXT } else { SOFT }))
                     .id((if i == 0 { "crumb-l" } else { "crumb-r" }, j))
                     .hover(|s| s.bg(rgb(HOVER)))
+                    .when(j > 0, |d| {
+                        d.on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
+                    })
                     .child(label(p))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1270,21 +1283,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new(g.label()).build(w, cx)
                     })
                 })
-                .on_hover(move |inside, _, cx| {
-                    let _ = hover.update(cx, |s, cx| {
-                        if *inside {
-                            if s.warm.hover.as_ref() != Some(&hover_path) {
-                                s.warm.hover = Some(hover_path.clone());
-                                s.anticipate(i, j, cx)
-                            }
-                        } else if s.warm.hover.as_ref() == Some(&hover_path) {
-                            s.warm.hover = None;
-                            if s.scrub.path.as_ref() == Some(&hover_path) {
-                                s.scrub.clear(cx)
-                            }
-                        }
-                    });
-                })
+                .on_hover(prefetch::hover(hover, hover_path, Some((i, j))))
                 .on_drag(payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
                 .external_drag_payload(|drag: &Dragged, _, _| {
                     Some(ExternalDragPayload::Files(FileDragPaths::new([(
@@ -2325,6 +2324,7 @@ impl Browser {
                         if location {
                             let p = dirs[i].clone();
                             return line
+                                .on_hover(prefetch::hover(view.clone(), p.clone(), None))
                                 .child(folder_for(&places, &p, 16.))
                                 .child(div().flex_1().truncate().child(label(&p)))
                                 .on_mouse_down(MouseButton::Left, move |ev, w, cx| {

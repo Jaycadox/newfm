@@ -73,31 +73,144 @@ pub fn local(path: &Path) -> bool {
     }
     true
 }
+const HOVER_DELAY: Duration = Duration::from_millis(100);
+
 #[derive(Default)]
 pub struct Warm {
     pub selected: Option<(PathBuf, i64)>,
-    pub hover: Option<PathBuf>,
-    ticket: Arc<()>,
+    selection: Arc<()>,
+    hover: Option<(PathBuf, Arc<()>)>,
 }
+
+impl Warm {
+    fn enter(&mut self, path: &Path) -> std::sync::Weak<()> {
+        let ticket = Arc::new(());
+        let token = Arc::downgrade(&ticket);
+        self.hover = Some((path.to_owned(), ticket));
+        token
+    }
+
+    fn leave(&mut self, path: &Path) {
+        // GPUI can deliver the old row's leave after the new row's enter.
+        if self.hover.as_ref().is_some_and(|(p, _)| p == path) {
+            self.hover = None;
+        }
+    }
+}
+
+// Resolve virtualized rows only after the dwell. A quick pass over the list
+// never clones neighboring entries or schedules filesystem work.
+pub fn hover(
+    view: WeakEntity<Browser>,
+    path: PathBuf,
+    row: Option<(usize, usize)>,
+) -> impl Fn(&bool, &mut Window, &mut App) {
+    move |inside, _, cx| {
+        let _ = view.update(cx, |s, cx| {
+            if !inside {
+                s.warm.leave(&path);
+                if s.scrub.path.as_ref() == Some(&path) {
+                    s.scrub.clear(cx)
+                }
+                return;
+            }
+            let token = s.warm.enter(&path);
+            if s.settings.no_previews || s.warm.selected.as_ref().is_some_and(|(p, _)| p == &path) {
+                return;
+            }
+            s.schedule_warm(path.clone(), row, token, HOVER_DELAY, cx)
+        });
+    }
+}
+
 impl Browser {
-    pub fn warm_entry(&mut self, e: Entry, neighbors: Vec<Entry>, cx: &mut Context<Self>) {
-        self.warm.ticket = Arc::new(());
-        if e.link || self.settings.no_previews {
+    pub fn anticipate(&mut self, i: usize, j: usize, cx: &mut Context<Self>) {
+        let t = self.view_tab(i);
+        if j >= t.ids.len() {
             return;
         }
-        let weak = Arc::downgrade(&self.warm.ticket);
+        let path = t.entry(j).path.clone();
+        self.warm.selection = Arc::new(());
+        self.schedule_warm(
+            path,
+            Some((i, j)),
+            Arc::downgrade(&self.warm.selection),
+            Duration::from_millis(115),
+            cx,
+        );
+    }
+
+    fn schedule_warm(
+        &self,
+        path: PathBuf,
+        row: Option<(usize, usize)>,
+        token: std::sync::Weak<()>,
+        delay: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(delay).await;
+            if token.strong_count() != 0 {
+                let _ = view.update(cx, |s, cx| s.warm_entry(path, row, token, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn warm_entry(
+        &mut self,
+        path: PathBuf,
+        row: Option<(usize, usize)>,
+        token: std::sync::Weak<()>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.no_previews {
+            return;
+        }
+        let mut neighbors = Vec::new();
+        let file = if let Some((i, j)) = row {
+            let Some(t) = (if i == PREVIEW {
+                self.folder_preview.as_ref()
+            } else {
+                self.panes.get(i).map(Pane::tab)
+            }) else {
+                return;
+            };
+            if j >= t.ids.len() || t.entry(j).path != path || t.entry(j).link {
+                return;
+            }
+            let e = t.entry(j);
+            if e.dir {
+                None
+            } else {
+                if !e.regular {
+                    return;
+                }
+                neighbors = [j + 1, j + 2, j.wrapping_sub(1)]
+                    .into_iter()
+                    .filter(|&k| k < t.ids.len())
+                    .map(|k| t.entry(k).clone())
+                    .collect();
+                Some(e.clone())
+            }
+        } else {
+            None
+        };
+        if file.is_none() && (self.cache.len() >= 24 || self.cache.iter().any(|c| c.path == path)) {
+            return;
+        }
+        let weak = token.clone();
         let settings = self.settings.clone();
-        let known = self.cache.iter().any(|c| c.path == e.path);
-        let cached = self.text.cached(&e);
+        let cached = file.as_ref().is_some_and(|e| self.text.cached(e));
         let task = cx.background_executor().spawn(async move {
-            if weak.strong_count() == 0 || !local(&e.path) {
+            if weak.strong_count() == 0 || !local(&path) || weak.strong_count() == 0 {
                 return None;
             }
             let mut folder = None;
             let mut text = None;
-            if e.dir && !known {
+            if file.is_none() {
                 let mut entries = vec![];
-                for item in fs::read_dir(&e.path).ok()? {
+                for item in fs::read_dir(&path).ok()? {
                     if entries.len() >= 1024 || weak.strong_count() == 0 {
                         return None;
                     }
@@ -116,14 +229,14 @@ impl Browser {
                     settings.reverse,
                 );
                 let pins = Arc::new(DirectoryPins::for_path(
-                    &e.path,
+                    &path,
                     &home(),
                     &settings.bookmarks,
                     "",
                 ));
                 pins.arrange(&entries, &mut ids);
                 folder = Some(CachedDirectory {
-                    path: e.path.clone(),
+                    path,
                     data: Arc::new(entries),
                     ids: Arc::new(ids),
                     options: (
@@ -134,28 +247,28 @@ impl Browser {
                         pins,
                     ),
                 });
-            } else if !cached
-                && e.regular
+            } else if let Some(e) = &file
+                && !cached
                 && e.size <= 512 * 1024
                 && thumbs::format(&e.ext).is_none()
             {
-                text = text::warm(&e, || weak.strong_count() != 0);
+                text = text::warm(e, || weak.strong_count() != 0);
             }
             let neighbors = neighbors
                 .into_iter()
                 .filter(|n| {
-                    !n.link
+                    weak.strong_count() != 0
+                        && !n.link
                         && n.regular
                         && n.size < 32 << 20
                         && thumbs::format(&n.ext).is_some()
                         && local(&n.path)
                 })
                 .collect::<Vec<_>>();
-            (weak.strong_count() != 0).then_some((e, folder, text, neighbors))
+            (weak.strong_count() != 0).then_some((file, folder, text, neighbors))
         });
-        let token = Arc::downgrade(&self.warm.ticket);
         cx.spawn(async move |view, cx| {
-            if let Some((e, folder, text, neighbors)) = task.await
+            if let Some((file, folder, text, neighbors)) = task.await
                 && token.strong_count() != 0
             {
                 let _ = view.update(cx, |s, _| {
@@ -167,11 +280,13 @@ impl Browser {
                             s.cache.push_back(folder)
                         }
                     }
-                    if let Some(doc) = text {
-                        s.text.store(&e, doc)
-                    }
-                    if e.size < 64 << 20 {
-                        s.preview.get(&e);
+                    if let Some(e) = file {
+                        if let Some(doc) = text {
+                            s.text.store(&e, doc)
+                        }
+                        if e.size < 64 << 20 {
+                            s.preview.get(&e);
+                        }
                     }
                     for n in neighbors {
                         s.thumbs.get(&n);
@@ -181,35 +296,26 @@ impl Browser {
         })
         .detach();
     }
-    pub fn anticipate(&mut self, i: usize, j: usize, cx: &mut Context<Self>) {
-        let Some(t) = self.panes.get(i).map(Pane::tab) else {
-            return;
-        };
-        if j >= t.ids.len() {
-            return;
-        }
-        let neighbors = [j + 1, j + 2, j.wrapping_sub(1)]
-            .into_iter()
-            .filter(|&k| k < t.ids.len())
-            .map(|k| t.entry(k).clone())
-            .collect();
-        let e = t.entry(j).clone();
-        self.warm.ticket = Arc::new(());
-        let token = Arc::downgrade(&self.warm.ticket);
-        cx.spawn(async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(115))
-                .await;
-            if token.strong_count() != 0 {
-                let _ = view.update(cx, |s, cx| s.warm_entry(e, neighbors, cx));
-            }
-        })
-        .detach();
-    }
 }
 #[cfg(test)]
 mod tests {
-    use super::mounts;
+    use super::{Warm, mounts};
+    #[test]
+    fn hover_cancels_on_exit_or_replacement_without_canceling_selection() {
+        let mut warm = Warm::default();
+        let selection = std::sync::Arc::downgrade(&warm.selection);
+        let a = Path::new("/a");
+        let b = Path::new("/b");
+        let first = warm.enter(a);
+        let second = warm.enter(b);
+        warm.leave(a);
+        assert!(first.upgrade().is_none());
+        assert!(second.upgrade().is_some());
+        warm.leave(b);
+        assert!(second.upgrade().is_none());
+        assert!(selection.upgrade().is_some());
+    }
+
     use std::path::Path;
     #[test]
     fn exclude_unknown_network_and_rotating_mounts() {
