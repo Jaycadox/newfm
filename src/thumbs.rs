@@ -1,5 +1,6 @@
 //! Fixed worker count, bounded backlog and decoded cache. Only visible rows ask for work.
 mod native;
+mod photoshop;
 use crate::files::{Entry, xdg};
 use crate::{media, model};
 use async_channel::{Receiver, Sender};
@@ -77,7 +78,8 @@ pub fn format(ext: &str) -> Option<&'static str> {
         "tga" => "tga",
         "dds" => "dds",
         "qoi" => "qoi",
-        "jp2" | "j2k" => "jp2",
+        "ff" | "farbfeld" => "ff",
+        "jp2" | "j2k" | "j2c" | "jpc" | "jpx" => "jp2",
         "ppm" | "pgm" | "pnm" | "pbm" => "pnm",
         "dng" | "nef" | "cr2" | "cr3" | "arw" | "orf" | "raf" | "rw2" => "dng",
         "svg" | "svgz" => "svg",

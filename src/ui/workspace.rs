@@ -731,7 +731,8 @@ impl Browser {
                     || (self.text.document().is_some()
                         && e.regular
                         && !e.link
-                        && !media::archive(&e.ext))
+                        && !media::archive(&e.ext)
+                        && !media::office(&e.ext))
             });
         let controls = match item {
             Files(_) if space > 380. => 108.,

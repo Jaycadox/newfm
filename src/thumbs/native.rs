@@ -11,9 +11,9 @@ use std::{
 const BUDGET: u64 = 224 << 20;
 static USED: Mutex<u64> = Mutex::new(0);
 static FREE: Condvar = Condvar::new();
-struct Reservation(u64);
+pub(super) struct Reservation(u64);
 impl Reservation {
-    fn take(bytes: u64) -> Option<Self> {
+    pub(super) fn take(bytes: u64) -> Option<Self> {
         if bytes > BUDGET {
             return None;
         }
@@ -36,6 +36,33 @@ pub(super) fn decode(path: &Path, fmt: &str, edge: u32) -> Option<RgbaImage> {
         "svg" => {
             let file = std::io::BufReader::new(fs::File::open(path).ok()?);
             return svg(file, edge);
+        }
+        "ff" => ImageFormat::Farbfeld,
+        "psd" => return super::photoshop::composite(path, edge),
+        "jp2" => {
+            let mut bytes = Vec::new();
+            fs::File::open(path)
+                .ok()?
+                .take((32 << 20) + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() > 32 << 20 {
+                return None;
+            }
+            let jp2 = hayro_jpeg2000::Image::new(
+                &bytes,
+                &hayro_jpeg2000::DecodeSettings {
+                    target_resolution: Some((edge, edge)),
+                    ..Default::default()
+                },
+            )
+            .ok()?;
+            let (w, h) = jp2.dimensions();
+            if w.min(h) == 0 || w.max(h) > 32768 {
+                return None;
+            }
+            let _guard = Reservation::take(u64::from(w) * u64::from(h) * 20)?;
+            return fit(image::DynamicImage::from_decoder(jp2).ok()?, edge);
         }
         "jpeg" => ImageFormat::Jpeg,
         "png" => ImageFormat::Png,
@@ -88,6 +115,17 @@ pub(super) fn decode(path: &Path, fmt: &str, edge: u32) -> Option<RgbaImage> {
     };
     result.apply_orientation(orientation);
     Some(result.into_rgba8())
+}
+
+pub(super) fn fit(im: image::DynamicImage, edge: u32) -> Option<RgbaImage> {
+    Some(
+        if im.width().max(im.height()) > edge {
+            resize(im, edge)?
+        } else {
+            im
+        }
+        .into_rgba8(),
+    )
 }
 
 fn resize(im: image::DynamicImage, edge: u32) -> Option<image::DynamicImage> {

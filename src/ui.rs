@@ -2640,8 +2640,12 @@ impl Render for Browser {
         }
         self.media.sync(entry, cx);
         self.model.sync(entry, cx);
-        self.text
-            .request(entry, text::scheme(&self.settings.syntax_theme).0, cx);
+        self.text.request(
+            entry,
+            text::scheme(&self.settings.syntax_theme).0,
+            self.media.failed,
+            cx,
+        );
         let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
         if self.folder_preview.as_ref().map(|t| &t.path) != folder.as_ref() {
             self.folder_preview = folder.map(|p| {

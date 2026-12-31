@@ -13,7 +13,7 @@ libreoffice -env:UserInstallation="file://$tmp/lo-test" --headless --convert-to 
 mkdir "$tmp/media-isolated"
 preview_sample() {
     local helpers=$PATH
-    if [[ $1 == Audio || $1 == PDF ]]; then helpers="$tmp/media-isolated"; fi
+    if [[ $1 == Audio || $1 == PDF || $1 == Art ]]; then helpers="$tmp/media-isolated"; fi
     PATH="$helpers" "$app" "$HOME/Media/$1" >"$tmp/log-$1" 2>&1 &
     pid=$!
     sleep .8

@@ -5,9 +5,9 @@ use zip::ZipArchive;
 
 const MAX_NAMES: usize = 2 << 20;
 const MAX_MEMBER: u64 = 24 << 20;
-type Zip = ZipArchive<BufReader<fs::File>>;
+pub(super) type Zip = ZipArchive<BufReader<fs::File>>;
 
-fn open_zip(path: &Path) -> Option<Zip> {
+pub(super) fn open_zip(path: &Path) -> Option<Zip> {
     let mut file = fs::File::open(path).ok()?;
     // Bound the central directory before zip allocates its entry table. Leave
     // ZIP64 and unusually large directories to the out-of-process fallback.

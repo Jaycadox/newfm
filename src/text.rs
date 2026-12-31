@@ -197,11 +197,19 @@ impl Default for Preview {
     }
 }
 impl Preview {
-    pub fn request(&mut self, entry: Option<&Entry>, scheme: Scheme, cx: &mut Context<Browser>) {
+    pub fn request(
+        &mut self,
+        entry: Option<&Entry>,
+        scheme: Scheme,
+        office_fallback: bool,
+        cx: &mut Context<Browser>,
+    ) {
         let key = entry
             .filter(|e| {
                 (e.regular || (e.link && !e.dir))
-                    && (e.ext == "flatpakref" || thumbs::format(&e.ext).is_none())
+                    && ((office_fallback && crate::media::office(&e.ext))
+                        || e.ext == "flatpakref"
+                        || thumbs::format(&e.ext).is_none())
             })
             .map(|e| (e.path.clone(), e.stamp, e.size, scheme));
         if key == self.current {
@@ -365,17 +373,24 @@ fn read(
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| crate::media::archive(&ext.to_ascii_lowercase()));
+    let office = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| crate::media::office(&s.to_ascii_lowercase()));
     let data = match cached {
         Some(text) => text,
+        None if office => crate::media::office_text(path)?.into(),
         None if archive => crate::media::listing(path)?.into(),
         None => source(path)?,
     };
-    let mut partial = !archive && *size > LIMIT as u64;
+    let mut partial = !office && !archive && *size > LIMIT as u64;
     if !live() {
         return None;
     }
     let syntax = syntax(path, &data);
-    let language = if archive {
+    let language = if office {
+        "Document text".into()
+    } else if archive {
         format!("Archive  ·  {} entries", data.lines().count())
     } else {
         syntax.name.clone()

@@ -1,4 +1,6 @@
 //! Helpers used only by preview workers. Do not launch external tools from render().
+mod office;
+pub(crate) use office::extract as office_text;
 mod archive;
 mod audio;
 pub(crate) mod pdf;
