@@ -2314,6 +2314,11 @@ impl Browser {
             .when_some(p.error.clone(), |d, err| d.child(small(err).px_2().py_1()))
             .child(
                 row()
+                    .id("video-seek")
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Back / forward 5s    J / L")
+                            .build(w, cx)
+                    })
                     .h(px(14.))
                     .cursor_pointer()
                     .child(
@@ -2346,6 +2351,10 @@ impl Browser {
                     .gap_2()
                     .child(
                         button("play")
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new("Play / pause    K")
+                                    .build(w, cx)
+                            })
                             .child(icon(if playing { "pause" } else { "play" }, 17., TEXT))
                             .on_mouse_down(MouseButton::Left, toggle(Control::Play)),
                     )
@@ -2361,6 +2370,9 @@ impl Browser {
                     .child(small(e.bytes()))
                     .child(
                         button("mute")
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new("Mute    M").build(w, cx)
+                            })
                             .child(icon(
                                 if p.muted { "volume-off" } else { "volume-high" },
                                 16.,

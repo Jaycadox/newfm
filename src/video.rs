@@ -83,8 +83,13 @@ impl Player {
             let (out, updates) = async_channel::bounded(2);
             let width = self.width;
             let mute = self.muted;
+            let start = if let Control::Seek(pos) = cmd {
+                pos
+            } else {
+                0.
+            };
             thread::spawn(move || {
-                if let Err(err) = play(path, width, mute, rx, &out) {
+                if let Err(err) = play(path, width, mute, start, rx, &out) {
                     let _ = out.send_blocking(Update::Error(err.to_string()));
                 }
             });
@@ -137,6 +142,7 @@ fn play(
     path: PathBuf,
     mut width: u32,
     mute: bool,
+    start: f64,
     rx: mpsc::Receiver<Control>,
     out: &async_channel::Sender<Update>,
 ) -> Result<()> {
@@ -201,6 +207,10 @@ fn play(
             (c"mute", if mute { c"yes" } else { c"no" }),
         ] {
             mpv_set_option_string(ctx, k.as_ptr(), v.as_ptr());
+        }
+        if start > 0. {
+            let value = CString::new(start.to_string())?;
+            mpv_set_option_string(ctx, c"start".as_ptr(), value.as_ptr());
         }
         ensure!(mpv_initialize(ctx) >= 0, "Cannot initialize mpv");
         let mut setup = [Param(1, c"sw".as_ptr() as Ptr), Param(0, null_mut())];

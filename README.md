@@ -14,7 +14,7 @@ Build locally with `cargo build --release --locked`, or use the desktop builder 
 
 The launcher uses the build in `target/release`. On hybrid laptops with a connected AMD internal display and both Radeon and NVIDIA Vulkan drivers, it prefers Radeon to avoid waking the discrete GPU. Set `NEWFM_SYSTEM_GPU=1` to leave GPU selection to the system. Set `NEWFM_TIMING=1` to print startup milestones.
 
-File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils` plus a working graphics driver.
+File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv` plus a working graphics driver.
 
 ## Navigation
 
@@ -31,7 +31,10 @@ File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegt
 | Ctrl+T / Ctrl+W / Ctrl+Tab | Open, close or cycle tabs |
 | F3 / Tab | Toggle split view or switch panes |
 | Ctrl+1 / Ctrl+2 | Details or thumbnails |
-| Space | Toggle the inspector |
+| Space | Preview the selection, replace a pinned preview or close the inspector |
+| Shift+Space | Pin the selected file or folder while browsing |
+| K / M | Play or pause / mute the video in the inspector |
+| J / L | Seek back or forward five seconds |
 | Ctrl+H | Toggle hidden files (visible by default) |
 | Ctrl+D | Bookmark the current folder |
 | Ctrl+, | Settings |
@@ -43,6 +46,12 @@ File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegt
 
 Click the path bar to append to the current path. Ctrl+A selects the entire path. Pinch or hold Ctrl while scrolling to zoom around the pointer. Details and grid have separate zoom levels. Explicit view choices are shared across tabs and panes for the same folder. New folders use Details by default, except ~/Videos which starts in grid view.
 
+Long mixed directories in Details have independently scrolling folder and file sections. Both follow the active sort. Each gets half the available height unless a shorter section can give space back. Pinned contains bookmarked subfolders and, in Home, your standard sidebar places. Search results use one relevance-ranked list.
+
+Drag the inspector’s left edge to resize it or double-click to reset. Select a folder and press Shift+Space to keep its contents open. Click inside the preview to give it keyboard focus. Ctrl+C and Ctrl+V work in either direction, as do drag and drop and the preview footer buttons. Tab returns focus to the file list. Double-click a preview entry to inspect it.
+
+Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon retain the Windows glyph.
+
 Use the terminal icon in a pane footer to start a shell in that folder. Hiding the dock keeps the session running. Reopening it from the same folder restores that session, including any directory changes made in the shell. Use the × in the terminal header to end it. Ctrl+Shift+V pastes into the shell.
 
 Create and rename directly in the file list. Enter commits the name and Escape cancels. Drag the split divider to resize panes or double-click it to reset. Middle-click a folder to open it in a new tab. Drag a file into another pane to copy it. Right-click to search applicable actions.
@@ -53,7 +62,7 @@ Batch rename follows the visible sort order. Use `{n}` for the sequence number a
 
 Settings and bookmarks live in `$XDG_CONFIG_HOME/newfm/settings.json` (default `~/.config/newfm`). Thumbnail files live under `$XDG_CACHE_HOME/newfm` (default `~/.cache/newfm`). The cache is pruned toward 512 MiB at startup. Decoded previews have separate bounded caches for rows and the inspector. Directory reads run in the background, with an initial batch for large directories and cached snapshots on return. The list and grid use virtual rows.
 
-The inspector loads syntax definitions on demand. It checks the filename, extension and first line, then falls back to plain text. It also handles UTF-16 with a byte order mark. Preview work runs off the UI thread and the eight most recent results are cached. Previews stop at 128 KiB or 2,000 lines, clip individual lines at 2,048 bytes and limit syntax styling to approximately 16,000 spans. Run `./newfm --syntax-licenses` for syntax and theme acknowledgements.
+The inspector loads 228 syntax definitions on demand. For longer files it publishes the first 72 highlighted lines while it processes the rest of the preview. It checks the filename, extension and first line, then falls back to plain text. It also handles UTF-16 with a byte order mark. Preview work runs off the UI thread and the eight most recent results are cached. Previews stop at 128 KiB or 2,000 lines, clip individual lines at 2,048 bytes and limit syntax styling to approximately 16,000 spans. Run `./newfm --syntax-licenses` for syntax and theme acknowledgements.
 
 ## Desktop builds and headless tests
 
@@ -65,6 +74,6 @@ scripts/desktop smoke
 
 The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. Successful builds return the release executable. The builder and client need compatible Linux architectures and libraries.
 
-The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, wayland-scanner, a C compiler, Python with Pillow and the media tools above.
+The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wayland-scanner, a C compiler, Python with Pillow and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
 
 Filled Material Design Icons from Pictogrammers, version 7.4.47, are bundled under `assets/mdi` with their license.

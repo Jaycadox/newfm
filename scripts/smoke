@@ -211,7 +211,7 @@ sleep .45
 grim movie1.png
 sleep .45
 grim movie2.png
-click_at 950 370
+wtype -k Shift_L -s 100 -k k
 sleep .35
 grim paused1.png
 sleep .4

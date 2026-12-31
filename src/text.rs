@@ -6,6 +6,7 @@ use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::extra);
 
+#[derive(Clone)]
 pub struct Line {
     pub content: String,
     pub colors: Vec<(Range<usize>, u32)>,
@@ -19,6 +20,7 @@ pub struct Document {
 type Key = (PathBuf, i64, u64);
 pub struct Preview {
     current: Option<Key>,
+    first: Option<Arc<Document>>,
     ready: lru::LruCache<Key, Option<Arc<Document>>>,
     token: Arc<()>,
     pub scroll: UniformListScrollHandle,
@@ -27,6 +29,7 @@ impl Default for Preview {
     fn default() -> Self {
         Self {
             current: None,
+            first: None,
             ready: lru::LruCache::new(8.try_into().unwrap()),
             token: Arc::new(()),
             scroll: UniformListScrollHandle::new(),
@@ -42,6 +45,7 @@ impl Preview {
             return;
         }
         self.current = key.clone();
+        self.first = None;
         self.token = Arc::new(());
         self.scroll = UniformListScrollHandle::new();
         let Some(key) = key else { return };
@@ -50,17 +54,34 @@ impl Preview {
         }
         let pending = Arc::downgrade(&self.token);
         let request = key.clone();
+        let (tx, rx) = async_channel::bounded(1);
         let task = cx.background_executor().spawn(async move {
             if pending.strong_count() == 0 {
                 return None;
             }
-            read(&request, || pending.strong_count() != 0).map(Arc::new)
+            read(
+                &request,
+                || pending.strong_count() != 0,
+                |doc| {
+                    let _ = tx.try_send(Arc::new(doc));
+                },
+            )
+            .map(Arc::new)
         });
         let wanted = Arc::downgrade(&self.token);
         cx.spawn(async move |this, cx| {
+            if let Ok(first) = rx.recv().await
+                && wanted.strong_count() != 0
+            {
+                let _ = this.update(cx, |s, cx| {
+                    s.text.first = Some(first);
+                    cx.notify()
+                });
+            }
             let doc = task.await;
             if wanted.strong_count() != 0 {
                 let _ = this.update(cx, |s, cx| {
+                    s.text.first = None;
                     s.text.ready.put(key, doc);
                     cx.notify()
                 });
@@ -69,12 +90,21 @@ impl Preview {
         .detach();
     }
     pub fn document(&self) -> Option<Arc<Document>> {
-        self.ready.peek(self.current.as_ref()?)?.clone()
+        self.first
+            .clone()
+            .or_else(|| self.ready.peek(self.current.as_ref()?)?.clone())
     }
 }
-fn read((path, _, size): &Key, live: impl Fn() -> bool) -> Option<Document> {
+fn read(
+    (path, _, size): &Key,
+    live: impl Fn() -> bool,
+    first: impl Fn(Document),
+) -> Option<Document> {
     use std::os::unix::fs::OpenOptionsExt;
     const LIMIT: usize = 128 * 1024;
+    if !path.is_file() {
+        return None;
+    }
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NONBLOCK).bits() as i32)
@@ -153,6 +183,14 @@ fn read((path, _, size): &Key, live: impl Fn() -> bool) -> Option<Document> {
         if !live() {
             return None;
         }
+        if lines.len() == 72 {
+            first(Document {
+                widest: None,
+                language: syntax.name.clone(),
+                lines: lines.clone(),
+                partial,
+            });
+        }
         if lines.len() >= 2000 {
             partial = true;
             break;
@@ -206,10 +244,30 @@ fn text_detection() {
     let sample = |name: &str, body: &[u8]| {
         let path = dir.path().join(name);
         fs::write(&path, body).unwrap();
-        read(&(path, 0, body.len() as u64), || true)
+        read(&(path, 0, body.len() as u64), || true, |_| {})
     };
     let rust = sample("hello.rs", b"fn main() { println!(\"hello\"); }").unwrap();
     assert_eq!(rust.language, "Rust");
+    for filename in [
+        "app.tsx",
+        "server.py",
+        "main.go",
+        "index.html",
+        "style.css",
+        "Cargo.toml",
+        "config.yaml",
+        "data.json",
+        "script.sh",
+        "README.md",
+        "main.cpp",
+        "dockerfile",
+    ] {
+        assert_ne!(
+            sample(filename, b"example").unwrap().language,
+            "Plain Text",
+            "{filename}"
+        );
+    }
     assert!(rust.lines[0].colors.len() > 3);
     assert!(sample("raw", b"\x00\x01\x02").is_none());
     assert_eq!(

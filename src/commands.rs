@@ -512,6 +512,31 @@ impl Browser {
             }
             return;
         }
+        if self.dialog.is_none()
+            && !m.control
+            && !m.alt
+            && !m.shift
+            && self.inspector
+            && let Some(entry) = self.pinned.as_ref().or_else(|| self.tab().inspected())
+            && thumbs::video(&entry.ext)
+        {
+            use video::Control;
+            let cmd = match key {
+                "k" => Some(Control::Play),
+                "m" => Some(Control::Mute),
+                "j" | "l" if self.player.duration > 0. => Some(Control::Seek(
+                    (self.player.time + if key == "l" { 5. } else { -5. })
+                        .clamp(0., self.player.duration),
+                )),
+                _ => None,
+            };
+            if let Some(cmd) = cmd {
+                self.player.control(entry.path.clone(), cmd, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+        }
         if key == "escape" {
             if self.dialog == Some(Filter) {
                 self.tab_mut().filter.clear();
