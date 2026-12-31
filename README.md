@@ -79,7 +79,7 @@ Entering a directory with one visible item selects it automatically. Press Enter
 
 In Settings, **Single-click to open folders** and **Single-click to open files** work independently in Details and Grid. Both are off on a fresh install. If you previously enabled single-click opening, it carries over to folders only. Double-click or press Enter to open a file.
 
-Click the path bar to append to the current path. Ctrl+A selects the entire path. Pinch or hold Ctrl while scrolling to zoom around the pointer. Details and grid have separate zoom levels. Explicit view choices are shared across tabs and panes for the same folder. New folders use Details by default, except ~/Videos which starts in grid view.
+Click the path bar to append to the current path. Ctrl+A selects the entire path. Pinch or hold Ctrl while scrolling to zoom around the pointer. Details and grid have separate zoom levels. Explicit view choices are shared across tabs and panes for the same folder. The Pictures and Videos folders in your home directory default to thumbnail grid view. Other folders default to Details.
 
 Pinned folders appear once at the top of the folder list, marked with a pin and separated from ordinary rows by a gray line. Turn off **Settings → Keep pinned folders visible** to let them scroll with the list. Long pin lists scroll independently within half the pane. Mounted folders, including network shares, come immediately after pins and retain the selected sort order within their group. Turn off **Settings → Show mounted folders first** to sort them alongside ordinary folders. Search results keep their relevance ranking.
 

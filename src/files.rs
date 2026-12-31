@@ -743,12 +743,16 @@ impl Settings {
             self.single_click_files
         }
     }
+    fn default_grid(path: &Path) -> bool {
+        let home = home();
+        path == home.join("Pictures") || path == home.join("Videos")
+    }
     pub fn grid_for(&self, path: &Path) -> bool {
         self.views
             .iter()
             .rev()
             .find(|(p, _)| p == path)
-            .map_or_else(|| path == home().join("Videos"), |(_, grid)| *grid)
+            .map_or_else(|| Self::default_grid(path), |(_, grid)| *grid)
     }
     pub fn set_grid(&mut self, path: &Path, grid: bool) {
         // JSON cannot represent non-UTF-8 paths. Keep the current tab usable.
@@ -756,7 +760,7 @@ impl Settings {
             return;
         }
         self.views.retain(|(p, _)| p != path);
-        if grid != (path == home().join("Videos")) {
+        if grid != Self::default_grid(path) {
             self.views.push((path.to_owned(), grid));
             if self.views.len() > 512 {
                 self.views.remove(0);
@@ -767,14 +771,21 @@ impl Settings {
 #[test]
 fn view_defaults_and_persistence() {
     let mut s = Settings::default();
+    let pictures = home().join("Pictures");
     let videos = home().join("Videos");
     let docs = home().join("Documents");
+    assert!(s.grid_for(&pictures));
     assert!(s.grid_for(&videos));
     assert!(!s.grid_for(&docs));
     assert!(!s.grid_for(&docs.join("Videos")));
+    assert!(!s.grid_for(&docs.join("Pictures")));
+    s.set_grid(&pictures, false);
     s.set_grid(&videos, false);
     s.set_grid(&docs, true);
     let mut saved: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    assert!(!saved.grid_for(&pictures));
+    saved.set_grid(&pictures, true);
+    assert!(saved.grid_for(&pictures));
     assert!(!saved.grid_for(&videos));
     assert!(saved.grid_for(&docs));
     saved.set_grid(&docs, false);
