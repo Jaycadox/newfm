@@ -76,6 +76,7 @@ struct Tab {
     anchor: usize,
     cursor: Option<usize>,
     last_click: Option<PathBuf>,
+    opening: Option<(PathBuf, Instant)>,
     entering: bool,
     scroll: UniformListScrollHandle,
     pin_scroll: UniformListScrollHandle,
@@ -107,6 +108,7 @@ impl Tab {
             anchor: 0,
             cursor: None,
             last_click: None,
+            opening: None,
             entering: true,
             scroll: UniformListScrollHandle::new(),
             pin_scroll: UniformListScrollHandle::new(),
@@ -892,7 +894,14 @@ impl Browser {
         } else if e.mode & 0o111 != 0 && (e.regular || e.link) {
             self.launch_file(p, self.program_mode(w), cx)
         } else {
+            self.animate_open(&p, cx);
             self.external("xdg-open", p, cx)
+        }
+    }
+    fn animate_open(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if !cx.reduce_motion() {
+            self.tab_mut().opening = Some((path.to_owned(), Instant::now()));
+            cx.notify();
         }
     }
     fn host_environment(cmd: &mut Command) {

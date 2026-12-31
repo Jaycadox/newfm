@@ -219,10 +219,14 @@ fn folder_for(
 }
 impl Browser {
     fn file_icon(&self, e: &Entry, n: f32) -> AnyElement {
+        self.scaled_file_icon(e, n, 1.)
+    }
+    fn scaled_file_icon(&self, e: &Entry, base: f32, factor: f32) -> AnyElement {
+        let n = base * factor;
         if e.dir {
             return folder_for(&self.places, &self.mounts, &e.path, n);
         }
-        if thumbs::video(&e.ext) && n > 24. {
+        if thumbs::video(&e.ext) && base > 24. {
             return row()
                 .w(dp(n * 1.65))
                 .h(dp(n))
@@ -245,7 +249,7 @@ impl Browser {
                 v if model::supported(v) => ("package-variant-closed", 0x7acde4),
                 v if media::audio(v) => ("file-music", 0xfb93b0),
                 "exe" | "dll" => {
-                    let resource = match (e.ext.as_str(), n <= 24.) {
+                    let resource = match (e.ext.as_str(), base <= 24.) {
                         ("exe", true) => "windows/exe-32.png",
                         ("exe", false) => "windows/exe-256.png",
                         (_, true) => "windows/dll-32.png",
@@ -1372,15 +1376,49 @@ impl Browser {
                         cx.stop_propagation()
                     })
             });
-        let content = if t.grid {
-            let visual = match thumb {
-                Some(imgdata) => img(imgdata)
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .rounded_md()
-                    .into_any_element(),
-                None => self.file_icon(e, scale * if self.settings.large { 86. } else { 64. }),
+        let icon_size = scale
+            * if !t.grid {
+                18.
+            } else if self.settings.large {
+                86.
+            } else {
+                64.
             };
+        let visual = |factor: f32| match &thumb {
+            Some(image) => img(image.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .when(t.grid, |d| d.rounded_md())
+                .into_any_element(),
+            None => self.scaled_file_icon(e, icon_size, factor),
+        };
+        let show_icon = |slot: Div| {
+            let slot = slot.child(visual(1.));
+            let Some((path, started)) = &t.opening else {
+                return slot;
+            };
+            if path != &e.path {
+                return slot;
+            }
+            let progress = started.elapsed().as_secs_f32() / 0.24;
+            if progress >= 1. {
+                return slot;
+            }
+            w.request_animation_frame();
+            // The duplicate paints above neighbouring rows without resizing
+            // the original or changing the file's hit target.
+            let growth = if t.grid { 0.32 } else { 0.72 } * (1. - (1. - progress).powi(3));
+            let ghost = row()
+                .absolute()
+                .justify_center()
+                .left(relative(-growth / 2.))
+                .top(relative(-growth / 2.))
+                .size(relative(1. + growth))
+                .opacity(0.82 * (1. - progress).powi(2))
+                .child(visual(1. + growth));
+            slot.relative().child(deferred(ghost))
+        };
+        let content = if t.grid {
             cell.flex()
                 .flex_col()
                 .items_center()
@@ -1393,7 +1431,7 @@ impl Browser {
                         .flex_1()
                         .min_h_0()
                         .justify_center()
-                        .child(visual),
+                        .map(show_icon),
                 )
                 .child(div().w_full().truncate().text_center().child(filename))
                 .map(|d| {
@@ -1433,13 +1471,6 @@ impl Browser {
                     })
                 })
         } else {
-            let visual = match thumb {
-                Some(data) => img(data)
-                    .size(dp(20. * scale))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                None => self.file_icon(e, 18. * scale),
-            };
             let layout = self.settings.layout(width / units(1.));
             let mut line = cell.flex().items_center().px(dp(10.));
             let mut name = Some(
@@ -1450,9 +1481,9 @@ impl Browser {
                     .child(
                         row()
                             .justify_center()
-                            .w(dp(20. * scale))
+                            .size(dp(20. * scale))
                             .flex_shrink_0()
-                            .child(visual),
+                            .map(show_icon),
                     )
                     .child(
                         div()

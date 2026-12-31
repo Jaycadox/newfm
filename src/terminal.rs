@@ -535,6 +535,7 @@ impl Browser {
         LaunchMode::Default(self.dock.dimensions(w, self.dock.share(self.dock.active)))
     }
     pub fn launch_file(&mut self, path: PathBuf, mode: LaunchMode, cx: &mut Context<Self>) {
+        self.animate_open(&path, cx);
         let default_terminal = self.settings.program_terminal;
         let task = cx.background_executor().spawn(async move {
             use std::os::unix::fs::PermissionsExt;
