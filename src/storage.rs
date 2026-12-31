@@ -1,6 +1,7 @@
 //! Device discovery uses kernel mount and udev metadata. Capacity probes are
 //! isolated per mount so a stalled share cannot hold up local devices.
 pub(crate) mod appimage;
+mod events;
 mod installed;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Application {
@@ -357,23 +358,27 @@ fn volumes(info: &str, blocks: &Value) -> Vec<Volume> {
     out.sort_by_key(Volume::rank);
     out
 }
+fn block_info() -> Value {
+    let mut cmd = Command::new("lsblk");
+    cmd.args([
+        "--properties-by",
+        "udev",
+        "-Jbp",
+        "-o",
+        "NAME,TYPE,SIZE,FSTYPE,LABEL,TRAN,RM,HOTPLUG,MODEL,MAJ:MIN,UUID",
+    ]);
+    crate::helper::output(&mut cmd, 4, 8 << 20)
+        .and_then(|out| serde_json::from_slice(&out).ok())
+        .unwrap_or(Value::Null)
+}
 fn discover() -> Vec<Volume> {
-    let blocks = Command::new("lsblk")
-        .args([
-            "--properties-by",
-            "udev",
-            "-Jbp",
-            "-o",
-            "NAME,TYPE,SIZE,FSTYPE,LABEL,TRAN,RM,HOTPLUG,MODEL,MAJ:MIN,UUID",
-        ])
-        .output()
-        .ok()
-        .and_then(|out| serde_json::from_slice(&out.stdout).ok())
-        .unwrap_or(Value::Null);
-    let mut list = volumes(
+    from_mounts(
         &fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
-        &blocks,
-    );
+        &block_info(),
+    )
+}
+fn from_mounts(mounts: &str, blocks: &Value) -> Vec<Volume> {
+    let mut list = volumes(mounts, blocks);
     if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR")
         && let Ok(entries) = fs::read_dir(PathBuf::from(run).join("gvfs"))
     {
@@ -408,6 +413,7 @@ enum Update {
 
 pub enum Request {
     Refresh,
+    Changed(bool),
     Probed(String, Option<Space>),
     Application(String, appimage::Metadata),
 }
@@ -579,70 +585,73 @@ fn monitor(
         .iter()
         .filter_map(|v| Some((v.id.clone(), (v.total, v.free?))))
         .collect();
-    let mut fingerprint = String::new();
+    let _events = events::listen(reply.clone(), tx.clone());
+    let mut devices = Vec::new();
+    let mut blocks = Value::Null;
+    let mut probe_blocks = true;
     let mut refresh = Instant::now();
-    let mut check = refresh;
     let mut save_at = None;
     let mut next_write = refresh;
     let mut items = vec![];
     while !tx.is_closed() {
         let now = Instant::now();
-        if now >= check || now >= refresh {
-            let mut current = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-            if let Ok(dev) = fs::read_dir("/sys/class/block") {
-                for d in dev.flatten() {
-                    current.push_str(&d.file_name().to_string_lossy())
+        if now >= refresh {
+            // The capacity timer doubles as recovery for missed hotplug events.
+            // It never launches lsblk on an unchanged device inventory.
+            let mut current = fs::read_dir("/sys/class/block")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|d| d.file_name())
+                .collect::<Vec<_>>();
+            current.sort_unstable();
+            if probe_blocks || devices != current {
+                let next = block_info();
+                if !next.is_null() || devices != current {
+                    blocks = next;
                 }
+                devices = current;
+                probe_blocks = false;
             }
-            let flatpaks = std::env::var_os("XDG_RUNTIME_DIR")
-                .map(|run| installed::flatpaks(Path::new(&run)))
-                .unwrap_or_default();
-            for v in &flatpaks {
-                current.push_str(&v.id);
+            let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+            items = from_mounts(&mounts, &blocks);
+            if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") {
+                items.extend(installed::flatpaks(Path::new(&run)));
             }
-            check = now + Duration::from_millis(1400);
-            if fingerprint != current || now >= refresh {
-                if fingerprint != current {
-                    next_write = now;
+            applications.retain(|id, _| items.iter().any(|v| &v.id == id));
+            cached.retain(|id, _| items.iter().any(|v| &v.id == id));
+            for v in &items {
+                let Some(path) = v.path.clone() else { continue };
+                if applications.contains_key(&v.id) || !pending.insert(v.id.clone()) {
+                    continue;
                 }
-                items = discover();
-                items.extend(flatpaks);
-                fingerprint = current;
-                applications.retain(|id, _| items.iter().any(|v| &v.id == id));
-                cached.retain(|id, _| items.iter().any(|v| &v.id == id));
-                for v in &items {
-                    let Some(path) = v.path.clone() else { continue };
-                    if applications.contains_key(&v.id) || !pending.insert(v.id.clone()) {
-                        continue;
-                    }
-                    let id = v.id.clone();
-                    let reply = reply.clone();
-                    if let Some(app) = v.application {
-                        let device = v.device.clone();
-                        thread::spawn(move || {
-                            let meta = match app {
-                                Application::AppImage => appimage::inspect(&path, "", None),
-                                Application::Snap => appimage::inspect(&path, "meta/gui", None),
-                                Application::Flatpak => {
-                                    appimage::inspect(&path, "share/applications", Some(&device))
-                                }
-                            };
-                            let _ = reply.send(Request::Application(id, meta));
-                        });
-                        continue;
-                    }
+                let id = v.id.clone();
+                let reply = reply.clone();
+                if let Some(app) = v.application {
+                    let device = v.device.clone();
                     thread::spawn(move || {
-                        let space = rustix::fs::statvfs(path).ok().map(|s| {
-                            (
-                                s.f_blocks.saturating_mul(s.f_frsize),
-                                s.f_bavail.saturating_mul(s.f_frsize),
-                            )
-                        });
-                        let _ = reply.send(Request::Probed(id, space));
+                        let meta = match app {
+                            Application::AppImage => appimage::inspect(&path, "", None),
+                            Application::Snap => appimage::inspect(&path, "meta/gui", None),
+                            Application::Flatpak => {
+                                appimage::inspect(&path, "share/applications", Some(&device))
+                            }
+                        };
+                        let _ = reply.send(Request::Application(id, meta));
                     });
+                    continue;
                 }
-                refresh = Instant::now() + Duration::from_secs(12);
+                thread::spawn(move || {
+                    let space = rustix::fs::statvfs(path).ok().map(|s| {
+                        (
+                            s.f_blocks.saturating_mul(s.f_frsize),
+                            s.f_bavail.saturating_mul(s.f_frsize),
+                        )
+                    });
+                    let _ = reply.send(Request::Probed(id, space));
+                });
             }
+            refresh = Instant::now() + Duration::from_secs(12);
         }
         let mut list = items.clone();
         for v in &mut list {
@@ -681,7 +690,7 @@ fn monitor(
             }
             save_at = None;
         }
-        let deadline = check.min(refresh);
+        let deadline = refresh;
         let wait = save_at
             .unwrap_or(deadline)
             .min(deadline)
@@ -689,7 +698,13 @@ fn monitor(
         if let Ok(event) = rx.recv_timeout(wait) {
             for event in std::iter::once(event).chain(rx.try_iter()) {
                 match event {
+                    Request::Changed(block) => {
+                        probe_blocks |= block;
+                        refresh = refresh.min(Instant::now() + Duration::from_millis(150));
+                        next_write = refresh;
+                    }
                     Request::Refresh => {
+                        probe_blocks = true;
                         refresh = Instant::now();
                         next_write = refresh;
                     }
