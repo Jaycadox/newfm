@@ -1,0 +1,71 @@
+export XDG_CONFIG_HOME="$tmp/model-config"
+mkdir -p "$HOME/Model"
+python - "$HOME/Model/Ring.obj" <<'PY'
+from math import sin, cos, tau
+import sys
+with open(sys.argv[1],"w") as f:
+    for i in range(96):
+        a=i*tau/96
+        for j in range(48):
+            b=j*tau/48
+            r=1+.36*cos(b)
+            print('v', r*cos(a),r*sin(a),.36*sin(b),file=f)
+    for i in range(96):
+        for j in range(48):
+            idx=lambda u,v: 1+48*(u%96)+v%48
+            print('f',idx(i,j),idx(i+1,j),idx(i+1,j+1),idx(i,j+1),file=f)
+PY
+"$app" "$HOME/Model" >"$tmp/model-log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 120 -M ctrl -k 2 -m ctrl -s 450
+move_cursor 215 84
+sleep .12
+grim model-left.png
+move_cursor 322 159
+sleep .12
+grim model-right.png
+move_cursor 555 300
+wtype -k Shift_L -s 100 -k space -s 650
+grim model-still.png
+move_cursor 881 228
+sleep .18
+grim model-lit.png
+echo "881 228 1" >&3
+sleep .1
+move_cursor 938 270
+move_cursor 989 320
+echo "989 320 0" >&3
+sleep .35
+grim model-turned.png
+cat "$tmp/model-log"
+finish_sample
+# Reopen with imports disabled. A disk hit must still respond to lighting.
+mkdir "$tmp/no-import"
+printf '#!/bin/sh\ntouch "$HOME/import-attempt"; exit 1\n' >"$tmp/no-import/prlimit"
+chmod +x "$tmp/no-import/prlimit"
+PATH="$tmp/no-import:$PATH" "$app" "$HOME/Model" >"$tmp/reopen-log" 2>&1 &
+pid=$!
+sleep 1
+move_cursor 215 84
+sleep .15
+grim model-cached-left.png
+move_cursor 322 159
+sleep .15
+grim model-cached-right.png
+test ! -f "$HOME/import-attempt"
+finish_sample
+python - <<'PY'
+from PIL import Image,ImageChops
+def crop(name,box):
+    return Image.open("model-"+name+".png").convert("RGB").crop(box)
+def diff(a,b,box):
+    return sum(ImageChops.difference(crop(a,box),crop(b,box)).convert('L').histogram()[6:])
+tile=(241,78,316,158)
+stage=(780,120,1340,798)
+assert diff('left','right',tile)>500
+assert diff('cached-left','cached-right',tile)>500
+assert diff('left','cached-left',tile)<50
+assert diff('still','lit',stage)>15000
+assert diff('lit','turned',stage)>60000
+PY

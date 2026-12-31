@@ -245,6 +245,7 @@ impl Browser {
                     ("file-image", 0x73b9ff)
                 }
                 v if thumbs::video(v) => ("file-play", 0xc194f8),
+                v if model::supported(v) => ("package-variant-closed", 0x7acde4),
                 v if media::audio(v) => ("file-music", 0xfb93b0),
                 "exe" | "dll" => {
                     let resource = match (e.ext.as_str(), n <= 24.) {
@@ -1378,7 +1379,13 @@ impl Browser {
             None
         };
         let active_scrub = self.scrub.path.as_ref() == Some(&e.path) && self.scrub.frame.is_some();
-        let thumb = if active_scrub {
+        let is_model = model::supported(&e.ext) && !self.settings.no_previews;
+        let thumb = if is_model
+            && self.lit_thumb.matches(&e.path, e.stamp)
+            && self.lit_thumb.frame.is_some()
+        {
+            self.lit_thumb.frame.clone()
+        } else if active_scrub {
             self.scrub.frame.clone()
         } else if !self.settings.no_previews {
             self.thumbs.get(e)
@@ -1562,6 +1569,31 @@ impl Browser {
                     },
                     j,
                 ))
+                .when(is_model, |d| {
+                    let Some(map) = self.thumbs.normals(e) else {
+                        return d;
+                    };
+                    let bounds =
+                        std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+                    let measure = bounds.clone();
+                    let path = e.path.clone();
+                    let stamp = e.stamp;
+                    let view = scrub_view.clone();
+                    d.relative()
+                        .child(
+                            canvas(move |area, _, _| measure.set(area), |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        )
+                        .on_mouse_move(move |ev, _, cx| {
+                            if ev.pressed_button.is_none() {
+                                let light = model::direction(ev.position, bounds.get());
+                                let _ = view.update(cx, |s, cx| {
+                                    s.lit_thumb.hover(&path, stamp, map.clone(), light, cx)
+                                });
+                            }
+                        })
+                })
                 .when(thumbs::video(&e.ext) && !self.settings.no_previews, |d| {
                     let bounds =
                         std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
@@ -2183,6 +2215,7 @@ impl Render for Browser {
             self.player.sync(entry, video_width, cx);
         }
         self.media.sync(entry, cx);
+        self.model.sync(entry, cx);
         self.text
             .request(entry, text::scheme(&self.settings.syntax_theme).0, cx);
         let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
@@ -3288,6 +3321,9 @@ impl Browser {
             if thumbs::video(&e.ext) || media::audio(&e.ext) {
                 return self.media_panel(panel, e, cx);
             }
+            if model::supported(&e.ext) {
+                return self.model_panel(panel, e, cx);
+            }
             if media::paged(&e.ext) {
                 return self.page_panel(panel, e, cx);
             }
@@ -3605,6 +3641,90 @@ impl Browser {
     }
 }
 impl Browser {
+    fn model_panel(&self, panel: Div, e: &Entry, cx: &Context<Self>) -> Div {
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let measure = bounds.clone();
+        let visual = if let Some(im) = self.model.frame.clone().or_else(|| self.thumbs.get(e)) {
+            img(im)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+        } else {
+            self.file_icon(e, 64.)
+        };
+        let stage = row()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .justify_center()
+            .bg(rgb(0x101416))
+            .cursor(CursorStyle::OpenHand)
+            .child(
+                canvas(move |area, _, _| measure.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child(visual)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                    if e.click_count == 2 {
+                        s.model.reset(cx)
+                    } else {
+                        s.model.drag = Some(e.position)
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.model.drag = None),
+            )
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                s.model.pointer(e, bounds.get(), cx)
+            }));
+        let info = if self.model.failed {
+            "Preview unavailable".into()
+        } else if self.model.count() > 0 {
+            format!(
+                "{}  ·  {} triangles",
+                e.ext.to_uppercase(),
+                self.model.count()
+            )
+        } else {
+            e.ext.to_uppercase()
+        };
+        panel.child(stage).child(
+            footer()
+                .px_2()
+                .gap_1()
+                .child(small(info).flex_1().truncate())
+                .children(
+                    [
+                        ("minus", "Zoom out", 0.8),
+                        ("refresh", "Reset view", 0.),
+                        ("plus", "Zoom in", 1.25),
+                    ]
+                    .map(|(name, label, factor)| {
+                        button(name)
+                            .child(icon(name, 15., SOFT))
+                            .tooltip(move |w, cx| {
+                                gpui::component::tooltip::Tooltip::new(label).build(w, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, _, cx| {
+                                    if factor == 0. {
+                                        s.model.reset(cx)
+                                    } else {
+                                        s.model.zoom(factor, cx)
+                                    }
+                                }),
+                            )
+                    }),
+                ),
+        )
+    }
     fn page_panel(&self, panel: Div, e: &Entry, cx: &Context<Self>) -> Div {
         let page = self.media.page;
         let total = self.media.pages;

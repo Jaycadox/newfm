@@ -346,7 +346,11 @@ pub fn sandbox(path: &Path, name: &str, out: &Path) -> Command {
         "/tmp",
         "prlimit",
         "--fsize=134217728",
-        "--as=3221225472",
+        if name == "/input" {
+            "--as=805306368"
+        } else {
+            "--as=3221225472"
+        },
         "--",
     ]);
     cmd

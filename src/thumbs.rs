@@ -1,6 +1,6 @@
 //! Fixed worker count, bounded backlog and decoded cache. Only visible rows ask for work.
 use crate::files::{Entry, xdg};
-use crate::media;
+use crate::{media, model};
 use async_channel::{Receiver, Sender};
 use gpui::{App, RenderImage};
 use lru::LruCache;
@@ -15,7 +15,8 @@ use std::{
 };
 type Key = blake3::Hash;
 type Thumb = Option<Arc<RenderImage>>;
-pub type ResultItem = (Key, Thumb);
+type Cached = (Thumb, Option<model::Map>);
+pub type ResultItem = (Key, Cached);
 struct Job {
     key: Key,
     path: PathBuf,
@@ -25,7 +26,7 @@ struct Job {
 }
 pub struct Thumbs {
     edge: u32,
-    ready: RefCell<LruCache<Key, Thumb>>,
+    ready: RefCell<LruCache<Key, Cached>>,
     pending: RefCell<HashSet<Key>>,
     tx: Sender<Job>,
     slow: Sender<Job>,
@@ -60,6 +61,7 @@ pub fn format(ext: &str) -> Option<&'static str> {
         "bmp" => "bmp",
         "tiff" | "tif" => "tiff",
         v if video(v) => "video",
+        v if model::supported(v) => "model",
         v if media::audio(v) => "audio",
         v if media::paged(v) => "document",
         "kra" | "ora" | "fcstd" => "embedded",
@@ -105,7 +107,14 @@ impl Thumbs {
                     .mode(0o700)
                     .create(&root);
                 while let Ok(job) = rx.recv_blocking() {
-                    let result = load(&root, &job, edge);
+                    let result = if job.format == "model" {
+                        match normal_map(&root, &job) {
+                            Some(map) => (Some(model::initial(&map)), Some(Arc::new(map))),
+                            None => (None, None),
+                        }
+                    } else {
+                        (load(&root, &job, edge), None)
+                    };
                     if done.send_blocking((job.key, result)).is_err() {
                         break;
                     }
@@ -131,6 +140,13 @@ impl Thumbs {
             return None;
         }
         let format = format(&e.ext)?;
+        let key = self.cache_key(e, page);
+        self.request(e, format, page, key)
+    }
+    pub fn normals(&self, e: &Entry) -> Option<model::Map> {
+        self.ready.borrow().peek(&self.cache_key(e, 1))?.1.clone()
+    }
+    fn cache_key(&self, e: &Entry, page: u32) -> Key {
         let mut h = blake3::Hasher::new();
         h.update(&self.edge.to_le_bytes());
         if page > 1 {
@@ -139,9 +155,11 @@ impl Thumbs {
         h.update(e.path.as_os_str().as_encoded_bytes());
         h.update(&e.stamp.to_le_bytes());
         h.update(&e.size.to_le_bytes());
-        let key = h.finalize();
+        h.finalize()
+    }
+    fn request(&self, e: &Entry, format: &'static str, page: u32, key: Key) -> Thumb {
         if let Some(t) = self.ready.borrow_mut().get(&key) {
-            return t.clone();
+            return t.0.clone();
         }
         let mut pending = self.pending.borrow_mut();
         let queue = if matches!(format, "audio" | "document" | "model") {
@@ -166,10 +184,22 @@ impl Thumbs {
     }
     pub fn finish(&self, (key, result): ResultItem, cx: &mut App) {
         self.pending.borrow_mut().remove(&key);
-        if let Some((_, Some(old))) = self.ready.borrow_mut().push(key, result) {
+        if let Some((_, (Some(old), _))) = self.ready.borrow_mut().push(key, result) {
             cx.drop_image(old, None)
         }
     }
+}
+fn normal_map(root: &Path, j: &Job) -> Option<image::RgbaImage> {
+    let dst = root.join(format!("{}.png", j.key));
+    if let Ok(im) = image::open(&dst) {
+        return Some(im.into_rgba8());
+    }
+    let map = model::thumbnail(&j.path, j.stamp)?;
+    let tmp = dst.with_extension(format!("{}.tmp.png", std::process::id()));
+    if map.save(&tmp).is_ok() {
+        let _ = fs::rename(&tmp, &dst);
+    }
+    Some(map)
 }
 fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
     let size = edge.to_string();

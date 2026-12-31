@@ -111,6 +111,10 @@ pub fn hover(
         let _ = view.update(cx, |s, cx| {
             if !inside {
                 s.warm.leave(&path);
+                if s.lit_thumb.at(&path) {
+                    s.lit_thumb.clear(cx);
+                    cx.notify();
+                }
                 if s.scrub.path.as_ref() == Some(&path) {
                     s.scrub.clear(cx)
                 }
@@ -285,7 +289,11 @@ impl Browser {
                         if let Some(doc) = text {
                             s.text.store(&e, doc)
                         }
-                        if e.size < 64 << 20 && !media::audio(&e.ext) && !media::office(&e.ext) {
+                        if e.size < 64 << 20
+                            && !media::audio(&e.ext)
+                            && !model::supported(&e.ext)
+                            && !media::office(&e.ext)
+                        {
                             s.preview.get(&e);
                         }
                     }

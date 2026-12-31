@@ -6,6 +6,7 @@ mod git;
 mod icons;
 mod layout;
 mod media;
+mod model;
 mod motion;
 mod paths;
 mod prefetch;
@@ -214,6 +215,8 @@ struct Browser {
     strip_visible: bool,
     warm: prefetch::Warm,
     probes: executable::Probes,
+    model: model::Viewer,
+    lit_thumb: model::Viewer,
     media: media::Inspector,
     player: video::Player,
     text: text::Preview,
@@ -509,6 +512,8 @@ impl Browser {
             strip_visible: false,
             warm: Default::default(),
             probes: executable::Probes::new(cx),
+            model: Default::default(),
+            lit_thumb: Default::default(),
             media: Default::default(),
             player: Default::default(),
             text: Default::default(),
@@ -899,6 +904,15 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--newfm-mesh")
+    {
+        let ok = std::env::args_os()
+            .nth(2)
+            .and_then(|path| model::geometry::export(std::path::Path::new(&path)));
+        std::process::exit(if ok.is_some() { 0 } else { 1 });
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--syntax-licenses")
