@@ -109,9 +109,17 @@ impl Browser {
     fn tint(&self) -> Rgba {
         rgba((self.accent() << 8) | 0x58)
     }
+    fn inspect_width(&self, w: &Window) -> f32 {
+        if !self.inspector {
+            return 0.;
+        }
+        (f32::from(w.viewport_size().width) * if self.panes.len() == 1 { 0.44 } else { 0.30 })
+            .min(670.)
+    }
     fn side_width(&self, w: &Window) -> f32 {
         if self.settings.no_sidebar
-            || w.viewport_size().width < px(if self.panes.len() == 2 { 880. } else { 670. })
+            || w.viewport_size().width - px(self.inspect_width(w))
+                < px(if self.panes.len() == 2 { 880. } else { 670. })
         {
             0.
         } else {
@@ -119,7 +127,8 @@ impl Browser {
         }
     }
     fn pane_width(&self, w: &Window) -> f32 {
-        (f32::from(w.viewport_size().width) - self.side_width(w)) / self.panes.len() as f32
+        (f32::from(w.viewport_size().width) - self.side_width(w) - self.inspect_width(w))
+            / self.panes.len() as f32
     }
     pub fn columns(&self, w: &Window, i: usize) -> usize {
         if !self.panes[i].tab().grid {
@@ -130,6 +139,7 @@ impl Browser {
     fn tool(&self, a: Cmd, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.panes[i].tab();
         let on = match a {
+            Info => self.inspector,
             List => !t.grid,
             Grid => t.grid,
             Split => self.panes.len() > 1,
@@ -377,6 +387,7 @@ impl Browser {
             strip = strip
                 .child(self.tool(Palette, i, cx))
                 .child(self.tool(Split, i, cx))
+                .child(self.tool(Info, i, cx))
                 .child(self.tool(Settings, i, cx))
         }
         strip
@@ -548,14 +559,14 @@ impl Browser {
                     cx.notify()
                 });
             })
-            .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+            .on_mouse_down(MouseButton::Right, move |ev, w, cx| {
                 cx.stop_propagation();
                 let _ = right.update(cx, |s, cx| {
                     s.active = i;
                     if !s.tab().selection.contains(&s.tab().entry(j).path) {
                         s.tab_mut().pick(j, false, false)
                     }
-                    s.run(Palette, w, cx)
+                    s.context(ev.position, w, cx)
                 });
             });
         if let Some(path) = dest {
@@ -729,31 +740,14 @@ impl Browser {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |s, _, w, cx| {
+                cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
                     s.active = i;
-                    s.run(Palette, w, cx)
+                    s.tab_mut().selection.clear();
+                    s.context(ev.position, w, cx)
                 }),
             );
         if !t.grid {
             d = d.child(self.header(w, cx))
-        }
-        if !t.filter.is_empty() {
-            d = d.child(
-                row()
-                    .px_3()
-                    .h(px(30.))
-                    .gap_2()
-                    .bg(self.tint())
-                    .child(icon("search", 14., self.accent()))
-                    .child(div().flex_1().truncate().child(t.filter.clone()))
-                    .child(button().child(icon("x", 14., TEXT)).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.panes[i].tab_mut().filter.clear();
-                            s.load(i, false, cx)
-                        }),
-                    )),
-            )
         }
         if n == 0 {
             let msg = t.error.clone().unwrap_or_else(|| {
@@ -849,7 +843,14 @@ impl Browser {
                         .gap_2()
                         .cursor_pointer()
                         .child(icon("search", 14., SOFT))
-                        .child(small("Filter…"))
+                        .child(
+                            small(if t.filter.is_empty() {
+                                "Filter…".to_string()
+                            } else {
+                                t.filter.clone()
+                            })
+                            .max_w(px(150.)),
+                        )
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, _, w, cx| {
@@ -884,6 +885,9 @@ impl Render for Browser {
         }
         for i in 0..self.panes.len() {
             root = root.child(self.pane(i, w, cx))
+        }
+        if self.inspector {
+            root = root.child(self.inspect(w, cx))
         }
         if let Some(a) = self.dialog {
             root = root.child(self.overlay(a, w, cx))
@@ -962,8 +966,16 @@ impl Browser {
                     ),
             );
         }
-        body = body.child(colors);
-        for (i, (title, _detail, on)) in [
+        let query = self.query.to_lowercase();
+        body = body.child(
+            Input::new(&self.input)
+                .cleanable(true)
+                .prefix(icon("search", 15., SOFT)),
+        );
+        if "accent color".contains(&query) {
+            body = body.child(colors)
+        }
+        for (i, (title, detail, on)) in [
             ("Compact rows", "Fit more files in details view", s.compact),
             (
                 "Show thumbnails",
@@ -990,6 +1002,9 @@ impl Browser {
         .into_iter()
         .enumerate()
         {
+            if !format!("{title} {detail}").to_lowercase().contains(&query) {
+                continue;
+            }
             body = body.child(
                 row()
                     .h(px(37.))
@@ -1036,6 +1051,31 @@ impl Browser {
         body.into_any_element()
     }
     fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
+        if let Some(pos) = self.context_at {
+            return self.context_menu(pos, w, cx);
+        }
+        if a == Filter {
+            return div().absolute().inset_0().occlude().child(
+                row()
+                    .absolute()
+                    .left(px(
+                        self.side_width(w) + self.active as f32 * self.pane_width(w)
+                    ))
+                    .bottom_0()
+                    .w(px(self.pane_width(w).min(370.)))
+                    .h(px(32.))
+                    .bg(rgb(BAR))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
+                    .child(
+                        Input::new(&self.input)
+                            .prefix(icon("search", 14., SOFT))
+                            .appearance(false)
+                            .cleanable(true),
+                    ),
+            );
+        }
         if matches!(a, Palette | Location) {
             return self.picker(a, w, cx);
         }
@@ -1068,35 +1108,6 @@ impl Browser {
         match a {
             Settings => panel = panel.child(self.preferences(w, cx)),
 
-            Info => {
-                if let Some(e) = self
-                    .tab()
-                    .data
-                    .iter()
-                    .find(|e| self.tab().selection.contains(&e.path))
-                {
-                    let visual = if !self.settings.no_previews
-                        && let Some(t) = self.thumbs.get(e)
-                    {
-                        img(t)
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element()
-                    } else {
-                        file_icon(e, 62.)
-                    };
-                    panel = panel
-                        .child(row().justify_center().h(px(155.)).child(visual))
-                        .child(div().truncate().child(e.name.clone()))
-                        .child(small(e.path.display().to_string()))
-                        .child(small(format!(
-                            "{}     {}     {}",
-                            e.kind(),
-                            e.bytes(),
-                            e.date()
-                        )));
-                }
-            }
             _ => {
                 let label = match a {
                     Trash => "Move to trash",
@@ -1344,5 +1355,144 @@ impl Render for Dragged {
             .gap_2()
             .child(icon("copy", 14., TEXT))
             .child(small(label(&self.0)).max_w(px(250.)))
+    }
+}
+impl Browser {
+    fn inspect(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let mut panel = col()
+            .w(px(self.inspect_width(w)))
+            .h_full()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(BG));
+        let t = self.tab();
+        let entry = t
+            .cursor
+            .filter(|&j| j < t.ids.len() && t.selection.contains(&t.entry(j).path))
+            .map(|j| t.entry(j))
+            .or_else(|| {
+                t.selection
+                    .iter()
+                    .next()
+                    .and_then(|path| t.data.iter().find(|e| &e.path == path))
+            });
+        panel = panel.child(
+            row()
+                .h(px(35.))
+                .px_2()
+                .gap_2()
+                .bg(rgb(BAR))
+                .child(button().child(icon("x", 14., SOFT)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, w, cx| s.run(Info, w, cx)),
+                ))
+                .child(
+                    small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))
+                        .text_color(rgb(TEXT)),
+                ),
+        );
+        if let Some(e) = entry {
+            let visual = if let Some(t) = self.preview.get(e).or_else(|| self.thumbs.get(e)) {
+                img(t)
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            } else {
+                file_icon(e, 74.).into_any_element()
+            };
+            panel = panel.child(
+                row()
+                    .min_h_0()
+                    .justify_center()
+                    .flex_1()
+                    .overflow_hidden()
+                    .p_2()
+                    .child(visual),
+            );
+            for (k, v) in [
+                ("Type", e.kind()),
+                ("Size", e.bytes()),
+                ("Modified", e.date()),
+                ("Location", t.path.display().to_string()),
+            ] {
+                panel = panel.child(
+                    row()
+                        .h(px(28.))
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .px_3()
+                        .child(small(k))
+                        .child(div().flex_1().truncate().text_right().child(v)),
+                )
+            }
+        }
+        panel
+    }
+    fn context_menu(&self, pos: Point<Pixels>, w: &Window, cx: &Context<Self>) -> Div {
+        let acts = self.matches();
+        let n = acts.len();
+        let active = self.highlight;
+        let entity = cx.weak_entity();
+        let color = self.accent();
+        let height = (n.max(1) as f32 * 28.).min(f32::from(w.viewport_size().height) - 65.);
+        let x = f32::from(pos.x)
+            .min(f32::from(w.viewport_size().width) - 299.)
+            .max(0.);
+        let y = f32::from(pos.y)
+            .min(f32::from(w.viewport_size().height) - height - 52.)
+            .max(0.);
+        let mut body = col()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(294.))
+            .bg(rgb(SIDE))
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded_lg()
+            .shadow_lg()
+            .overflow_hidden()
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
+            .child(
+                row().h(px(36.)).border_b_1().border_color(rgb(LINE)).child(
+                    Input::new(&self.input)
+                        .prefix(icon("search", 14., SOFT))
+                        .appearance(false)
+                        .cleanable(true),
+                ),
+            );
+        if n == 0 {
+            body = body.child(small("No matching actions").m_2())
+        } else {
+            let list = uniform_list("context-actions", n, move |range, _, _| {
+                range
+                    .map(|j| {
+                        let act = acts[j];
+                        let view = entity.clone();
+                        row()
+                            .h(px(28.))
+                            .px_2()
+                            .gap_2()
+                            .w(px(280.))
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .when(j == active, |d| d.bg(rgb(color)))
+                            .hover(|d| d.bg(rgb(color)))
+                            .child(icon(act.icon(), 14., if j == active { TEXT } else { SOFT }))
+                            .child(div().flex_1().truncate().child(act.name()))
+                            .child(cap(key_label(act)))
+                            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                                let _ = view.update(cx, |s, cx| s.run(act, w, cx));
+                            })
+                    })
+                    .collect()
+            })
+            .track_scroll(&self.menu_scroll)
+            .size_full();
+            body = body.child(div().m_1().h(px(height)).child(list));
+        }
+        div().absolute().inset_0().occlude().child(body)
     }
 }

@@ -33,7 +33,7 @@ commands! {
  Paste,"Paste here","clipboard-paste","ctrl-v";
  CopyPath,"Copy path","link","ctrl-shift-c";
  Trash,"Move to trash","trash-2","delete";
- Info,"Properties & preview","info","space";
+ Info,"Toggle inspector","panel-right","space";
  Select,"Select all","check-check","ctrl-a";
  Other,"Open folder in other pane","columns-2","ctrl-enter";
  Terminal,"Open terminal here","terminal","ctrl-shift-t";
@@ -76,11 +76,27 @@ impl Browser {
                     .map(|score| (score, a))
             })
             .collect();
-        matches.sort_by_key(|&(score, a)| (!self.available(a), std::cmp::Reverse(score)));
+        if self.context_at.is_some() {
+            let order = [
+                Open, Other, Info, Terminal, Pin, Folder, File, Cut, Copy, Paste, CopyPath, Rename,
+                Trash, Select, Hidden, Refresh,
+            ];
+            matches.retain(|(_, a)| order.contains(a) && self.available(*a));
+            matches.sort_by_key(|&(score, a)| {
+                (std::cmp::Reverse(score), order.iter().position(|x| *x == a))
+            });
+        } else {
+            matches.sort_by_key(|&(score, a)| (!self.available(a), std::cmp::Reverse(score)));
+        }
         matches.into_iter().map(|(_, a)| a).collect()
+    }
+    pub fn context(&mut self, p: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        self.context_at = Some(p);
+        self.popup(Palette, String::new(), w, cx)
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
+        self.context_at = None;
         self.focus.focus(w, cx);
         cx.notify()
     }
@@ -92,10 +108,15 @@ impl Browser {
         if a == Location {
             self.suggest(cx)
         }
-        if matches!(a, Palette | Location | Filter | Rename | File | Folder) {
+        if matches!(
+            a,
+            Settings | Palette | Location | Filter | Rename | File | Folder
+        ) {
             self.input.update(cx, |s, cx| {
                 s.set_placeholder(
                     match a {
+                        Settings => "Search settings…",
+                        Palette if self.context_at.is_some() => "Search actions…",
                         Palette => "Command palette…",
                         Filter => "Part of a file name…",
                         Location => "Folder or file path",
@@ -122,6 +143,9 @@ impl Browser {
             {
                 self.run(act, w, cx)
             }
+            return;
+        }
+        if a == Settings {
             return;
         }
         let dir = self.tab().path.clone();
@@ -196,7 +220,7 @@ impl Browser {
         let idx = self.active;
         let grid = self.tab().grid;
         let n = self.tab().selection.len();
-        if matches!(a, Open | Rename | Info | Other) && n != 1 {
+        if matches!(a, Open | Rename | Other) && n != 1 {
             self.message = "Select one item first".into();
             return;
         }
@@ -205,6 +229,7 @@ impl Browser {
             return;
         }
         match a {
+            Info => self.inspector = !self.inspector,
             Open | Other => {
                 let p = self.selected().remove(0);
                 if a == Other {
@@ -371,7 +396,11 @@ impl Browser {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         if key == "escape" {
-            if self.dialog.is_some() {
+            if self.dialog == Some(Filter) {
+                self.tab_mut().filter.clear();
+                self.load(self.active, false, cx);
+                self.dismiss(w, cx)
+            } else if self.dialog.is_some() {
                 self.dismiss(w, cx)
             } else if !self.tab().filter.is_empty() {
                 self.tab_mut().filter.clear();
@@ -503,7 +532,7 @@ impl Browser {
         let t = self.tab();
         let n = t.selection.len();
         match a {
-            Open | Rename | Info => n == 1,
+            Open | Rename => n == 1,
             Other => {
                 n == 1
                     && t.data

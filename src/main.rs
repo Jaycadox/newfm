@@ -116,6 +116,9 @@ struct Browser {
     focus: FocusHandle,
     input: Entity<InputState>,
     dialog: Option<Cmd>,
+    context_at: Option<Point<Pixels>>,
+    inspector: bool,
+    preview: thumbs::Thumbs,
     query: String,
     suggestions: Arc<Vec<PathBuf>>,
     highlight: usize,
@@ -194,6 +197,15 @@ impl Browser {
         cx.subscribe_in(&input, w, |this, input, event, w, cx| match event {
             EditEvent::Change => {
                 this.query = input.read(cx).value().to_string();
+                if this.dialog == Some(Cmd::Filter) {
+                    this.tab_mut().filter = this.query.clone();
+                    this.tab_mut().scroll = UniformListScrollHandle::new();
+                    this.load(
+                        this.active,
+                        this.tab().loading && this.tab().data.is_empty(),
+                        cx,
+                    )
+                }
                 if this.dialog == Some(Cmd::Location) {
                     this.suggest(cx)
                 }
@@ -205,7 +217,22 @@ impl Browser {
             _ => {}
         })
         .detach();
-        let (thumbs, rx) = thumbs::Thumbs::new();
+        let (thumbs, rx) = thumbs::Thumbs::new(320, 256, 3);
+        let (preview, images) = thumbs::Thumbs::new(1280, 6, 1);
+        cx.spawn(async move |this, cx| {
+            while let Ok(image) = images.recv().await {
+                if this
+                    .update(cx, |s, cx| {
+                        s.preview.finish(image, cx);
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(item) = rx.recv().await {
                 cx.background_executor()
@@ -273,6 +300,9 @@ impl Browser {
             focus,
             input,
             dialog: None,
+            context_at: None,
+            inspector: false,
+            preview,
             query: String::new(),
             suggestions: Arc::default(),
             highlight: 0,

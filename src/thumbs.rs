@@ -21,6 +21,7 @@ struct Job {
     format: &'static str,
 }
 pub struct Thumbs {
+    edge: u32,
     ready: RefCell<LruCache<Key, Thumb>>,
     pending: RefCell<HashSet<Key>>,
     tx: Sender<Job>,
@@ -41,13 +42,15 @@ fn format(ext: &str) -> Option<&'static str> {
     })
 }
 impl Thumbs {
-    pub fn new() -> (Self, Receiver<ResultItem>) {
+    pub fn new(edge: u32, capacity: usize, workers: usize) -> (Self, Receiver<ResultItem>) {
         let (tx, rx) = async_channel::bounded::<Job>(64);
         let (done, results) = async_channel::bounded(16);
         let root = xdg("XDG_CACHE_HOME", ".cache").join("thumbs-v1");
-        let path = root.clone();
-        std::thread::spawn(move || prune(&path));
-        for _ in 0..3 {
+        if edge == 320 {
+            let path = root.clone();
+            std::thread::spawn(move || prune(&path));
+        }
+        for _ in 0..workers {
             let (rx, done, root) = (rx.clone(), done.clone(), root.clone());
             std::thread::spawn(move || {
                 let _ = fs::DirBuilder::new()
@@ -55,7 +58,7 @@ impl Thumbs {
                     .mode(0o700)
                     .create(&root);
                 while let Ok(job) = rx.recv_blocking() {
-                    let result = load(&root, &job);
+                    let result = load(&root, &job, edge);
                     if done.send_blocking((job.key, result)).is_err() {
                         break;
                     }
@@ -64,7 +67,8 @@ impl Thumbs {
         }
         (
             Self {
-                ready: RefCell::new(LruCache::new(256.try_into().unwrap())),
+                edge,
+                ready: RefCell::new(LruCache::new(capacity.try_into().unwrap())),
                 pending: Default::default(),
                 tx,
             },
@@ -77,6 +81,7 @@ impl Thumbs {
         }
         let format = format(&e.ext)?;
         let mut h = blake3::Hasher::new();
+        h.update(&self.edge.to_le_bytes());
         h.update(e.path.as_os_str().as_encoded_bytes());
         h.update(&e.stamp.to_le_bytes());
         h.update(&e.size.to_le_bytes());
@@ -106,7 +111,8 @@ impl Thumbs {
         }
     }
 }
-fn load(root: &Path, j: &Job) -> Thumb {
+fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
+    let size = edge.to_string();
     let dst = root.join(format!("{}.png", j.key));
     if !dst.exists() {
         let tmp = dst.with_extension(format!("{}.tmp.png", std::process::id()));
@@ -114,13 +120,13 @@ fn load(root: &Path, j: &Job) -> Thumb {
         cmd.arg("12s");
         match j.format {
             "video" => {
-                cmd.args(["ffmpegthumbnailer", "-s", "320", "-t", "15%", "-i"])
+                cmd.args(["ffmpegthumbnailer", "-s", &size, "-t", "15%", "-i"])
                     .arg(&j.path)
                     .arg("-o")
                     .arg(&tmp);
             }
             "pdf" => {
-                cmd.args(["pdftoppm", "-singlefile", "-scale-to", "320", "-png"])
+                cmd.args(["pdftoppm", "-singlefile", "-scale-to", &size, "-png"])
                     .arg(&j.path)
                     .arg(tmp.with_extension(""));
             }
@@ -139,7 +145,7 @@ fn load(root: &Path, j: &Job) -> Thumb {
                     &format!("{fmt}:-[0]"),
                     "-auto-orient",
                     "-thumbnail",
-                    "320x320>",
+                    &format!("{edge}x{edge}>"),
                     "-strip",
                     "-depth",
                     "8",
