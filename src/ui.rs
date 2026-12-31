@@ -3083,6 +3083,49 @@ impl Browser {
                     .child(adjust("font-plus", 0.5).child(icon("plus", 14., palette().soft))),
             );
         }
+        if "font smoothing lcd subpixel rendering antialiasing rgb bgr grayscale".contains(&query) {
+            use typefaces::Smoothing::*;
+            let select =
+                |b: &mut Browser, mode: typefaces::Smoothing, cx: &mut Context<Browser>| {
+                    b.settings.fonts.smoothing = mode;
+                    mode.apply(cx);
+                    b.persist(cx);
+                    cx.refresh_windows();
+                };
+            let choices = [
+                (
+                    Auto,
+                    "Auto",
+                    "Follow the display layout. Assume RGB when unknown",
+                ),
+                (Rgb, "RGB", "Horizontal LCD stripes, red on the left"),
+                (Bgr, "BGR", "Horizontal LCD stripes, blue on the left"),
+                (
+                    Grayscale,
+                    "Gray",
+                    "No coloured edges. Ideal for non-stripe OLED or scaled displays",
+                ),
+            ]
+            .map(|(mode, label, hint)| {
+                segment(("smoothing", mode as usize), label)
+                    .when(s.fonts.smoothing == mode, |d| d.bg(self.tint()))
+                    .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |b, _, _, cx| select(b, mode, cx)),
+                    )
+            });
+            fonts.add(groups.line(
+                Some("format-text"),
+                self.setting_label(
+                    "Font smoothing",
+                    s.fonts.smoothing != Auto,
+                    cx,
+                    move |b, _, cx| select(b, Auto, cx),
+                ),
+                choices,
+            ));
+        }
         let filter_by_name = !"syntax theme highlighting code colors text preview".contains(&query);
         if !filter_by_name || !text::matches(&query, palette().light).is_empty() {
             let filter = if filter_by_name {

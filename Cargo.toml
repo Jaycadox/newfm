@@ -8,6 +8,7 @@ default-run = "newfm"
 ui-test=[]
 
 [dependencies]
+gpui_renderer_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.25" }
 gpui = { package = "gpui-kit", version = "1.2", default-features = false, features = ["component","assets","gpui-fast","x11"] }
 anyhow = "1"
 serde = {version="1", features=["derive"]}

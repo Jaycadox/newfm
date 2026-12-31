@@ -822,8 +822,8 @@ impl CosmicTextSystemState {
         let pixel_size = f32::from(params.font_size);
 
         let subpixel_offset = Vector::new(
-            params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
-            params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
+            params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32,
+            params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32,
         );
 
         if params.is_emoji // crate::fast::colr_v1 draws the COLRv1 emoji swash leaves blank
@@ -854,17 +854,32 @@ impl CosmicTextSystemState {
         let sources =
             crate::fast::synthetic_italic::sources(&self.synthetic_italic, params, sources);
         let mut renderer = Render::new(sources);
-        if params.subpixel_rendering {
-            // There seems to be a bug in Swash where the B and R values are swapped.
-            renderer
-                .format(Format::subpixel_bgra())
-                .offset(subpixel_offset);
-        } else {
-            renderer.format(Format::Alpha).offset(subpixel_offset);
-        }
-        crate::fast::synthetic_italic::slant(&self.synthetic_italic, params, &mut renderer);
-
         let glyph_id: u16 = params.glyph_id.0.try_into()?;
+        // GPUI quantizes after applying the window scale. The phase is
+        // already in physical pixels. Hint at the true ppem, then stretch
+        // the outline (including synthetic slant) just before scan conversion.
+        if params.subpixel_rendering && !params.is_emoji {
+            let scale = swash::zeno::Transform::scale(3., 1.);
+            let transform = if self.synthetic_italic.is_twin(params.font_id) {
+                crate::fast::synthetic_italic::transform().then(&scale)
+            } else {
+                scale
+            };
+            renderer
+                .format(Format::Alpha)
+                .transform(Some(transform))
+                .offset(Vector::new(3. * subpixel_offset.x, subpixel_offset.y));
+            let Some(mut image) = renderer.render(&mut scaler, glyph_id) else {
+                return Ok(None);
+            };
+            // An exact-size embedded strike already represents full pixels.
+            if matches!(image.source, Source::Outline) {
+                crate::lcd::filter(&mut image);
+            }
+            return Ok(Some(image));
+        }
+        renderer.format(Format::Alpha).offset(subpixel_offset);
+        crate::fast::synthetic_italic::slant(&self.synthetic_italic, params, &mut renderer);
         Ok(renderer.render(&mut scaler, glyph_id))
     }
 

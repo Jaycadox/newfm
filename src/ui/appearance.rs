@@ -86,6 +86,7 @@ pub(super) fn text_dp(size: f32) -> Pixels {
 }
 
 pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
+    settings.fonts.smoothing.apply(cx);
     let mut p = THEMES
         .iter()
         .find(|p| p.name == settings.ui_theme)

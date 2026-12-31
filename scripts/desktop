@@ -8,7 +8,7 @@ case $mode in build|test|smoke|dist) ;; *) echo "usage: $0 [build|test|smoke|dis
 job=$(ssh "$host" 'mkdir -p ~/.cache/newfm-build && mktemp -d ~/.cache/newfm-build/job.XXXXXXXX')
 [[ $job =~ ^/[a-zA-Z0-9_./-]+/.cache/newfm-build/job\.[[:alnum:]]+$ ]] || exit 1
 trap 'ssh "$host" "rm -rf -- $job"' EXIT
-rsync -az Cargo.toml Cargo.lock rust-toolchain.toml src assets scripts vendor "$host:$job/"
+rsync -az Cargo.toml Cargo.lock rust-toolchain.toml src assets examples scripts vendor "$host:$job/"
 ssh "$host" "cd $job && bash -s -- $mode" <<'REMOTE'
 set -euo pipefail
 exec 9>../lock

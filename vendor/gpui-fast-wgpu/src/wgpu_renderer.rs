@@ -1461,7 +1461,7 @@ impl WgpuRendererCore {
             gamma_ratios: self.rendering_params.gamma_ratios,
             grayscale_enhanced_contrast: self.rendering_params.grayscale_enhanced_contrast,
             subpixel_enhanced_contrast: self.rendering_params.subpixel_enhanced_contrast,
-            is_bgr: self.is_bgr as u32,
+            is_bgr: crate::lcd_override().unwrap_or(self.is_bgr) as u32,
             _pad: 0,
         };
         self.resources.queue.write_buffer(

@@ -66,6 +66,7 @@ impl Face {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Fonts {
+    pub smoothing: Smoothing,
     pub interface: String,
     #[serde(alias = "code")]
     pub monospace: String,
@@ -75,12 +76,37 @@ pub struct Fonts {
     pub monospace_size: f32,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Smoothing {
+    #[default]
+    Auto,
+    Rgb,
+    Bgr,
+    Grayscale,
+}
+
+impl Smoothing {
+    pub fn apply(self, cx: &mut gpui::App) {
+        gpui_renderer_wgpu::set_lcd_override(match self {
+            Self::Rgb => Some(false),
+            Self::Bgr => Some(true),
+            _ => None,
+        });
+        cx.set_text_rendering_mode(if self == Self::Grayscale {
+            gpui::TextRenderingMode::Grayscale
+        } else {
+            gpui::TextRenderingMode::PlatformDefault
+        });
+    }
+}
+
 pub const UI_SIZE: f32 = 12.5;
 pub const MONO_SIZE: f32 = 12.;
 
 impl Default for Fonts {
     fn default() -> Self {
         Self {
+            smoothing: Smoothing::Auto,
             interface: String::new(),
             monospace: String::new(),
             interface_face: Face::default(),
@@ -336,5 +362,68 @@ fn only_the_interface_accepts_proportional_fonts() {
             filtered(&families, role, "MONO ex")[0].as_ref(),
             "Example Mono"
         );
+    }
+}
+
+#[test]
+fn physical_glyph_phase_and_rgb_order() {
+    use gpui::{PlatformTextSystem, RenderGlyphParams, font, point, px};
+    let system = gpui_renderer_wgpu::CosmicTextSystem::new("sans-serif");
+    let Ok(font_id) = system.font_id(&font("DejaVu Sans")) else {
+        return;
+    };
+    let glyph_id = system.glyph_for_char(font_id, '|').unwrap();
+    for lcd in [false, true] {
+        let raster = |size, scale, phase| {
+            let params = RenderGlyphParams {
+                font_id,
+                glyph_id,
+                font_size: px(size),
+                subpixel_variant: point(phase, 0),
+                scale_factor: scale,
+                is_emoji: false,
+                subpixel_rendering: lcd,
+                dilation: 0,
+            };
+            let bounds = system.glyph_raster_bounds(&params).unwrap();
+            let (_, data) = system.rasterize_glyph(&params, bounds).unwrap();
+            let stride = bounds.size.width.0 as usize;
+            assert_eq!(
+                data.len(),
+                stride * bounds.size.height.0 as usize * if lcd { 4 } else { 1 }
+            );
+            (bounds, data)
+        };
+        let mut last = None;
+        for phase in 0..4 {
+            let reference = raster(18., 1., phase);
+            assert_eq!(reference, raster(12., 1.5, phase));
+            assert_eq!(reference, raster(9., 2., phase));
+            let (bounds, data) = reference;
+            let mut moment = 0.;
+            let mut total = 0.;
+            for (i, pixel) in data.chunks_exact(if lcd { 4 } else { 1 }).enumerate() {
+                let x = bounds.origin.x.0 + i as i32 % bounds.size.width.0;
+                // Atlas uploads are BGRA. The left edge of a white stem
+                // reaches the rightmost stripe (blue) first.
+                for c in 0..if lcd { 3 } else { 1 } {
+                    let coverage = pixel[if lcd { 2 - c } else { 0 }] as f32;
+                    moment += (x as f32 + c as f32 / 3.) * coverage;
+                    total += coverage;
+                }
+            }
+            let center = moment / total;
+            if let Some(prev) = last {
+                assert!(
+                    (0.15..0.35).contains(&(center - prev)),
+                    "{prev} -> {center}"
+                );
+            }
+            last = Some(center);
+            if lcd {
+                let blue = data.chunks_exact(4).find(|p| p[0] != p[2]).unwrap();
+                assert!(blue[0] > blue[2]);
+            }
+        }
     }
 }

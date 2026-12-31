@@ -1704,6 +1704,7 @@ impl WaylandWindowStatePtr {
             && display_id == id
         {
             *display = output.clone();
+            state.update_subpixel_layout();
         }
     }
 
@@ -2022,7 +2023,26 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn is_subpixel_rendering_supported(&self) -> bool {
-        let client = self.borrow().client.get_client();
+        use wayland_client::protocol::wl_output::Subpixel;
+        let window = self.borrow();
+        if gpui_renderer_wgpu::lcd_override().is_none() {
+            // Unknown is common even on ordinary laptop RGB panels. Avoid
+            // chromatic edges on unsupported or conflicting physical layouts.
+            let mut order = None;
+            for output in window.outputs.values() {
+                let bgr = match output.subpixel {
+                    Some(Subpixel::None | Subpixel::VerticalRgb | Subpixel::VerticalBgr) => {
+                        return false;
+                    }
+                    Some(Subpixel::HorizontalBgr) => true,
+                    _ => false,
+                };
+                if order.replace(bgr).is_some_and(|last| last != bgr) {
+                    return false;
+                }
+            }
+        }
+        let client = window.client.get_client();
         let state = client.borrow();
         state
             .gpu_context

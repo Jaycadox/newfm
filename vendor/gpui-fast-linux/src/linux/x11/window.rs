@@ -1718,6 +1718,18 @@ impl PlatformWindow for X11Window {
             .upgrade()
             .map(|ref_cell| {
                 let state = ref_cell.borrow();
+                if gpui_renderer_wgpu::lcd_override().is_none()
+                    && state
+                        .resource_database
+                        .get_string("Xft.rgba", "Xft.Rgba")
+                        .is_some_and(|order| {
+                            ["vrgb", "vbgr", "none"]
+                                .iter()
+                                .any(|v| order.eq_ignore_ascii_case(v))
+                        })
+                {
+                    return false;
+                }
                 state
                     .gpu_context
                     .borrow()

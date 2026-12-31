@@ -1772,10 +1772,23 @@ impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
             wl_output::Event::Scale { factor } => {
                 in_progress_output.scale = Some(factor);
             }
-            wl_output::Event::Geometry { x, y, subpixel, .. } => {
+            wl_output::Event::Geometry {
+                x,
+                y,
+                subpixel,
+                transform,
+                ..
+            } => {
                 in_progress_output.position = Some(point(DevicePixels(x), DevicePixels(y)));
                 if let WEnum::Value(subpixel) = subpixel {
-                    in_progress_output.subpixel = Some(subpixel);
+                    // Rotation or reflection can reverse or turn the stripes.
+                    in_progress_output.subpixel = Some(
+                        if matches!(transform, WEnum::Value(wl_output::Transform::Normal)) {
+                            subpixel
+                        } else {
+                            wl_output::Subpixel::None
+                        },
+                    );
                 }
             }
             wl_output::Event::Mode {

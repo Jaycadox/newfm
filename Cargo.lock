@@ -4817,6 +4817,7 @@ dependencies = [
  "gio",
  "glam",
  "gltf",
+ "gpui-fast-wgpu",
  "gpui-kit",
  "hayro",
  "hayro-jpeg2000",
