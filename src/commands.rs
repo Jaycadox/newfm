@@ -96,6 +96,7 @@ impl Browser {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
+        self.rename_items.clear();
         self.context_at = None;
         self.focus.focus(w, cx);
         cx.notify()
@@ -149,7 +150,25 @@ impl Browser {
             return;
         }
         let dir = self.tab().path.clone();
-        let selected = self.selected();
+        if a == Rename && self.rename_items.len() > 1 {
+            let pairs = self
+                .rename_items
+                .iter()
+                .enumerate()
+                .map(|(i, (p, dir))| batch_target(p, *dir, i, &text).map(|dst| (p.clone(), dst)))
+                .collect::<anyhow::Result<Vec<_>>>();
+            self.dismiss(w, cx);
+            match pairs {
+                Ok(pairs) => self.operate(Operation::Batch(pairs), cx),
+                Err(e) => self.message = e.to_string(),
+            }
+            return;
+        }
+        let selected = if a == Rename {
+            self.rename_items.iter().map(|(p, _)| p.clone()).collect()
+        } else {
+            self.selected()
+        };
         self.dismiss(w, cx);
         match a {
             Filter => {
@@ -220,11 +239,11 @@ impl Browser {
         let idx = self.active;
         let grid = self.tab().grid;
         let n = self.tab().selection.len();
-        if matches!(a, Open | Rename | Other) && n != 1 {
+        if matches!(a, Open | Other) && n != 1 {
             self.message = "Select one item first".into();
             return;
         }
-        if matches!(a, Cut | Copy | CopyPath | Trash) && n == 0 {
+        if matches!(a, Rename | Cut | Copy | CopyPath | Trash) && n == 0 {
             self.message = "Select files or folders first".into();
             return;
         }
@@ -382,7 +401,21 @@ impl Browser {
             }
             _ => {
                 let value = match a {
-                    Rename => label(&self.selected()[0]),
+                    Rename => {
+                        let t = self.tab();
+                        self.rename_items = t
+                            .ids
+                            .iter()
+                            .map(|&i| &t.data[i])
+                            .filter(|e| t.selection.contains(&e.path))
+                            .map(|e| (e.path.clone(), e.dir))
+                            .collect();
+                        if self.rename_items.len() == 1 {
+                            label(&self.rename_items[0].0)
+                        } else {
+                            "{n} - {name}".into()
+                        }
+                    }
                     Filter => self.tab().filter.clone(),
                     Location => format!("{}/", dir.to_string_lossy().trim_end_matches('/')),
                     _ => String::new(),
@@ -504,7 +537,7 @@ impl Cmd {
             List => ("View", "Show a sortable table with type, date and size."),
             Hidden => ("View", "Show or hide files beginning with a dot."),
             Settings => ("Tools", "Open appearance and behavior preferences."),
-            Rename => ("File", "Change the name of the selected item."),
+            Rename => ("File", "Rename one item or preview a batch pattern."),
             Copy => ("Edit", "Copy selected items to the NewFM clipboard."),
             Cut => ("Edit", "Move selected items on the next paste."),
             Paste => ("Edit", "Transfer clipboard items into this folder."),
@@ -532,14 +565,14 @@ impl Browser {
         let t = self.tab();
         let n = t.selection.len();
         match a {
-            Open | Rename => n == 1,
+            Open => n == 1,
             Other => {
                 n == 1
                     && t.data
                         .iter()
                         .any(|e| e.dir && t.selection.contains(&e.path))
             }
-            Cut | Copy | CopyPath | Trash => n > 0,
+            Rename | Cut | Copy | CopyPath | Trash => n > 0,
             Paste => self.clipboard.is_some(),
             Back => !t.back.is_empty(),
             Forward => !t.forward.is_empty(),

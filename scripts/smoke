@@ -84,6 +84,13 @@ export SWAYSOCK=$(echo "$tmp"/sway-ipc.*.sock)
 swaymsg -q output HEADLESS-1 mode 1100x690
 sleep .5
 grim resized.png
+wtype -k Shift_L -s 150 -M ctrl -k a -m ctrl -s 150 -k F2 -s 600 -k Return -s 600 &
+keys=$!
+sleep .65
+grim rename.png
+wait "$keys"
+cmp "$HOME/Pictures/orange.png" "$HOME/Documents/01 - orange.png"
+[[ -f "$HOME/Documents/02 - transfer.txt" ]]
 kill "$pid"; wait "$pid" || true
 NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
 pid=$!

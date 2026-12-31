@@ -193,6 +193,7 @@ pub fn project(data: &[Entry], hidden: bool, query: &str, sort: Sort, reverse: b
 }
 
 pub enum Operation {
+    Batch(Vec<(PathBuf, PathBuf)>),
     Create(PathBuf, bool),
     Rename(PathBuf, PathBuf),
     Paste(Vec<PathBuf>, PathBuf, bool),
@@ -247,6 +248,27 @@ impl Operation {
                     fs::create_dir(p)?
                 } else {
                     fs::File::create_new(p)?;
+                }
+            }
+            Self::Batch(pairs) => {
+                let mut seen = std::collections::HashSet::new();
+                for (src, dst) in &pairs {
+                    ensure!(seen.insert(dst), "Duplicate target {}", dst.display());
+                    src.symlink_metadata()?;
+                    if src != dst {
+                        match dst.symlink_metadata() {
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e.into()),
+                            Ok(_) => anyhow::bail!("Already exists: {}", dst.display()),
+                        }
+                    }
+                }
+                for (i, (src, dst)) in pairs.iter().enumerate() {
+                    if src != dst {
+                        move_new(src, dst).with_context(|| {
+                            format!("Stopped at item {} ({})", i + 1, src.display())
+                        })?
+                    }
                 }
             }
             Self::Rename(a, b) => move_new(&a, &b)?,
@@ -381,6 +403,53 @@ mod performance_tests {
         Operation::Paste(vec![src.join("note")], dest.clone(), true).run()?;
         assert_eq!(fs::read(dest.join("note"))?, b"note");
         assert!(!src.join("note").exists());
+        Ok(())
+    }
+}
+
+// Keep the extension verbatim. Expand the original stem last so tokens in real
+// file names cannot be interpreted as part of the user's pattern.
+pub fn batch_target(src: &Path, dir: bool, index: usize, pattern: &str) -> Result<PathBuf> {
+    ensure!(!pattern.is_empty(), "Enter a name pattern");
+    let stem = if dir {
+        src.file_name()
+    } else {
+        src.file_stem()
+    }
+    .and_then(|v| v.to_str())
+    .context("Cannot expand a non-UTF-8 file name")?;
+    let base = pattern
+        .replace("{n}", &format!("{:02}", index + 1))
+        .replace("{name}", stem);
+    let mut dst = named(src.parent().context("Missing parent")?, &base)?;
+    if !dir && let Some(ext) = src.extension() {
+        dst.as_mut_os_string().push(".");
+        dst.as_mut_os_string().push(ext)
+    }
+    Ok(dst)
+}
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    #[test]
+    fn preflight_collision_does_not_start_batch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = dir.path();
+        let src = d.join("image.JpG");
+        let src2 = d.join("sample.JpG");
+        fs::write(&src, "1")?;
+        fs::write(&src2, "2")?;
+        fs::write(d.join("file-02.JpG"), "other")?;
+        let pairs = vec![
+            (src.clone(), batch_target(&src, false, 0, "file-{n}")?),
+            (src2.clone(), batch_target(&src2, false, 1, "file-{n}")?),
+        ];
+        assert!(Operation::Batch(pairs).run().is_err());
+        assert!(src.exists() && src2.exists());
+        assert_eq!(
+            batch_target(&src, false, 0, "{n}-{name}")?,
+            d.join("01-image.JpG")
+        );
         Ok(())
     }
 }

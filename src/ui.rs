@@ -1185,7 +1185,7 @@ impl Browser {
             Settings => panel = panel.child(self.preferences(w, cx)),
 
             _ => {
-                let label = match a {
+                let submit_label = match a {
                     Trash => "Move to trash",
                     Location => "Go",
                     Filter => "Apply",
@@ -1199,6 +1199,24 @@ impl Browser {
                     )))
                 } else {
                     panel = panel.child(Input::new(&self.input).cleanable(true))
+                }
+                if a == Rename && self.rename_items.len() > 1 {
+                    panel = panel.child(small(format!(
+                        "{} items    ·    {{n}}  number    ·    {{name}}  original stem",
+                        self.rename_items.len()
+                    )));
+                    for (i, (src, dir)) in self.rename_items.iter().take(5).enumerate() {
+                        let target = batch_target(src, *dir, i, &self.query)
+                            .map(|p| label(&p))
+                            .unwrap_or_else(|e| e.to_string());
+                        panel = panel.child(
+                            row()
+                                .gap_2()
+                                .child(small(label(src)).flex_1())
+                                .child(icon("arrow-right", 14., SOFT))
+                                .child(div().flex_1().truncate().child(target)),
+                        );
+                    }
                 }
                 panel = panel.child(
                     row()
@@ -1217,7 +1235,7 @@ impl Browser {
                                 .text_color(rgb(BG))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .bg(rgb(if a == Trash { 0xff897a } else { self.accent() }))
-                                .child(label)
+                                .child(submit_label)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|s, _, w, cx| s.submit(w, cx)),
