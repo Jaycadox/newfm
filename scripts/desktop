@@ -20,4 +20,5 @@ cp "$CARGO_TARGET_DIR/release/newfm" newfm
 if [[ $1 == smoke ]]; then scripts/smoke ./newfm; fi
 REMOTE
 mkdir -p target/release
+if [[ $mode == smoke ]]; then rsync -az "$host:$job/*.png" target/; fi
 rsync -az "$host:$job/newfm" target/release/newfm

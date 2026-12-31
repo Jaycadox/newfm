@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+app=$(realpath "$1")
+tmp=$(mktemp -d)
+cleanup() {
+  if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi
+  if [[ -n ${compositor:-} ]]; then kill "$compositor" 2>/dev/null || true; fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+export XDG_RUNTIME_DIR=$tmp XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
+unset SWAYSOCK WAYLAND_DISPLAY DISPLAY
+printf 'output HEADLESS-1 mode 1360x850\ndefault_border none\nseat seat0 fallback true\nxwayland disable\n' >"$tmp/sway.conf"
+WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+compositor=$!
+for _ in {1..100}; do [[ -S $tmp/wayland-1 ]] && break; sleep .05; done
+export WAYLAND_DISPLAY=wayland-1
+[[ -S $tmp/wayland-1 ]] || { cat "$tmp/sway.log"; exit 1; }
+export HOME=$tmp/Home
+mkdir -p "$HOME"/{Documents,Downloads,Pictures,Music,Desktop,Videos,Projects,Public}
+for file in Notes.txt Report.pdf Cargo.toml map.json Sample.mp4 Album.flac Archive.zip; do touch "$HOME/$file"; done
+for color in orange slateblue steelblue tomato; do magick -size 400x300 "gradient:$color-black" "$HOME/Pictures/$color.png"; done
+NEWFM_TIMING=1 "$app" "$HOME" "$HOME/Pictures" >"$tmp/log" 2>&1 &
+pid=$!
+for _ in {1..150};do grep -q 'first frame' "$tmp/log" && break; kill -0 "$pid" 2>/dev/null || break; sleep .1;done
+cat "$tmp/log"
+kill -0 "$pid"
+sleep 1
+grim screen.png

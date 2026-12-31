@@ -1,3 +1,481 @@
+mod commands;
 mod files;
-fn main() {}
 mod thumbs;
+mod ui;
+use commands::*;
+use files::*;
+use gpui::{
+    component::{
+        Theme, ThemeMode,
+        input::{Input, InputEvent as EditEvent, InputState},
+        scroll::Scrollbar,
+    },
+    prelude::*,
+    *,
+};
+use std::{
+    collections::{HashSet, VecDeque},
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+struct Tab {
+    path: PathBuf,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    grid: bool,
+    data: Snapshot,
+    ids: Arc<Vec<usize>>,
+    selection: HashSet<PathBuf>,
+    anchor: usize,
+    cursor: Option<usize>,
+    scroll: UniformListScrollHandle,
+    filter: String,
+    request: u64,
+    error: Option<String>,
+    loading: bool,
+}
+impl Tab {
+    fn new(path: PathBuf, grid: bool) -> Self {
+        Self {
+            path,
+            grid,
+            back: vec![],
+            forward: vec![],
+            data: Arc::default(),
+            ids: Arc::default(),
+            selection: Default::default(),
+            anchor: 0,
+            cursor: None,
+            scroll: UniformListScrollHandle::new(),
+            filter: String::new(),
+            request: 0,
+            error: None,
+            loading: true,
+        }
+    }
+    fn entry(&self, i: usize) -> &Entry {
+        &self.data[self.ids[i]]
+    }
+    fn pick(&mut self, i: usize, ctrl: bool, shift: bool) {
+        if i >= self.ids.len() {
+            return;
+        }
+        if !ctrl {
+            self.selection.clear()
+        }
+        if shift {
+            let anchor = self.anchor.min(self.ids.len() - 1);
+            for j in anchor.min(i)..=anchor.max(i) {
+                self.selection.insert(self.data[self.ids[j]].path.clone());
+            }
+        } else {
+            self.anchor = i;
+            let p = self.entry(i).path.clone();
+            if !self.selection.remove(&p) {
+                self.selection.insert(p);
+            }
+        }
+        self.cursor = Some(i)
+    }
+}
+struct Pane {
+    tabs: Vec<Tab>,
+    current: usize,
+}
+impl Pane {
+    fn new(path: PathBuf, grid: bool) -> Self {
+        Self {
+            tabs: vec![Tab::new(path, grid)],
+            current: 0,
+        }
+    }
+    fn tab(&self) -> &Tab {
+        &self.tabs[self.current]
+    }
+    fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.current]
+    }
+}
+struct Browser {
+    places: Vec<(String, &'static str, PathBuf)>,
+    panes: Vec<Pane>,
+    active: usize,
+    settings: Settings,
+    focus: FocusHandle,
+    input: Entity<InputState>,
+    dialog: Option<Cmd>,
+    query: String,
+    highlight: usize,
+    menu_scroll: UniformListScrollHandle,
+    clipboard: Option<(Vec<PathBuf>, bool)>,
+    message: String,
+    busy: bool,
+    thumbs: thumbs::Thumbs,
+    cache: VecDeque<(PathBuf, Snapshot)>,
+    serial: u64,
+    watch: std::sync::mpsc::Sender<HashSet<PathBuf>>,
+}
+fn watch_dirs() -> (
+    std::sync::mpsc::Sender<HashSet<PathBuf>>,
+    async_channel::Receiver<PathBuf>,
+) {
+    use notify::{RecursiveMode, Watcher};
+    let (tx, rx) = std::sync::mpsc::channel::<HashSet<PathBuf>>();
+    let (events, out) = async_channel::bounded(128);
+    std::thread::spawn(move || {
+        let Ok(mut watcher) =
+            notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+                if let Ok(e) = e
+                    && !e.kind.is_access()
+                {
+                    for path in e.paths {
+                        if let Some(dir) = path.parent() {
+                            let _ = events.try_send(dir.to_owned());
+                        }
+                    }
+                }
+            })
+        else {
+            return;
+        };
+        let mut paths = HashSet::new();
+        while let Ok(next) = rx.recv() {
+            for p in paths.difference(&next) {
+                let _ = watcher.unwatch(p);
+            }
+            for p in next.difference(&paths) {
+                let _ = watcher.watch(p, RecursiveMode::NonRecursive);
+            }
+            paths = next;
+        }
+    });
+    (tx, out)
+}
+impl Browser {
+    fn new(paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings: Settings = fs::read(config())
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or_default();
+        let focus = cx.focus_handle();
+        focus.focus(w, cx);
+        let input = cx.new(|cx| InputState::new(w, cx));
+        cx.subscribe_in(&input, w, |this, input, event, w, cx| match event {
+            EditEvent::Change => {
+                this.query = input.read(cx).value().to_string();
+                this.highlight = 0;
+                this.menu_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify()
+            }
+            EditEvent::PressEnter { .. } => this.submit(w, cx),
+            _ => {}
+        })
+        .detach();
+        let (thumbs, rx) = thumbs::Thumbs::new();
+        cx.spawn(async move |this, cx| {
+            while let Ok(item) = rx.recv().await {
+                cx.background_executor()
+                    .timer(Duration::from_millis(12))
+                    .await;
+                if this
+                    .update(cx, |s, cx| {
+                        s.thumbs.finish(item, cx);
+                        while let Ok(t) = rx.try_recv() {
+                            s.thumbs.finish(t, cx)
+                        }
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let (watch, events) = watch_dirs();
+        cx.spawn(async move |this, cx| {
+            while let Ok(dir) = events.recv().await {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let mut changed = HashSet::from([dir]);
+                while let Ok(p) = events.try_recv() {
+                    changed.insert(p);
+                }
+                if this
+                    .update(cx, |s, cx| {
+                        for i in 0..s.panes.len() {
+                            if changed.contains(&s.panes[i].tab().path) {
+                                s.load(i, true, cx)
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let panes = paths
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                Pane::new(
+                    p,
+                    if i == 0 {
+                        settings.grid
+                    } else {
+                        !settings.grid
+                    },
+                )
+            })
+            .collect();
+        let mut b = Self {
+            places: vec![],
+            panes,
+            active: 0,
+            settings,
+            focus,
+            input,
+            dialog: None,
+            query: String::new(),
+            highlight: 0,
+            menu_scroll: UniformListScrollHandle::new(),
+            clipboard: None,
+            message: String::new(),
+            busy: false,
+            thumbs,
+            cache: Default::default(),
+            serial: 0,
+            watch,
+        };
+        let task = cx.background_executor().spawn(async move {
+            let home = home();
+            let mut list = vec![
+                ("Home".to_string(), "house", home.clone()),
+                ("Downloads".into(), "download", home.join("Downloads")),
+                ("Documents".into(), "files", home.join("Documents")),
+                ("Pictures".into(), "image", home.join("Pictures")),
+                ("Music".into(), "music", home.join("Music")),
+                ("Videos".into(), "film", home.join("Videos")),
+                ("Desktop".into(), "monitor", home.join("Desktop")),
+            ];
+            list.retain(|(_, _, p)| p == &home || p.is_dir());
+            list
+        });
+        cx.spawn(async move |this, cx| {
+            let places = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.places = places;
+                cx.notify()
+            });
+        })
+        .detach();
+        for i in 0..b.panes.len() {
+            b.load(i, true, cx)
+        }
+        b
+    }
+    fn tab(&self) -> &Tab {
+        self.panes[self.active].tab()
+    }
+    fn tab_mut(&mut self) -> &mut Tab {
+        self.panes[self.active].tab_mut()
+    }
+    fn load(&mut self, i: usize, rescan: bool, cx: &mut Context<Self>) {
+        let _ = self
+            .watch
+            .send(self.panes.iter().map(|p| p.tab().path.clone()).collect());
+        self.serial += 1;
+        let req = self.serial;
+        let t = self.panes[i].tab_mut();
+        t.request = req;
+        t.loading = true;
+        let path = t.path.clone();
+        let filter = t.filter.clone();
+        let s = &self.settings;
+        let (hidden, sort, reverse) = (s.hidden, s.sort, s.reverse);
+        if rescan
+            && t.data.is_empty()
+            && let Some((_, data)) = self.cache.iter().find(|(p, _)| p == &path)
+            && data.len() < 10000
+        {
+            t.data = data.clone();
+            t.ids = Arc::new(project(data, hidden, &filter, sort, reverse));
+        }
+        let current = t.data.clone();
+        let task = cx.background_executor().spawn(async move {
+            let data = if rescan { scan(&path)? } else { current };
+            let ids = project(&data, hidden, &filter, sort, reverse);
+            Ok::<_, anyhow::Error>((data, ids))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                let Some(t) = s
+                    .panes
+                    .iter_mut()
+                    .flat_map(|p| p.tabs.iter_mut())
+                    .find(|t| t.request == req)
+                else {
+                    return;
+                };
+                t.loading = false;
+                t.error = None;
+                match result {
+                    Ok((data, ids)) => {
+                        if !t.selection.is_empty() {
+                            let selected: HashSet<_> = ids
+                                .iter()
+                                .filter_map(|&idx| {
+                                    let p = &data[idx].path;
+                                    t.selection.contains(p).then(|| p.clone())
+                                })
+                                .collect();
+                            t.selection = selected;
+                        }
+                        let cursor = t
+                            .cursor
+                            .filter(|&j| j < t.ids.len())
+                            .map(|j| t.entry(j).path.clone());
+                        t.cursor =
+                            cursor.and_then(|p| ids.iter().position(|&idx| data[idx].path == p));
+                        t.anchor = t.cursor.unwrap_or(0);
+                        t.data = data.clone();
+                        t.ids = Arc::new(ids);
+                        s.cache.retain(|(p, _)| p != &t.path);
+                        if data.len() <= 150000 {
+                            s.cache.push_front((t.path.clone(), data));
+                        }
+                        while s.cache.len() > 24
+                            || s.cache.iter().map(|(_, d)| d.len()).sum::<usize>() > 200000
+                        {
+                            s.cache.pop_back();
+                        }
+                    }
+                    Err(e) => {
+                        t.error = Some(format!("{e:#}"));
+                        t.data = Arc::default();
+                        t.ids = Arc::default();
+                        t.selection.clear();
+                        t.cursor = None;
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn go(&mut self, path: PathBuf, history: bool, cx: &mut Context<Self>) {
+        let t = self.tab_mut();
+        if history && path != t.path {
+            t.back.push(t.path.clone());
+            t.forward.clear()
+        }
+        let mut next = Tab::new(path, t.grid);
+        std::mem::swap(&mut next.back, &mut t.back);
+        std::mem::swap(&mut next.forward, &mut t.forward);
+        *t = next;
+        self.message.clear();
+        self.load(self.active, true, cx)
+    }
+    fn open(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.tab().ids.len() {
+            return;
+        }
+        let e = self.tab().entry(i);
+        let p = e.path.clone();
+        if e.dir {
+            self.go(p, true, cx)
+        } else {
+            self.external("xdg-open", p, cx)
+        }
+    }
+    fn external(&mut self, bin: &'static str, path: PathBuf, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move {
+            let mut cmd = Command::new(bin);
+            if bin == "xdg-open" {
+                cmd.arg(path);
+            } else {
+                cmd.current_dir(path);
+            }
+            cmd.status()
+        });
+        cx.spawn(async move |this, cx| {
+            if !task.await.is_ok_and(|s| s.success()) {
+                let _ = this.update(cx, |s, cx| {
+                    s.message = format!("Could not launch {bin}");
+                    cx.notify()
+                });
+            }
+        })
+        .detach()
+    }
+    fn operate(&mut self, op: Operation, cx: &mut Context<Self>) {
+        if self.busy {
+            self.message = "Wait for the current operation to finish".into();
+            return;
+        }
+        self.busy = true;
+        self.message = "Working…".into();
+        let task = cx.background_executor().spawn(async move { op.run() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                s.message = match result {
+                    Ok(()) => "Done".into(),
+                    Err(e) => format!("{e:#}"),
+                };
+                for i in 0..s.panes.len() {
+                    s.load(i, true, cx)
+                }
+            });
+        })
+        .detach()
+    }
+}
+fn main() {
+    let start = Instant::now();
+    let mut paths: Vec<_> = std::env::args_os()
+        .skip(1)
+        .take(2)
+        .filter_map(|p| std::path::absolute(p).ok())
+        .collect();
+    if paths.is_empty() {
+        paths.push(home())
+    }
+    gpui::application()
+        .with_assets(gpui::assets::AllAssets)
+        .run(move |cx| {
+            gpui::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let bounds = Bounds::centered(None, size(px(1220.), px(790.)), cx);
+            gpui::open_window(
+                WindowOptions {
+                    app_id: Some("newfm".into()),
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(520.), px(380.))),
+                    ..Default::default()
+                },
+                cx,
+                move |w, cx| {
+                    w.set_window_title("NewFM");
+                    w.on_next_frame(move |_, _| {
+                        if std::env::var_os("NEWFM_TIMING").is_some() {
+                            eprintln!("NewFM first frame callback: {:?}", start.elapsed())
+                        }
+                    });
+                    cx.new(|cx| Browser::new(paths, w, cx))
+                },
+            )
+            .detach_and_log_err(cx);
+        })
+}
