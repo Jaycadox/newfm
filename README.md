@@ -74,7 +74,7 @@ Drag the inspector’s left edge to resize it or double-click to reset. Select a
 
 Drag over highlighted text and press Ctrl+C to copy. In fullscreen preview, move the pointer to the bottom to reveal the thumbnail strip. In the grid, hover over a video thumbnail and move horizontally to sample frames without sound on supported local SSDs.
 
-Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon retain the Windows glyph.
+Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon show the Windows 11 application window for EXEs or the document with gears for DLLs.
 
 ### Programs and terminals
 
@@ -127,5 +127,7 @@ scripts/desktop smoke
 The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. Successful builds return the release executable. The builder and client need compatible Linux architectures and libraries.
 
 The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with Pillow and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
+
+The EXE and DLL fallback images in `assets/windows` are Microsoft Windows 11 shell resources 3 and 154, respectively, from [Windows11-all-icons](https://github.com/FengZhen77/Windows11-all-icons/tree/main/shell32). Microsoft retains the rights to these images.
 
 Filled Material Design Icons from Pictogrammers, version 7.4.47, are bundled under `assets/mdi` with their license.

@@ -213,7 +213,15 @@ impl Browser {
                 }
                 v if thumbs::video(v) => ("file-play", 0xc194f8),
                 "mp3" | "ogg" | "wav" | "flac" => ("file-music", 0xfb93b0),
-                "exe" | "dll" => ("microsoft-windows", 0x63b5ff),
+                "exe" | "dll" => {
+                    let resource = match (e.ext.as_str(), n <= 24.) {
+                        ("exe", true) => "windows/exe-32.png",
+                        ("exe", false) => "windows/exe-256.png",
+                        (_, true) => "windows/dll-32.png",
+                        (_, false) => "windows/dll-256.png",
+                    };
+                    return img(resource).size(px(n)).into_any_element();
+                }
                 "pdf" => ("file-text", 0xff826e),
                 "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => ("file-archive", 0xe6aa74),
                 "c" | "h" => ("language-c", 0x87bfff),
