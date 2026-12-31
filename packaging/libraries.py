@@ -7,6 +7,10 @@ import sys
 
 root = Path(sys.argv[1])
 lib = root / "usr/lib"
+# Keep the media stack out of the compositor and GPU driver's search path.
+# In particular, loading a different libwayland-client can stall window creation.
+ui = lib / "ui"
+ui.mkdir()
 sources = set()
 # The dynamic loader and glibc must match the host. GPU drivers use host GL/Vulkan.
 host = re.compile(r"lib(c|m|mvec|dl|pthread|rt|resolv|util|anl|nss_\w+)\.so\.\d+|lib(GL\w*|EGL|vulkan)\.so\.\d+")
@@ -25,6 +29,8 @@ for binary in list((root / "usr").rglob("*")):
         soname, path, *_ = line.replace(" => ", " ").split()
         if host.fullmatch(soname):
             continue
+        if binary.name == "newfm":
+            (ui / soname).symlink_to("../" + soname)
         sources.add(path)
         if not (lib / soname).exists():
             shutil.copy2(path, lib / soname)
@@ -32,7 +38,12 @@ for binary in list((root / "usr").rglob("*")):
     # Keep LD_LIBRARY_PATH untouched for external apps and shells.
     if binary.parent == root / "usr/bin":
         subprocess.run(["patchelf", "--force-rpath", "--set-rpath",
-                        "$ORIGIN/../lib", binary], check=True)
+                        "$ORIGIN/../lib/ui" if binary.name == "newfm" else "$ORIGIN/../lib",
+                        binary], check=True)
+
+# NewFM opens libmpv by soname only when playback starts.
+mpv = (lib / "libmpv.so.2").rename(ui / "libmpv.so.2")
+subprocess.run(["patchelf", "--force-rpath", "--set-rpath", "$ORIGIN/..", mpv], check=True)
 
 # Retain package notices without copying whole documentation trees.
 files = {str(Path(path).resolve()) for path in sources}
