@@ -1636,51 +1636,31 @@ impl Browser {
             )
         } else {
             let height = self.row_height(i);
-            let pins_on_top = sections.first().is_some_and(|s| s.key == "pinned-items");
-            let mut pair = row().items_stretch().flex_1().min_h_0();
-            for section in sections {
+            let left_width = (width * 0.4).round();
+            let mut folders = col().w(px(left_width)).h_full();
+            let mut files = col().flex_1().h_full();
+            for (index, section) in sections.into_iter().enumerate() {
                 let entity = cx.weak_entity();
                 let start = section.start;
                 let end = section.end;
                 let handle = section.handle;
                 let count = end - start;
                 let shortcut = section.key == "pinned-items";
-                if (parallel || self.settings.side_by_side && self.combined(i, w)) && shortcut {
-                    let shelf = handle.0.borrow().base_handle.clone();
-                    let mut pins = row()
-                        .id(("pin-shelf", i))
-                        .track_scroll(&shelf)
-                        .overflow_x_scroll()
-                        .h(px(30.))
-                        .flex_shrink_0()
-                        .border_b_1()
-                        .border_color(rgb(LINE));
-                    let tile = (width / count as f32).floor().clamp(115., 165.);
-                    for j in start..end {
-                        pins = pins.child(
-                            div()
-                                .w(px(tile))
-                                .flex_shrink_0()
-                                .h_full()
-                                .flex()
-                                .child(self.item(i, t.pinned_rows[j], true, tile, entity.clone())),
-                        )
-                    }
-                    d = d.child(self.viewport(Surface::Pins(i), Some(&shelf), pins, cx));
-                    continue;
-                }
-                let left = section.key == "side-dirs";
-                let width = if parallel {
-                    if left {
-                        (width * 0.4).round()
-                    } else {
-                        width - (width * 0.4).round() - 1.
-                    }
-                } else {
+                let right = parallel && section.key == "documents";
+                let width = if !parallel {
                     width
+                } else if right {
+                    width - left_width - 1.
+                } else {
+                    left_width
                 };
-                if !parallel && !shortcut && (pins_on_top || start > 0) {
-                    d = d.child(div().h(px(1.)).flex_shrink_0().bg(rgb(self.accent())))
+                if index > 0 && !right {
+                    let divider = div().h(px(1.)).flex_shrink_0().bg(rgb(self.accent()));
+                    if parallel {
+                        folders = folders.child(divider);
+                    } else {
+                        d = d.child(divider);
+                    }
                 }
                 let list = uniform_list(
                     (section.key, i),
@@ -1737,38 +1717,24 @@ impl Browser {
                         ))
                         .child(Scrollbar::vertical(handle))
                 });
-                if parallel {
-                    let title = if left { "Folders" } else { "Files" };
-                    if !left {
-                        pair = pair.child(div().w(px(1.)).bg(rgb(self.accent())))
-                    }
-                    pair = pair.child(
-                        col()
-                            .w(px(width))
-                            .h_full()
-                            .child(
-                                row()
-                                    .h(px(if !pins_on_top && self.combined(i, w) {
-                                        30.
-                                    } else {
-                                        24.
-                                    }))
-                                    .px_3()
-                                    .gap_2()
-                                    .border_b_1()
-                                    .border_color(rgb(LINE))
-                                    .bg(rgb(SIDE))
-                                    .child(title)
-                                    .child(small(count.to_string())),
-                            )
-                            .child(region),
-                    );
+                if right {
+                    files = files.child(region);
+                } else if parallel {
+                    folders = folders.child(region);
                 } else {
-                    d = d.child(region)
+                    d = d.child(region);
                 }
             }
             if parallel {
-                d = d.child(pair)
+                d = d.child(
+                    row()
+                        .items_stretch()
+                        .flex_1()
+                        .min_h_0()
+                        .child(folders)
+                        .child(div().w(px(1.)).flex_shrink_0().bg(rgb(self.accent())))
+                        .child(files),
+                );
             }
         }
         d

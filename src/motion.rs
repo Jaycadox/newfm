@@ -19,7 +19,6 @@ pub enum Surface {
     Panels,
     Git(usize),
     Picker,
-    Pins(usize),
     Tabs(usize),
     TerminalTabs,
     Terminal(usize),
@@ -28,10 +27,7 @@ pub enum Surface {
 }
 impl Surface {
     fn horizontal(self) -> bool {
-        matches!(
-            self,
-            Self::Pins(_) | Self::Tabs(_) | Self::TerminalTabs | Self::Carousel
-        )
+        matches!(self, Self::Tabs(_) | Self::TerminalTabs | Self::Carousel)
     }
 }
 
