@@ -1,0 +1,77 @@
+# Sourced by smoke. Keep layout preferences independent of earlier scenarios.
+export XDG_CONFIG_HOME="$tmp/workspace-config"
+mkdir "$HOME/Layout"
+echo hello > "$HOME/Layout/One.txt"
+echo world > "$HOME/Layout/Two.txt"
+drag_panel() {
+    move_cursor "$1" "$2"
+    echo "$1 $2 1" >&3
+    sleep .1
+    move_cursor "$(($1+12))" "$2"
+    move_cursor "$3" "$4"
+    echo "$3 $4 0" >&3
+    sleep .35
+}
+start_layout() {
+    SHELL=/bin/bash "$app" "$HOME/Layout" >"$tmp/layout.log" 2>&1 &
+    pid=$!
+    sleep 1
+}
+start_layout
+click_at 304 78
+wtype -k Shift_L -s 120 -k space -s 350
+wtype -k Shift_L -s 120 -M ctrl -k grave -m ctrl -s 400 -d 12 'stty size > ~/before' -k Return -s 220
+drag_panel 500 539 500 440
+wtype -k Shift_L -s 120 -d 12 'stty size > ~/taller' -k Return -s 180 -M ctrl -k equal -m ctrl -s 220 -d 12 'stty size > ~/zoom' -k Return -s 200
+read -r a b <"$HOME/before"
+read -r c d <"$HOME/taller"
+read -r e f <"$HOME/zoom"
+(( c > a && d == b && e < c && f < d ))
+grim layout-taller.png
+drag_panel 55 455 230 235
+grim layout-docked.png
+# Move only the preview to another Sway window. Changing the file selection
+# has to change the rendered document in the second window.
+click_at 1342 18
+click_at 1200 204
+sleep .75
+grim layout-float.png
+swaymsg -t get_tree | grep 'NewFM — Preview' >/dev/null
+click_at 426 106
+sleep .45
+grim layout-linked.png
+swaymsg -q '[title="NewFM — Preview"] kill'
+sleep .6
+grim layout-returned.png
+kill -0 "$pid"
+python - <<'PY'
+from PIL import Image, ImageChops
+def frame(name):
+    return Image.open('layout-'+name+'.png').convert('RGB')
+a,b=frame('float'),frame('linked')
+assert ImageChops.difference(a,b).crop((710,65,835,100)).getbbox(), 'detached preview did not update'
+assert frame('returned').getpixel((905,710))==(21,23,24), 'preview did not dock back'
+PY
+kill "$pid"; wait "$pid" || true
+
+# Split a file tab downward. Click the Home ancestor and edit the final
+# breadcrumb in that tab. Verify the resulting folder through an actual PTY.
+start_layout
+wtype -k Shift_L -s 100 -M ctrl -k t -m ctrl -s 300
+drag_panel 428 16 600 790
+grim tabs-vertical.png
+click_at 545 443
+sleep .3
+click_at 695 443
+wtype -k Shift_L -s 120 -d 20 'Doc' -s 350
+grim path-type.png
+wtype -k Shift_L -s 120 -k Return -s 300
+wtype -k Shift_L -s 100 -M ctrl -k grave -m ctrl -s 450 -d 15 'pwd > ~/where' -k Return -s 250
+grep -Fxq "$HOME/Documents" "$HOME/where"
+drag_panel 251 655 590 180
+grim tabs-mixed.png
+wtype -k Shift_L -s 100 -M ctrl -k Tab -m ctrl -s 300
+grim tabs-cycled.png
+wtype -k Shift_L -s 100 -M ctrl -k Tab -m ctrl -s 300 -d 12 'echo kept > ~/mixed' -k Return -s 250
+grep -qx kept "$HOME/mixed"
+kill -0 "$pid"
