@@ -328,7 +328,24 @@ impl Browser {
                 this.menu_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify()
             }
-            EditEvent::PressEnter { .. } => this.submit(w, cx),
+            EditEvent::PressEnter { .. } => {
+                // The shared input subscription is bound to the original window.
+                // Resolve Enter in the window that actually opened the editor.
+                if let Some(id) = this.workspace.input_window
+                    && id != w.window_handle().window_id()
+                {
+                    let view = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        if let Some(handle) = cx.windows().into_iter().find(|h| h.window_id() == id)
+                        {
+                            let _ = handle
+                                .update(cx, |_, w, cx| view.update(cx, |s, cx| s.submit(w, cx)));
+                        }
+                    });
+                } else {
+                    this.submit(w, cx)
+                }
+            }
             _ => {}
         })
         .detach();

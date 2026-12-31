@@ -47,7 +47,8 @@ NewFM runs executable ELF files and scripts with a shebang directly. Other files
 | Ctrl+Shift+T | Open an external terminal from the file list |
 | Ctrl+plus / Ctrl+minus / Ctrl+0 | Zoom in, zoom out or reset the current view |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | Open, close or cycle tabs |
-| F3 / Tab | Toggle split view or switch panes |
+| F3 / Tab | Toggle the default split or add a split in a custom layout / switch file panes |
+| Ctrl+Shift+L | Panel layout menu |
 | Ctrl+1 / Ctrl+2 | Details or thumbnails |
 | Space | Preview the selection, replace a pinned preview or close the inspector |
 | Shift+Space | Pin the selected file or folder while browsing |
@@ -76,6 +77,18 @@ Drag over highlighted text and press Ctrl+C to copy. In fullscreen preview, move
 
 Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon show the Windows 11 application window for EXEs or the document with gears for DLLs.
 
+### Arranging panels
+
+Drag a folder, terminal or preview tab to an edge to split a pane, to the middle to group tabs, or onto a tab strip to reorder them. Drag the icon at the top left of Places to move the sidebar. The highlighted area shows the drop target. Drag a divider to resize the panels or double-click it for equal sizes.
+
+The active folder tab in a custom layout expands into a path. Click an ancestor to navigate there, or click the current folder to edit the path. Drag the folder icon to move the tab. Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs in the current group.
+
+Right-click a tab or use the layers button for **Panel layout**. **Move to new window** detaches the tab. Use the same menu to transfer a tab to another open window. Closing a secondary window docks its panels back into the main window. Closing the main window exits NewFM.
+
+There is one preview across all windows. It follows the active file tab by default. Choose **Link preview to this tab** on a folder to keep following its selection while working elsewhere. **Follow active file tab** releases that link. Pinning holds an individual file instead.
+
+Settings remembers where new terminal and preview panels open and whether to split folders below. The live arrangement lasts for the current session. **Reset layout** brings tabs back to the main window and restores the default panel positions.
+
 ### Programs and terminals
 
 On local SSDs, NewFM checks the first four bytes of visible extensionless files and common Linux binary downloads such as AppImages. **+x** gives the file owner execute permission. Clicking it does not launch the program. Only enable executables you trust.
@@ -84,7 +97,7 @@ Open an executable to run it in its containing folder. The terminal appears on t
 
 Turn off **Settings → Open terminal on program output** to start programs independently, with no terminal, input or output capture. Right-click an executable for the opposite launch mode just once. **Open with terminal** shows its tab immediately, even for a silent program. Both choices are also in the command palette when an executable is selected.
 
-The terminal icon in a pane footer opens a shell in that folder. Hiding the dock keeps sessions running. With a terminal focused, Ctrl+Shift+T creates a tab, Ctrl+Tab cycles tabs, Ctrl+Shift+D toggles a side-by-side split, Ctrl+Shift+V pastes and Ctrl+Shift+W closes the active tab. Drag the divider to resize the panes or double-click it to restore equal widths.
+The terminal icon in a pane footer opens a shell in that folder. Hiding the dock keeps sessions running. With a terminal focused, Ctrl+Shift+T creates a tab, Ctrl+Tab cycles tabs, Ctrl+Shift+D toggles a side-by-side split, Ctrl+Shift+V pastes and Ctrl+Shift+W closes the active tab. Drag the top edge to change the dock height or double-click it to reset. Ctrl+plus and Ctrl+minus change the terminal text size. Ctrl+0 restores the default size. In custom layouts Ctrl+Shift+D adds a terminal to the right.
 
 When you close a running program’s tab or quit NewFM, **Detach** keeps it running and discards further output. **Terminate** stops it. Select **Remember my choice** to skip future prompts. Change this under **Settings → Closing a program tab**. This choice applies to programs launched from the file list. Commands typed into a shell share that shell’s session.
 

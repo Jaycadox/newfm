@@ -305,7 +305,8 @@ impl Browser {
     }
     fn side_width(&self, w: &Window) -> f32 {
         if self.workspace.custom() {
-            return if !self.settings.no_sidebar
+            return if self.workspace.owner(Item::Places).is_none()
+                && !self.settings.no_sidebar
                 && self.workspace.main == w.window_handle().window_id()
                 && content_bounds(w).size.width >= px(740.)
             {
@@ -400,22 +401,48 @@ impl Browser {
             )
     }
     fn sidebar(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let tile = self.workspace.rect(w, Item::Places);
         let mut side = col()
             .id("sidebar")
-            .w(px(self.side_width(w)))
+            .w(px(tile.map_or_else(|| self.side_width(w), |r| r.w)))
             .h_full()
             .bg(rgb(SIDE))
             .border_r_1()
             .border_color(rgb(LINE))
             .flex_shrink_0()
-            .child(
-                strip()
-                    .px_2()
-                    .pl(px(8. + chrome::space(w, cx, true)))
-                    .child(icon("panels-top-left", 16., SOFT))
-                    .child(chrome::drag_area(div().flex_1(), w, cx))
-                    .child(self.tool(Sidebar, self.active, cx)),
-            )
+            .when(tile.is_none(), |d| {
+                d.child(
+                    strip()
+                        .px_2()
+                        .pl(px(8. + chrome::space(w, cx, true)))
+                        .child(
+                            button("drag-places")
+                                .child(icon("panels-top-left", 16., SOFT))
+                                .cursor(CursorStyle::OpenHand)
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new(
+                                        "Drag Places to dock · right-click for layout",
+                                    )
+                                    .build(w, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, e: &MouseDownEvent, _, _| {
+                                        s.workspace.begin(Item::Places, e.position)
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                                        s.workspace.popup(Item::Places, e.position, w);
+                                        cx.notify()
+                                    }),
+                                ),
+                        )
+                        .child(chrome::drag_area(div().flex_1(), w, cx))
+                        .child(self.tool(Sidebar, self.active, cx)),
+                )
+            })
             .child(
                 navigation()
                     .px_3()
@@ -515,7 +542,11 @@ impl Browser {
                             )
                         })
                         .map(|d| drag::source(d, cx.weak_entity(), None, path.clone(), true))
-                        .on_click(cx.listener(move |s, _, _, cx| s.go(path.clone(), true, cx))),
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.workspace.select(Item::Files(s.active));
+                            s.focus.focus(w, cx);
+                            s.go(path.clone(), true, cx)
+                        })),
                 );
             }
         }
@@ -700,6 +731,7 @@ impl Browser {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
                             s.active = i;
                             s.focus.focus(w, cx);
                             if s.panes[i].current != j {
@@ -713,6 +745,7 @@ impl Browser {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
                             s.active = i;
                             s.panes[i].current = j;
                             s.workspace.popup(Item::Files(i), e.position, w);
@@ -754,8 +787,10 @@ impl Browser {
         strip
     }
     fn combined(&self, i: usize, w: &Window) -> bool {
-        !self.workspace.custom()
-            && self.settings.side_by_side
+        if self.workspace.custom() {
+            return i != PREVIEW && self.pane_width(w, i) >= 840.;
+        }
+        self.settings.side_by_side
             && self.panes.len() == 1
             && !self.view_tab(i).grid
             && self.pane_width(w, i) >= 760.
@@ -815,6 +850,9 @@ impl Browser {
                     )
                     .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                         cx.stop_propagation();
+                        if event.is_right_click() {
+                            return;
+                        }
                         if let ClickEvent::Mouse(e) = event
                             && (e.up.position.x - e.down.position.x).abs()
                                 + (e.up.position.y - e.down.position.y).abs()
@@ -849,7 +887,10 @@ impl Browser {
             .px_2()
             .gap_1()
             .child(self.tool(Back, i, cx))
-            .when(wide, |d| d.child(self.tool(Forward, i, cx)))
+            .when(
+                wide || self.workspace.custom() && self.pane_width(w, i) > 300.,
+                |d| d.child(self.tool(Forward, i, cx)),
+            )
             .child(self.tool(Up, i, cx))
             .when(!self.workspace.custom(), |d| {
                 d.child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
@@ -1554,7 +1595,9 @@ impl Browser {
                 let end = section.end;
                 let handle = section.handle;
                 let count = end - start;
-                if (parallel || self.combined(i, w)) && section.key == "pinned-items" {
+                if (parallel || self.settings.side_by_side && self.combined(i, w))
+                    && section.key == "pinned-items"
+                {
                     let mut pins = row()
                         .id(("pin-shelf", i))
                         .overflow_x_scroll()
@@ -1855,7 +1898,12 @@ impl Tab {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.editor.is_some() {
+        if self.editor.is_some()
+            && self
+                .workspace
+                .input_window
+                .is_none_or(|id| id == w.window_handle().window_id())
+        {
             return self.with_program_prompt(chrome::decorate(self.edit_surface(w, cx), w, cx), cx);
         }
         self.layout_sync(w, cx);
@@ -2666,6 +2714,7 @@ impl Browser {
             self.toggle_full(w, cx);
         }
         self.pinned = None;
+        self.workspace.follow = None;
         self.inspector_dir = None;
         self.resizing_preview = false;
         if self.preview_focus.is_focused(w) {
@@ -3389,7 +3438,11 @@ impl Browser {
                 || f32::from(content_bounds(w).size.height) - terminal,
                 |r| r.h,
             )
-            - 94.;
+            - if i != PREVIEW && self.combined(i, w) {
+                64.
+            } else {
+                94.
+            };
         let dirs = if t.filter.is_empty() {
             t.ids.partition_point(|&id| t.data[id].dir)
         } else {
@@ -3475,6 +3528,23 @@ impl Browser {
 }
 impl Browser {
     pub fn toggle_full(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self
+            .workspace
+            .full_window
+            .or_else(|| self.workspace.owner(Item::Preview))
+            && id != w.window_handle().window_id()
+        {
+            let view = cx.weak_entity();
+            cx.defer(move |cx| {
+                if let Some(handle) = cx.windows().into_iter().find(|h| h.window_id() == id) {
+                    let _ = handle.update(cx, |_, w, cx| {
+                        w.activate_window();
+                        let _ = view.update(cx, |s, cx| s.toggle_full(w, cx));
+                    });
+                }
+            });
+            return;
+        }
         if !self.full {
             if self.pinned.is_none() && self.source_tab().inspected().is_none() {
                 return;

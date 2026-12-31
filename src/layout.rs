@@ -4,6 +4,7 @@ pub enum Item {
     Files(usize),
     Shell(usize),
     Preview,
+    Places,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Side {

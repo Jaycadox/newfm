@@ -421,6 +421,14 @@ impl Browser {
                 }
             }
             Info => {
+                if self.inspector_dir.is_some()
+                    && self.workspace.custom()
+                    && !self.workspace.active_here(w, Item::Preview)
+                    && self.workspace.owner(Item::Preview) == Some(w.window_handle().window_id())
+                {
+                    self.layout_select(Item::Preview, w, cx);
+                    return;
+                }
                 let changed = self
                     .pinned
                     .as_ref()
@@ -428,6 +436,9 @@ impl Browser {
                 self.inspector_dir =
                     (self.inspector_dir.is_none() || changed).then(|| self.tab().path.clone());
                 self.pinned = None;
+                if self.inspector_dir.is_none() {
+                    self.workspace.follow = None
+                }
             }
             WithTerminal | WithoutTerminal => {
                 if self.available(a) {
@@ -618,6 +629,15 @@ impl Browser {
                 self.message = "Path copied".into()
             }
             Dock => {
+                if self.dock.visible
+                    && self.workspace.custom()
+                    && !self.workspace.active_here(w, Item::Shell(self.dock.active))
+                    && self.workspace.owner(Item::Shell(self.dock.active))
+                        == Some(w.window_handle().window_id())
+                {
+                    self.layout_select(Item::Shell(self.dock.active), w, cx);
+                    return;
+                }
                 if self.dock.visible {
                     self.dock.visible = false
                 } else {
@@ -727,8 +747,21 @@ impl Browser {
             w.prevent_default();
             return;
         }
+        self.route_window_keys(w, cx);
+        let fullscreen = self.workspace.full_window == Some(w.window_handle().window_id());
         if self.dialog.is_none() && m.control && key == "l" && m.shift {
             self.layout_menu_key(w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.dialog.is_none()
+            && self.workspace.custom()
+            && self.preview_focus.is_focused(w)
+            && m.control
+            && key == "w"
+        {
+            self.layout_close(Item::Preview, w, cx);
             cx.stop_propagation();
             w.prevent_default();
             return;
@@ -748,7 +781,7 @@ impl Browser {
         }
         if self.dialog.is_none() && !self.term_focus.is_focused(w) {
             if key == "escape"
-                && !self.full
+                && !fullscreen
                 && self.inspector_dir.is_some()
                 && self.preview_focus.is_focused(w)
             {
@@ -773,7 +806,7 @@ impl Browser {
                 return;
             }
             if key == "f11"
-                || (self.full
+                || (fullscreen
                     && !(self.preview_focus.is_focused(w)
                         && self.folder_preview.is_some()
                         && key != "escape"))
@@ -782,8 +815,11 @@ impl Browser {
                     "f11" | "escape" => self.toggle_full(w, cx),
                     "left" | "right" => self.cycle(if key == "left" { -1 } else { 1 }, cx),
                     "k" | "m" | "j" | "l" => {}
-                    "space" if self.full => {
-                        if let Some(e) = self.pinned.as_ref().or_else(|| self.tab().inspected())
+                    "space" if fullscreen => {
+                        if let Some(e) = self
+                            .pinned
+                            .as_ref()
+                            .or_else(|| self.source_tab().inspected())
                             && thumbs::video(&e.ext)
                         {
                             self.player
@@ -821,10 +857,14 @@ impl Browser {
                 ),
                 (true, true, "t") => self.add_terminal(false, w, cx),
                 (true, true, "d") => self.add_terminal(true, w, cx),
+                (true, true, "w") if self.workspace.custom() => {
+                    self.layout_close(Item::Shell(self.dock.active), w, cx)
+                }
                 (true, true, "w") => self.close_terminal(self.dock.active, w, cx),
                 (true, _, "tab") => self.dock.cycle(m.shift),
                 _ => {
-                    if let Some(sh) = self.dock.current()
+                    if self.workspace.active_here(w, Item::Shell(self.dock.active))
+                        && let Some(sh) = self.dock.current()
                         && sh.exit.is_none()
                     {
                         sh.key(&e.keystroke, cx);
@@ -851,7 +891,10 @@ impl Browser {
             && !m.alt
             && !m.shift
             && self.inspector_dir.is_some()
-            && let Some(entry) = self.pinned.as_ref().or_else(|| self.tab().inspected())
+            && let Some(entry) = self
+                .pinned
+                .as_ref()
+                .or_else(|| self.source_tab().inspected())
             && thumbs::video(&entry.ext)
         {
             use video::Control;
@@ -871,7 +914,19 @@ impl Browser {
                 return;
             }
         }
-        if self.full {
+        if self.dialog.is_none()
+            && self.workspace.custom()
+            && self.preview_focus.is_focused(w)
+            && !self.workspace.visible(w, self.active)
+        {
+            if matches!(key, "left" | "right" | "up" | "down") {
+                self.cycle(if matches!(key, "left" | "up") { -1 } else { 1 }, cx);
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if fullscreen {
             cx.stop_propagation();
             return;
         }
