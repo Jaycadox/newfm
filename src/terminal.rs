@@ -650,10 +650,20 @@ impl Shell {
         }
         let _ = self.input.send(text);
     }
-    pub fn scroll(&self, delta: f32) {
+    pub fn scroll(&self, delta: f32, line: f32, remainder: &mut f32) -> f32 {
         let mut parser = self.parser.lock().unwrap();
         let screen = parser.screen_mut();
-        screen.set_scrollback((screen.scrollback() as f32 + delta).max(0.) as usize);
+        let (rows, extra) = motion::steps(
+            screen.scrollback(),
+            screen.scrollback_len(),
+            line,
+            remainder,
+            delta,
+        );
+        if rows != 0 {
+            screen.set_scrollback(screen.scrollback().saturating_add_signed(rows));
+        }
+        extra
     }
     pub fn lines(&self, focused: bool, size: PtySize) -> Vec<StyledText> {
         let mut p = self.parser.lock().unwrap();

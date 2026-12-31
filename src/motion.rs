@@ -1,5 +1,40 @@
 use super::*;
-use std::rc::Rc;
+
+#[derive(Default)]
+pub struct Scrolls {
+    pub places: ScrollHandle,
+    pub settings: ScrollHandle,
+    pub sort: ScrollHandle,
+    pub panels: ScrollHandle,
+    pub git: [ScrollHandle; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Files(usize, &'static str),
+    Code,
+    Places,
+    Settings,
+    Sort,
+    Panels,
+    Git(usize),
+    Picker,
+    Pins(usize),
+    Tabs(usize),
+    TerminalTabs,
+    Terminal(usize),
+    Search(usize),
+    Carousel,
+}
+impl Surface {
+    fn horizontal(self) -> bool {
+        matches!(
+            self,
+            Self::Pins(_) | Self::Tabs(_) | Self::TerminalTabs | Self::Carousel
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct Motion {
     last: Option<Instant>,
@@ -8,101 +43,45 @@ pub struct Motion {
     bounce: f32,
     spring_velocity: f32,
     samples: VecDeque<(Instant, f32)>,
-    target: Option<UniformListScrollHandle>,
-    scheduled: bool,
+    target: Option<(WindowId, Surface)>,
+    handle: Option<ScrollHandle>,
+    extent: f32,
+    remainder: f32,
+    scheduled: Option<WindowId>,
 }
 impl Motion {
     pub fn stop(&mut self) {
-        let scheduled = self.scheduled;
         *self = Self {
-            scheduled,
+            scheduled: self.scheduled,
             ..Default::default()
         };
     }
-    fn matches(&self, h: &UniformListScrollHandle) -> bool {
-        self.target.as_ref().is_some_and(|t| Rc::ptr_eq(&t.0, &h.0))
-    }
-    pub fn displacement(&self, h: &UniformListScrollHandle) -> f32 {
-        if self.matches(h) {
-            self.bounce.round()
-        } else {
-            0.
+    fn impact(&mut self, excess: f32) {
+        if excess.abs() < 0.001 {
+            return;
         }
+        let limit = (self.extent * 0.19).clamp(8., 82.);
+        let drag = (1. - self.bounce.abs() / limit).max(0.);
+        self.bounce = (self.bounce + excess * 0.43 * drag).clamp(-limit, limit);
+        self.spring_velocity = (self.velocity * 0.34).clamp(-1150., 1150.);
+        self.velocity = 0.;
     }
-    // Keep virtual-list offsets valid. Rubber-band only the clipped content.
-    fn step(&mut self, dy: f32) {
-        let Some(target) = &self.target else { return };
-        let h = target.0.borrow().base_handle.clone();
-        let max = f32::from(h.max_offset().y).max(0.);
-        let offset = h.offset();
-        let wanted = f32::from(offset.y) + dy;
-        let next = wanted.clamp(-max, 0.);
-        h.set_offset(point(offset.x, px(next)));
-        let excess = wanted - next;
-        if excess.abs() > 0.01 && max > 0. {
-            let limit = (f32::from(h.bounds().size.height) * 0.19).clamp(18., 82.);
-            let drag = (1. - self.bounce.abs() / limit).max(0.);
-            self.bounce = (self.bounce + excess * 0.43 * drag).clamp(-limit, limit);
-            self.spring_velocity = (self.velocity * 0.34).clamp(-1150., 1150.);
+    fn coast(&mut self, dt: f32) -> f32 {
+        if self.velocity.abs() <= 15. {
             self.velocity = 0.;
-        } else if dy * self.bounce < 0. {
-            self.bounce = 0.;
-            self.spring_velocity = 0.
+            return 0.;
         }
+        let decay = (-dt / 0.185).exp();
+        let delta = self.velocity * 0.185 * (1. - decay);
+        self.velocity *= decay;
+        delta
     }
-    fn tick(&mut self, dt: f32) {
-        if self.velocity.abs() > 15. {
-            let decay = (-dt / 0.185).exp();
-            let dy = self.velocity * 0.185 * (1. - decay);
-            self.velocity *= decay;
-            self.step(dy);
-        } else {
-            self.velocity = 0.
-        }
-        // Closed-form critically damped spring, independent of refresh rate.
+    fn spring(&mut self, dt: f32) {
         let rate = 19.;
         let decay = (-dt * rate).exp();
         let impulse = self.spring_velocity + rate * self.bounce;
         self.bounce = (self.bounce + impulse * dt) * decay;
         self.spring_velocity = (self.spring_velocity - impulse * rate * dt) * decay;
-    }
-    fn schedule(&mut self, w: &Window, cx: &Context<Browser>) {
-        if self.scheduled {
-            return;
-        }
-        self.scheduled = true;
-        let view = cx.weak_entity();
-        w.on_next_frame(move |w, cx| {
-            let _ = view.update(cx, |s, cx| {
-                s.motion.scheduled = false;
-                if s.motion.target.is_none() {
-                    return;
-                }
-                if s.dialog.is_some() {
-                    s.motion.stop();
-                    cx.notify();
-                    return;
-                }
-                let now = Instant::now();
-                let since = now.duration_since(s.motion.last.unwrap()).as_secs_f32();
-                let dt = now
-                    .duration_since(s.motion.frame.replace(now).unwrap())
-                    .as_secs_f32()
-                    .min(0.05);
-                if since >= 0.026 {
-                    s.motion.tick(dt);
-                    cx.notify();
-                    if s.motion.velocity == 0.
-                        && s.motion.bounce.abs() < 0.4
-                        && s.motion.spring_velocity.abs() < 5.
-                    {
-                        s.motion.stop();
-                        return;
-                    }
-                }
-                s.motion.schedule(w, cx)
-            });
-        });
     }
     fn sample(&mut self, now: Instant, dy: f32) {
         if self
@@ -130,30 +109,317 @@ impl Motion {
             (self.samples.iter().map(|p| p.1).sum::<f32>() / (elapsed + dt)).clamp(-7400., 7400.)
         };
     }
-    fn scroll(
+}
+
+// Keep the viewport, hitbox and scrollbar stationary. Only the contents
+// translate at an edge, without invalidating virtual-list scroll offsets.
+pub(super) struct Viewport {
+    child: AnyElement,
+    view: WeakEntity<Browser>,
+    key: Surface,
+    handle: Option<ScrollHandle>,
+    motion: Option<(WindowId, Surface)>,
+    bounce: f32,
+}
+impl Element for Viewport {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
         &mut self,
-        target: UniformListScrollHandle,
-        dy: f32,
-        w: &Window,
-        cx: &mut Context<Browser>,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(w, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Hitbox {
+        let hit = w.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let shift = if self.motion == Some((w.window_handle().window_id(), self.key)) {
+            px(self.bounce.round())
+        } else {
+            px(0.)
+        };
+        let delta = if self.key.horizontal() {
+            point(shift, px(0.))
+        } else {
+            point(px(0.), shift)
+        };
+        w.with_content_mask(Some(ContentMask { bounds }), |w| {
+            w.with_element_offset(delta, |w| self.child.prepaint(w, cx))
+        });
+        hit
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        hit: &mut Hitbox,
+        w: &mut Window,
+        cx: &mut App,
     ) {
-        if dy.abs() < 0.001 {
-            return;
-        }
-        let now = Instant::now();
-        if !self.matches(&target) {
-            self.stop();
-            self.target = Some(target)
-        }
-        self.sample(now, dy * 0.61);
-        self.step(dy);
-        self.last = Some(now);
-        self.frame = Some(now);
-        self.schedule(w, cx);
-        cx.notify();
+        let hit = hit.clone();
+        let view = self.view.clone();
+        let key = self.key;
+        let handle = self.handle.clone();
+        w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
+            if phase == DispatchPhase::Capture && hit.should_handle_scroll(w) {
+                let _ = view.update(cx, |s, cx| {
+                    s.scroll_event(key, handle.clone(), bounds.size, e, w, cx)
+                });
+            }
+        });
+        w.with_content_mask(Some(ContentMask { bounds }), |w| self.child.paint(w, cx));
     }
 }
+
+// Discrete consumers (VT rows, search selection, carousel) retain fractional
+// motion, including small direction reversals. Return only true edge overflow.
+pub(super) fn steps(
+    position: usize,
+    end: usize,
+    unit: f32,
+    remainder: &mut f32,
+    delta: f32,
+) -> (isize, f32) {
+    let total = *remainder + delta;
+    let limited = total.clamp(
+        -(position as f32) * unit,
+        (end.saturating_sub(position) as f32) * unit,
+    );
+    let count = (limited / unit).trunc() as isize;
+    *remainder = limited - count as f32 * unit;
+    (count, total - limited)
+}
+
 impl Browser {
+    pub fn viewport(
+        &self,
+        key: Surface,
+        handle: Option<&ScrollHandle>,
+        child: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Viewport {
+        Viewport {
+            child: child.into_any_element(),
+            view: cx.weak_entity(),
+            key,
+            handle: handle.cloned(),
+            motion: self.motion.target,
+            bounce: self.motion.bounce,
+        }
+    }
+    pub fn list_view(
+        &self,
+        key: Surface,
+        handle: &UniformListScrollHandle,
+        child: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Viewport {
+        self.viewport(key, Some(&handle.0.borrow().base_handle), child, cx)
+    }
+    fn advance(&mut self, mut delta: f32, w: &Window, cx: &mut Context<Self>) {
+        let Some((_, key)) = self.motion.target else {
+            return;
+        };
+        let m = &mut self.motion;
+        if m.bounce * delta < 0. {
+            let release = delta.abs().min(m.bounce.abs()).copysign(delta);
+            m.bounce += release;
+            m.spring_velocity = 0.;
+            delta -= release;
+        }
+        if delta == 0. {
+            return;
+        }
+        let excess = match key {
+            Surface::Terminal(id) => {
+                let Some(sh) = self.dock.sessions.get(&id) else {
+                    self.motion.stop();
+                    return;
+                };
+                sh.scroll(delta, self.dock.line(), &mut m.remainder)
+            }
+            Surface::Search(i) => {
+                if self.dialog != Some(Cmd::Filter) || i != self.active || self.tab().loading {
+                    self.motion.stop();
+                    return;
+                }
+                let t = self.tab();
+                let (n, extra) = steps(
+                    t.cursor.unwrap_or(0),
+                    t.ids.len().saturating_sub(1),
+                    36.,
+                    &mut self.motion.remainder,
+                    -delta,
+                );
+                if n != 0 {
+                    self.move_result(n, w, cx)
+                }
+                -extra
+            }
+            Surface::Carousel => {
+                if !self.full || !self.strip_visible {
+                    self.motion.stop();
+                    return;
+                }
+                let (n, extra) = steps(
+                    self.preview_index(),
+                    self.source_tab().ids.len().saturating_sub(1),
+                    72.,
+                    &mut self.motion.remainder,
+                    -delta,
+                );
+                if n != 0 {
+                    self.show_index(self.preview_index().saturating_add_signed(n), cx)
+                }
+                -extra
+            }
+            _ => {
+                let Some(h) = &m.handle else { return };
+                let mut offset = h.offset();
+                let (value, max) = if key.horizontal() {
+                    (&mut offset.x, h.max_offset().x)
+                } else {
+                    (&mut offset.y, h.max_offset().y)
+                };
+                let wanted = *value + px(delta);
+                *value = wanted.clamp(-max.max(px(0.)), px(0.));
+                let extra = f32::from(wanted - *value);
+                h.set_offset(offset);
+                extra
+            }
+        };
+        self.motion.impact(excess)
+    }
+    fn schedule_motion(&mut self, w: &Window, cx: &Context<Self>) {
+        let id = w.window_handle().window_id();
+        if self.motion.scheduled == Some(id) {
+            return;
+        }
+        self.motion.scheduled = Some(id);
+        let view = cx.weak_entity();
+        w.on_next_frame(move |w, cx| {
+            let _ = view.update(cx, |s, cx| {
+                let m = &mut s.motion;
+                if m.scheduled != Some(id) {
+                    return;
+                }
+                m.scheduled = None;
+                let Some(last) = m.last else { return };
+                let now = Instant::now();
+                let dt = now
+                    .duration_since(m.frame.replace(now).unwrap_or(last))
+                    .as_secs_f32()
+                    .min(0.05);
+                if now.duration_since(last).as_secs_f32() >= 0.026 {
+                    let delta = m.coast(dt);
+                    s.advance(delta, w, cx);
+                    let m = &mut s.motion;
+                    m.spring(dt);
+                    cx.notify();
+                    if m.velocity == 0. && m.bounce.abs() < 0.4 && m.spring_velocity.abs() < 5. {
+                        m.bounce = 0.;
+                        m.spring_velocity = 0.;
+                        m.samples.clear();
+                        return;
+                    }
+                }
+                s.schedule_motion(w, cx)
+            });
+        });
+    }
+    fn scroll_event(
+        &mut self,
+        key: Surface,
+        handle: Option<ScrollHandle>,
+        size: Size<Pixels>,
+        e: &ScrollEvent,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if e.modifiers.control
+            && let Surface::Files(i, _) = key
+            && i != PREVIEW
+        {
+            let dy = f32::from(e.delta.pixel_delta(px(38.)).y);
+            self.zoom(i, e.position, (dy * 0.003).clamp(-0.24, 0.24).exp(), w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let smooth = matches!(e.source, ScrollSource::Pointer)
+            && match e.delta {
+                ScrollDelta::Pixels(_) => true,
+                // XInput2 reports smooth devices in fractional line units.
+                ScrollDelta::Lines(p) => p.x.fract() != 0. || p.y.fract() != 0.,
+                _ => false,
+            };
+        if !smooth && handle.is_some() && !key.horizontal() {
+            self.motion.stop();
+            return;
+        }
+        let line = match key {
+            Surface::Terminal(_) => self.dock.line() * 3.,
+            Surface::Search(_) => 16.,
+            _ => 38.,
+        };
+        let d = e.delta.pixel_delta(px(line));
+        let raw = if key.horizontal() && d.x.abs() > d.y.abs() {
+            d.x
+        } else {
+            d.y
+        };
+        cx.stop_propagation();
+        let delta = f32::from(raw)
+            * if matches!(e.delta, ScrollDelta::Pixels(_)) {
+                2.65
+            } else {
+                1.
+            };
+        if delta.abs() < 0.001 {
+            return;
+        }
+        let target = (w.window_handle().window_id(), key);
+        let m = &mut self.motion;
+        if m.target != Some(target) {
+            m.stop()
+        }
+        m.target = Some(target);
+        m.handle = handle;
+        m.extent = f32::from(if key.horizontal() {
+            size.width
+        } else {
+            size.height
+        });
+        let now = Instant::now();
+        if smooth {
+            m.sample(now, delta * 0.61)
+        } else {
+            m.samples.clear();
+            m.velocity = 0.;
+        }
+        m.last = Some(now);
+        m.frame = Some(now);
+        self.advance(delta, w, cx);
+        self.schedule_motion(w, cx);
+        cx.notify();
+    }
     pub fn row_height(&self, i: usize) -> f32 {
         let t = self.view_tab(i);
         let base = if t.grid {
@@ -240,89 +506,7 @@ impl Browser {
         h.set_offset(point(px(0.), px(offset.min(0.))));
         cx.notify()
     }
-    pub fn gestures(&self, cx: &Context<Self>) -> impl IntoElement {
-        let view = cx.weak_entity();
-        canvas(
-            |_, _, _| (),
-            move |_, _, w, _| {
-                w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
-                    if phase != DispatchPhase::Capture {
-                        return;
-                    }
-                    let _ = view.update(cx, |s, cx| {
-                        if s.dialog == Some(Cmd::Filter) {
-                            let dy = f32::from(e.delta.pixel_delta(px(16.)).y);
-                            s.search_pixels -= dy;
-                            let steps = (s.search_pixels / 36.).trunc() as isize;
-                            if steps != 0 {
-                                s.search_pixels -= steps as f32 * 36.;
-                                s.move_result(steps, w, cx)
-                            }
-                            cx.stop_propagation();
-                            return;
-                        }
-                        if s.dialog.is_some() {
-                            return;
-                        }
-                        let hit = |h: &UniformListScrollHandle| {
-                            h.0.borrow().base_handle.bounds().contains(&e.position)
-                        };
-                        let pane = (0..if s.full { 0 } else { s.panes.len() }).find_map(|i| {
-                            if !s.workspace.visible(w, i) {
-                                return None;
-                            }
-                            s.sections(i, w)
-                                .into_iter()
-                                .find(|sec| hit(sec.handle))
-                                .map(|sec| (Some(i), sec.handle.clone()))
-                        });
-                        let inspector = || {
-                            if !s.workspace.visible(w, PREVIEW) && !s.full {
-                                return None;
-                            }
-                            s.folder_preview
-                                .as_ref()
-                                .and_then(|_| {
-                                    s.sections(PREVIEW, w)
-                                        .into_iter()
-                                        .find(|sec| hit(sec.handle))
-                                        .map(|sec| sec.handle)
-                                })
-                                .or_else(|| s.text.document().map(|_| &s.text.scroll))
-                                .filter(|h| hit(h))
-                                .map(|h| (None, h.clone()))
-                        };
-                        let Some((pane, handle)) = pane.or_else(inspector) else {
-                            return;
-                        };
-                        if e.modifiers.control
-                            && let Some(i) = pane
-                        {
-                            let dy = f32::from(e.delta.pixel_delta(px(38.)).y);
-                            s.zoom(i, e.position, (dy * 0.003).clamp(-0.24, 0.24).exp(), w, cx);
-                        } else if let ScrollDelta::Pixels(d) = e.delta
-                            && matches!(e.source, ScrollSource::Pointer)
-                        {
-                            if d.y.abs() <= d.x.abs() {
-                                if pane.is_some() {
-                                    cx.stop_propagation()
-                                }
-                                return;
-                            }
-                            s.motion.scroll(handle, f32::from(d.y) * 2.65, w, cx)
-                        } else {
-                            s.motion.stop();
-                            return;
-                        }
-                        cx.stop_propagation();
-                    });
-                });
-            },
-        )
-        .absolute()
-    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::Motion;
@@ -347,7 +531,7 @@ mod tests {
                 ..Default::default()
             };
             for _ in 0..fps {
-                m.tick(1. / fps as f32)
+                m.spring(1. / fps as f32)
             }
             assert!(m.bounce.abs() < 0.01);
         }

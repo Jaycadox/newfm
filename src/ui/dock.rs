@@ -117,7 +117,7 @@ impl Browser {
         let bar = footer()
             .px_1()
             .gap_1()
-            .child(tabs)
+            .child(self.viewport(Surface::TerminalTabs, Some(&self.dock.tabs), tabs, cx))
             .child(
                 button("new-shell")
                     .child(icon("plus", 16., TEXT))
@@ -283,24 +283,27 @@ impl Browser {
                     cx.notify()
                 }),
             )
-            .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {
-                if let Some(sh) = s.dock.sessions.get(&id) {
-                    sh.scroll(f32::from(e.delta.pixel_delta(px(line_height * 3.)).y) / line_height);
-                    cx.notify()
-                }
-            }))
-            .px(px(10.))
-            .py(px(5.))
-            .font_family(mono(w))
-            .text_size(px(dock.font_size()))
-            .line_height(px(line_height))
-            .children(lines.into_iter().map(|line| {
-                div()
-                    .h(px(line_height))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(line)
-            }))
+            .child(
+                self.viewport(
+                    Surface::Terminal(id),
+                    None,
+                    col()
+                        .size_full()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .font_family(mono(w))
+                        .text_size(px(dock.font_size()))
+                        .line_height(px(line_height))
+                        .children(lines.into_iter().map(|line| {
+                            div()
+                                .h(px(line_height))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(line)
+                        })),
+                    cx,
+                ),
+            )
     }
 
     pub(super) fn program_setting(&self, cx: &Context<Self>) -> Div {

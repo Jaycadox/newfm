@@ -136,7 +136,7 @@ impl Browser {
     }
     pub fn filter_changed(&mut self, cx: &mut Context<Self>) {
         self.search_moved = false;
-        self.search_pixels = 0.;
+        self.motion.stop();
         let query = self.query.clone();
         let t = self.tab_mut();
         t.filter = query;
@@ -162,6 +162,7 @@ impl Browser {
         cx.notify();
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.motion.stop();
         self.edit_names = Default::default();
         self.dialog = None;
         self.rename_indices.clear();
@@ -175,7 +176,7 @@ impl Browser {
         self.dialog = Some(a);
         self.index_names(cx);
         self.search_moved = false;
-        self.search_pixels = 0.;
+        self.motion.stop();
         self.highlight = 0;
         self.menu_scroll = UniformListScrollHandle::new();
         self.query = value.clone();

@@ -6,6 +6,7 @@ use super::*;
 use crate::layout::Item;
 use Cmd::*;
 use drag::Destination;
+use motion::Surface;
 const BG: u32 = 0x151718;
 const SIDE: u32 = 0x1d2021;
 const BAR: u32 = 0x222526;
@@ -459,6 +460,7 @@ impl Browser {
             );
         let mut places = col()
             .id("places")
+            .track_scroll(&self.scrolls.places)
             .overflow_y_scroll()
             .flex_1()
             .px_1()
@@ -607,7 +609,7 @@ impl Browser {
             }
             places = places.child(self.volume_row(idx, v, true, cx))
         }
-        side = side.child(places);
+        side = side.child(self.viewport(Surface::Places, Some(&self.scrolls.places), places, cx));
         side.child(
             footer()
                 .px_4()
@@ -950,7 +952,7 @@ impl Browser {
             },
             |r| r.x + r.w,
         );
-        let mut menu = col()
+        let shell = col()
             .absolute()
             .left(px((right - 340.).max(4.)))
             .top(px(tile.map_or(0., |r| r.y)
@@ -966,10 +968,12 @@ impl Browser {
             .rounded(px(5.))
             .shadow_lg()
             .p_1()
-            .max_h(px(f32::from(content_bounds(w).size.height) - 70.))
-            .id("sort-list")
-            .overflow_y_scroll()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)));
+        let mut menu = col()
+            .max_h(px(f32::from(content_bounds(w).size.height) - 80.))
+            .id("sort-list")
+            .track_scroll(&self.scrolls.sort)
+            .overflow_y_scroll();
         for (idx, (sort, title)) in [
             (Sort::Name, "Name"),
             (Sort::Kind, "Type"),
@@ -1103,7 +1107,11 @@ impl Browser {
             }
             menu = menu.child(line)
         }
-        div().absolute().inset_0().occlude().child(menu)
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .child(shell.child(self.viewport(Surface::Sort, Some(&self.scrolls.sort), menu, cx)))
     }
     fn name_hint(&self, t: &Tab, draft: &Entry, original: Option<&Entry>) -> Div {
         if draft.name.is_empty() {
@@ -1598,8 +1606,10 @@ impl Browser {
                 if (parallel || self.settings.side_by_side && self.combined(i, w))
                     && section.key == "pinned-items"
                 {
+                    let shelf = handle.0.borrow().base_handle.clone();
                     let mut pins = row()
                         .id(("pin-shelf", i))
+                        .track_scroll(&shelf)
                         .overflow_x_scroll()
                         .h(px(30.))
                         .flex_shrink_0()
@@ -1616,7 +1626,7 @@ impl Browser {
                                 .child(self.item(i, j, tile, entity.clone())),
                         )
                     }
-                    d = d.child(pins);
+                    d = d.child(self.viewport(Surface::Pins(i), Some(&shelf), pins, cx));
                     continue;
                 }
                 let left = section.key == "side-dirs";
@@ -1669,13 +1679,16 @@ impl Browser {
                     region.flex_1()
                 };
                 let region = region
-                    .child(
-                        div()
-                            .size_full()
-                            .relative()
-                            .top(px(self.motion.displacement(handle)))
-                            .child(list),
-                    )
+                    .child(self.list_view(
+                        if self.dialog == Some(Filter) && self.active == i {
+                            Surface::Search(i)
+                        } else {
+                            Surface::Files(i, section.key)
+                        },
+                        handle,
+                        list,
+                        cx,
+                    ))
                     .child(Scrollbar::vertical(handle));
                 if parallel {
                     let title = if left { "Folders" } else { "Files" };
@@ -1940,7 +1953,6 @@ impl Render for Browser {
             .font_family("Inter")
             .text_size(px(12.5))
             .track_focus(&self.focus)
-            .child(self.gestures(cx))
             .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
                 s.motion.stop();
                 if s.text.selection.take().is_some() {
@@ -2177,6 +2189,7 @@ impl Browser {
         let s = &self.settings;
         let mut body = col()
             .id("settings")
+            .track_scroll(&self.scrolls.settings)
             .p_2()
             .overflow_y_scroll()
             .max_h(px(f32::from(content_bounds(w).size.height) - 130.));
@@ -2361,7 +2374,8 @@ impl Browser {
         if !found {
             body = body.child(small("No matching settings").p_2())
         }
-        body.into_any_element()
+        self.viewport(Surface::Settings, Some(&self.scrolls.settings), body, cx)
+            .into_any_element()
     }
     fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
         if a == Storage {
@@ -2392,24 +2406,34 @@ impl Browser {
                 },
                 |r| f32::from(content_bounds(w).size.height) - r.y - r.h,
             );
-            return div().absolute().inset_0().occlude().child(
-                row()
-                    .absolute()
-                    .left(px(left))
-                    .bottom(px(bottom))
-                    .w(px(self.pane_width(w, self.active).min(370.)))
-                    .h(px(32.))
-                    .bg(rgb(BAR))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
-                    .child(
-                        Input::new(&self.input)
-                            .prefix(icon("search", 14., SOFT))
-                            .appearance(false)
-                            .cleanable(true),
-                    ),
-            );
+            return div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .child(self.viewport(
+                    Surface::Search(self.active),
+                    None,
+                    div().absolute().inset_0(),
+                    cx,
+                ))
+                .child(
+                    row()
+                        .absolute()
+                        .left(px(left))
+                        .bottom(px(bottom))
+                        .w(px(self.pane_width(w, self.active).min(370.)))
+                        .h(px(32.))
+                        .bg(rgb(BAR))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
+                        .child(
+                            Input::new(&self.input)
+                                .prefix(icon("search", 14., SOFT))
+                                .appearance(false)
+                                .cleanable(true),
+                        ),
+                );
         }
         if matches!(a, Palette | Location | Settings | SyntaxTheme) {
             return self.picker(a, w, cx);
@@ -2565,7 +2589,7 @@ impl Browser {
                         .relative()
                         .p_1()
                         .h(px((n as f32 * 28. + 8.).min(height - 80.)))
-                        .child(list)
+                        .child(self.list_view(Surface::Picker, &self.menu_scroll, list, cx))
                         .child(Scrollbar::vertical(&self.menu_scroll)),
                 );
             }
@@ -2759,7 +2783,7 @@ impl Browser {
                     .pl(px(5.))
                     .py(px(5.))
                     .h(px(height - 73.))
-                    .child(list)
+                    .child(self.list_view(Surface::Picker, &self.menu_scroll, list, cx))
                     .child(Scrollbar::vertical(&self.menu_scroll)),
             );
         } else {
@@ -3070,13 +3094,7 @@ impl Browser {
                             }))
                             .text_size(px(12.))
                             .line_height(px(18.))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .relative()
-                                    .top(px(self.motion.displacement(&self.text.scroll)))
-                                    .child(list),
-                            )
+                            .child(self.list_view(Surface::Code, &self.text.scroll, list, cx))
                             .child(Scrollbar::vertical(&self.text.scroll)),
                     )
                     .child(
@@ -3186,7 +3204,12 @@ impl Browser {
             })
             .track_scroll(&self.menu_scroll)
             .size_full();
-            body = body.child(div().m_1().h(px(height)).child(list));
+            body = body.child(div().m_1().h(px(height)).child(self.list_view(
+                Surface::Picker,
+                &self.menu_scroll,
+                list,
+                cx,
+            )));
         }
         div().absolute().inset_0().occlude().child(body)
     }
@@ -3670,7 +3693,7 @@ impl Browser {
         self.workspace.full_window = self.full.then(|| w.window_handle().window_id());
         cx.notify()
     }
-    fn preview_index(&self) -> usize {
+    pub(crate) fn preview_index(&self) -> usize {
         let t = self.source_tab();
         self.pinned
             .as_ref()
@@ -3678,7 +3701,7 @@ impl Browser {
             .or(t.cursor)
             .unwrap_or(0)
     }
-    fn show_index(&mut self, j: usize, cx: &mut Context<Self>) {
+    pub(crate) fn show_index(&mut self, j: usize, cx: &mut Context<Self>) {
         if j >= self.source_tab().ids.len() {
             return;
         }
@@ -3738,41 +3761,51 @@ impl Browser {
                     .p_1()
                     .gap_1()
                     .child(arrow(-1, "chevron-left"))
-                    .children((start..(start + count).min(n)).map(|j| {
-                        let e = self.source_tab().entry(j);
-                        let visual = self
-                            .thumbs
-                            .get(e)
-                            .map(|im| {
-                                img(im)
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain)
-                                    .into_any_element()
-                            })
-                            .unwrap_or_else(|| self.file_icon(e, 28.));
-                        let title = e.name.clone();
-                        row()
-                            .id(("carousel", j))
-                            .tooltip(move |w, cx| {
-                                gpui::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
-                            })
-                            .w(px(68.))
-                            .h(px(58.))
-                            .justify_center()
-                            .rounded(px(4.))
-                            .border_2()
-                            .border_color(if j == current {
-                                rgb(self.accent())
-                            } else {
-                                rgb(BAR)
-                            })
-                            .hover(|d| d.bg(rgb(HOVER)))
-                            .child(visual)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, _, cx| s.show_index(j, cx)),
-                            )
-                    }))
+                    .child(
+                        self.viewport(
+                            Surface::Carousel,
+                            None,
+                            row()
+                                .gap_1()
+                                .children((start..(start + count).min(n)).map(|j| {
+                                    let e = self.source_tab().entry(j);
+                                    let visual = self
+                                        .thumbs
+                                        .get(e)
+                                        .map(|im| {
+                                            img(im)
+                                                .size_full()
+                                                .object_fit(ObjectFit::Contain)
+                                                .into_any_element()
+                                        })
+                                        .unwrap_or_else(|| self.file_icon(e, 28.));
+                                    let title = e.name.clone();
+                                    row()
+                                        .id(("carousel", j))
+                                        .tooltip(move |w, cx| {
+                                            gpui::component::tooltip::Tooltip::new(title.clone())
+                                                .build(w, cx)
+                                        })
+                                        .w(px(68.))
+                                        .h(px(58.))
+                                        .justify_center()
+                                        .rounded(px(4.))
+                                        .border_2()
+                                        .border_color(if j == current {
+                                            rgb(self.accent())
+                                        } else {
+                                            rgb(BAR)
+                                        })
+                                        .hover(|d| d.bg(rgb(HOVER)))
+                                        .child(visual)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |s, _, _, cx| s.show_index(j, cx)),
+                                        )
+                                })),
+                            cx,
+                        ),
+                    )
                     .child(arrow(1, "chevron-right")),
             )
     }
@@ -3878,6 +3911,7 @@ impl Browser {
             );
         let mut body = col()
             .id(("git-scroll", self.git_page))
+            .track_scroll(&self.scrolls.git[self.git_page])
             .p_2()
             .flex_1()
             .overflow_y_scroll();
@@ -3980,12 +4014,19 @@ impl Browser {
                     }
                 }
             }
-            panel = panel.child(body).child(
-                footer()
-                    .px_3()
-                    .child(small(g.last.clone()).flex_1())
-                    .child(small(g.root.display().to_string()).max_w(px(270.))),
-            );
+            panel = panel
+                .child(self.viewport(
+                    Surface::Git(self.git_page),
+                    Some(&self.scrolls.git[self.git_page]),
+                    body,
+                    cx,
+                ))
+                .child(
+                    footer()
+                        .px_3()
+                        .child(small(g.last.clone()).flex_1())
+                        .child(small(g.root.display().to_string()).max_w(px(270.))),
+                );
             return div()
                 .absolute()
                 .inset_0()
@@ -4004,7 +4045,12 @@ impl Browser {
             .flex()
             .items_center()
             .justify_center()
-            .child(panel.child(body))
+            .child(panel.child(self.viewport(
+                Surface::Git(self.git_page),
+                Some(&self.scrolls.git[self.git_page]),
+                body,
+                cx,
+            )))
     }
 }
 

@@ -810,7 +810,12 @@ impl Browser {
                 .child(self.tool(Up, i, cx));
         }
         bar = bar
-            .child(tabs)
+            .child(self.viewport(
+                Surface::Tabs(k),
+                Some(&self.workspace.strips[&w.window_handle().window_id()][k]),
+                tabs,
+                cx,
+            ))
             .child(chrome::drag_area(div().w(px(16.)).flex_shrink_0(), w, cx));
         match item {
             Files(i) => {
@@ -1172,7 +1177,7 @@ impl Browser {
         let b = content_bounds(w);
         let p = pos - b.origin;
         let height = actions.len() as f32 * 28. + 10.;
-        let mut menu = col()
+        let shell = col()
             .absolute()
             .w(px(236.))
             .max_h(b.size.height - px(8.))
@@ -1182,8 +1187,6 @@ impl Browser {
             .top(px(f32::from(p.y)
                 .min(f32::from(b.size.height) - height - 4.)
                 .max(4.)))
-            .id("panels-menu")
-            .overflow_y_scroll()
             .p_1()
             .rounded_md()
             .border_1()
@@ -1194,6 +1197,11 @@ impl Browser {
                 s.workspace.menu = None;
                 cx.notify()
             }));
+        let mut menu = col()
+            .max_h(b.size.height - px(18.))
+            .id("panels-menu")
+            .track_scroll(&self.scrolls.panels)
+            .overflow_y_scroll();
         for (index, (glyph, name, action)) in actions.into_iter().enumerate() {
             let title = if let Action::Send(dest) = action {
                 if dest == self.workspace.main {
@@ -1274,7 +1282,18 @@ impl Browser {
                     ),
             )
         }
-        root.child(div().absolute().inset_0().occlude().child(menu))
+        root.child(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .child(shell.child(self.viewport(
+                    Surface::Panels,
+                    Some(&self.scrolls.panels),
+                    menu,
+                    cx,
+                ))),
+        )
     }
     pub(super) fn side_setting(&self, preview: bool, cx: &Context<Self>) -> Div {
         let selected = if preview {
