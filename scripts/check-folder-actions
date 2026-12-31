@@ -17,6 +17,12 @@ copy_selected() {
     wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 200
     test "$(wl-paste -n)" = "$1"
 }
+# Middle-click opens a tab and closing it restores the original selection.
+move_cursor 85 202
+echo "85 202 9" >&3; sleep .08; echo "85 202 8" >&3; sleep .3
+copy_selected "$HOME/Documents/document"
+wtype -k Shift_L -s 100 -M ctrl -k w -m ctrl -s 320
+copy_selected "$HOME/Source/original"
 # Use the bookmark and drive rows with an unrelated file selected.
 folder_menu 85 412
 grim bookmark-menu.png
