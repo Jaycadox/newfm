@@ -167,6 +167,22 @@ fn small(text: impl Into<SharedString>) -> Div {
         .truncate()
         .child(text.into())
 }
+fn dependent_setting(label: impl IntoElement) -> Div {
+    row()
+        .h(dp(36.))
+        .flex_shrink_0()
+        .pl(dp(32.))
+        .pr_2()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .text_color(rgb(palette().soft))
+                .child(label),
+        )
+}
+
 fn button(id: impl Into<ElementId>) -> Stateful<Div> {
     row()
         .id(id)
@@ -2716,7 +2732,7 @@ impl Browser {
                     ),
             );
         }
-        for (i, (glyph, title, detail, on)) in [
+        let toggles = [
             (
                 "list",
                 "Compact rows",
@@ -2789,15 +2805,26 @@ impl Browser {
                 "Modal editing in text previews",
                 s.vim,
             ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if !format!("{title} {detail}").to_lowercase().contains(&query) {
+        ];
+        let matches = toggles.map(|(_, title, detail, _)| {
+            format!("{title} {detail}").to_lowercase().contains(&query)
+        });
+        for (i, (glyph, title, _, on)) in toggles.into_iter().enumerate() {
+            let visible = match i {
+                1 => matches[1] || matches[2],
+                // Tile sizing also applies to plain icons. Allow a direct search
+                // to reach it when thumbnails are disabled.
+                2 => (!s.no_previews && matches[1]) || (matches[2] && !query.is_empty()),
+                _ => matches[i],
+            };
+            if !visible {
                 continue;
             }
             found = true;
-            body = body.child(
+            let label = marked(title, &self.query, false);
+            let line = if i == 2 {
+                dependent_setting(label)
+            } else {
                 row()
                     .h(dp(40.))
                     .px_2()
@@ -2805,7 +2832,11 @@ impl Browser {
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(rgb(palette().line))
-                    .cursor_pointer()
+                    .child(icon(glyph, 16., palette().soft))
+                    .child(div().flex_1().child(label))
+            };
+            body = body.child(
+                line.cursor_pointer()
                     .id(("preference", i))
                     .when(i == 9, |d| {
                         d.tooltip(|w, cx| {
@@ -2814,8 +2845,6 @@ impl Browser {
                         })
                     })
                     .hover(|d| d.bg(rgb(palette().hover)))
-                    .child(icon(glyph, 16., palette().soft))
-                    .child(div().flex_1().child(marked(title, &self.query, false)))
                     .child(
                         row()
                             .size(dp(16.))
@@ -2881,7 +2910,7 @@ impl Browser {
                     .children(choices),
             );
         }
-        if "folders and files folder layout side-by-side split vertically split horizontally stacked none split when always only when needed automatic overflow large folders".contains(&query) {
+        if "folders and files folder layout side-by-side split vertically split horizontally stacked none split when always only when needed automatic overflow".contains(&query) {
             found = true;
             let modes = [
                 (FolderLayout::None, "None"),
@@ -2926,11 +2955,7 @@ impl Browser {
                             }
                         }))
                 });
-                body = body.child(
-                    row().h(dp(36.)).flex_shrink_0().pl(dp(32.)).pr_2().gap_2()
-                        .child(div().flex_1().truncate().text_color(rgb(palette().soft)).child("Split when"))
-                        .children(choices),
-                );
+                body = body.child(dependent_setting("Split when").children(choices));
             }
         }
         if "new terminals dock layout position".contains(&query) {
@@ -2941,13 +2966,18 @@ impl Browser {
             found = true;
             body = body.child(self.side_setting(true, cx))
         }
-        if "terminal when launching programs always open terminal on output open terminal on program output don't open don’t open dont open without terminal executable".contains(&query) {
+        let launch_match = "terminal when launching programs always open terminal on output open terminal on program output don't open don’t open dont open without terminal executable".contains(&query);
+        let close_match =
+            "terminal close closing a program tab detach terminate ask".contains(&query);
+        if launch_match || close_match {
             found = true;
             body = body.child(self.program_launch_setting(cx));
-        }
-        if "terminal close closing a program tab detach terminate ask".contains(&query) {
-            found = true;
-            body = body.child(self.program_setting(cx));
+            // Manual and per-file terminal launches can override Never.
+            if s.program_terminal != terminal::ProgramTerminal::Never
+                || (close_match && !launch_match)
+            {
+                body = body.child(self.program_setting(cx));
+            }
         }
         if !found {
             body = body.child(small("No matching settings").p_2())

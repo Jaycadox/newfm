@@ -142,9 +142,10 @@ sed -i '/^echo visible$/d' "$HOME/Launch/Test"
 pid=$!
 sleep .9
 wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 300 -d 20 program -s 350
-for pair in '903 Never' '748 OnOutput' '824 Always'; do
-    read -r x mode <<<"$pair"
-    click_at "$x" 425
+# Don’t open hides the dependent close action and recenters the picker.
+for pair in '903 446 Never' '748 446 OnOutput' '824 428 Always'; do
+    read -r x y mode <<<"$pair"
+    click_at "$x" "$y"
     grep -q "\"program_terminal\": \"$mode\"" "$XDG_CONFIG_HOME/newfm/settings.json"
 done
 grim launch-always.png

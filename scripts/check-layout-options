@@ -54,6 +54,13 @@ toggle_layout_setting 'folders and files' 770 428
 grim options-vertical-combined.png
 toggle_layout_setting 'folders and files' 688 428
 grim options-none-combined.png
+# Searching for a child keeps its parent visible, including when disabled.
+toggle_layout_setting 'thumbnails' 935 428
+toggle_layout_setting 'large tiles' 935 466
+grep -q '"no_previews": true' "$XDG_CONFIG_HOME/newfm/settings.json"
+grep -q '"large": true' "$XDG_CONFIG_HOME/newfm/settings.json"
+toggle_layout_setting 'thumbnails' 935 446
+grep -q '"no_previews": false' "$XDG_CONFIG_HOME/newfm/settings.json"
 kill "$pid"; wait "$pid" || true
 pid=
 python - <<'PY'

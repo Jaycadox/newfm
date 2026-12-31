@@ -350,7 +350,7 @@ impl Browser {
         )
     }
     pub(super) fn program_setting(&self, cx: &Context<Self>) -> Div {
-        Self::program_row("Closing a program tab").children(
+        dependent_setting("Closing a program tab").children(
             [(Ask, "Ask"), (Detach, "Detach"), (Terminate, "Terminate")].map(|(action, name)| {
                 button(name)
                     .w_auto()
