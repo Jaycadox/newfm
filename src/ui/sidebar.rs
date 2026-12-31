@@ -311,7 +311,10 @@ impl Browser {
             }))
     }
     pub(super) fn sidebar(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let side = col().id("sidebar").size_full().bg(rgb(palette().side));
+        let side = col()
+            .id("sidebar")
+            .size_full()
+            .bg(Layer::Places.paint(palette().side));
         let mut places = col()
             .id("places")
             .on_drag_move(cx.listener(|s, e: &DragMoveEvent<SidebarDrag>, w, cx| {

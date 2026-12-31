@@ -296,6 +296,7 @@ struct Browser {
     settings: Settings,
     theme_gallery: bool,
     scale_drag: Option<Bounds<Pixels>>,
+    effect_drag: Option<(ui::effects::Layer, Bounds<Pixels>)>,
     focus: FocusHandle,
     input: Entity<InputState>,
     rename_indices: std::collections::HashMap<PathBuf, usize>,
@@ -449,7 +450,7 @@ impl Browser {
                 if this.query == value
                     && (matches!(
                         this.dialog,
-                        Some(Cmd::Palette | Cmd::Settings | Cmd::SyntaxTheme)
+                        Some(Cmd::Palette | Cmd::Settings | Cmd::Materials | Cmd::SyntaxTheme)
                     ) || this.dialog.is_some_and(Cmd::is_font))
                 {
                     return;
@@ -464,7 +465,7 @@ impl Browser {
                 if this.dialog == Some(Cmd::Location) {
                     this.suggest(cx)
                 }
-                if this.dialog == Some(Cmd::Doctor) {
+                if matches!(this.dialog, Some(Cmd::Doctor | Cmd::Materials)) {
                     this.scrolls.settings.set_offset(Default::default());
                 }
                 this.highlight = 0;
@@ -658,6 +659,7 @@ impl Browser {
             settings,
             theme_gallery: false,
             scale_drag: None,
+            effect_drag: None,
             focus,
             input,
             rename_indices: Default::default(),
@@ -1336,6 +1338,10 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(1220.), px(790.)), cx);
             let options = WindowOptions {
                 show: !standby,
+                window_background: launch
+                    .as_ref()
+                    .map(|l| l.settings.effects.window())
+                    .unwrap_or_default(),
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("newfm".into()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

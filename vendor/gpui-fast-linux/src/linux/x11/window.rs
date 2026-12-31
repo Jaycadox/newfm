@@ -60,6 +60,7 @@ x11rb::atom_manager! {
         WM_CHANGE_STATE,
         WM_TRANSIENT_FOR,
         _NET_WM_PID,
+        _KDE_NET_WM_BLUR_BEHIND_REGION,
         _NET_WM_NAME,
         _NET_WM_ICON,
         _NET_WM_STATE,
@@ -1701,7 +1702,29 @@ impl PlatformWindow for X11Window {
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         let mut state = self.0.state.borrow_mut();
+        let previous = state.background_appearance;
+        if previous == background_appearance {
+            return;
+        }
         state.background_appearance = background_appearance;
+        if background_appearance == WindowBackgroundAppearance::Blurred {
+            // KWin defines the empty CARDINAL region as the whole surface.
+            self.0
+                .xcb
+                .change_property32(
+                    xproto::PropMode::REPLACE,
+                    self.0.x_window,
+                    state.atoms._KDE_NET_WM_BLUR_BEHIND_REGION,
+                    xproto::AtomEnum::CARDINAL,
+                    &[],
+                )
+                .log_err();
+        } else if previous == WindowBackgroundAppearance::Blurred {
+            self.0
+                .xcb
+                .delete_property(self.0.x_window, state.atoms._KDE_NET_WM_BLUR_BEHIND_REGION)
+                .log_err();
+        }
         state.update_transparency();
     }
 

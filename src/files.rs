@@ -164,6 +164,7 @@ fn read_pin_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PinMode, D::E
 #[serde(default)]
 pub struct Settings {
     pub ui_scale: u16,
+    pub effects: crate::ui::effects::Effects,
     pub ui_theme: String,
     pub fonts: crate::typefaces::Fonts,
     pub syntax_theme: String,
@@ -873,6 +874,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             ui_scale: 100,
+            effects: Default::default(),
             ui_theme: "Graphite".into(),
             fonts: Default::default(),
             syntax_theme: crate::text::Scheme::GruvboxDark.as_name().into(),

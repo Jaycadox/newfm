@@ -92,6 +92,7 @@ commands! {
  Terminal,"Open external terminal","terminal","ctrl-shift-t";
 
  Settings,"Settings","settings","ctrl-,";
+ Materials,"Transparency and blur","layers","";
  Doctor,"Doctor","pulse","";
  Git,"Git changes and history","source-branch","ctrl-g";
  EditImage,"Edit image","pencil","ctrl-e";
@@ -476,7 +477,7 @@ impl Browser {
         }
         self.workspace.input_window = Some(w.window_handle().window_id());
         self.dialog = Some(a);
-        if matches!(a, Settings | Doctor) {
+        if matches!(a, Settings | Materials | Doctor) {
             self.scrolls.settings = ScrollHandle::new();
         }
         if a == Doctor {
@@ -520,6 +521,7 @@ impl Browser {
                 a,
                 Storage
                     | Settings
+                    | Materials
                     | Doctor
                     | SyntaxTheme
                     | Palette
@@ -535,6 +537,7 @@ impl Browser {
                     match a {
                         Storage => "Search drives, mounts and shares…",
                         Settings => "Search settings…",
+                        Materials => "Transparency and blur…",
                         Doctor => "Doctor · Search features…",
                         InterfaceFont => "Interface font…",
                         MonoFont => "Monospace font…",
@@ -678,7 +681,7 @@ impl Browser {
             }
             return;
         }
-        if matches!(a, Settings | Doctor) {
+        if matches!(a, Settings | Materials | Doctor) {
             return;
         }
         let dir = self.tab().path.clone();
@@ -1893,6 +1896,10 @@ impl Cmd {
             Doctor => (
                 "Tools",
                 "Check available features and missing requirements.",
+            ),
+            Materials => (
+                "Appearance",
+                "Adjust background opacity, desktop effects and menu blur.",
             ),
             Settings => ("Tools", "Open appearance and behavior preferences."),
             Rename => ("File", "Rename one item or preview a batch pattern."),

@@ -283,7 +283,7 @@ impl Browser {
             .overflow_hidden()
             .border_1()
             .border_color(rgb(theme.line))
-            .bg(rgb(theme.side))
+            .bg(effects::menu(theme.side))
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
                 row()
@@ -716,7 +716,7 @@ impl Browser {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x05070738))
+            .map(|d| effects::overlay(d, 0x05070738))
             .child(shell)
     }
 }

@@ -96,6 +96,7 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
         p.accent = color;
     }
     CURRENT.set(p);
+    effects::update(settings.effects);
     set_text_scale(settings.fonts.interface_size);
     SCALE.set(settings.ui_scale as f32 / 100.);
     let mode = if p.light {
@@ -115,7 +116,7 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
         editor.editor_gutter_background = Some(transparent_black().into());
         editor.editor_active_line = Some(rgba(0x80808026).into());
         let c = &mut theme.colors;
-        c.background = rgb(p.bg).into();
+        c.background = effects::root_color(p.bg);
         c.foreground = rgb(p.text).into();
         c.muted_foreground = rgb(p.soft).into();
         c.border = rgb(p.line).into();
@@ -307,6 +308,9 @@ impl Browser {
             }
             body.add(colors);
         }
+        if super::effects::matches_setting(query) {
+            body.add(self.effects_row(cx));
+        }
     }
 }
 
@@ -336,11 +340,13 @@ impl Browser {
         cx.notify();
     }
     pub(crate) fn finish_scale(&mut self, cx: &mut Context<Self>) {
-        if self.scale_drag.take().is_some() {
+        let layer = self.effect_drag.take();
+        if self.scale_drag.take().is_some() || layer.is_some() {
             self.persist(cx)
         }
     }
     pub(super) fn scale_motion(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.effect_motion(e, cx);
         if let Some(track) = self.scale_drag {
             if e.pressed_button == Some(MouseButton::Left) {
                 self.set_ui_scale(percent(track, e.position.x), cx);

@@ -217,7 +217,7 @@ impl Browser {
                 cx.listener(|s, _, _, _| s.dock.resizing = false),
             )
             .flex_shrink_0()
-            .bg(rgb(0x101213))
+            .when(!effects::translucent(), |d| d.bg(rgb(0x101213)))
             .track_focus(&self.term_focus)
             .child(bar)
             .h(px(dock.height(w)))
@@ -266,7 +266,7 @@ impl Browser {
             dock.fit(w, width, height),
         );
         col()
-            .bg(rgb(0x101213))
+            .bg(Layer::Terminal.paint(0x101213))
             .min_w_0()
             .overflow_hidden()
             .relative()
@@ -419,11 +419,11 @@ impl Browser {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00000066))
+                .map(|d| effects::overlay(d, 0x00000066))
                 .child(
                     col()
                         .w(dp(434.))
-                        .bg(rgb(palette().side))
+                        .bg(effects::menu(palette().side))
                         .border_1()
                         .border_color(rgb(palette().line))
                         .rounded_md()

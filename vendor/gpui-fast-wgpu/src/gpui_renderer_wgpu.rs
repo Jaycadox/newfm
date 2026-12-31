@@ -1,6 +1,8 @@
 // Modified by Longbridge for gpui-fast.
 mod cosmic_text_system;
 mod lcd;
+mod backdrop;
+pub use backdrop::{backdrop, enable_backdrops};
 pub use lcd::{lcd_override, set_lcd_override};
 mod fast;
 mod wgpu_atlas;

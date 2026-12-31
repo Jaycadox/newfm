@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Check KWin blur requests in an isolated X server, no real WM required.
+set -euo pipefail
+app=$(realpath "$1")
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME=$tmp/home XDG_RUNTIME_DIR=$tmp XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache XDG_DATA_HOME=$tmp/data
+unset WAYLAND_DISPLAY SWAYSOCK DISPLAY
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm"
+echo '{"effects":{"mode":"Glass"},"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/offline" GIO_USE_VFS=local NO_AT_BRIDGE=1
+xvfb-run -a -s '-screen 0 1360x850x24 -nolisten tcp' bash -seu -- "$app" <<'CHECK'
+"$1" "$HOME" >"$HOME/app.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; cat "$HOME/app.log"' EXIT
+window=$(timeout 8 xdotool search --sync --onlyvisible --pid "$pid" | head -1)
+xdotool windowfocus --sync "$window"
+sleep .5
+prop(){ xprop -id "$window" _KDE_NET_WM_BLUR_BEHIND_REGION; }
+prop | grep -F '(CARDINAL)'
+xdotool key ctrl+p
+sleep .2
+xdotool type --delay 12 'transparency and blur'
+sleep .25
+xdotool key Return
+sleep .5
+eval "$(xdotool getwindowgeometry --shell "$window")"
+xdotool mousemove --window "$window" "$((WIDTH/2-156))" "$((HEIGHT/2-182))" click 1
+sleep .4
+prop | grep -F 'not found'
+grep -q '"Off"' "$XDG_CONFIG_HOME/newfm/settings.json"
+CHECK

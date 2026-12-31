@@ -194,6 +194,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     {
         settings.ui_scale = settings.ui_scale.clamp(75, 175);
         settings.fonts.clamp_sizes();
+        w.set_background_appearance(settings.effects.window());
         ui::appearance::apply(&settings, cx);
         settings.fonts.ui_font()
     } else {

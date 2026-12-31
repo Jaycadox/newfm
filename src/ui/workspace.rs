@@ -545,6 +545,7 @@ impl Browser {
         let task = gpui::open_window(
             WindowOptions {
                 window_decorations: Some(WindowDecorations::Client),
+                window_background: self.settings.effects.window(),
                 app_id: Some("newfm".into()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(dp(280.), dp(180.))),
@@ -878,7 +879,7 @@ impl Browser {
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(palette().hover)))
                 .when(active, |d| {
-                    d.bg(rgb(palette().bg))
+                    d.bg(effects::active_tab())
                         .border_t_2()
                         .border_color(rgb(if focused {
                             self.accent()
@@ -1185,7 +1186,7 @@ impl Browser {
         let side = g.side.unwrap();
         let mut rail = col()
             .items_center()
-            .bg(rgb(palette().bar))
+            .bg(Layer::Bars.paint(palette().bar))
             .overflow_hidden()
             .when(side == Side::Left, |d| d.border_r_1())
             .when(side == Side::Right, |d| d.border_l_1())
@@ -1633,7 +1634,7 @@ impl Browser {
             .border_1()
             .border_color(rgb(palette().line))
             .shadow_lg()
-            .bg(rgb(palette().side))
+            .bg(effects::menu(palette().side))
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 s.workspace.menu = None;
                 cx.notify()
@@ -1732,6 +1733,7 @@ impl Browser {
                 .absolute()
                 .inset_0()
                 .occlude()
+                .map(|d| effects::overlay(d, 0))
                 .child(shell.child(self.viewport(
                     Surface::Panels,
                     Some(&self.scrolls.panels),

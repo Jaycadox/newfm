@@ -402,6 +402,9 @@ impl Browser {
                     w.prevent_default();
                 }
             }))
+            .when(effects::translucent(), |d| {
+                d.bg(Layer::Files.paint(palette().bg))
+            })
             .child(view.size_full().overflow_hidden())
     }
     pub fn reveal_path(

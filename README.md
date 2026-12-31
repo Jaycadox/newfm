@@ -39,6 +39,12 @@ NewFM runs executable ELF files and scripts with a shebang directly. Other files
 
 For additional formats and integrations on Arch Linux, install the packages you need. ImageMagick handles uncommon images, FFmpeg and ffmpegthumbnailer handle media previews, Poppler provides a PDF fallback, mpv provides playback and Git provides repository information. If a preview fails, NewFM keeps the file-type icon.
 
+## Transparency and blur
+
+Open **Settings → Transparency and blur** to try Subtle or Glass, or drag a slider for a custom mix. Files and tools, Places, tabs and toolbar, preview, terminal and menus have independent background opacity. Switching off keeps the last custom mix. Double-click a slider to reset it.
+
+**Menu blur** filters the content behind menus and palettes on the GPU, independently of the desktop. **Desktop blur** asks the compositor to blur other windows behind NewFM. This works with compatible Wayland compositors and KWin on X11. Some desktops, including stock Sway, display transparency alone. All effects are off by default.
+
 ## Tools
 
 Open a tool from **Places → Tools** or the command palette. Middle-click a tool to open it beside the current folder. Drag its tab to dock it, or right-click the tab to detach it. **Ctrl+W** closes a tab.

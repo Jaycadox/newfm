@@ -55,11 +55,13 @@ pub(crate) struct FrameState {
     tiles: Vec<PathTile>,
     scene_globals: Vec<GlobalParams>,
     masks: Masks,
+    backdrop: crate::backdrop::Backdrop,
 }
 
 impl FrameState {
     pub(crate) fn invalidate_layer_caches(&mut self) {
         self.masks = Masks::default();
+        self.backdrop = Default::default();
         self.layers.clear();
     }
 }
@@ -638,6 +640,12 @@ fn record(
         );
     }
     let main = graph.scenes.len() - 1;
+    state.backdrop.prepare(
+        scene,
+        target.device,
+        target.format,
+        graph.scenes[main].viewport,
+    );
     draw_scene(
         target,
         state,
@@ -671,7 +679,7 @@ pub(crate) struct SceneDraw<'a> {
 
 enum StepKind {
     /// The scene's opaque rectangles, front to back, writing depth.
-    Opaque,
+    Opaque(Range<u32>),
     Batch(PrimitiveBatch),
 }
 
@@ -713,7 +721,7 @@ fn collect_steps(
     if !scene.quads.is_empty() && !plan.clipped {
         steps.push(DrawStep {
             scene: index,
-            kind: StepKind::Opaque,
+            kind: StepKind::Opaque(0..scene.quads.len() as u32),
             clip: binding,
             depth: range,
             tiles: 0..0,
@@ -802,6 +810,115 @@ pub(crate) fn draw_scene(
     encoder: &mut wgpu::CommandEncoder,
     draw: &SceneDraw,
 ) {
+    let mut steps = Vec::new();
+    collect_steps(
+        draw.scene,
+        draw.graph,
+        &mut SmallVec::new(),
+        None,
+        (0., 1.),
+        &mut steps,
+        masks.begin_pass(),
+    );
+    let binding = masks.bind(target, draw.clip_pass);
+    if matches!(draw.clip_pass, ClipPass::Main)
+        && let Some((cut, filter)) = state.backdrop.active()
+        && let Some(front) = split_backdrop(&mut steps, draw, cut)
+    {
+        record_steps(
+            target,
+            state,
+            globals,
+            encoder,
+            draw,
+            binding,
+            steps,
+            filter.input(),
+            wgpu::LoadOp::Clear(draw.clear),
+        );
+        filter.apply(encoder, draw.view);
+        record_steps(
+            target,
+            state,
+            globals,
+            encoder,
+            draw,
+            binding,
+            front,
+            draw.view,
+            wgpu::LoadOp::Load,
+        );
+    } else {
+        record_steps(
+            target,
+            state,
+            globals,
+            encoder,
+            draw,
+            binding,
+            steps,
+            draw.view,
+            wgpu::LoadOp::Clear(draw.clear),
+        );
+    }
+}
+
+// Keep the full frame's instance offsets and clip bindings. The opaque pass
+// reads quads in reverse order, so split its instance range in reverse too.
+// Otherwise a foreground rectangle would occlude and leak into the blur.
+fn split_backdrop(
+    steps: &mut Vec<DrawStep>,
+    draw: &SceneDraw,
+    cut: usize,
+) -> Option<Vec<DrawStep>> {
+    let index = draw.scene;
+    let at=steps.iter().position(|step|step.scene==index &&
+        matches!(&step.kind, StepKind::Batch(PrimitiveBatch::Quads(range)) if range.contains(&cut)))?;
+    let count = draw.graph.scenes[index].scene.quads.len();
+    let mut front = steps.split_off(at);
+    if let StepKind::Batch(PrimitiveBatch::Quads(range)) = &mut front[0].kind
+        && range.start < cut
+    {
+        steps.push(DrawStep {
+            scene: index,
+            kind: StepKind::Batch(PrimitiveBatch::Quads(range.start..cut)),
+            clip: None,
+            depth: (0., 1.),
+            tiles: 0..0,
+        });
+        range.start = cut;
+    }
+    let n = (count - cut) as u32;
+    if let Some(step) = steps.first_mut()
+        && let StepKind::Opaque(range) = &mut step.kind
+    {
+        range.start = n;
+        front.insert(
+            0,
+            DrawStep {
+                scene: index,
+                kind: StepKind::Opaque(0..n),
+                clip: None,
+                depth: (0., 1.),
+                tiles: 0..0,
+            },
+        );
+    }
+    Some(front)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_steps(
+    target: &FrameTarget,
+    state: &FrameState,
+    globals: &[GlobalParams],
+    encoder: &mut wgpu::CommandEncoder,
+    draw: &SceneDraw,
+    (clip_binding, clip_alignment): (&wgpu::BindGroup, u32),
+    steps: Vec<DrawStep>,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) {
     let graph = draw.graph;
     let pipelines = target.pipelines;
     let (width, height) = graph.scenes[draw.scene].viewport;
@@ -819,25 +936,13 @@ pub(crate) fn draw_scene(
         )
     };
 
-    let mut steps = Vec::new();
-    collect_steps(
-        draw.scene,
-        graph,
-        &mut SmallVec::new(),
-        None,
-        (0., 1.),
-        &mut steps,
-        masks.begin_pass(),
-    );
-    let (clip_binding, clip_alignment) = masks.bind(target, draw.clip_pass);
-
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(draw.label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: draw.view,
+            view,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(draw.clear),
+                load,
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,
@@ -875,11 +980,11 @@ pub(crate) fn draw_scene(
             viewport = Some(step.depth);
         }
         let batch = match step.kind {
-            StepKind::Opaque => {
+            StepKind::Opaque(range) => {
                 bound.set_pipeline(&mut pass, &pipelines.opaque_quads);
                 bound.set_bind_group(&mut pass, 0, scene_globals);
                 bound.set_bind_group(&mut pass, 1, &upload.quads.group);
-                pass.draw(0..4, 0..scene.quads.len() as u32);
+                pass.draw(0..4, range);
                 continue;
             }
             StepKind::Batch(batch) => batch,

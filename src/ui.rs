@@ -1,4 +1,6 @@
 pub(crate) mod appearance;
+pub(crate) mod effects;
+use effects::Layer;
 pub(crate) mod sidebar;
 use appearance::{dp, palette, text_dp, units};
 pub(crate) mod archive_panel;
@@ -122,12 +124,15 @@ fn strip() -> Div {
     row()
         .h(dp(35.))
         .flex_shrink_0()
-        .bg(rgb(palette().bar))
+        .bg(Layer::Bars.paint(palette().bar))
         .border_b_1()
         .border_color(rgb(palette().line))
 }
 fn navigation() -> Div {
     row()
+        .when(effects::translucent(), |d| {
+            d.bg(Layer::Bars.paint(palette().bg))
+        })
         .h(dp(30.))
         .flex_shrink_0()
         .border_b_1()
@@ -139,7 +144,7 @@ fn footer() -> Div {
         .flex_shrink_0()
         .border_t_1()
         .border_color(rgb(palette().line))
-        .bg(rgb(palette().side))
+        .bg(Layer::Bars.paint(palette().side))
 }
 fn col() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
@@ -772,7 +777,7 @@ impl Browser {
                 .id((if i == 0 { "tab-l" } else { "tab-r" }, j))
                 .hover(|s| s.bg(rgb(palette().hover)))
                 .when(on, |r| {
-                    r.bg(rgb(palette().bg))
+                    r.bg(effects::active_tab())
                         .border_l_1()
                         .border_t_1()
                         .border_r_1()
@@ -1255,7 +1260,7 @@ impl Browser {
                     units(64.)
                 }))
             .w(dp(324.))
-            .bg(rgb(palette().bar))
+            .bg(effects::menu(palette().bar))
             .border_1()
             .border_color(rgb(palette().line))
             .rounded(dp(5.))
@@ -1413,6 +1418,7 @@ impl Browser {
             .absolute()
             .inset_0()
             .occlude()
+            .map(|d| effects::overlay(d, 0))
             .child(shell.child(self.viewport(Surface::Sort, Some(&self.scrolls.sort), menu, cx)))
     }
     fn name_hint(&self, t: &Tab, draft: &Entry, original: Option<&Entry>) -> Div {
@@ -1576,11 +1582,8 @@ impl Browser {
             .rounded(dp(3.))
             .when(t.grid, |d| d.border_1().border_color(transparent_black()))
             .when(!t.grid, |d| {
-                d.border_b_1().border_color(rgb(if pin_boundary {
-                    palette().line
-                } else {
-                    palette().row_line
-                }))
+                d.border_b_1()
+                    .border_color(effects::row_line(i == PREVIEW, pin_boundary))
             })
             .when(!selected && executable, |d| {
                 d.bg(rgba((self.accent() << 8) | 0x1c))
@@ -2584,7 +2587,21 @@ impl Browser {
                     .when(width > 440., |d| d.child(small("{n} number   {name} stem"))),
             );
         }
-        self.file_area(d, i, w, cx)
+        if effects::translucent() {
+            d.child(
+                self.file_area(
+                    col()
+                        .flex_1()
+                        .overflow_hidden()
+                        .bg(Layer::Files.paint(palette().bg)),
+                    i,
+                    w,
+                    cx,
+                ),
+            )
+        } else {
+            self.file_area(d, i, w, cx)
+        }
     }
 }
 impl Tab {
@@ -2611,6 +2628,7 @@ impl Tab {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        w.set_background_appearance(self.settings.effects.window());
         if self.editor.is_some()
             && self
                 .workspace
@@ -2698,7 +2716,7 @@ impl Render for Browser {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(palette().bg))
+            .bg(effects::root_color(palette().bg))
             .text_color(rgb(palette().text))
             .font(self.fonts().ui_font())
             .text_size(text_dp(12.5))
@@ -3873,7 +3891,7 @@ impl Browser {
                         .occlude()
                         .rounded(dp(5.))
                         .shadow_md()
-                        .bg(rgb(palette().bar))
+                        .bg(effects::menu(palette().bar))
                         .border_1()
                         .border_color(rgb(self.accent()))
                         .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
@@ -3893,7 +3911,12 @@ impl Browser {
                         }),
                 );
         }
-        if a.is_font() || matches!(a, Palette | Location | Settings | Doctor | SyntaxTheme) {
+        if a.is_font()
+            || matches!(
+                a,
+                Palette | Location | Settings | Materials | Doctor | SyntaxTheme
+            )
+        {
             return self.picker(a, w, cx);
         }
         let n = self.tab().selection.len();
@@ -3906,7 +3929,7 @@ impl Browser {
             .w(dp(430.))
             .overflow_hidden()
             .rounded(dp(9.))
-            .bg(rgb(palette().side))
+            .bg(effects::menu(palette().side))
             .border_1()
             .border_color(rgb(palette().line))
             .shadow_lg()
@@ -3953,7 +3976,7 @@ impl Browser {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x05070738))
+            .map(|d| effects::overlay(d, 0x05070738))
             .flex()
             .items_center()
             .justify_center()
@@ -3978,7 +4001,7 @@ impl Browser {
             .gap_2()
             .border_b_1()
             .border_color(rgb(palette().line))
-            .bg(rgb(palette().side));
+            .bg(effects::menu_header(palette().side));
         top = if !self.picker_history.is_empty() {
             top.child(
                 button("picker-back")
@@ -4039,7 +4062,7 @@ impl Browser {
             .w(px(width))
             .rounded(dp(10.))
             .overflow_hidden()
-            .bg(rgb(palette().side))
+            .bg(effects::menu(palette().side))
             .border_1()
             .border_color(rgb(palette().line))
             .shadow_lg()
@@ -4096,18 +4119,18 @@ impl Browser {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(0x00000021))
+                .map(|d| effects::overlay(d, 0x00000021))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(panel);
         }
-        if matches!(a, Settings | Doctor) {
+        if matches!(a, Settings | Materials | Doctor) {
             return div()
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(0x00000021))
+                .map(|d| effects::overlay(d, 0x00000021))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -4123,6 +4146,8 @@ impl Browser {
                         )))
                         .child(if a == Doctor {
                             self.doctor_panel(w, cx)
+                        } else if a == Materials {
+                            self.effects_panel(w, cx)
                         } else {
                             self.preferences(w, cx)
                         }),
@@ -4468,7 +4493,7 @@ impl Browser {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x00000021))
+            .map(|d| effects::overlay(d, 0x00000021))
             .flex()
             .when(demo, |d| d.child(self.specimen(themes, demo_index, w)))
             .when(demo && !narrow, |d| {
@@ -4556,7 +4581,7 @@ impl Browser {
             .flex_shrink_0()
             .border_l_1()
             .border_color(rgb(palette().line))
-            .bg(rgb(palette().bg));
+            .bg(Layer::Preview.paint(palette().bg));
         let t = self.source_tab();
         let entry = self.preview_entry().and_then(|e| self.archives.mapped(e));
         if !self.tiled(w) {
@@ -4706,7 +4731,10 @@ impl Browser {
                         .font(preview_font)
                         .cursor(CursorStyle::IBeam)
                         .id("code-area")
-                        .bg(rgb(palette.bg))
+                        .when(
+                            !effects::translucent() || palette.bg != appearance::palette().bg,
+                            |d| d.bg(rgb(palette.bg)),
+                        )
                         .text_color(rgb(palette.fg))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -4792,7 +4820,7 @@ impl Browser {
             .left(px(x))
             .top(px(y))
             .w(dp(294.))
-            .bg(rgb(palette().side))
+            .bg(effects::menu(palette().side))
             .border_1()
             .border_color(rgb(palette().line))
             .rounded_lg()
@@ -4857,7 +4885,7 @@ impl Browser {
                 cx,
             )));
         }
-        div().absolute().inset_0().occlude().child(body)
+        effects::overlay(div().absolute().inset_0().occlude(), 0).child(body)
     }
 }
 
@@ -5839,7 +5867,7 @@ impl Browser {
             .h(px(
                 (f32::from(content_bounds(w).size.height) - 54.).min(units(565.))
             ))
-            .bg(rgb(palette().side))
+            .bg(effects::menu(palette().side))
             .border_1()
             .border_color(rgb(palette().line))
             .shadow_lg()
@@ -6029,6 +6057,7 @@ impl Browser {
                 .absolute()
                 .inset_0()
                 .occlude()
+                .map(|d| effects::overlay(d, 0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -6040,6 +6069,7 @@ impl Browser {
             .absolute()
             .inset_0()
             .occlude()
+            .map(|d| effects::overlay(d, 0))
             .flex()
             .items_center()
             .justify_center()

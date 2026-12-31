@@ -606,7 +606,9 @@ impl Browser {
             .h(relative(1.))
             .when_some(scheme, |x, colors| {
                 x.text_color(rgb(colors.fg))
-                    .bg(rgb(colors.bg))
+                    .when(!effects::translucent() || colors.bg != palette().bg, |d| {
+                        d.bg(rgb(colors.bg))
+                    })
                     .gutter_style(
                         GutterStyle::default()
                             .with_line_number_color(rgb(colors.gutter).into())
@@ -690,7 +692,7 @@ impl Browser {
         let p = palette();
         let mut panel = col()
             .rounded_md()
-            .bg(rgb(p.side))
+            .bg(effects::menu(p.side))
             .border_1()
             .border_color(rgb(p.line))
             .shadow_lg()
@@ -771,7 +773,7 @@ impl Browser {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(0x00000066))
+                .map(|d| effects::overlay(d, 0x00000066))
                 .flex()
                 .items_center()
                 .justify_center()

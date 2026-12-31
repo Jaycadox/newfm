@@ -851,7 +851,11 @@ impl Shell {
                     }
                     let style = HighlightStyle {
                         color: Some(rgb(fg).into()),
-                        background_color: Some(rgb(bg).into()),
+                        // Default cells inherit the panel material. ANSI backgrounds,
+                        // inverse video and the cursor remain fully opaque.
+                        background_color: (!matches!(cell.bgcolor(), vt100::Color::Default)
+                            || (cursor ^ cell.inverse()))
+                        .then(|| rgb(bg).into()),
                         font_weight: cell.bold().then_some(FontWeight::BOLD),
                         ..Default::default()
                     };
