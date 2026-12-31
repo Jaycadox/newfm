@@ -181,7 +181,7 @@ impl Browser {
     fn available_width(&self, w: &Window) -> f32 {
         f32::from(w.viewport_size().width) - self.side_width(w) - self.inspect_width(w)
     }
-    fn pane_width(&self, w: &Window, i: usize) -> f32 {
+    pub fn pane_width(&self, w: &Window, i: usize) -> f32 {
         let full = self.available_width(w);
         if self.panes.len() == 1 {
             return full;
@@ -194,7 +194,10 @@ impl Browser {
         if !self.panes[i].tab().grid {
             return 1;
         }
-        ((self.pane_width(w, i) / if self.settings.large { 210. } else { 154. }) as usize).max(1)
+        ((self.pane_width(w, i)
+            / self.panes[i].tab().scale()
+            / if self.settings.large { 210. } else { 154. }) as usize)
+            .max(1)
     }
     fn tool(&self, a: Cmd, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.panes[i].tab();
@@ -609,7 +612,9 @@ impl Browser {
         } else {
             e.name.clone()
         };
+        let scale = t.scale();
         let mut cell = div()
+            .text_size(px((12.5 * scale).clamp(11., 19.)))
             .min_w_0()
             .flex_1()
             .h_full()
@@ -694,7 +699,7 @@ impl Browser {
                     .object_fit(ObjectFit::Contain)
                     .rounded_md()
                     .into_any_element(),
-                None => self.file_icon(e, if self.settings.large { 86. } else { 64. }),
+                None => self.file_icon(e, scale * if self.settings.large { 86. } else { 64. }),
             };
             cell.flex()
                 .flex_col()
@@ -715,10 +720,10 @@ impl Browser {
         } else {
             let visual = match thumb {
                 Some(data) => img(data)
-                    .size(px(20.))
+                    .size(px(20. * scale))
                     .object_fit(ObjectFit::Contain)
                     .into_any_element(),
-                None => self.file_icon(e, 18.),
+                None => self.file_icon(e, 18. * scale),
             };
             cell.flex()
                 .items_center()
@@ -731,7 +736,7 @@ impl Browser {
                         .child(
                             row()
                                 .justify_center()
-                                .w(px(20.))
+                                .w(px(20. * scale))
                                 .flex_shrink_0()
                                 .child(visual),
                         )
@@ -779,6 +784,12 @@ impl Browser {
         let n = t.ids.len();
         let mut d = col()
             .w(px(width))
+            .on_pinch(cx.listener(move |s, e: &PinchEvent, w, cx| {
+                if s.dialog.is_none() {
+                    s.zoom(i, e.position, 1. + e.delta, w, cx);
+                    cx.stop_propagation()
+                }
+            }))
             .flex_shrink_0()
             .h_full()
             .overflow_hidden()
@@ -878,13 +889,7 @@ impl Browser {
             )
         } else {
             let entity = cx.weak_entity();
-            let height = if t.grid {
-                if self.settings.large { 202. } else { 158. }
-            } else if self.settings.compact {
-                23.
-            } else {
-                28.
-            };
+            let height = self.row_height(i);
             let list = uniform_list(("files", i), n.div_ceil(cols), move |range, _, cx| {
                 let Some(view) = entity.upgrade() else {
                     return vec![];
@@ -983,6 +988,8 @@ impl Render for Browser {
             .font_family("Inter")
             .text_size(px(12.5))
             .track_focus(&self.focus)
+            .child(self.gestures(cx))
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.motion.stop()))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 if s.resizing {
                     if e.pressed_button != Some(MouseButton::Left) {

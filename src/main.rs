@@ -1,6 +1,7 @@
 mod commands;
 mod files;
 mod icons;
+mod motion;
 mod terminal;
 mod thumbs;
 mod ui;
@@ -33,6 +34,7 @@ struct Tab {
     back: Vec<Visit>,
     forward: Vec<Visit>,
     grid: bool,
+    zoom: [f32; 2],
     data: Snapshot,
     ids: Arc<Vec<usize>>,
     selection: HashSet<PathBuf>,
@@ -50,6 +52,7 @@ impl Tab {
         Self {
             path,
             grid,
+            zoom: [1.; 2],
             back: vec![],
             forward: vec![],
             data: Arc::default(),
@@ -64,6 +67,9 @@ impl Tab {
             error: None,
             loading: true,
         }
+    }
+    fn scale(&self) -> f32 {
+        self.zoom[self.grid as usize]
     }
     fn visit(&self) -> Visit {
         Visit {
@@ -121,6 +127,7 @@ struct CachedDirectory {
     options: (bool, Sort, bool, String),
 }
 struct Browser {
+    motion: motion::Motion,
     dock: terminal::Dock,
     term_focus: FocusHandle,
     places: Vec<(String, &'static str, PathBuf)>,
@@ -301,6 +308,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            motion: Default::default(),
             dock: Default::default(),
             term_focus: cx.focus_handle(),
             places: vec![],
@@ -496,6 +504,7 @@ impl Browser {
             t.forward.clear()
         }
         let mut next = Tab::new(path, grid);
+        next.zoom = t.zoom;
         std::mem::swap(&mut next.back, &mut t.back);
         std::mem::swap(&mut next.forward, &mut t.forward);
         *t = next;

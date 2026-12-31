@@ -28,7 +28,10 @@ int main(void) {
         clock_gettime(CLOCK_MONOTONIC, &ts);
         uint32_t now = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
         zwlr_virtual_pointer_v1_motion_absolute(pointer, now, x, y, 1360, 850);
-        if (state >= 0) zwlr_virtual_pointer_v1_button(pointer, now, BTN_LEFT, state);
+        if (state == 2) {
+            zwlr_virtual_pointer_v1_axis_source(pointer, WL_POINTER_AXIS_SOURCE_FINGER);
+            zwlr_virtual_pointer_v1_axis(pointer, now, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(6));
+        } else if (state >= 0) zwlr_virtual_pointer_v1_button(pointer, now, BTN_LEFT, state);
         zwlr_virtual_pointer_v1_frame(pointer);
         wl_display_roundtrip(display);
     }

@@ -466,6 +466,7 @@ impl Browser {
         cx.notify()
     }
     pub fn key(&mut self, e: &KeystrokeEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         if self.dialog.is_none() && m.control && matches!(key, "`" | "grave" | "backtick") {
@@ -564,7 +565,20 @@ impl Browser {
             if m.shift { "shift-" } else { "" },
             key.to_lowercase()
         );
-        if matches!(combo.as_str(), "/" | "slash") {
+        if m.control && matches!(key, "+" | "=" | "-" | "0") {
+            let center = self.tab().scroll.0.borrow().base_handle.bounds().center();
+            self.zoom(
+                self.active,
+                center,
+                match key {
+                    "0" => 0.,
+                    "-" => 1. / 1.15,
+                    _ => 1.15,
+                },
+                w,
+                cx,
+            )
+        } else if matches!(combo.as_str(), "/" | "slash") {
             self.run(Filter, w, cx)
         } else if let Some(&a) = ALL.iter().find(|a| a.key() == combo) {
             self.run(a, w, cx)
