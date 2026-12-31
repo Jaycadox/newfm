@@ -23,9 +23,16 @@ impl Drop for Shell {
     }
 }
 fn dimensions(w: &Window) -> PtySize {
+    let fonts = w.text_system();
+    let width = fonts
+        .advance(fonts.resolve_font(&font(mono(w))), px(13.), '0')
+        .map(|size| f32::from(size.width))
+        .unwrap_or(8.)
+        .max(1.);
+
     PtySize {
         rows: (f32::from(w.viewport_size().height) * 0.32 / 17.).clamp(4., 28.) as u16,
-        cols: ((f32::from(w.viewport_size().width) - 24.) / 8.).clamp(10., 500.) as u16,
+        cols: ((f32::from(w.viewport_size().width) - 24.) / width).clamp(10., 500.) as u16,
         ..Default::default()
     }
 }

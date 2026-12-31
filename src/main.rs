@@ -570,12 +570,30 @@ impl Browser {
         .detach()
     }
 }
+fn mono(w: &Window) -> &'static str {
+    static FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| {
+        let names = w.text_system().all_font_names();
+        [
+            "JetBrains Mono",
+            "Noto Sans Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+            "Fira Code",
+        ]
+        .into_iter()
+        .find(|name| names.iter().any(|n| n == name))
+        .unwrap_or("monospace")
+    })
+}
 fn main() {
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--syntax-licenses")
     {
-        print!("{}", two_face::acknowledgement::listing().to_md());
+        use std::io::Write;
+        let _ =
+            std::io::stdout().write_all(two_face::acknowledgement::listing().to_md().as_bytes());
         return;
     }
     let start = Instant::now();

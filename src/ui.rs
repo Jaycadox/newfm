@@ -1172,7 +1172,7 @@ impl Render for Browser {
                         col()
                             .px(px(10.))
                             .py(px(5.))
-                            .font_family("monospace")
+                            .font_family(mono(w))
                             .text_size(px(13.))
                             .line_height(px(17.))
                             .children(lines.into_iter().map(|l| {
@@ -1268,7 +1268,8 @@ impl Browser {
             );
         }
         let query = self.query.to_lowercase();
-        if "accent color".contains(&query) {
+        let mut found = "accent color".contains(&query);
+        if found {
             body = body.child(colors)
         }
         for (i, (title, detail, on)) in [
@@ -1301,6 +1302,7 @@ impl Browser {
             if !format!("{title} {detail}").to_lowercase().contains(&query) {
                 continue;
             }
+            found = true;
             body = body.child(
                 row()
                     .h(px(40.))
@@ -1355,6 +1357,9 @@ impl Browser {
                         }),
                     ),
             );
+        }
+        if !found {
+            body = body.child(small("No matching settings").p_2())
         }
         body.into_any_element()
     }
@@ -1749,7 +1754,7 @@ impl Browser {
                             .min_h_0()
                             .overflow_hidden()
                             .relative()
-                            .font_family("monospace")
+                            .font_family(mono(w))
                             .text_size(px(12.))
                             .line_height(px(18.))
                             .child(list)
