@@ -607,6 +607,11 @@ impl Browser {
         self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if key == "escape" && cx.stop_active_drag(w) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if let Some(ed) = &self.editor {
             match key {
                 "escape" => self.end_edit(w, cx),

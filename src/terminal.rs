@@ -182,7 +182,43 @@ impl Dock {
         Ok(())
     }
 }
+// Escape each argument separately for bash, zsh and fish. Never send literal
+// terminal controls, even when the foreground program disables bracketed paste.
+fn path_arguments(paths: &[PathBuf]) -> anyhow::Result<String> {
+    let mut text = String::new();
+    for path in paths {
+        let path = std::path::absolute(path)?;
+        let name = path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Cannot paste a non-UTF-8 path into the terminal"))?;
+        for ch in name.chars() {
+            anyhow::ensure!(
+                !ch.is_control(),
+                "Cannot paste a path containing control characters"
+            );
+            if !(ch.is_alphanumeric() || "/._-+:,@%".contains(ch)) {
+                text.push('\\');
+            }
+            text.push(ch);
+        }
+        text.push(' ');
+    }
+    Ok(text)
+}
+
 impl Shell {
+    pub fn insert_paths(&self, paths: &[PathBuf]) -> anyhow::Result<()> {
+        let mut text = path_arguments(paths)?;
+        let mut parser = self.parser.lock().unwrap();
+        parser.screen_mut().set_scrollback(0);
+        if parser.screen().bracketed_paste() {
+            text = format!("\x1b[200~{text}\x1b[201~");
+        }
+        drop(parser);
+        self.input.send(text)?;
+        Ok(())
+    }
+
     pub fn key(&self, k: &Keystroke, cx: &mut App) {
         let m = k.modifiers;
         let key = k.key.as_str();
@@ -320,6 +356,30 @@ fn color(c: vt100::Color, default: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::Replies;
+    #[test]
+    fn dropped_paths_are_literal_arguments_without_a_return() {
+        let paths = [
+            "/tmp/one space",
+            "/tmp/it's $HOME; (x) # * \\ ! `a`",
+            "/tmp/写真",
+        ];
+        let args = super::path_arguments(&paths.map(Into::into)).unwrap();
+        assert!(!args.contains(['\n', '\r']));
+        let result = std::process::Command::new("sh")
+            .args(["-c", &format!("printf '%s\\n' {args}")])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(result.stdout)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            paths
+        );
+        for name in ["/tmp/a\nb", "/tmp/\x1b[201~", "/tmp/a\tb"] {
+            assert!(super::path_arguments(&[name.into()]).is_err());
+        }
+    }
     #[test]
     fn fragmented_fish_queries() {
         let (tx, rx) = std::sync::mpsc::channel();

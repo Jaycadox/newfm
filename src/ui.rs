@@ -1,6 +1,8 @@
 mod chrome;
+mod drag;
 use super::*;
 use Cmd::*;
+use drag::Destination;
 const BG: u32 = 0x151718;
 const SIDE: u32 = 0x1d2021;
 const BAR: u32 = 0x222526;
@@ -455,10 +457,16 @@ impl Browser {
                             place_icon(glyph, 19.)
                         })
                         .child(div().truncate().child(name))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| s.go(path.clone(), true, cx)),
-                        ),
+                        .map(|d| {
+                            drag::target(
+                                d,
+                                cx.weak_entity(),
+                                Destination::Folder(path.clone()),
+                                self.tint(),
+                            )
+                        })
+                        .map(|d| drag::source(d, cx.weak_entity(), None, path.clone(), true))
+                        .on_click(cx.listener(move |s, _, _, cx| s.go(path.clone(), true, cx))),
                 );
             }
         }
@@ -604,6 +612,14 @@ impl Browser {
                             .border_r_1()
                             .border_color(rgb(if active { 0x393c3d } else { LINE }))
                     })
+                    .map(|d| {
+                        drag::target(
+                            d,
+                            cx.weak_entity(),
+                            Destination::Folder(t.path.clone()),
+                            self.tint(),
+                        )
+                    })
                     .child(folder_for(&self.places, &t.path, 16.))
                     .child(if merged && on {
                         self.breadcrumb(
@@ -704,6 +720,14 @@ impl Browser {
                     .hover(|s| s.bg(rgb(HOVER)))
                     .when(j > 0, |d| {
                         d.on_hover(prefetch::hover(cx.weak_entity(), path.clone(), None))
+                    })
+                    .map(|d| {
+                        drag::target(
+                            d,
+                            cx.weak_entity(),
+                            Destination::Folder(path.clone()),
+                            self.tint(),
+                        )
                     })
                     .child(label(p))
                     .on_mouse_down(
@@ -1042,7 +1066,8 @@ impl Browser {
         let middle = entity.clone();
         let target = entity.clone();
         let dest = if e.dir { Some(e.path.clone()) } else { None };
-        let payload = Dragged(e.path.clone(), e.dir);
+        let source = entity.clone();
+        let click = entity.clone();
         let right = entity.clone();
         let wrapper = div()
             .flex()
@@ -1054,7 +1079,12 @@ impl Browser {
                 let _ = entity.update(cx, |s, cx| {
                     if i == PREVIEW {
                         if let Some(t) = s.folder_preview.as_mut() {
-                            t.pick(j, ev.modifiers.control, ev.modifiers.shift);
+                            if ev.modifiers.control
+                                || ev.modifiers.shift
+                                || !t.selection.contains(&t.entry(j).path)
+                            {
+                                t.pick(j, ev.modifiers.control, ev.modifiers.shift);
+                            }
                             if ev.click_count == 2 {
                                 s.pinned = Some(t.entry(j).clone());
                             }
@@ -1066,8 +1096,10 @@ impl Browser {
                     s.active = i;
                     s.message.clear();
                     let m = ev.modifiers;
-                    s.tab_mut().pick(j, m.control, m.shift);
-                    if !m.control && !m.shift && (ev.click_count == 2 || s.settings.single) {
+                    if m.control || m.shift || !s.tab().selection.contains(&s.tab().entry(j).path) {
+                        s.tab_mut().pick(j, m.control, m.shift);
+                    }
+                    if !m.control && !m.shift && ev.click_count == 2 && !s.settings.single {
                         s.open(j, cx)
                     }
                     cx.notify()
@@ -1099,19 +1131,7 @@ impl Browser {
                         s.new_tab(open.clone(), cx)
                     });
                 })
-                .drag_over::<Dragged>(move |d, _, _, _| d.bg(tint))
-                .on_drop(move |drag: &Dragged, _, cx| {
-                    cx.stop_propagation();
-                    let _ = target.update(cx, |s, cx| {
-                        if i != PREVIEW {
-                            s.active = i;
-                        }
-                        s.operate(
-                            Operation::Paste(vec![drag.0.clone()], path.clone(), false),
-                            cx,
-                        )
-                    });
-                });
+                .map(|d| drag::target(d, target, Destination::Folder(path), tint));
         }
         let active_scrub = self.scrub.path.as_ref() == Some(&e.path) && self.scrub.frame.is_some();
         let thumb = if active_scrub {
@@ -1284,13 +1304,36 @@ impl Browser {
                     })
                 })
                 .on_hover(prefetch::hover(hover, hover_path, Some((i, j))))
-                .on_drag(payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                .external_drag_payload(|drag: &Dragged, _, _| {
-                    Some(ExternalDragPayload::Files(FileDragPaths::new([(
-                        drag.0.clone(),
-                        drag.1,
-                    )])))
-                }),
+                .on_click(move |event, _, cx| {
+                    let ClickEvent::Mouse(event) = event else {
+                        return;
+                    };
+                    let m = event.down.modifiers;
+                    if m.control || m.shift || event.down.click_count != 1 {
+                        return;
+                    }
+                    let _ = click.update(cx, |s, cx| {
+                        let t = if i == PREVIEW {
+                            let Some(t) = s.folder_preview.as_mut() else {
+                                return;
+                            };
+                            t
+                        } else {
+                            s.panes[i].tab_mut()
+                        };
+                        if j >= t.ids.len() {
+                            return;
+                        }
+                        if t.selection.len() > 1 {
+                            t.pick(j, false, false);
+                            cx.notify();
+                        }
+                        if i != PREVIEW && s.settings.single {
+                            s.open(j, cx);
+                        }
+                    });
+                })
+                .map(|d| drag::source(d, source, Some(i), e.path.clone(), e.dir)),
         )
     }
     fn file_area(&self, mut d: Div, i: usize, w: &Window, cx: &Context<Self>) -> Div {
@@ -1462,20 +1505,14 @@ impl Browser {
             .h_full()
             .overflow_hidden()
             .when(i == 1, |d| d.border_l_1().border_color(rgb(LINE)))
-            .on_drop(cx.listener(move |s, drag: &Dragged, _, cx| {
-                s.active = i;
-                s.operate(
-                    Operation::Paste(vec![drag.0.clone()], s.tab().path.clone(), false),
-                    cx,
+            .map(|d| {
+                drag::target(
+                    d,
+                    cx.weak_entity(),
+                    Destination::Folder(t.path.clone()),
+                    self.tint(),
                 )
-            }))
-            .on_drop(cx.listener(move |s, drag: &ExternalPaths, _, cx| {
-                s.active = i;
-                s.operate(
-                    Operation::Paste(drag.paths().to_vec(), s.tab().path.clone(), false),
-                    cx,
-                )
-            }))
+            })
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(move |s, _, w, cx| {
@@ -1807,6 +1844,7 @@ impl Render for Browser {
                     .flex_shrink_0()
                     .bg(rgb(0x101213))
                     .track_focus(&self.term_focus)
+                    .map(|d| drag::target(d, cx.weak_entity(), Destination::Terminal, self.tint()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|s, _, w, cx| {
@@ -2419,22 +2457,6 @@ impl Browser {
     }
 }
 
-#[derive(Clone)]
-struct Dragged(PathBuf, bool);
-impl Render for Dragged {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        row()
-            .bg(rgb(BAR))
-            .border_1()
-            .border_color(rgb(LINE))
-            .rounded_md()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .child(icon("copy", 14., TEXT))
-            .child(small(label(&self.0)).max_w(px(250.)))
-    }
-}
 impl Browser {
     pub fn close_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.full {
@@ -2932,14 +2954,14 @@ impl Browser {
             format!("{} selected", t.selection.len())
         };
         panel
-            .on_drop(cx.listener(|s, drag: &Dragged, _, cx| {
-                if let Some(t) = &s.folder_preview {
-                    s.operate(
-                        Operation::Paste(vec![drag.0.clone()], t.path.clone(), false),
-                        cx,
-                    )
-                }
-            }))
+            .map(|d| {
+                drag::target(
+                    d,
+                    cx.weak_entity(),
+                    Destination::Folder(t.path.clone()),
+                    self.tint(),
+                )
+            })
             .child(area)
             .child(
                 footer()
