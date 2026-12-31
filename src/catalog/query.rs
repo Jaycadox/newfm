@@ -233,7 +233,7 @@ impl Catalog {
             };
             if within
                 .as_mut()
-                .is_some_and(|filter| !filter.matches(self, row.parent, name))
+                .is_some_and(|filter| !filter.matches(self, row.parent_id(), name))
             {
                 continue;
             }

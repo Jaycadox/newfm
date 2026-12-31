@@ -2,6 +2,7 @@ use super::*;
 
 const DIR: u8 = 0x80;
 const EXTRA: u8 = 0x40;
+const LINKS: u8 = 0x20;
 fn take<const N: usize>(input: &mut impl Read) -> Result<[u8; N]> {
     let mut buf = [0; N];
     input.read_exact(&mut buf)?;
@@ -13,6 +14,9 @@ fn take<const N: usize>(input: &mut impl Read) -> Result<[u8; N]> {
 fn cache() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache").join("home-index.v2.zst")
 }
+pub(super) fn available() -> bool {
+    home() != Path::new("/") && crate::prefetch::local_destination(&cache())
+}
 pub(super) fn enabled() -> bool {
     fs::read(config())
         .ok()
@@ -23,17 +27,26 @@ fn remove_old() {
     let _ = fs::remove_file(cache().with_file_name("home-index.v1.zst"));
 }
 pub fn forget() {
+    if !crate::prefetch::local_destination(cache().parent().unwrap()) {
+        return;
+    }
     let _ = fs::remove_file(cache());
     remove_old();
 }
 pub fn age() -> Option<Duration> {
-    fs::metadata(cache()).ok()?.modified().ok()?.elapsed().ok()
+    if !available() {
+        return None;
+    }
+    let meta = fs::symlink_metadata(cache()).ok()?;
+    meta.is_file().then_some(())?;
+    meta.modified().ok()?.elapsed().ok()
 }
 impl Catalog {
     pub fn save(&self) -> Result<()> {
         if self.root != home() || !enabled() {
             return Ok(());
         }
+        ensure!(available(), "Choose a local SSD for the cache");
         let path = cache();
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
@@ -72,7 +85,10 @@ impl Catalog {
             let (size, disk) = self.sizes(i);
             let n = 8 - size.leading_zeros() as u8 / 8;
             let explicit = size.checked_next_multiple_of(4096) != Some(disk);
-            let flags = n | if explicit { EXTRA } else { 0 } | if r.dir() { DIR } else { 0 };
+            let flags = n
+                | if r.linked() { LINKS } else { 0 }
+                | if explicit { EXTRA } else { 0 }
+                | if r.dir() { DIR } else { 0 };
             w.write_all(&[length.min(255) as u8, flags])?;
             if length >= 255 {
                 w.write_all(&(length as u16).to_le_bytes())?
@@ -92,7 +108,17 @@ impl Catalog {
         Ok(())
     }
     pub fn load() -> Result<Self> {
-        Self::read(fs::File::open(cache())?, &home())
+        ensure!(available());
+        let fd = rfs::openat2(
+            rfs::CWD,
+            cache(),
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )?;
+        let file = fs::File::from(fd);
+        ensure!(file.metadata()?.is_file());
+        Self::read(file, &home())
     }
     pub(super) fn read(input: impl Read, root: &Path) -> Result<Self> {
         let mut stream = zstd::stream::Decoder::new(input)?;
@@ -128,7 +154,7 @@ impl Catalog {
                 length as usize
             };
             ensure!(length <= 4096 && (id == 0) == (length == 0) && start + length <= bytes);
-            let n = (flags & !(DIR | EXTRA)) as usize;
+            let n = (flags & !(DIR | EXTRA | LINKS)) as usize;
             ensure!(n <= 8);
             let mut a = [0; 8];
             r.read_exact(&mut a[..n])?;
@@ -154,7 +180,11 @@ impl Catalog {
                 stack.push((id as u32, end as usize));
             }
             let mut row = Record {
-                parent,
+                parent: if flags & LINKS != 0 {
+                    parent | LINKED
+                } else {
+                    parent
+                },
                 start: start as u32,
                 end,
                 ..Default::default()

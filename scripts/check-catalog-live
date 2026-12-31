@@ -1,0 +1,56 @@
+# Use the local SSD job directory. Only the fixture is indexed.
+(
+live_root=$(mktemp -d "$PWD/live-test.XXXXXXXX")
+export HOME=$live_root/home XDG_CACHE_HOME=$live_root/cache XDG_CONFIG_HOME=$live_root/config
+trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$live_root"' EXIT
+mkdir -p "$HOME/Projects/Documents" "$HOME/Videos" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
+echo '{"setup_dismissed":true,"index_home":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+echo 'old' > "$HOME/Projects/Documents/Copper-Old.txt"
+live_start(){
+    "$app" "$HOME" >>catalog-live.log 2>&1 &
+    pid=$!
+    sleep 1.1
+    live_keys -M ctrl -M shift -k f -m shift -m ctrl
+}
+live_keys(){ wtype -k Shift_L -s 100 "$@" -s 360; }
+live_assert(){
+    echo -n 'no result' | wl-copy
+    live_keys -M ctrl -M shift -k c -m shift -m ctrl
+    test "$(wl-paste -n)" = "$HOME/$1"
+}
+live_start
+live_keys -d 8 'copper ext:txt'
+grim catalog-live.png
+live_assert "Projects/Documents/Copper-Old.txt"
+cache="$XDG_CACHE_HOME/newfm/home-index.v2.zst"
+test "$(stat -c '%a' "$cache")" = 600
+mv "$HOME/Projects/Documents/Copper-Old.txt" "$HOME/Videos/Copper-Updated.txt"
+sleep .8
+grim catalog-changed.png
+live_assert "Videos/Copper-Updated.txt"
+live_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
+click_at 1240 89
+mkdir "$HOME/Latest"
+dd if=/dev/zero of="$HOME/Latest/First.bin" bs=4096 count=128 status=none
+sleep .8
+live_keys -d 8 "ext:bin"
+grim catalog-joint.png
+live_assert "Latest/First.bin"
+live_keys -M ctrl -k w -m ctrl
+live_keys -M ctrl -M shift -k f -m shift -m ctrl
+mv "$HOME/Videos/Copper-Updated.txt" "$HOME/Latest/Copper-Final.txt"
+sleep .8
+grim catalog-shared.png
+live_assert "Latest/Copper-Final.txt"
+kill "$pid"; wait "$pid" || true
+mkdir -p "$HOME/Notices"
+touch "$HOME/Notices/SinceSnapshot.md"
+live_start
+sleep .8
+live_keys -d 8 'sincesnapshot'
+grim catalog-reopened.png
+live_assert "Notices/SinceSnapshot.md"
+click_at 1249 88
+sleep .4
+test ! -e "$cache"
+)

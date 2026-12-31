@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(super) struct Report {
     root: PathBuf,
     index: Option<Arc<Catalog>>,
+    next: Option<Arc<Catalog>>,
+    watch: Option<Arc<catalog::live::Subscription>>,
+    coverage: Option<(usize, usize)>,
     data: Results,
     q: Query,
     ticket: Arc<()>,
@@ -32,14 +35,7 @@ impl Browser {
         refresh: bool,
         cx: &mut Context<Self>,
     ) {
-        let existing = self
-            .tools
-            .pages
-            .values()
-            .find_map(|p| p.report.index.as_ref().filter(|c| c.root == root).cloned())
-            .filter(|_| !refresh);
-        let p = self.tools.pages.get_mut(&k).unwrap();
-        let r = &mut p.report;
+        let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
         if r.root != root {
             *r = Report {
                 root: root.clone(),
@@ -57,24 +53,68 @@ impl Browser {
             };
         }
         r.warning = false;
-        r.ticket = Arc::new(());
-        r.progress = None;
-        r.status.clear();
-        if let Some(catalog) = existing {
-            r.q.parent = 0;
-            r.data = Default::default();
-            r.index = Some(catalog);
-            r.status = "Shared index".into();
-            self.query_index(k, cx);
-            return;
+        if !refresh {
+            // Share a scan even when the second tab opens before the first
+            // finishes. Closing either subscriber leaves the other one live.
+            let other = if k == Search { Usage } else { Search };
+            let shared = self
+                .tools
+                .pages
+                .get(&other)
+                .map(|p| &p.report)
+                .filter(|r| {
+                    r.root == root
+                        && (r.progress.is_some() || r.index.is_some() || r.next.is_some())
+                })
+                .map(|r| {
+                    (
+                        r.ticket.clone(),
+                        r.progress.clone(),
+                        r.next.clone().or_else(|| r.index.clone()),
+                        r.watch.clone(),
+                        r.coverage,
+                        r.status.clone(),
+                    )
+                });
+            let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
+            if let Some((ticket, progress, index, watch, coverage, status)) = shared {
+                r.ticket = ticket;
+                r.progress = progress;
+                r.next = index;
+                r.watch = watch;
+                r.coverage = coverage;
+                r.status = status;
+            }
+            if r.index.is_some() || r.next.is_some() || r.progress.is_some() {
+                r.q.parent = 0;
+                r.data = Default::default();
+                self.query_index(k, cx);
+                cx.notify();
+                return;
+            }
         }
         let progress = Arc::new(AtomicUsize::default());
-        r.progress = Some(progress.clone());
-        let ticket = Arc::downgrade(&r.ticket);
+        let active = Arc::new(());
+        for page in self
+            .tools
+            .pages
+            .values_mut()
+            .filter(|p| p.report.root == root)
+        {
+            let r = &mut page.report;
+            r.ticket = active.clone();
+            r.progress = Some(progress.clone());
+            r.watch = None;
+            r.coverage = None;
+            r.warning = false;
+            r.status.clear();
+        }
+        let ticket = Arc::downgrade(&active);
         let live = ticket.clone();
         let save = self.settings.index_home && root == home();
         let job = cx.background_executor().spawn(async move {
             let start = Instant::now();
+            let now = std::time::SystemTime::now();
             let local = prefetch::local_volume(&root);
             if !local && !allow_slow {
                 return Ok::<_, anyhow::Error>(None);
@@ -89,6 +129,7 @@ impl Browser {
                 return Ok(Some((
                     Arc::new(c),
                     format!("Cached · {} min old", age.as_secs() / 60),
+                    now.checked_sub(age),
                 )));
             }
             let index = Catalog::scan(&root, &progress, || live.strong_count() > 0)?;
@@ -99,7 +140,7 @@ impl Browser {
             {
                 status = format!("Cache unavailable · {e}")
             }
-            Ok(Some((Arc::new(index), status)))
+            Ok(Some((Arc::new(index), status, local.then_some(now))))
         });
         let poll = ticket.clone();
         cx.spawn(async move |this, cx| {
@@ -109,16 +150,14 @@ impl Browser {
                     .await;
                 if !this
                     .update(cx, |s, cx| {
-                        if poll.strong_count() == 0
-                            || s.tools
-                                .pages
-                                .get(&k)
-                                .is_none_or(|p| p.report.progress.is_none())
-                        {
-                            return false;
+                        let pending = s.tools.pages.values().any(|p| {
+                            p.report.progress.is_some()
+                                && poll.ptr_eq(&Arc::downgrade(&p.report.ticket))
+                        });
+                        if pending {
+                            cx.notify()
                         }
-                        cx.notify();
-                        true
+                        pending
                     })
                     .unwrap_or(false)
                 {
@@ -129,27 +168,85 @@ impl Browser {
         .detach();
         cx.spawn(async move |this, cx| {
             let result = job.await;
+            let Some(active) = ticket.upgrade() else {
+                return;
+            };
+            let mut feed = None;
+            let mut watch = None;
+            if let Ok(Some((index, _, Some(since)))) = &result
+                && !index.truncated
+            {
+                if let Ok((handle, rx)) = catalog::live::follow(index.clone(), *since) {
+                    watch = Some(handle);
+                    feed = Some(rx);
+                }
+            }
             let _ = this.update(cx, |s, cx| {
-                if ticket.strong_count() == 0 {
-                    return;
-                }
-                let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                r.progress = None;
-                match result {
-                    Ok(Some((c, status))) => {
-                        r.index = Some(c);
-                        r.status = status;
-                        r.q.parent = 0;
-                        r.data = Default::default();
-                        s.query_index(k, cx);
+                for key in [Search, Usage] {
+                    let Some(r) = s.tools.pages.get_mut(&key).map(|p| &mut p.report) else {
+                        continue;
+                    };
+                    if !Arc::ptr_eq(&active, &r.ticket) {
+                        continue;
                     }
-                    Ok(None) => {
-                        r.warning = true;
+                    r.progress = None;
+                    match &result {
+                        Ok(Some((index, status, _))) => {
+                            r.status = status.clone();
+                            r.watch = watch.clone();
+                            r.next = Some(index.clone());
+                            s.query_index(key, cx);
+                        }
+                        Ok(None) => r.warning = true,
+                        Err(e) => r.status = format!("{e:#}"),
                     }
-                    Err(e) => r.status = format!("{e:#}"),
                 }
-                cx.notify()
+                cx.notify();
             });
+            drop(watch);
+            drop(active);
+            drop(result);
+            let Some(rx) = feed else { return };
+            while let Ok(availability) = rx.recv().await {
+                let Some(active) = ticket.upgrade() else {
+                    break;
+                };
+                if this
+                    .update(cx, |s, cx| {
+                        for key in [Search, Usage] {
+                            let Some(r) = s.tools.pages.get_mut(&key).map(|p| &mut p.report) else {
+                                continue;
+                            };
+                            if !Arc::ptr_eq(&active, &r.ticket) {
+                                continue;
+                            }
+                            match &availability {
+                                Ok(change) => {
+                                    r.coverage = Some((change.watched, change.directories));
+                                    if !r
+                                        .next
+                                        .as_ref()
+                                        .or(r.index.as_ref())
+                                        .is_some_and(|old| Arc::ptr_eq(old, &change.index))
+                                    {
+                                        r.next = Some(change.index.clone());
+                                        s.query_index(key, cx);
+                                    }
+                                }
+                                Err(e) => {
+                                    r.watch = None;
+                                    r.coverage = None;
+                                    r.status = format!("Snapshot · {e} · F5 to refresh");
+                                }
+                            }
+                        }
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
         })
         .detach();
         cx.notify()
@@ -159,19 +256,33 @@ impl Browser {
             return;
         };
         let r = &mut p.report;
+        let preserve = r.next.is_some() && r.index.is_some() && r.q.text == p.text;
         r.q.text = p.text.clone();
         r.query = Arc::new(());
-        let Some(index) = r.index.clone() else { return };
+        let Some(index) = r.next.clone().or_else(|| r.index.clone()) else {
+            return;
+        };
         let mut q = r.q.clone();
         if k == Search && q.text.trim().is_empty() {
             q.recursive = false
         }
+        let parent = if r.next.is_some() && q.parent != 0 {
+            r.index.as_ref().map(|c| c.path(q.parent))
+        } else {
+            None
+        };
+        let selected = if preserve {
+            r.data
+                .ids
+                .get(p.selected)
+                .and_then(|&i| r.index.as_ref().map(|c| c.path(i as usize)))
+        } else {
+            None
+        };
         r.pending = true;
         let ticket = Arc::downgrade(&r.query);
         cx.spawn(async move |this, cx| {
-            // Coalesce edits from one input event without imposing a full frame
-            // of latency on every result, click and folder transition.
-            if !q.text.is_empty() {
+            if !q.text.is_empty() && !preserve {
                 cx.background_executor()
                     .timer(Duration::from_millis(3))
                     .await;
@@ -180,11 +291,21 @@ impl Browser {
                 return;
             }
             let live = ticket.clone();
-            let (data, time) = cx
+            let (data, index, parent, selection, time) = cx
                 .background_executor()
                 .spawn(async move {
+                    if let Some(path) = parent {
+                        q.parent = path
+                            .ancestors()
+                            .find_map(|p| index.locate(p).filter(|&i| index.rows[i].dir()))
+                            .unwrap_or(0)
+                    }
                     let start = Instant::now();
-                    (index.query(&q, || live.strong_count() > 0), start.elapsed())
+                    let data = index.query(&q, || live.strong_count() > 0);
+                    let selected = selected
+                        .and_then(|path| index.locate(&path))
+                        .and_then(|id| data.ids.iter().position(|&i| i as usize == id));
+                    (data, index, q.parent, selected, start.elapsed())
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -192,17 +313,27 @@ impl Browser {
                     return;
                 }
                 let p = s.tools.pages.get_mut(&k).unwrap();
-                p.report.data = data;
-                p.report.pending = false;
-                p.report.elapsed = time;
-                p.selected = 0;
-                p.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                cx.notify();
+                let r = &mut p.report;
+                r.index = Some(index);
+                r.next = None;
+                r.q.parent = parent;
+                r.data = data;
+                r.pending = false;
+                r.elapsed = time;
+                if preserve {
+                    p.selected = selection
+                        .unwrap_or_else(|| p.selected.min(r.data.ids.len().saturating_sub(1)));
+                } else {
+                    p.selected = 0;
+                    p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                }
+                cx.notify()
             });
         })
         .detach();
         cx.notify()
     }
+
     fn open_result(
         &mut self,
         k: Kind,
@@ -286,8 +417,13 @@ impl Browser {
             cx.background_executor()
                 .spawn(async { catalog::forget() })
                 .detach();
-        } else if self.tools.pages.contains_key(&Search) {
-            self.scan_index(Search, home(), false, true, cx)
+        } else if let Some(key) = [Search, Usage].into_iter().find(|k| {
+            self.tools
+                .pages
+                .get(k)
+                .is_some_and(|p| p.report.root == home())
+        }) {
+            self.scan_index(key, home(), false, true, cx)
         }
     }
     pub(super) fn index_panel(&self, k: Kind, width: f32, cx: &Context<Self>) -> Div {
@@ -417,6 +553,11 @@ impl Browser {
             );
         }
         let mut status = r.status.clone();
+        if let Some((count, total)) = r.coverage {
+            status.push_str(&format!(" · Live {count}/{total} folders"))
+        } else if r.index.is_some() && r.watch.is_none() && !status.contains("Snapshot") {
+            status.push_str(" · Snapshot")
+        }
         if let Some(count) = &r.progress {
             status = format!("Scanning · {} items", count.load(Ordering::Relaxed))
         }
@@ -588,17 +729,16 @@ impl Browser {
         } else {
             main = main.child(div().flex_1())
         }
-        main.child(
-            bar()
-                .child(small(status).flex_1())
-                .when_some(r.index.as_ref(), |d, c| {
-                    d.child(small(format!(
-                        "{} indexed · {} · {:.1} ms",
-                        c.rows.len() - 1,
-                        bytes(c.memory() as u64),
-                        r.elapsed.as_secs_f64() * 1000.
-                    )))
-                }),
-        )
+        main.child(bar().child(small(status).truncate().flex_1()).when_some(
+            r.index.as_ref(),
+            |d, c| {
+                d.child(small(format!(
+                    "{} indexed · {} · {:.1} ms",
+                    c.rows.len() - 1,
+                    bytes(c.memory() as u64),
+                    r.elapsed.as_secs_f64() * 1000.
+                )))
+            },
+        ))
     }
 }

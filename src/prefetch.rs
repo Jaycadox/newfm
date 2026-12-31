@@ -13,12 +13,17 @@ fn rotational(dev: &str) -> Option<bool> {
     if !["nvme", "sd", "mmcblk"].iter().any(|p| name.starts_with(p)) {
         return None;
     }
-    if disk
-        .components()
-        .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"usb"))
-        || fs::read_to_string(disk.join("removable"))
-            .ok()
-            .is_some_and(|s| s.trim() == "1")
+    if disk.components().any(|c| {
+        let part = c.as_os_str().as_encoded_bytes();
+        // iSCSI LUNs and NVMe over Fabrics can report nonrotational
+        // queues even though waking them would involve network traffic.
+        part.starts_with(b"usb")
+            || part.starts_with(b"session")
+            || part.starts_with(b"nvme-fabrics")
+            || part == b"virtual"
+    }) || fs::read_to_string(disk.join("removable"))
+        .ok()
+        .is_some_and(|s| s.trim() == "1")
     {
         return None;
     }
@@ -68,12 +73,17 @@ fn local_mount(
     matches!(best,Some((_,dev,Some("ext4"|"ext3"|"xfs"|"f2fs"|"btrfs"))) if device(dev)==Some(false))
 }
 pub fn local(path: &Path) -> bool {
-    local_impl(path, true)
+    local_impl(path, true, false)
 }
 pub fn local_volume(path: &Path) -> bool {
-    local_impl(path, false)
+    local_impl(path, false, false)
 }
-fn local_impl(path: &Path, avoid_children: bool) -> bool {
+/// A cache or output directory may not exist yet. Check the mount table
+/// first, then reject symlinks in every existing component.
+pub fn local_destination(path: &Path) -> bool {
+    local_impl(path, false, true)
+}
+fn local_impl(path: &Path, avoid_children: bool, allow_missing: bool) -> bool {
     if !path.is_absolute()
         || path
             .components()
@@ -94,8 +104,10 @@ fn local_impl(path: &Path, avoid_children: bool) -> bool {
     let mut at = PathBuf::new();
     for part in path.components() {
         at.push(part);
-        if !fs::symlink_metadata(&at).is_ok_and(|m| !m.is_symlink()) {
-            return false;
+        match fs::symlink_metadata(&at) {
+            Ok(m) if !m.is_symlink() => {}
+            Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
         }
     }
     true

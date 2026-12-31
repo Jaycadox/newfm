@@ -53,9 +53,11 @@ Open a tool from **Places → Tools** or the command palette. Middle-click a too
 
 **Disk usage** also opens from a folder’s context menu. Drill into folder totals, press Backspace to go up, or select **Largest files** for a recursive list. **On disk** counts allocated blocks and charges hard links once. Turn it off for logical sizes. Reflinks, snapshots and filesystem compression can affect the amount of space actually freed.
 
-Both tools share a scan for the same root. Scans skip nested mounts, avoid following symlinks and require confirmation on slow, remote, removable or unrecognized storage. Skipped items and memory limits are indicated in the status bar. Results are snapshots.
+Both tools share one scan per root, including scans still in progress. Scans skip nested mounts, avoid following symlinks and require confirmation on slow, remote, removable or unrecognized storage. The footer reports skipped items and memory limits.
 
-**Keep Home index** is off by default. Turning it on allows NewFM to store a compressed, user-private snapshot of names and sizes in the XDG cache on a local SSD. The background service refreshes it every six hours if enabled. Without the service, refreshes happen on demand. Turning it off removes the saved index.
+On local SSDs, **Live** shows how many folders have inotify coverage. NewFM prioritizes shallower user folders, skips hidden and common build trees for live updates, and takes at most 8,192 watches or 1/32 of the user allowance. Closing the last tab releases them. Other folders and manually approved drives use snapshots. Press F5 to refresh everything, including changes made while NewFM was closed.
+
+**Keep Home index** is off by default. Turning it on allows NewFM to store a compressed, user-private snapshot of names and sizes in the XDG cache when both Home and the cache destination are on local SSDs. The background service refreshes it every six hours if enabled. Without the service, refreshes happen on demand. Turning it off removes the saved index.
 
 ### Boot media
 

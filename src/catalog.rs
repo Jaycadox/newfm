@@ -2,7 +2,7 @@
 //! a single range. Directory totals and queries never need to touch the disk.
 use crate::files::{config, home, xdg};
 use anyhow::{Context, Result, ensure};
-use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{self as rfs, FileType, Mode, OFlags, ResolveFlags};
 use std::{
     collections::HashSet,
     ffi::OsStr,
@@ -10,10 +10,7 @@ use std::{
     io::{Read, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -21,6 +18,11 @@ const MAX_NAMES: usize = 192 << 20;
 const MAX_ROWS: usize = 5_000_000;
 const DEPTH: usize = 256;
 const LIMIT: usize = 10_000;
+// All index IDs are below 2^31. This bit records hard links in the branch.
+const LINKED: u32 = 1 << 31;
+mod changes;
+pub mod live;
+use changes::{Reuse, Visit};
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Record {
@@ -34,6 +36,12 @@ pub struct Record {
     mask: u32,
 }
 impl Record {
+    fn parent_id(&self) -> u32 {
+        self.parent & !LINKED
+    }
+    fn linked(&self) -> bool {
+        self.parent & LINKED != 0
+    }
     pub fn dir(&self) -> bool {
         self.end != 0
     }
@@ -103,7 +111,7 @@ impl Catalog {
         path
     }
     pub fn parent(&self, id: usize) -> usize {
-        self.rows[id].parent as usize
+        self.rows[id].parent_id() as usize
     }
     fn sizes(&self, id: usize) -> (u64, u64) {
         let r = &self.rows[id];
@@ -122,7 +130,7 @@ impl Catalog {
             + self.rows.capacity() * std::mem::size_of::<Record>()
             + self.large.capacity() * std::mem::size_of::<(u64, u64)>()
     }
-    pub fn scan(root: &Path, progress: &AtomicUsize, live: impl Fn() -> bool) -> Result<Self> {
+    fn open_root(root: &Path) -> Result<rustix::fd::OwnedFd> {
         ensure!(root.is_absolute(), "Choose an absolute path");
         let dir = rfs::openat2(
             rfs::CWD,
@@ -132,18 +140,24 @@ impl Catalog {
             ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
         )
         .context("Choose a real directory, outside symlinks")?;
+        Ok(dir)
+    }
+    pub fn scan(root: &Path, progress: &AtomicUsize, live: impl Fn() -> bool) -> Result<Self> {
+        let dir = Self::open_root(root)?;
         let meta = rfs::fstat(&dir)?;
+        ensure!(live(), "Scan stopped");
         let mut scan = Scan {
             data: Catalog {
                 root: root.to_owned(),
                 ..Default::default()
             },
             hardlinks: HashSet::new(),
+            link_change: false,
             progress,
             live: &live,
         };
         scan.data.push(0, b"", 0, meta.st_blocks as u64 * 512, true);
-        scan.walk(&dir, 0, 0)?;
+        scan.walk(&dir, 0, 0, None)?;
         ensure!(live(), "Scan stopped");
         scan.data.rows.shrink_to_fit();
         scan.data.names.shrink_to_fit();
@@ -154,16 +168,24 @@ impl Catalog {
 struct Scan<'a> {
     data: Catalog,
     hardlinks: HashSet<(u64, u64)>,
+    link_change: bool,
     progress: &'a AtomicUsize,
     live: &'a dyn Fn() -> bool,
 }
 impl Scan<'_> {
-    fn walk(&mut self, fd: &rustix::fd::OwnedFd, parent: usize, depth: usize) -> Result<()> {
+    fn walk(
+        &mut self,
+        fd: &rustix::fd::OwnedFd,
+        parent: usize,
+        depth: usize,
+        mut reuse: Option<Reuse<'_>>,
+    ) -> Result<()> {
         // One heap buffer per live ancestor. Neither arbitrary directory depth
         // nor a directory with millions of entries can grow the stack unbounded.
         let mut buf = vec![std::mem::MaybeUninit::uninit(); 8192];
         let mut iter = rfs::RawDir::new(fd, &mut buf);
         let (mut total, mut allocated) = self.data.sizes(parent);
+        let mut processed = 0usize;
         while let Some(entry) = iter.next() {
             if self.data.truncated {
                 break;
@@ -172,7 +194,8 @@ impl Scan<'_> {
                 self.data.truncated = true;
                 break;
             }
-            if self.data.rows.len() & 255 == 0 {
+            processed += 1;
+            if processed & 255 == 1 {
                 self.progress.store(self.data.rows.len(), Ordering::Relaxed);
                 ensure!((self.live)(), "Scan stopped");
             }
@@ -187,6 +210,21 @@ impl Scan<'_> {
             // Resolve the directory with NO_XDEV *before* stat, even for bind
             // mounts on our own filesystem. Never follow symlinks or autofs.
             let kind = entry.file_type();
+            let mut nested = None;
+            if let Some(old) = &mut reuse {
+                match old.visit(OsStr::from_bytes(name.to_bytes()), kind, self, parent)? {
+                    Visit::Copied(id) => {
+                        let (size, disk) = self.data.sizes(id);
+                        total = total.saturating_add(size);
+                        allocated = allocated.saturating_add(disk);
+                        if self.data.rows[id].linked() {
+                            self.data.rows[parent].parent |= LINKED;
+                        }
+                        continue;
+                    }
+                    Visit::Read(next) => nested = next,
+                }
+            }
             let mut child = None;
             if matches!(kind, FileType::Directory | FileType::Unknown) {
                 match rfs::openat2(
@@ -207,7 +245,17 @@ impl Scan<'_> {
             let Ok(st) = (if let Some(d) = child.as_ref() {
                 rfs::fstat(d)
             } else {
-                rfs::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT)
+                // A bind mount may cover a regular file too. O_PATH asks
+                // only for a reference to the entry, including a symlink
+                // itself, and NO_XDEV rejects the mount before stat.
+                rfs::openat2(
+                    fd,
+                    name,
+                    OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                    ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+                )
+                .and_then(rfs::fstat)
             }) else {
                 self.data.skipped += 1;
                 continue;
@@ -223,16 +271,25 @@ impl Scan<'_> {
                 (st.st_blocks as u64).saturating_mul(512)
             };
             let id = self.data.push(parent, name.to_bytes(), size, disk, dir);
+            if !dir && st.st_nlink > 1 {
+                self.data.rows[id].parent |= LINKED;
+            }
             if let Some(child) = child {
                 if depth < DEPTH && (self.live)() {
-                    self.walk(&child, id, depth + 1)?
+                    self.walk(&child, id, depth + 1, nested)?
                 } else {
                     self.data.skipped += 1;
                 }
             }
+            if self.data.rows[id].linked() {
+                self.data.rows[parent].parent |= LINKED;
+            }
             let (size, disk) = self.data.sizes(id);
             total = total.saturating_add(size);
             allocated = allocated.saturating_add(disk);
+        }
+        if reuse.is_some_and(|p| p.lost_links()) {
+            self.link_change = true;
         }
         self.data.rows[parent].end = self.data.rows.len() as u32;
         self.data.rows[parent].store_size(total, allocated, &mut self.data.large);
@@ -263,7 +320,10 @@ impl Maintenance {
             return;
         }
         self.last = Some(Instant::now());
-        if !enabled() || age().is_some_and(|d| d < Duration::from_secs(6 * 3600)) {
+        if !enabled()
+            || !cache::available()
+            || age().is_some_and(|d| d < Duration::from_secs(6 * 3600))
+        {
             return;
         }
         self.worker = std::thread::Builder::new()
@@ -278,7 +338,7 @@ impl Maintenance {
                 }
                 let last = Instant::now();
                 let live = std::cell::Cell::new(last);
-                let progress = Arc::new(AtomicUsize::default());
+                let progress = AtomicUsize::default();
                 if let Ok(c) = Catalog::scan(&home(), &progress, || {
                     let last = live.get();
                     if last.elapsed() < Duration::from_secs(1) {
