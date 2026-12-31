@@ -135,7 +135,7 @@ fn footer() -> Div {
 fn col() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
-fn icon(name: &'static str, n: f32, c: u32) -> Svg {
+pub(crate) fn icon(name: &'static str, n: f32, c: u32) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))
         .size(dp(n))
@@ -2805,6 +2805,12 @@ impl Browser {
                 "Modal editing in text previews",
                 s.vim,
             ),
+            (
+                "flash",
+                "Fast reopening",
+                "Keep a graphics process ready for three minutes after closing for faster startup",
+                s.fast_reopen,
+            ),
         ];
         let matches = toggles.map(|(_, title, detail, _)| {
             format!("{title} {detail}").to_lowercase().contains(&query)
@@ -2817,7 +2823,7 @@ impl Browser {
                 2 => (!s.no_previews && matches[1]) || (matches[2] && !query.is_empty()),
                 _ => matches[i],
             };
-            if !visible {
+            if !visible || (i == 12 && !standby::available()) {
                 continue;
             }
             found = true;
@@ -2872,7 +2878,8 @@ impl Browser {
                                 8 => s.split_below = !on,
                                 9 => s.common_sense = !on,
                                 10 => s.mounts_first = !on,
-                                _=> s.vim = !on,
+                                11 => s.vim = !on,
+                                _=> s.fast_reopen = !on,
                             }
                             b.persist(cx);
                             if i == 11 {b.refresh_code_mode(cx)} else if i == 3 {

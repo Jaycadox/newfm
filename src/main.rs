@@ -1,3 +1,4 @@
+mod activation;
 mod admin;
 mod checks;
 mod code_io;
@@ -17,6 +18,7 @@ mod paths;
 mod prefetch;
 mod properties;
 mod safety;
+mod standby;
 mod startup;
 mod storage;
 mod terminal;
@@ -380,10 +382,6 @@ impl Browser {
         } = launch;
         settings.ui_scale = settings.ui_scale.clamp(75, 175);
         ui::appearance::apply(&settings, cx);
-        let view = cx.weak_entity();
-        w.on_window_should_close(cx, move |_, cx| {
-            view.update(cx, |s, cx| s.can_close(cx)).unwrap_or(true)
-        });
         let keys = cx.weak_entity();
         cx.intercept_keystrokes(move |e, w, cx| {
             #[cfg(feature = "ui-test")]
@@ -1164,15 +1162,17 @@ fn main() {
         return;
     }
     let start = Instant::now();
-    let mut paths: Vec<_> = std::env::args_os()
-        .skip(1)
-        .take(2)
-        .filter_map(|p| std::path::absolute(p).ok())
-        .collect();
-    if paths.is_empty() {
-        paths.push(home())
+    let paths = activation::paths();
+    let standby = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--prewarm");
+    if standby && !standby::available() {
+        return;
     }
-    let launch = startup::Launch::start(paths);
+    if !standby && activation::activate(std::path::Path::new("/proc/self/exe"), &paths) {
+        return;
+    }
+    let launch = (!standby).then(|| startup::Launch::start(paths));
     gpui::application()
         .with_assets(icons::Icons)
         .run(move |cx| {
@@ -1182,52 +1182,73 @@ fn main() {
             let text = cx.text_system().clone();
             cx.background_executor()
                 .spawn(async move {
-                    text.prewarm_fonts(&[font("Inter"), font("Inter").bold()]);
+                    text.prewarm_fonts(&[
+                        font("Inter"),
+                        font("Inter").bold(),
+                        font(".SystemUIFont"),
+                    ]);
                 })
                 .detach();
             gpui::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
 
             let bounds = Bounds::centered(None, size(px(1220.), px(790.)), cx);
-            gpui::open_window(
-                WindowOptions {
-                    window_decorations: Some(WindowDecorations::Client),
-                    app_id: Some("newfm".into()),
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(520.), px(380.))),
-                    ..Default::default()
-                },
-                cx,
-                move |w, cx| {
-                    if std::env::var_os("NEWFM_TIMING").is_some() {
-                        eprintln!("Window: {:?}", start.elapsed());
+            let options = WindowOptions {
+                show: !standby,
+                window_decorations: Some(WindowDecorations::Client),
+                app_id: Some("newfm".into()),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(520.), px(380.))),
+                ..Default::default()
+            };
+            let on_open = |w: &mut Window, cx: &mut App| {
+                if std::env::var_os("NEWFM_TIMING").is_some() {
+                    eprintln!("GPU: {:?}", w.gpu_specs().map(|s| s.device_name));
+                }
+                let main = w.window_handle().window_id();
+                cx.on_window_closed(move |cx, id| {
+                    if id == main {
+                        standby::prepare();
+                        cx.quit()
                     }
-                    let main = w.window_handle().window_id();
-                    cx.on_window_closed(move |cx, id| {
-                        if id == main {
-                            cx.quit()
+                })
+                .detach();
+                w.set_window_title("NewFM");
+            };
+            let Some(launch) = launch else {
+                gpui::open_window(options, cx, move |w, cx| {
+                    on_open(w, cx);
+                    standby::park(w, cx)
+                })
+                .detach_and_log_err(cx);
+                return;
+            };
+            gpui::open_window(options, cx, move |w, cx| {
+                if std::env::var_os("NEWFM_TIMING").is_some() {
+                    eprintln!("Window: {:?}", start.elapsed());
+                }
+                on_open(w, cx);
+                let browser = cx.new(|cx| Browser::new(launch, w, cx));
+                let view = browser.downgrade();
+                w.on_window_should_close(cx, move |_, cx| {
+                    view.update(cx, |s, cx| s.can_close(cx)).unwrap_or(true)
+                });
+                if std::env::var_os("NEWFM_TIMING").is_some() {
+                    let view = browser.downgrade();
+                    w.on_next_frame(move |_, cx| {
+                        if let Some(view) = view.upgrade() {
+                            let b = view.read(cx);
+                            let ready = b.panes.iter().all(|p| !p.tab().loading);
+                            let rows: usize = b.panes.iter().map(|p| p.tab().ids.len()).sum();
+                            eprintln!(
+                                "NewFM first frame callback: {:?} ready={ready} rows={rows}",
+                                start.elapsed()
+                            );
                         }
-                    })
-                    .detach();
-                    w.set_window_title("NewFM");
-                    let browser = cx.new(|cx| Browser::new(launch, w, cx));
-                    if std::env::var_os("NEWFM_TIMING").is_some() {
-                        let view = browser.downgrade();
-                        w.on_next_frame(move |_, cx| {
-                            if let Some(view) = view.upgrade() {
-                                let b = view.read(cx);
-                                let ready = b.panes.iter().all(|p| !p.tab().loading);
-                                let rows: usize = b.panes.iter().map(|p| p.tab().ids.len()).sum();
-                                eprintln!(
-                                    "NewFM first frame callback: {:?} ready={ready} rows={rows}",
-                                    start.elapsed()
-                                );
-                            }
-                        });
-                    }
-                    browser
-                },
-            )
+                    });
+                }
+                browser
+            })
             .detach_and_log_err(cx);
         })
 }

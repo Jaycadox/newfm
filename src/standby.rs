@@ -1,0 +1,256 @@
+//! A single-use renderer for an unmapped window. The next compatible
+//! invocation takes ownership of the process after a local handshake.
+//! No browser, user files, settings or filesystem monitors live in standby.
+use super::*;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{
+    env,
+    io::{self, Read, Write},
+    os::unix::{
+        ffi::OsStrExt,
+        net::{SocketAddr, UnixListener, UnixStream},
+    },
+    process::Stdio,
+};
+
+const IDLE: Duration = Duration::from_secs(180);
+fn endpoint() -> Option<SocketAddr> {
+    activation::endpoint(std::path::Path::new("/proc/self/exe"))
+}
+
+fn receive(stream: &UnixStream) -> io::Result<Vec<PathBuf>> {
+    activation::check(stream)?;
+    let mut bytes = Vec::new();
+    stream.take(8194).read_to_end(&mut bytes)?;
+    let Some(body) = bytes.strip_suffix(&[0]) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let paths: Vec<_> = body
+        .split(|&b| b == 0)
+        .map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p)))
+        .collect();
+    if paths.len() > 2 || paths.iter().any(|p| !p.is_absolute()) || bytes.len() > 8192 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(paths)
+}
+
+pub fn prepare() {
+    if cfg!(feature = "ui-test")
+        || endpoint().is_none()
+        || fs::read(config())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
+            .is_some_and(|s| !s.fast_reopen)
+    {
+        return;
+    }
+    if let Ok(exe) = env::current_exe() {
+        let _ = Command::new(exe)
+            .arg("--prewarm")
+            .env_remove("DESKTOP_STARTUP_ID")
+            .env_remove("XDG_ACTIVATION_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
+pub struct Slot(Option<Entity<Browser>>);
+impl Render for Slot {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if let Some(browser) = &self.0 {
+            return browser.clone().into_any_element();
+        }
+        // Fill the real window's glyph atlas. This scene is replaced in the
+        // activation callback, before GPUI presents anything.
+        let glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,:/-_ ·…→";
+        let scale = w.scale_factor();
+        div()
+            .bg(rgb(0x171717))
+            .rounded(px(4.))
+            .font_family("Inter")
+            .flex()
+            .flex_col()
+            .children([11., 12., 12.5, 13.].into_iter().flat_map(|size| {
+                // The atlas distinguishes four horizontal subpixel positions.
+                [0., 0.25, 0.5, 0.75].map(move |x| {
+                    div()
+                        .pl(px(x / scale))
+                        .truncate()
+                        .text_size(px(size))
+                        .child(glyphs)
+                })
+            }))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::BOLD)
+                    .child(glyphs),
+            )
+            .child(
+                div().flex().flex_wrap().children(
+                    [
+                        Cmd::Back,
+                        Cmd::Forward,
+                        Cmd::Up,
+                        Cmd::Split,
+                        Cmd::Grid,
+                        Cmd::List,
+                        Cmd::Pin,
+                        Cmd::Dock,
+                        Cmd::Info,
+                        Cmd::Settings,
+                        Cmd::Refresh,
+                        Cmd::NewTab,
+                    ]
+                    .map(|cmd| ui::icon(cmd.icon(), 16., 0xffffff)),
+                ),
+            )
+            .child(
+                div().flex().flex_wrap().children(
+                    [
+                        "house",
+                        "download",
+                        "file-text",
+                        "image",
+                        "music",
+                        "film",
+                        "monitor",
+                        "folder-code",
+                        "hard-drive",
+                        "folder-network",
+                        "chevron-right",
+                        "folder",
+                        "file",
+                        "pin",
+                        "x",
+                        "drag",
+                        "bookmark",
+                        "plus",
+                    ]
+                    .into_iter()
+                    .flat_map(|name| {
+                        [11., 12., 13., 14., 15., 18., 19.].map(|n| ui::icon(name, n, 0xffffff))
+                    }),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+pub fn available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| endpoint().is_some())
+}
+
+pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
+    let slot = cx.new(|_| Slot(None));
+    let view = slot.downgrade();
+    w.on_window_should_close(cx, move |_, cx| {
+        let browser = view.upgrade().and_then(|v| v.read(cx).0.clone());
+        browser.is_none_or(|v| v.update(cx, |s, cx| s.can_close(cx)))
+    });
+    let root = slot.clone();
+    let handle = w.window_handle();
+    // The backend paints the first scene to a private texture. The async
+    // continuation runs after that callback has returned to the event loop.
+    w.on_next_frame(move |_, cx| {
+        cx.spawn(async move |cx| {
+            let request = cx
+                .background_executor()
+                .spawn(async { wait_for_launch() })
+                .await;
+            let Some((mut stream, launch, activated)) = request else {
+                cx.update(|cx| cx.quit());
+                return;
+            };
+            let _ = handle.update(cx, |_, w, cx| {
+                let browser = cx.new(|cx| Browser::new(launch, w, cx));
+                if env::var_os("NEWFM_TIMING").is_some() {
+                    let b = browser.read(cx);
+                    let ready = b.panes.iter().all(|p| !p.tab().loading);
+                    let rows: usize = b.panes.iter().map(|p| p.tab().ids.len()).sum();
+                    eprintln!(
+                        "NewFM warm activation: {:?} ready={ready} rows={rows}",
+                        activated.elapsed()
+                    );
+                }
+                if stream.write_all(&[1]).is_err() {
+                    cx.quit();
+                    return;
+                }
+                root.update(cx, |s, cx| {
+                    s.0 = Some(browser);
+                    cx.notify()
+                });
+                w.refresh();
+                w.activate_window();
+            });
+        })
+        .detach();
+    });
+    slot
+}
+
+fn wait_for_launch() -> Option<(UnixStream, startup::Launch, Instant)> {
+    let listener = UnixListener::bind_addr(&endpoint()?).ok()?;
+    let start = Instant::now();
+    if env::var_os("NEWFM_TIMING").is_some() {
+        eprintln!("NewFM standby ready");
+    }
+    loop {
+        let left = IDLE.checked_sub(start.elapsed())?;
+        let timeout = Timespec::try_from(left).ok()?;
+        if poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout)).ok()? == 0 {
+            return None;
+        }
+        let (stream, _) = listener.accept().ok()?;
+        if let Ok(paths) = receive(&stream) {
+            drop(listener);
+            let activated = Instant::now();
+            return Some((stream, startup::Launch::start(paths), activated));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::receive;
+    use std::{
+        io::Write,
+        os::unix::{ffi::OsStrExt, net::UnixStream},
+    };
+
+    fn decode(bytes: &[u8]) -> std::io::Result<Vec<std::path::PathBuf>> {
+        let (mut sender, receiver) = UnixStream::pair()?;
+        sender.write_all(bytes)?;
+        drop(sender);
+        receive(&receiver)
+    }
+
+    #[test]
+    fn handoff_preserves_both_paths_including_non_utf8() {
+        let paths = decode(b"/a b\0/\xff\0").unwrap();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0].as_os_str().as_bytes(), b"/a b");
+        assert_eq!(paths[1].as_os_str().as_bytes(), b"/\xff");
+    }
+
+    #[test]
+    fn reject_malformed_handoffs() {
+        for request in [
+            b"".as_slice(),
+            b"/abc",
+            b"abc\0",
+            b"/a\0\0",
+            b"/a\0/b\0/c\0",
+        ] {
+            assert!(decode(request).is_err());
+        }
+        let mut long = vec![b'/'; 8192];
+        long.push(0);
+        assert!(decode(&long).is_err());
+    }
+}

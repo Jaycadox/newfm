@@ -1,13 +1,1 @@
-#!/usr/bin/env bash
-set -eu
-# On hybrid AMD/NVIDIA laptops, avoid waking the discrete GPU for a file browser.
-# Respect existing Vulkan, PRIME and GPUI device overrides.
-if [[ -z ${VK_DRIVER_FILES:-}${VK_ICD_FILENAMES:-}${GPUI_DEVICE_ID:-}${DRI_PRIME:-}${__NV_PRIME_RENDER_OFFLOAD:-}${NEWFM_SYSTEM_GPU:-} && -f /usr/share/vulkan/icd.d/radeon_icd.json && -f /usr/share/vulkan/icd.d/nvidia_icd.json ]]; then
-  for panel in /sys/class/drm/card*-eDP-*; do
-    if [[ -r $panel/status && $(<"$panel/status") == connected && $(<"${panel%-eDP-*}/device/vendor") == 0x1002 ]]; then
-      export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
-      break
-    fi
-  done
-fi
-exec "$(dirname "$(realpath "$0")")/target/release/newfm" "$@"
+target/release/newfm-launch

@@ -8,7 +8,7 @@ case $mode in build|test|smoke) ;; *) echo "usage: $0 [build|test|smoke]" >&2; e
 job=$(ssh "$host" 'mkdir -p ~/.cache/newfm-build && mktemp -d ~/.cache/newfm-build/job.XXXXXXXX')
 [[ $job =~ ^/[a-zA-Z0-9_./-]+/.cache/newfm-build/job\.[[:alnum:]]+$ ]] || exit 1
 trap 'ssh "$host" "rm -rf -- $job"' EXIT
-rsync -az Cargo.toml Cargo.lock rust-toolchain.toml src assets scripts "$host:$job/"
+rsync -az Cargo.toml Cargo.lock rust-toolchain.toml src assets scripts vendor "$host:$job/"
 ssh "$host" "cd $job && bash -s -- $mode" <<'REMOTE'
 set -euo pipefail
 exec 9>../lock
@@ -17,6 +17,7 @@ export CARGO_TARGET_DIR="$(dirname "$PWD")/target"
 if [[ $1 != build ]]; then cargo test --release --locked; fi
 cargo build --release --locked
 cp "$CARGO_TARGET_DIR/release/newfm" newfm
+cp "$CARGO_TARGET_DIR/release/newfm-launch" newfm-launch
 if [[ $1 == smoke ]]; then
   cargo build --release --locked --features ui-test
   scripts/smoke "$CARGO_TARGET_DIR/release/newfm" || touch smoke-failed
@@ -24,4 +25,4 @@ fi
 REMOTE
 mkdir -p target/release
 if [[ $mode == smoke ]]; then rsync -az "$host:$job/*.png" target/; ssh "$host" "test ! -e $job/smoke-failed"; fi
-rsync -az "$host:$job/newfm" target/release/newfm
+rsync -az "$host:$job/newfm" "$host:$job/newfm-launch" target/release/

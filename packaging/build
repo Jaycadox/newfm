@@ -13,10 +13,7 @@ desktop-file-validate packaging/newfm.desktop
 cp packaging/{AppRun,newfm.desktop} "$app/"
 cp assets/icon.svg "$app/newfm.svg"
 ln -s newfm.svg "$app/.DirIcon"
-# Reuse the development launcher's hybrid GPU selection.
-sed 's@/target/release/newfm@/usr/bin/newfm@' newfm > "$app/newfm"
-chmod +x "$app/newfm"
-cp target/release/newfm packaging/{magick,lsblk} "$bin/"
+cp target/release/{newfm,newfm-launch} packaging/{magick,lsblk} "$bin/"
 cp /usr/bin/lsblk "$bin/lsblk.bin"
 cp -L /usr/bin/{git,timeout,unsquashfs,gio,xdg-open,fc-match,ffmpeg,ffprobe,ffmpegthumbnailer,pdfinfo,pdftoppm,convert-im6.q16,udisksctl,umount} "$bin/"
 chmod 755 "$bin/umount"

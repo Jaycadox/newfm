@@ -166,6 +166,7 @@ pub struct Settings {
     #[serde(alias = "sticky_pins", deserialize_with = "read_pin_mode")]
     pub pin_mode: PinMode,
     pub common_sense: bool,
+    pub fast_reopen: bool,
     pub vim: bool,
     pub sidebar: crate::ui::sidebar::Order,
     pub bookmarks: Vec<PathBuf>,
@@ -682,6 +683,7 @@ impl Settings {
     // Only preferences exposed in the settings panel belong to a preset.
     pub fn apply_preset(&mut self, preset: Preset) {
         *self = Self {
+            fast_reopen: self.fast_reopen,
             views: std::mem::take(&mut self.views),
             bookmarks: std::mem::take(&mut self.bookmarks),
             sidebar: std::mem::take(&mut self.sidebar),
@@ -782,6 +784,7 @@ impl Default for Settings {
             mounts_first: true,
             pin_mode: PinMode::default(),
             common_sense: true,
+            fast_reopen: true,
             vim: false,
             sidebar: Default::default(),
             bookmarks: vec![],

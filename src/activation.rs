@@ -1,0 +1,125 @@
+//! Shared by the tiny launch client and the full graphics process.
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    os::{
+        linux::net::SocketAddrExt,
+        unix::{
+            ffi::OsStrExt,
+            fs::MetadataExt,
+            net::{SocketAddr, UnixStream},
+        },
+    },
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub fn paths() -> Vec<PathBuf> {
+    let mut paths: Vec<_> = env::args_os()
+        .skip(1)
+        .take(2)
+        .filter_map(|p| std::path::absolute(p).ok())
+        .collect();
+    if paths.is_empty() {
+        paths.push(env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from));
+    }
+    paths
+}
+
+const HANDSHAKE: Duration = Duration::from_millis(300);
+
+pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
+    if [
+        "NEWFM_NO_STANDBY",
+        "WAYLAND_SOCKET",
+        "APPIMAGE",
+        "GPUI_HEADLESS",
+    ]
+    .iter()
+    .any(|k| env::var_os(k).is_some())
+    {
+        return None;
+    }
+    let display = if let Some(name) = env::var_os("WAYLAND_DISPLAY").filter(|n| !n.is_empty()) {
+        PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?).join(name)
+    } else {
+        let display = env::var("DISPLAY").ok()?;
+        let number: u32 = display.strip_prefix(':')?.split('.').next()?.parse().ok()?;
+        PathBuf::from(format!("/tmp/.X11-unix/X{number}"))
+    };
+    let mut digest = blake3::Hasher::new();
+    for f in [fs::metadata(exe).ok()?, fs::metadata(display).ok()?] {
+        digest
+            .update(&f.dev().to_le_bytes())
+            .update(&f.ino().to_le_bytes())
+            .update(&f.ctime().to_le_bytes())
+            .update(&f.ctime_nsec().to_le_bytes());
+    }
+    // Never hand launches between different sessions, environments, GPU
+    // choices, shells, configuration roots or builds.
+    for key in [
+        "HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "XAUTHORITY",
+        "PATH",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "VK_DRIVER_FILES",
+        "VK_ICD_FILENAMES",
+        "DRI_PRIME",
+        "__NV_PRIME_RENDER_OFFLOAD",
+        "__GLX_VENDOR_LIBRARY_NAME",
+        "NEWFM_SYSTEM_GPU",
+        "GPUI_DEVICE_ID",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ] {
+        digest
+            .update(env::var_os(key).unwrap_or_default().as_bytes())
+            .update(&[0]);
+    }
+    SocketAddr::from_abstract_name(
+        format!(
+            "newfm-{}-{}",
+            rustix::process::getuid().as_raw(),
+            digest.finalize().to_hex()
+        )
+        .as_bytes(),
+    )
+    .ok()
+}
+
+pub fn check(stream: &UnixStream) -> io::Result<()> {
+    if rustix::net::sockopt::socket_peercred(stream)?.uid != rustix::process::geteuid() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    stream.set_read_timeout(Some(HANDSHAKE))?;
+    stream.set_write_timeout(Some(HANDSHAKE))
+}
+
+pub fn activate(exe: &Path, paths: &[PathBuf]) -> bool {
+    let Some(addr) = endpoint(exe) else {
+        return false;
+    };
+    let send = || -> io::Result<bool> {
+        let mut stream = UnixStream::connect_addr(&addr)?;
+        check(&stream)?;
+        let mut bytes = Vec::new();
+        for p in paths {
+            bytes.extend_from_slice(p.as_os_str().as_bytes());
+            bytes.push(0);
+        }
+        stream.write_all(&bytes)?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        let mut ack = [0];
+        stream.read_exact(&mut ack)?;
+        Ok(ack == [1])
+    };
+    send().unwrap_or(false)
+}
