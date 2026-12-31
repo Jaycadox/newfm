@@ -12,6 +12,8 @@ async-channel = "2"
 notify = "8"
 chrono = "0.4"
 blake3 = "1"
+image = {version="0.25",default-features=false,features=["png","jpeg"]}
+lru="0.16"
 nucleo-matcher = "0.3"
 rustix = {version="1",features=["fs"]}
 [dev-dependencies]

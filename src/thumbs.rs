@@ -1,0 +1,190 @@
+//! Fixed worker count, bounded backlog and decoded cache. Only visible rows ask for work.
+use crate::files::{Entry, xdg};
+use async_channel::{Receiver, Sender};
+use gpui::{App, RenderImage};
+use lru::LruCache;
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+};
+type Key = blake3::Hash;
+type Thumb = Option<Arc<RenderImage>>;
+pub type ResultItem = (Key, Thumb);
+struct Job {
+    key: Key,
+    path: PathBuf,
+    format: &'static str,
+}
+pub struct Thumbs {
+    ready: RefCell<LruCache<Key, Thumb>>,
+    pending: RefCell<HashSet<Key>>,
+    tx: Sender<Job>,
+}
+fn format(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "jpg" | "jpeg" | "jpe" => "jpeg",
+        "png" => "png",
+        "webp" => "webp",
+        "gif" => "gif",
+        "avif" => "avif",
+        "heic" | "heif" => "heic",
+        "bmp" => "bmp",
+        "tiff" | "tif" => "tiff",
+        "mkv" | "mp4" | "mov" | "webm" | "avi" | "m4v" | "mpg" => "video",
+        "pdf" => "pdf",
+        _ => return None,
+    })
+}
+impl Thumbs {
+    pub fn new() -> (Self, Receiver<ResultItem>) {
+        let (tx, rx) = async_channel::bounded::<Job>(64);
+        let (done, results) = async_channel::bounded(16);
+        let root = xdg("XDG_CACHE_HOME", ".cache").join("thumbs-v1");
+        let path = root.clone();
+        std::thread::spawn(move || prune(&path));
+        for _ in 0..3 {
+            let (rx, done, root) = (rx.clone(), done.clone(), root.clone());
+            std::thread::spawn(move || {
+                let _ = fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&root);
+                while let Ok(job) = rx.recv_blocking() {
+                    let result = load(&root, &job);
+                    if done.send_blocking((job.key, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        (
+            Self {
+                ready: RefCell::new(LruCache::new(256.try_into().unwrap())),
+                pending: Default::default(),
+                tx,
+            },
+            results,
+        )
+    }
+    pub fn get(&self, e: &Entry) -> Thumb {
+        if !e.regular {
+            return None;
+        }
+        let format = format(&e.ext)?;
+        let mut h = blake3::Hasher::new();
+        h.update(e.path.as_os_str().as_encoded_bytes());
+        h.update(&e.stamp.to_le_bytes());
+        h.update(&e.size.to_le_bytes());
+        let key = h.finalize();
+        if let Some(t) = self.ready.borrow_mut().get(&key) {
+            return t.clone();
+        }
+        let mut pending = self.pending.borrow_mut();
+        if !pending.contains(&key)
+            && self
+                .tx
+                .try_send(Job {
+                    key,
+                    path: e.path.clone(),
+                    format,
+                })
+                .is_ok()
+        {
+            pending.insert(key);
+        }
+        None
+    }
+    pub fn finish(&self, (key, result): ResultItem, cx: &mut App) {
+        self.pending.borrow_mut().remove(&key);
+        if let Some((_, Some(old))) = self.ready.borrow_mut().push(key, result) {
+            cx.drop_image(old, None)
+        }
+    }
+}
+fn load(root: &Path, j: &Job) -> Thumb {
+    let dst = root.join(format!("{}.png", j.key));
+    if !dst.exists() {
+        let tmp = dst.with_extension(format!("{}.tmp.png", std::process::id()));
+        let mut cmd = Command::new("timeout");
+        cmd.arg("12s");
+        match j.format {
+            "video" => {
+                cmd.args(["ffmpegthumbnailer", "-s", "320", "-t", "15%", "-i"])
+                    .arg(&j.path)
+                    .arg("-o")
+                    .arg(&tmp);
+            }
+            "pdf" => {
+                cmd.args(["pdftoppm", "-singlefile", "-scale-to", "320", "-png"])
+                    .arg(&j.path)
+                    .arg(tmp.with_extension(""));
+            }
+            fmt => {
+                cmd.args([
+                    "magick",
+                    "-limit",
+                    "thread",
+                    "1",
+                    "-limit",
+                    "memory",
+                    "96MiB",
+                    "-limit",
+                    "disk",
+                    "0",
+                    &format!("{fmt}:-[0]"),
+                    "-auto-orient",
+                    "-thumbnail",
+                    "320x320>",
+                    "-strip",
+                    "-depth",
+                    "8",
+                ])
+                .arg(&tmp)
+                .stdin(fs::File::open(&j.path).ok()?);
+            }
+        }
+        let ok = cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok || fs::rename(&tmp, &dst).is_err() {
+            let _ = fs::remove_file(tmp);
+            return None;
+        }
+    }
+    let mut rgba = image::open(&dst).ok()?.into_rgba8();
+    for p in rgba.pixels_mut() {
+        p.0.swap(0, 2)
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+}
+fn prune(root: &Path) {
+    let Ok(items) = fs::read_dir(root) else {
+        return;
+    };
+    let mut files: Vec<_> = items
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            let path = e.path();
+            if path.file_stem()?.len() != 64 || path.extension()? != "png" {
+                return None;
+            }
+            Some((m.modified().ok()?, m.len(), path))
+        })
+        .collect();
+    files.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    let mut total = 0;
+    for (_, len, path) in files {
+        total += len;
+        if total > 512 * 1024 * 1024 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}

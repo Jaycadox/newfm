@@ -1,1 +1,3 @@
-mod files; fn main(){}
+mod files;
+fn main() {}
+mod thumbs;
