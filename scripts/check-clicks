@@ -1,0 +1,40 @@
+# A legacy single-click preference opens folders only. The first file in
+# the child directory sits exactly under the folder that was clicked.
+export XDG_CONFIG_HOME="$tmp/click-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Clicks/Child"
+printf '{"single":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+printf '#!/bin/sh\necho opened >> "$HOME/click-log"\n' >"$HOME/Clicks/Child/run"
+chmod +x "$HOME/Clicks/Child/run"
+"$app" "$HOME/Clicks" >"$tmp/clicks-log" 2>&1 &
+pid=$!
+sleep .9
+double_click_entry() {
+    move_cursor 264 78
+    for _ in 1 2; do
+        echo '264 78 1' >&3; sleep .05; echo '264 78 0' >&3; sleep .12
+    done
+    sleep .45
+}
+double_click_entry
+test ! -e "$HOME/click-log"
+wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 200
+test "$(wl-paste -n)" = "$HOME/Clicks/Child/run"
+click_at 264 78
+sleep .45
+test ! -e "$HOME/click-log"
+double_click_entry
+test "$(wc -l < "$HOME/click-log")" = 1
+wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 300
+click_at 260 128
+sleep .45
+grim clicks-grid.png
+test "$(wc -l < "$HOME/click-log")" = 1
+wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 250 -d 12 'single-click to open files' -s 220
+grim clicks-settings.png
+click_at 658 446
+wtype -k Shift_L -s 100 -k Escape -s 300
+click_at 260 128
+sleep .45
+test "$(wc -l < "$HOME/click-log")" = 2
+kill "$pid"; wait "$pid" || true
+pid=

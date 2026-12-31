@@ -1220,6 +1220,7 @@ impl Browser {
         let t = self.view_tab(i);
         let e = t.entry(j);
         let selected = t.selection.contains(&e.path);
+        let single_click = self.settings.single_click(e.dir);
         let pinned = e.dir && t.pins.contains(&e.path);
         let pin_boundary = pinned && j + 1 < t.ids.len() && !t.pins.contains(&t.entry(j + 1).path);
         let edit = if self.active == i {
@@ -1317,8 +1318,17 @@ impl Browser {
                     if m.control || m.shift || !s.tab().selection.contains(&s.tab().entry(j).path) {
                         s.tab_mut().pick(j, m.control, m.shift);
                     }
-                    if !m.control && !m.shift && ev.click_count == 2 && !s.settings.single {
-                        s.open(j, w, cx)
+                    // A second click can land on a different row after a folder
+                    // opens or a listing reorders. Never launch that new target.
+                    let t = s.tab_mut();
+                    let previous = t.last_click.take();
+                    if !m.control && !m.shift && !single_click {
+                        if ev.click_count == 1 {
+                            t.last_click = Some(t.entry(j).path.clone());
+                        } else if ev.click_count == 2 && previous.as_ref() == Some(&t.entry(j).path)
+                        {
+                            s.open(j, w, cx);
+                        }
                     }
                     cx.notify()
                 });
@@ -1615,7 +1625,11 @@ impl Browser {
                         return;
                     };
                     let m = event.down.modifiers;
-                    if m.control || m.shift || event.down.click_count != 1 {
+                    if event.down.button != MouseButton::Left
+                        || m.control
+                        || m.shift
+                        || event.down.click_count != 1
+                    {
                         return;
                     }
                     let _ = click.update(cx, |s, cx| {
@@ -1634,7 +1648,7 @@ impl Browser {
                             t.pick(j, false, false);
                             cx.notify();
                         }
-                        if i != PREVIEW && s.settings.single {
+                        if i != PREVIEW && single_click {
                             s.open(j, w, cx);
                         }
                     });
@@ -2396,10 +2410,16 @@ impl Browser {
                 s.hidden,
             ),
             (
-                "corner-down-right",
-                "Single-click to open",
-                "Use Ctrl + click to select instead",
-                s.single,
+                "folder-open",
+                "Single-click to open folders",
+                "Double-click directories when off",
+                s.single_click_folders,
+            ),
+            (
+                "file",
+                "Single-click to open files",
+                "Double-click files and executables when off",
+                s.single_click_files,
             ),
             (
                 "panel-left",
@@ -2460,9 +2480,10 @@ impl Browser {
                                 1 => s.no_previews = on,
                                 2 => s.large = !on,
                                 3 => s.hidden = !on,
-                                4 => s.single = !on,
-                                5 => s.no_sidebar = on,
-                                6 => s.combine_toolbar = !on,
+                                4 => s.single_click_folders = !on,
+                                5 => s.single_click_files = !on,
+                                6 => s.no_sidebar = on,
+                                7 => s.combine_toolbar = !on,
                                 _ => s.split_below = !on,
                             }
                             b.persist(cx);

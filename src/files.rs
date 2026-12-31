@@ -131,7 +131,9 @@ pub struct Settings {
     pub hidden: bool,
     pub views: Vec<(PathBuf, bool)>,
     pub compact: bool,
-    pub single: bool,
+    #[serde(alias = "single")]
+    pub single_click_folders: bool,
+    pub single_click_files: bool,
     pub no_previews: bool,
     pub no_sidebar: bool,
     pub large: bool,
@@ -586,7 +588,8 @@ impl Default for Settings {
             hidden: true,
             views: vec![],
             compact: false,
-            single: false,
+            single_click_folders: false,
+            single_click_files: false,
             no_previews: false,
             no_sidebar: false,
             large: false,
@@ -696,6 +699,13 @@ mod batch_tests {
 }
 
 impl Settings {
+    pub fn single_click(&self, directory: bool) -> bool {
+        if directory {
+            self.single_click_folders
+        } else {
+            self.single_click_files
+        }
+    }
     pub fn grid_for(&self, path: &Path) -> bool {
         self.views
             .iter()
@@ -744,6 +754,24 @@ fn ranked_search() {
     assert!(!hits.contains(&3));
     assert_eq!(project(&entries, true, "rs file", Sort::Name, false), [0]);
 }
+#[test]
+fn single_click_migrates_to_folders_only() {
+    for old in [false, true] {
+        let mut settings: Settings =
+            serde_json::from_value(serde_json::json!({"single": old})).unwrap();
+        assert_eq!(settings.single_click(true), old);
+        assert!(!settings.single_click(false));
+        for files in [false, true] {
+            settings.single_click_files = files;
+            let saved = serde_json::to_value(&settings).unwrap();
+            assert!(saved.get("single").is_none());
+            let restored: Settings = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.single_click(true), old);
+            assert_eq!(restored.single_click(false), files);
+        }
+    }
+}
+
 #[test]
 fn toolbar_and_folder_layout_are_independent() {
     let old: Settings = serde_json::from_str(r#"{"side_by_side":true}"#).unwrap();

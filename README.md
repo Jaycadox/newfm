@@ -67,6 +67,8 @@ Search ranks matches as you type. Enter opens the highlighted result immediately
 
 Entering a directory with one visible item selects it automatically. Press Enter to open it or Space to preview it.
 
+In Settings, **Single-click to open folders** and **Single-click to open files** work independently in Details and Grid. Both are off on a fresh install. If you previously enabled single-click opening, it carries over to folders only. Double-click or press Enter to open a file.
+
 Click the path bar to append to the current path. Ctrl+A selects the entire path. Pinch or hold Ctrl while scrolling to zoom around the pointer. Details and grid have separate zoom levels. Explicit view choices are shared across tabs and panes for the same folder. New folders use Details by default, except ~/Videos which starts in grid view.
 
 Pinned folders appear once at the top of the folder list, marked with a pin and separated from ordinary rows by a gray line. In Details, **Folders and files** defaults to **None** for one scrolling list. **Split vertically** puts folders on the left and files on the right. **Split horizontally** puts folders above files. Each side scrolls independently and stays visible even when empty. Drag the gray divider to resize it for the current tab. Double-click to restore 40/60 for columns or 50/50 for rows. Small panes fall back to one list. Searches always use a single ranked list. Existing side-by-side settings carry over to **Split vertically**.
