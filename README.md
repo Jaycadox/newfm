@@ -37,6 +37,8 @@ File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegt
 | Ctrl+L | Browse paths, Tab to expand, Ctrl+Enter for the other pane |
 | Type a name, / or Ctrl+F | Fuzzy search the current folder |
 | Ctrl+G | Git changes, history and worktrees |
+| Ctrl+Shift+D | Search storage volumes, paths and filesystems |
+| Ctrl+Shift+O | Sort and configure details columns |
 | Ctrl+E | Edit the selected image |
 | F11 | Fullscreen preview. Left and Right cycle files |
 | Escape | Close a focused preview, dialog or search. From the file list, go back in the current tab |
@@ -64,7 +66,9 @@ Search ranks matches as you type. With the first suggestion untouched, Enter kee
 
 Click the path bar to append to the current path. Ctrl+A selects the entire path. Pinch or hold Ctrl while scrolling to zoom around the pointer. Details and grid have separate zoom levels. Explicit view choices are shared across tabs and panes for the same folder. New folders use Details by default, except ~/Videos which starts in grid view.
 
-Long mixed directories in Details have independently scrolling folder and file sections. Both follow the active sort. Each gets half the available height unless a shorter section can give space back. Pinned contains bookmarked subfolders and, in Home, your standard sidebar places. Search results use one relevance-ranked list.
+Long mixed directories in Details have independently scrolling folders and files, separated by an accent line. Bookmarked subfolders and standard Home locations stay pinned above them. Turn on **Side-by-side folders and files** in Settings for a horizontal pin strip and two full-height lists in wide panes. Narrow panes stack automatically. Searches always use a single ranked list.
+
+Click the current sort in the path bar. Select a field again to reverse its order. In the same menu drag column handles, click the eye to toggle a field, or use minus and plus to adjust widths. Name uses the remaining space. Narrow windows temporarily omit fields without altering your saved arrangement.
 
 Drag the inspector’s left edge to resize it or double-click to reset. Select a folder and press Shift+Space to keep its contents open. Click inside the preview to give it keyboard focus. Ctrl+C and Ctrl+V work in either direction, as do drag and drop and the preview footer buttons. Tab returns focus to the file list. Double-click a preview entry to inspect it.
 
@@ -77,6 +81,14 @@ Use the terminal icon in a pane footer to start a shell in that folder. Hiding t
 Create and rename directly in the file list. The icon, type, hidden status and collision warning follow the current name. Enter commits the name and Escape cancels. Drag the split divider to resize panes or double-click it to reset. Middle-click a folder to open it in a new tab. Drag a file into another pane to copy it. Right-click to search applicable actions.
 
 Batch rename follows the visible sort order. Use `{n}` for the sequence number and `{name}` for the original stem. File extensions are preserved. Existing destinations block the batch. Operations are not transactional, so a later I/O error can leave partially completed work. Moves across filesystems are unsupported. Copy first and verify before removing originals.
+
+## Storage and transfers
+
+Click Storage or press Ctrl+Shift+D. Type a label, device, mount path, filesystem or category such as USB. Use the arrow keys and Enter to open a mount or request mounting. The sidebar shows available bytes. Hover for totals, or open Storage to compare drives. Capacity bars turn amber at 80% used, orange at 90% and red at 95%. The root filesystem and mounted /boot appear first, followed by removable media, network shares and other mounts. Expand More volumes for offline internal partitions.
+
+Device discovery uses Linux mount information, lsblk from util-linux and udev. Block device actions require UDisks2 and the permissions of your desktop session. Mounting is explicit. Network entries are existing filesystem mounts or GVfs locations. NewFM does not scan the LAN or force unmounts. Active file operations block unmount requests.
+
+Copy progress includes preparation, bytes written, item count, recent throughput and sync. The graph measures writes accepted by the OS. NewFM requests file and directory sync before reporting success. Unsupported sync requests produce a warning. Hardware and remote servers ultimately determine durability. Wait for a successful unmount before unplugging media. Stopping a copy keeps completed items and removes the current temporary file.
 
 ## Images and Git
 

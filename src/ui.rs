@@ -467,7 +467,15 @@ impl Browser {
         if i == 0 && self.side_width(w) == 0. {
             strip = strip.child(self.tool(Sidebar, i, cx))
         }
-        let max = (((self.pane_width(w, i) - 126.) / 130.) as usize).max(1);
+        let merged = self.combined(i, w);
+        if merged {
+            strip = strip
+                .child(self.tool(Back, i, cx))
+                .child(self.tool(Forward, i, cx))
+                .child(self.tool(Up, i, cx))
+        }
+        let max =
+            (((self.pane_width(w, i) - if merged { 570. } else { 126. }) / 130.) as usize).max(1);
         let start = (pane.current + 1).saturating_sub(max);
         if start > 0 {
             strip = strip.child(
@@ -488,7 +496,7 @@ impl Browser {
             strip = strip.child(
                 row()
                     .min_w_0()
-                    .max_w(px(186.))
+                    .max_w(px(if merged && on { 520. } else { 186. }))
                     .flex_1()
                     .h(px(29.))
                     .gap_2()
@@ -506,7 +514,19 @@ impl Browser {
                             .border_color(rgb(if active { 0x393c3d } else { LINE }))
                     })
                     .child(folder_for(&self.places, &t.path, 16.))
-                    .child(div().flex_1().truncate().child(label(&t.path)))
+                    .child(if merged && on {
+                        self.breadcrumb(
+                            i,
+                            if max == 1 || pane.tabs.len() == 1 {
+                                self.pane_width(w, i) - 500.
+                            } else {
+                                225.
+                            },
+                            cx,
+                        )
+                    } else {
+                        div().flex_1().truncate().child(label(&t.path))
+                    })
                     .child(
                         button("close-tab")
                             .size(px(22.))
@@ -546,6 +566,9 @@ impl Browser {
             )
         }
         strip = strip.child(self.tool(NewTab, i, cx)).child(div().flex_1());
+        if merged {
+            strip = self.toolbar_end(strip, i, true, cx)
+        }
         if i == self.panes.len() - 1 {
             strip = strip
                 .child(self.tool(Palette, i, cx))
@@ -555,9 +578,14 @@ impl Browser {
         }
         strip
     }
-    fn toolbar(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
+    fn combined(&self, i: usize, w: &Window) -> bool {
+        self.settings.side_by_side
+            && self.panes.len() == 1
+            && !self.view_tab(i).grid
+            && self.pane_width(w, i) >= 760.
+    }
+    fn breadcrumb(&self, i: usize, space: f32, cx: &Context<Self>) -> Div {
         let t = self.view_tab(i);
-        let wide = self.pane_width(w, i) > 460.;
         let mut crumbs = row()
             .flex_1()
             .overflow_hidden()
@@ -567,7 +595,7 @@ impl Browser {
         let paths: Vec<_> = t
             .path
             .ancestors()
-            .take(((self.pane_width(w, i) - 240.) / 115.).clamp(1., 6.) as usize)
+            .take((space / 115.).clamp(1., 6.) as usize)
             .collect();
         for (j, p) in paths.into_iter().enumerate().rev() {
             let path = p.to_owned();
@@ -599,59 +627,66 @@ impl Browser {
                 crumbs = crumbs.child(icon("chevron-right", 13., 0x666a6b))
             }
         }
-        navigation()
+        crumbs.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                s.active = i;
+                s.run(Location, w, cx)
+            }),
+        )
+    }
+    fn toolbar(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
+        let wide = self.pane_width(w, i) > 460.;
+        let bar = navigation()
             .px_2()
             .gap_1()
             .child(self.tool(Back, i, cx))
             .when(wide, |d| d.child(self.tool(Forward, i, cx)))
             .child(self.tool(Up, i, cx))
             .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
-            .child(crumbs.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, w, cx| {
-                    cx.stop_propagation();
-                    s.active = i;
-                    s.run(Location, w, cx)
-                }),
-            ))
-            .child(
-                button(("sort-by", i))
-                    .w_auto()
-                    .px_1()
-                    .gap_1()
-                    .when(wide, |d| {
-                        d.child(small(match self.settings.sort {
-                            Sort::Name => "Name",
-                            Sort::Kind => "Type",
-                            Sort::Modified => "Modified",
-                            Sort::Size => "Size",
-                        }))
-                    })
-                    .child(icon(
-                        if self.settings.reverse {
-                            "arrow-down"
-                        } else {
-                            "arrow-up"
-                        },
-                        14.,
-                        0x72bed9,
-                    ))
-                    .tooltip(|w, cx| gpui::component::tooltip::Tooltip::new("Sort by").build(w, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.active = i;
-                            s.run(SortBy, w, cx)
-                        }),
-                    ),
-            )
-            .when(wide, |d| {
-                d.child(self.tool(Pin, i, cx))
-                    .child(self.tool(Folder, i, cx))
-            })
-            .child(self.tool(List, i, cx))
-            .child(self.tool(Grid, i, cx))
+            .child(self.breadcrumb(i, self.pane_width(w, i) - 280., cx));
+        self.toolbar_end(bar, i, wide, cx)
+    }
+    fn toolbar_end(&self, bar: Div, i: usize, wide: bool, cx: &Context<Self>) -> Div {
+        bar.child(
+            button(("sort-by", i))
+                .w_auto()
+                .px_1()
+                .gap_1()
+                .when(wide, |d| {
+                    d.child(small(match self.settings.sort {
+                        Sort::Name => "Name",
+                        Sort::Kind => "Type",
+                        Sort::Modified => "Modified",
+                        Sort::Size => "Size",
+                    }))
+                })
+                .child(icon(
+                    if self.settings.reverse {
+                        "arrow-down"
+                    } else {
+                        "arrow-up"
+                    },
+                    14.,
+                    0x72bed9,
+                ))
+                .tooltip(|w, cx| gpui::component::tooltip::Tooltip::new("Sort by").build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.active = i;
+                        s.run(SortBy, w, cx)
+                    }),
+                ),
+        )
+        .when(wide, |d| {
+            d.child(self.tool(Pin, i, cx))
+                .child(self.tool(Folder, i, cx))
+        })
+        .child(self.tool(List, i, cx))
+        .child(self.tool(Grid, i, cx))
     }
     fn sort_menu(&self, w: &Window, cx: &Context<Self>) -> Div {
         let right = self.side_width(w)
@@ -661,7 +696,11 @@ impl Browser {
         let mut menu = col()
             .absolute()
             .left(px((right - 340.).max(4.)))
-            .top(px(64.))
+            .top(px(if self.combined(self.active, w) {
+                35.
+            } else {
+                64.
+            }))
             .w(px(324.))
             .bg(rgb(BAR))
             .border_1()
@@ -1201,6 +1240,7 @@ impl Browser {
             let height = self.row_height(i);
             let sections = self.sections(i, w);
             let parallel = sections.iter().any(|s| s.key == "side-dirs");
+            let pins_on_top = sections.first().is_some_and(|s| s.key == "pinned-items");
             let mut pair = row().items_stretch().flex_1().min_h_0();
             for section in sections {
                 let entity = cx.weak_entity();
@@ -1208,11 +1248,11 @@ impl Browser {
                 let end = section.end;
                 let handle = section.handle;
                 let count = end - start;
-                if parallel && section.key == "pinned-items" {
+                if (parallel || self.combined(i, w)) && section.key == "pinned-items" {
                     let mut pins = row()
                         .id(("pin-shelf", i))
                         .overflow_x_scroll()
-                        .h(px(height + 3.))
+                        .h(px(30.))
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(rgb(LINE));
@@ -1298,9 +1338,15 @@ impl Browser {
                             .h_full()
                             .child(
                                 row()
-                                    .h(px(24.))
+                                    .h(px(if !pins_on_top && self.combined(i, w) {
+                                        30.
+                                    } else {
+                                        24.
+                                    }))
                                     .px_3()
                                     .gap_2()
+                                    .border_b_1()
+                                    .border_color(rgb(LINE))
                                     .bg(rgb(SIDE))
                                     .child(title)
                                     .child(small(count.to_string())),
@@ -1362,7 +1408,7 @@ impl Browser {
                 }),
             )
             .child(self.tabs(i, w, cx))
-            .child(self.toolbar(i, w, cx))
+            .when(!self.combined(i, w), |d| d.child(self.toolbar(i, w, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, w, cx| {
@@ -4061,7 +4107,8 @@ impl Browser {
                         |_, _, _| (),
                         move |bounds, _, w, _| {
                             let mut line = PathBuilder::stroke(px(1.6));
-                            let step = f32::from(bounds.size.width) / 79.;
+                            let step =
+                                f32::from(bounds.size.width) / (rates.len().max(2) - 1) as f32;
                             for (i, rate) in rates.iter().enumerate() {
                                 let at = bounds.origin
                                     + point(
