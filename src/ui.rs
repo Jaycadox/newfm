@@ -1250,7 +1250,7 @@ impl Browser {
                 return None;
             }
             let elapsed = started.elapsed().as_secs_f32();
-            if elapsed >= if executable { 0.30 } else { 0.24 } {
+            if elapsed >= 0.30 {
                 return None;
             }
             w.request_animation_frame();
@@ -1347,7 +1347,7 @@ impl Browser {
                 self.accent()
             }));
         }
-        if executable && let Some(elapsed) = opening {
+        if let Some(elapsed) = opening {
             let solid_selection = selected && t.cursor == Some(j);
             cell =
                 cell.relative()
