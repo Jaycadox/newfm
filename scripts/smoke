@@ -485,3 +485,37 @@ grim terminal-drop.png
 test ! -e "$HOME/arguments"
 wtype -k Shift_L -s 100 -k Return -s 350
 printf '%s\n' "$HOME/drag/a file \$HOME.txt" "$HOME/drag/two's #2.txt" | cmp - "$HOME/arguments"
+
+# Exercise GVfs discovery under the private runtime directory, without a
+# network, mount privileges or touching the host's real GVfs mounts.
+kill "$pid"; wait "$pid" || true
+mkdir -p "$tmp/gvfs/Studio archive" "$tmp/gvfs/Photos"
+touch "$tmp/gvfs/Notes.txt"
+touch -d @2100000000 "$tmp/gvfs/"*
+XDG_CONFIG_HOME="$tmp/mount-config" "$app" "$tmp/gvfs" >"$tmp/log-mount" 2>&1 &
+pid=$!
+sleep 1.5
+grim mount-list.png
+wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 350
+grim mount-grid.png
+python - <<'PY'
+from PIL import Image
+details = Image.open("mount-list.png").convert("RGB")
+grid = Image.open("mount-grid.png").convert("RGB")
+def network_icon(img, box):
+    region = img.crop(box)
+    pixels = region.get_flattened_data() if hasattr(region, "get_flattened_data") else region.getdata()
+    return sum(1 for r,g,b in pixels if abs(r-119)+abs(g-200)+abs(b-233)<10)
+def meter_pixels(img, box):
+    colors = {(65,70,72), (84,185,214), (234,185,89), (255,148,89), (255,100,106)}
+    return sum(n for n,c in img.crop(box).getcolors(1<<16) if c in colors)
+for y in (65, 93, 121):
+    assert details.getpixel((721,y+27)) == (30,32,33), "mount changed row height"
+    assert (network_icon(details,(208,y,232,y+27))>15) == (y<121)
+    assert (meter_pixels(details,(740,y,912,y+27))>200) == (y<121)
+    assert details.crop((1094,y,1260,y+27)).tobytes() == details.crop((1094,65,1260,92)).tobytes(), "modified column shifted"
+assert network_icon(grid,(211,78,350,166))>350
+assert network_icon(grid,(377,78,520,166))>350
+assert network_icon(grid,(545,78,685,166))==0
+assert meter_pixels(grid,(211,209,350,219))>200
+PY
