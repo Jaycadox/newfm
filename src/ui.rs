@@ -1258,16 +1258,37 @@ impl Browser {
         });
         let filename = if creating {
             let view = entity.clone();
-            let input = Input::new(&self.input)
-                .appearance(false)
-                .p_0()
-                .text_size(dp((12.5 * t.scale()).clamp(11., 19.)))
-                .h(dp(20.));
+            let font_size = dp((12.5 * t.scale()).clamp(11., 19.));
+            let height = font_size * 1.5;
+            let input = Styled::h(
+                Input::new(&self.input)
+                    .appearance(false)
+                    .p_0()
+                    .text_size(font_size),
+                height,
+            );
+            let mut slot = div().w_full().min_w_0();
+            if t.grid {
+                let text = if self.query.is_empty() {
+                    if e.dir { "New folder" } else { "New file" }
+                } else {
+                    &self.query
+                };
+                let run = w.text_style().to_run(text.len());
+                let measured = w.text_system().shape_line(
+                    text.replace('\n', " ").into(),
+                    font_size,
+                    &[run],
+                    None,
+                );
+                slot = slot.w(measured.width + dp(32.)).px(dp(10.)).max_w_full();
+            }
             let field = row()
                 .min_w_0()
+                .h(height)
                 .overflow_hidden()
                 .when(!t.grid, |d| d.flex_1())
-                .when(t.grid, |d| d.w_full())
+                .when(t.grid, |d| d.w_full().justify_center())
                 .on_mouse_down_out(move |_, w, cx| {
                     let _ = view.update(cx, |s, cx| {
                         if s.creation.is_some() {
@@ -1276,7 +1297,7 @@ impl Browser {
                     });
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(input);
+                .child(slot.child(input));
             field
         } else {
             div()
@@ -1575,6 +1596,7 @@ impl Browser {
                         None => e.bytes(),
                     })
                     .max_w_full()
+                    .when(invalid, |d| d.text_color(rgb(0xff9585)))
                     .when(selected && t.cursor == Some(j), |d| {
                         d.text_color(rgb(0xffffff))
                     });
