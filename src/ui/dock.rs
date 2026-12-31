@@ -25,15 +25,23 @@ impl Browser {
     pub(super) fn terminal_panel(&self, w: &Window, cx: &Context<Self>) -> Div {
         let mut tabs = row()
             .id("terminal-tabs")
+            .track_scroll(&self.dock.tabs)
             .h_full()
             .flex_1()
             .overflow_x_scroll()
             .gap_1();
         let dock = &self.dock;
         let split = dock.panes.len() > 1;
+        let mut names = std::collections::HashMap::new();
         for (&id, sh) in &dock.sessions {
             if !sh.revealed {
                 continue;
+            }
+            let mut title = sh.title();
+            let count = names.entry(title.clone()).or_insert(0);
+            *count += 1;
+            if *count > 1 {
+                title.push_str(&format!(" · {count}"));
             }
             let active = id == dock.active;
             let hint = sh.program.as_ref().unwrap_or(&sh.dir).display().to_string();
@@ -79,7 +87,7 @@ impl Browser {
                         15.,
                         fg,
                     ))
-                    .child(small(sh.title()).text_color(rgb(if active { TEXT } else { SOFT })))
+                    .child(small(title).text_color(rgb(if active { TEXT } else { SOFT })))
                     .child(
                         button(("close-shell", id))
                             .size(px(22.))
@@ -143,7 +151,8 @@ impl Browser {
                         cx.listener(|s, _, w, cx| s.run(Dock, w, cx)),
                     ),
             );
-        let mut panes = row().w_full().items_stretch();
+        let mut panes = row().relative().w_full().items_stretch();
+        let boundary = f32::from(content_bounds(w).size.width) * dock.ratio.unwrap_or(0.5);
         for (index, &id) in dock.panes.iter().enumerate() {
             let Some(sh) = dock.sessions.get(&id) else {
                 continue;
@@ -152,11 +161,12 @@ impl Browser {
             let lines = sh.lines(
                 w,
                 active && self.term_focus.is_focused(w) && sh.exit.is_none(),
-                split,
+                dock.share(id),
             );
             panes = panes.child(
                 col()
-                    .flex_1()
+                    .when(split && index == 0, |d| d.w(px(boundary)).flex_shrink_0())
+                    .when(!split || index > 0, |d| d.flex_1())
                     .min_w_0()
                     .overflow_hidden()
                     .relative()
@@ -202,7 +212,46 @@ impl Browser {
                     })),
             );
         }
+        if split {
+            panes = panes.child(
+                div()
+                    .absolute()
+                    .left(px(boundary - 3.))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(6.))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                            s.dock.resizing = e.click_count == 1;
+                            if !s.dock.resizing {
+                                s.dock.ratio = None;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
         col()
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                if s.dock.resizing {
+                    s.dock.resizing = e.pressed_button == Some(MouseButton::Left);
+                    if s.dock.resizing {
+                        let bounds = content_bounds(w);
+                        s.dock.ratio = Some(
+                            (f32::from(e.position.x - bounds.origin.x)
+                                / f32::from(bounds.size.width))
+                            .clamp(0.2, 0.8),
+                        );
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.dock.resizing = false),
+            )
             .flex_shrink_0()
             .bg(rgb(0x101213))
             .track_focus(&self.term_focus)
@@ -267,7 +316,17 @@ impl Browser {
             return root;
         };
         let title = p.id.and_then(|id| self.dock.sessions.get(&id)).map_or_else(
-            || "Programs are still running".to_owned(),
+            || {
+                let mut programs = self
+                    .dock
+                    .sessions
+                    .values()
+                    .filter(|sh| sh.program.is_some() && sh.exit.is_none());
+                match (programs.next(), programs.next()) {
+                    (Some(sh), None) => format!("{} is still running", sh.title()),
+                    _ => "Programs are still running".to_owned(),
+                }
+            },
             |sh| format!("{} is still running", sh.title()),
         );
         root.child(

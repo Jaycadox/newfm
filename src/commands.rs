@@ -291,7 +291,7 @@ impl Browser {
                 } else {
                     dir.join(text)
                 };
-                let size = terminal::dimensions(w, self.dock.panes.len() > 1);
+                let size = terminal::dimensions(w, self.dock.share(self.dock.active));
                 let task = cx.background_executor().spawn(async move {
                     p.canonicalize().map(|p| {
                         let dir = p.is_dir();

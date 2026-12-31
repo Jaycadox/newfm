@@ -23,7 +23,11 @@ pub struct Prompt {
 #[derive(Default)]
 pub struct Dock {
     pub visible: bool,
+    pub tabs: ScrollHandle,
     pub active: usize,
+    pub focused: bool,
+    pub ratio: Option<f32>,
+    pub resizing: bool,
     pub panes: Vec<usize>,
     pub sessions: std::collections::BTreeMap<usize, Shell>,
     pub prompt: Option<Prompt>,
@@ -122,7 +126,7 @@ fn duplicate(master: &dyn MasterPty) -> anyhow::Result<std::os::fd::OwnedFd> {
     // SAFETY: the borrowed master owns the descriptor throughout the duplication.
     Ok(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?)
 }
-pub fn dimensions(w: &Window, split: bool) -> PtySize {
+pub fn dimensions(w: &Window, share: f32) -> PtySize {
     let fonts = w.text_system();
     let width = fonts
         .advance(fonts.resolve_font(&font(mono(w))), px(12.), '0')
@@ -132,9 +136,8 @@ pub fn dimensions(w: &Window, split: bool) -> PtySize {
 
     PtySize {
         rows: (f32::from(ui::content_bounds(w).size.height) * 0.32 / 17.).clamp(4., 28.) as u16,
-        cols: ((f32::from(ui::content_bounds(w).size.width) / if split { 2. } else { 1. } - 24.)
-            / width)
-            .clamp(10., 500.) as u16,
+        cols: ((f32::from(ui::content_bounds(w).size.width) * share - 24.) / width).clamp(10., 500.)
+            as u16,
         ..Default::default()
     }
 }
@@ -222,6 +225,13 @@ fn start(dir: PathBuf, program: Option<PathBuf>, size: PtySize) -> anyhow::Resul
 }
 
 impl Dock {
+    pub fn share(&self, id: usize) -> f32 {
+        if self.panes.len() < 2 {
+            return 1.;
+        }
+        let left = self.ratio.unwrap_or(0.5);
+        if self.panes[0] == id { left } else { 1. - left }
+    }
     pub fn current(&self) -> Option<&Shell> {
         if self.visible {
             self.sessions.get(&self.active)
@@ -242,6 +252,12 @@ impl Dock {
         }
         self.active = id;
         self.visible = true;
+        self.tabs.scroll_to_item(
+            self.sessions
+                .range(..id)
+                .filter(|(_, sh)| sh.revealed)
+                .count(),
+        );
     }
     pub fn cycle(&mut self, back: bool) {
         let ids: Vec<_> = self
@@ -279,6 +295,11 @@ impl Dock {
         w: &Window,
         cx: &mut Context<Browser>,
     ) -> anyhow::Result<()> {
+        // Opening the dock explicitly gives access to programs waiting for
+        // input without a prompt. They never open the dock on their own.
+        for sh in self.sessions.values_mut() {
+            sh.revealed = true;
+        }
         if self
             .sessions
             .get(&self.active)
@@ -289,7 +310,7 @@ impl Dock {
             .sessions
             .iter()
             .rev()
-            .find(|(_, s)| s.dir == dir && s.revealed)
+            .find(|(_, s)| s.dir == dir && s.program.is_none())
         {
             self.select(id);
         } else {
@@ -308,7 +329,18 @@ impl Dock {
             self.panes = vec![self.active];
             return Ok(());
         }
-        let job = start(dir, None, dimensions(w, split || self.panes.len() > 1))?;
+        let job = start(
+            dir,
+            None,
+            dimensions(
+                w,
+                if split {
+                    1. - self.ratio.unwrap_or(0.5)
+                } else {
+                    self.share(self.active)
+                },
+            ),
+        )?;
         self.attach(job, split, cx);
         Ok(())
     }
@@ -343,9 +375,12 @@ impl Dock {
                         };
                         if !sh.revealed {
                             sh.revealed = true;
-                            dock.select(id);
-                        }
-                        if dock.visible && dock.panes.contains(&id) {
+                            // Delayed output must never redirect a user's keystrokes.
+                            if !dock.visible || !dock.focused {
+                                dock.select(id);
+                            }
+                            cx.notify();
+                        } else if dock.visible && dock.panes.contains(&id) {
                             cx.notify();
                         }
                         true
@@ -395,18 +430,27 @@ impl Dock {
             });
             return Ok(false);
         }
-        for k in running {
-            if action == CloseAction::Detach {
-                self.sessions.get_mut(&k).unwrap().detach()?;
+        let targets = match id {
+            Some(k) => vec![k],
+            None => running,
+        };
+        for k in targets {
+            if action == CloseAction::Detach
+                && let Some(sh) = self.sessions.get_mut(&k)
+                && sh.running()
+            {
+                sh.detach()?;
             }
-            self.remove(k);
-        }
-        if let Some(k) = id {
             self.remove(k);
         }
         self.prompt = None;
         Ok(true)
     }
+}
+
+enum Launch {
+    Program(Started),
+    Desktop(PathBuf),
 }
 
 impl Browser {
@@ -420,17 +464,17 @@ impl Browser {
                     && (magic == *b"\x7fELF" || magic.starts_with(b"#!"))
                 {
                     let dir = path.parent().unwrap().to_path_buf();
-                    return start(dir, Some(path), size).map(Ok);
+                    return start(dir, Some(path), size).map(Launch::Program);
                 }
             }
-            Ok(Err(path))
+            Ok(Launch::Desktop(path))
         });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |s, cx| {
                 match result {
-                    Ok(Ok(job)) => s.dock.attach(job, false, cx),
-                    Ok(Err(path)) => s.external("xdg-open", path, cx),
+                    Ok(Launch::Program(job)) => s.dock.attach(job, false, cx),
+                    Ok(Launch::Desktop(path)) => s.external("xdg-open", path, cx),
                     Err(e) => s.message = format!("Could not launch: {e}"),
                 }
                 cx.notify()
@@ -537,8 +581,8 @@ impl Shell {
         let screen = parser.screen_mut();
         screen.set_scrollback((screen.scrollback() as f32 + delta).max(0.) as usize);
     }
-    pub fn lines(&self, w: &Window, focused: bool, split: bool) -> Vec<StyledText> {
-        let size = dimensions(w, split);
+    pub fn lines(&self, w: &Window, focused: bool, share: f32) -> Vec<StyledText> {
+        let size = dimensions(w, share);
         let mut p = self.parser.lock().unwrap();
         let dims = (size.rows.try_into().unwrap(), size.cols.try_into().unwrap());
         if p.screen().size() != dims && self.master.resize(size).is_ok() {
@@ -612,7 +656,26 @@ fn color(c: vt100::Color, default: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::Replies;
+    use super::{CloseAction, Replies, Settings};
+    #[test]
+    fn close_preference_is_optional_and_persistent() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.close_program, CloseAction::Ask);
+        for action in [
+            CloseAction::Detach,
+            CloseAction::Terminate,
+            CloseAction::Ask,
+        ] {
+            settings.close_program = action;
+            let saved = serde_json::to_vec(&settings).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Settings>(&saved)
+                    .unwrap()
+                    .close_program,
+                action
+            );
+        }
+    }
     #[test]
     fn dropped_paths_are_literal_arguments_without_a_return() {
         let paths = [

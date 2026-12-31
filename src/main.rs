@@ -434,6 +434,11 @@ impl Browser {
             .into_iter()
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
+        let term_focus = cx.focus_handle();
+        cx.on_focus(&term_focus, w, |s, _, _| s.dock.focused = true)
+            .detach();
+        cx.on_blur(&term_focus, w, |s, _, _| s.dock.focused = false)
+            .detach();
         let mut b = Self {
             xdnd: None,
             window_drag: None,
@@ -455,7 +460,7 @@ impl Browser {
             search_moved: false,
             search_pixels: 0.,
             dock: Default::default(),
-            term_focus: cx.focus_handle(),
+            term_focus,
             places: vec![],
             panes,
             active: 0,
@@ -729,7 +734,11 @@ impl Browser {
         if e.dir {
             self.go(p, true, cx)
         } else if e.mode & 0o111 != 0 && (e.regular || e.link) {
-            self.launch_file(p, terminal::dimensions(w, self.dock.panes.len() > 1), cx)
+            self.launch_file(
+                p,
+                terminal::dimensions(w, self.dock.share(self.dock.active)),
+                cx,
+            )
         } else {
             self.external("xdg-open", p, cx)
         }

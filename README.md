@@ -27,7 +27,7 @@ Build locally with `cargo build --release --locked`, or use the desktop builder 
 
 The launcher uses the build in `target/release`. On hybrid laptops with a connected AMD internal display and both Radeon and NVIDIA Vulkan drivers, it prefers Radeon to avoid waking the discrete GPU. Set `NEWFM_SYSTEM_GPU=1` to leave GPU selection to the system. Set `NEWFM_TIMING=1` to print startup milestones.
 
-File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv git fontconfig` plus a working graphics driver.
+NewFM runs executable ELF files and scripts with a shebang directly. Other files open with xdg-open. Trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv git fontconfig` plus a working graphics driver.
 
 ## Navigation
 
@@ -44,7 +44,7 @@ File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegt
 | Escape | Close a focused preview, dialog or search. From the file list, go back in the current tab |
 | Alt+Left / Alt+Right | Go back or forward and restore the scroll position |
 | Ctrl+grave | Show or hide the embedded terminal |
-| Ctrl+Shift+T | Open an external terminal |
+| Ctrl+Shift+T | Open an external terminal from the file list |
 | Ctrl+plus / Ctrl+minus / Ctrl+0 | Zoom in, zoom out or reset the current view |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | Open, close or cycle tabs |
 | F3 / Tab | Toggle split view or switch panes |
@@ -76,7 +76,17 @@ Drag over highlighted text and press Ctrl+C to copy. In fullscreen preview, move
 
 Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon retain the Windows glyph.
 
-Use the terminal icon in a pane footer to start a shell in that folder. Hiding the dock keeps the session running. Reopening it from the same folder restores that session, including any directory changes made in the shell. Use the × in the terminal header to end it. Ctrl+Shift+V pastes into the shell.
+### Programs and terminals
+
+On local SSDs, NewFM checks the first four bytes of visible extensionless files and common Linux binary downloads such as AppImages. **+x** gives the file owner execute permission. Clicking it does not launch the program. Only enable executables you trust.
+
+Open an executable to run it in its containing folder. The terminal appears on the first output to stdout or stderr. A command that finishes quickly leaves its output and exit code in the tab. If a program is silently waiting for input, open the dock with Ctrl+grave to reveal its tab.
+
+The terminal icon in a pane footer opens a shell in that folder. Hiding the dock keeps sessions running. With a terminal focused, Ctrl+Shift+T creates a tab, Ctrl+Tab cycles tabs, Ctrl+Shift+D toggles a side-by-side split, Ctrl+Shift+V pastes and Ctrl+Shift+W closes the active tab. Drag the divider to resize the panes or double-click it to restore equal widths.
+
+When you close a running program’s tab or quit NewFM, **Detach** keeps it running and discards further output. **Terminate** stops it. Select **Remember my choice** to skip future prompts. Change this under **Settings → Closing a program tab**. This choice applies to programs launched from the file list. Commands typed into a shell share that shell’s session.
+
+### File operations
 
 Create and rename directly in the file list. The icon, type, hidden status and collision warning follow the current name. Enter commits the name and Escape cancels. Drag the split divider to resize panes or double-click it to reset. Middle-click a folder to open it in a new tab. Drag a file into another pane to copy it. Right-click to search applicable actions.
 

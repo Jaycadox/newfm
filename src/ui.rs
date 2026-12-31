@@ -2145,7 +2145,7 @@ impl Browser {
                     ),
             );
         }
-        if "terminal close program detach terminate ask".contains(&query) {
+        if "terminal close closing a program tab detach terminate ask".contains(&query) {
             found = true;
             body = body.child(self.program_setting(cx));
         }
