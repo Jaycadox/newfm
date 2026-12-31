@@ -384,6 +384,12 @@ impl Browser {
         } = launch;
         settings.ui_scale = settings.ui_scale.clamp(75, 175);
         ui::appearance::apply(&settings, cx);
+        cx.observe_window_activation(w, |s, w, cx| {
+            if w.is_window_active() && s.dialog == Some(Cmd::Settings) && standby::available() {
+                s.service_action(service::Action::Inspect, cx);
+            }
+        })
+        .detach();
         let keys = cx.weak_entity();
         cx.intercept_keystrokes(move |e, w, cx| {
             #[cfg(feature = "ui-test")]

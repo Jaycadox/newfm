@@ -41,6 +41,8 @@ struct Plan {
     mode: Mode,
     last_open: u64,
     exe: PathBuf,
+    #[serde(default)]
+    revision: String,
 }
 impl Plan {
     fn expire(&mut self, time: u64) -> bool {
@@ -178,10 +180,57 @@ fn managed(path: &Path, text: Option<&str>, mode: u32) -> Result<()> {
     }
     Ok(())
 }
-fn executable() -> Result<PathBuf> {
-    let exe = env::current_exe()?;
-    let client = exe.with_file_name("newfm-launch");
-    Ok(if client.is_file() { client } else { exe })
+pub fn executable() -> Result<PathBuf> {
+    let mut exe = env::current_exe()?;
+    if let Some(image) = activation::image_file() {
+        exe = image;
+    } else if env::var_os("NEWFM_LAUNCHER")
+        .is_some_and(|v| Path::new(&v) == exe.with_file_name("newfm-launch"))
+        && exe.file_name().is_some_and(|v| v == "newfm")
+        && exe.with_file_name("newfm-launch").is_file()
+    {
+        exe = exe.with_file_name("newfm-launch");
+    }
+    ensure!(
+        exe.is_file(),
+        "This installation has moved. Open the current copy of NewFM."
+    );
+    Ok(exe)
+}
+
+fn revision(path: &Path) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let f = fs::metadata(path)?;
+    let mut version = format!("{}-{}-{}-{}", f.dev(), f.ino(), f.ctime(), f.ctime_nsec());
+    if path.file_name().is_some_and(|name| name == "newfm-launch") {
+        version.push_str(&revision(&path.with_file_name("newfm"))?);
+    }
+    Ok(version)
+}
+
+// Start a fresh package, without inheriting paths into our temporary mount.
+pub fn host_command(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.env_remove("NEWFM_LAUNCHER");
+    if activation::image_file().is_some() {
+        for key in [
+            "APPDIR",
+            "APPIMAGE",
+            "ARGV0",
+            "OWD",
+            "NEWFM_HOST_PATH",
+            "NEWFM_HOST_FONTS",
+            "FONTCONFIG_FILE",
+        ] {
+            cmd.env_remove(key);
+        }
+        for key in ["PATH", "FONTCONFIG_FILE"] {
+            if let Some(value) = activation::session_value(key) {
+                cmd.env(key, value);
+            }
+        }
+    }
+    cmd
 }
 fn quote(path: &Path, desktop: bool) -> Result<String> {
     let path = path
@@ -253,7 +302,12 @@ impl Plan {
             ),
             Manager::Desktop => return Ok(()),
         };
-        managed(&unit(self.manager), Some(&text), 0o700)?;
+        let mode = if self.manager == Manager::Systemd {
+            0o600
+        } else {
+            0o700
+        };
+        managed(&unit(self.manager), Some(&text), mode)?;
         if self.manager == Manager::Systemd {
             systemctl(&["daemon-reload"])?;
         }
@@ -273,8 +327,12 @@ impl Plan {
         Ok(())
     }
     fn start(&self) -> Result<()> {
-        capture_display()?;
+        let _ = fs::remove_file(runtime().join("stopped"));
+        let session_changed = capture_display()?;
         if active() {
+            if session_changed {
+                signal(b"refresh");
+            }
             return Ok(());
         }
         match self.manager {
@@ -298,7 +356,7 @@ impl Plan {
                 runit("up")?;
             }
             Manager::Desktop => {
-                Command::new(&self.exe)
+                host_command(&self.exe)
                     .arg("--prewarm-service")
                     .current_dir("/")
                     .stdin(Stdio::null())
@@ -350,19 +408,19 @@ fn runit(action: &str) -> Result<()> {
 
 // Managers often start before the compositor. Refresh just the launcher's
 // session keys at graphical login, never the full shell environment.
-fn capture_display() -> Result<()> {
+fn capture_display() -> Result<bool> {
     use std::os::unix::ffi::OsStrExt;
     let vars: Vec<_> = activation::SESSION_KEYS
         .iter()
-        .map(|key| env::var_os(key).map(|v| v.as_bytes().to_vec()))
+        .map(|key| activation::session_value(key).map(|v| v.as_bytes().to_vec()))
         .collect();
     let bytes = serde_json::to_vec(&vars)?;
     let file = runtime().join("session.json");
     if fs::read(&file).ok().as_ref() != Some(&bytes) {
         write(&file, &bytes, 0o600)?;
-        signal(b"refresh");
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 fn signal(message: &[u8]) {
     if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
@@ -376,12 +434,12 @@ fn worker(plan: &Plan) -> Result<std::process::Child> {
     // A window becomes an independent application when activated. A separate
     // scope keeps systemd's stop operation away from its windows and terminals.
     let mut cmd = if plan.manager == Manager::Systemd {
-        let mut cmd = Command::new("systemd-run");
+        let mut cmd = host_command(Path::new("systemd-run"));
         cmd.args(["--user", "--scope", "--quiet", "--collect", "--"])
             .arg(&plan.exe);
         cmd
     } else {
-        Command::new(&plan.exe)
+        host_command(&plan.exe)
     };
     if let Ok(bytes) = fs::read(runtime().join("session.json")) {
         let vars: Vec<Option<Vec<u8>>> = serde_json::from_slice(&bytes)?;
@@ -467,11 +525,23 @@ fn supervise() -> Result<()> {
     let mut pipe = None;
     let mut generation = 0u64;
     let mut retry = 0;
+    let mut loaded = None;
     loop {
         if expire()? {
             break;
         }
         let Some(plan) = load()? else { break };
+        // An atomic package upgrade can happen during standby. Release only
+        // the parked renderer, even if the old binary is already unlinked.
+        let current = revision(&plan.exe).ok();
+        if loaded != current {
+            pipe = None;
+            loaded = current;
+            retry = 0;
+        }
+        if loaded.is_none() {
+            retry = now() + 60;
+        }
         if pipe.is_none() && now() >= retry && !display_ready(&plan) {
             retry = now() + 15;
         }
@@ -555,14 +625,27 @@ pub fn opened() -> Result<()> {
         return Ok(());
     }
     let wake = plan.opened(now());
-    if wake {
+    let exe = executable()?;
+    let revision = revision(&exe)?;
+    let changed = plan.exe != exe
+        || plan.revision != revision
+        || !unit(plan.manager).is_file()
+        || !login_file().is_file();
+    if wake || changed {
+        plan.exe = exe;
+        plan.revision = revision;
         plan.enable()?;
     }
     save(&plan)?;
-    if wake {
+    if wake || (!active() && !runtime().join("stopped").exists()) {
         plan.start()?;
     } else {
-        capture_display()?;
+        let session_changed = capture_display()?;
+        if changed || session_changed || crate::standby::managed() {
+            // Refill a consumed slot, or switch to a new build. The previous
+            // window has stopped listening to the pipe and stays interactive.
+            signal(b"refresh");
+        }
     }
     Ok(())
 }
@@ -591,15 +674,22 @@ fn change(action: Action) -> Result<()> {
     }
     let _lock = lock()?;
     let existing = load()?;
-    let mut plan = existing.clone().unwrap_or(Plan {
-        manager: Manager::detect(),
-        mode: Mode::Disabled,
-        last_open: now(),
-        exe: executable()?,
-    });
+    let installed = existing.is_some();
+    let mut plan = if let Some(plan) = existing {
+        plan
+    } else {
+        Plan {
+            manager: Manager::detect(),
+            mode: Mode::Disabled,
+            last_open: now(),
+            exe: executable()?,
+            revision: String::new(),
+        }
+    };
     match action {
         Action::Enable => {
             plan.exe = executable()?;
+            plan.revision = revision(&plan.exe)?;
             plan.last_open = now();
             plan.enable()?;
             plan.mode = Mode::Enabled;
@@ -607,8 +697,11 @@ fn change(action: Action) -> Result<()> {
             plan.start()?;
         }
         Action::Start if plan.mode == Mode::Enabled => plan.start()?,
-        Action::Stop => plan.stop(false)?,
-        Action::Disable | Action::Remove if existing.is_some() => {
+        Action::Stop => {
+            write(&runtime().join("stopped"), b"", 0o600)?;
+            plan.stop(false)?;
+        }
+        Action::Disable | Action::Remove if installed => {
             let was_enabled = plan.mode == Mode::Enabled;
             plan.mode = Mode::Disabled;
             save(&plan)?;
@@ -672,5 +765,132 @@ pub fn update(action: Action) -> Panel {
         installed: plan.is_some(),
         running,
         error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture(manager: Manager, exe: PathBuf) -> Plan {
+        Plan {
+            manager,
+            mode: Mode::Enabled,
+            last_open: 100,
+            exe,
+            revision: String::new(),
+        }
+    }
+    #[test]
+    fn dormant_is_reversible_but_user_disable_is_sticky() {
+        let mut plan = fixture(Manager::Desktop, "/app".into());
+        assert!(!plan.expire(1));
+        assert!(!plan.expire(WEEK + 99));
+        assert!(plan.expire(WEEK + 100));
+        assert!(!plan.expire(WEEK + 101));
+        assert!(plan.opened(WEEK + 102));
+        assert!(!plan.opened(WEEK + 103));
+        assert!(!plan.expire(2 * WEEK + 102));
+        plan.mode = Mode::Disabled;
+        assert!(!plan.opened(4 * WEEK));
+        assert_eq!(plan.mode, Mode::Disabled);
+    }
+
+    #[test]
+    fn replacement_of_either_binary_changes_the_revision() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let gui = tmp.path().join("newfm");
+        let launcher = tmp.path().join("newfm-launch");
+        fs::write(&gui, "old")?;
+        fs::write(&launcher, "old")?;
+        for path in [&gui, &launcher] {
+            let old = revision(&launcher)?;
+            write(path, b"new", 0o700)?;
+            assert_ne!(old, revision(&launcher)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn service_installation_leaves_foreign_files_alone() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let existing = tmp.path().join("newfm.service");
+        fs::write(&existing, b"mine")?;
+        assert!(managed(&existing, Some(MARK), 0o600).is_err());
+        assert!(managed(&existing, None, 0o600).is_err());
+        assert_eq!(fs::read(&existing)?, b"mine");
+        Ok(())
+    }
+
+    #[test]
+    fn init_adapters_are_user_only() -> Result<()> {
+        // Isolate environment and service tools from the test runner. No
+        // command in this fixture can contact a real service manager.
+        if env::var_os("NEWFM_ADAPTER_TEST").is_none() {
+            let tmp = tempfile::tempdir()?;
+            let mock = tmp.path().join("bin");
+            fs::create_dir(&mock)?;
+            for tool in ["systemctl", "rc-service", "rc-update", "sv", "runsv"] {
+                write(
+                    &mock.join(tool),
+                    b"#!/bin/sh\necho \"$0 $*\" >> \"$HOME/calls\"\n",
+                    0o700,
+                )?;
+            }
+            let status = Command::new(env::current_exe()?)
+                .args([
+                    "--exact",
+                    "service::tests::init_adapters_are_user_only",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("NEWFM_ADAPTER_TEST", "1")
+                .env("HOME", tmp.path())
+                .env("XDG_RUNTIME_DIR", tmp.path())
+                .env("PATH", &mock)
+                .status()?;
+            ensure!(status.success(), "isolated init adapters failed");
+            return Ok(());
+        }
+        assert_eq!(
+            env::var_os("PATH").unwrap(),
+            crate::files::home().join("bin")
+        );
+        assert_eq!(
+            env::var_os("XDG_RUNTIME_DIR").unwrap(),
+            crate::files::home()
+        );
+        let exe = PathBuf::from("/opt/My NewFM/NewFM.AppImage");
+        for manager in [Manager::Systemd, Manager::OpenRC, Manager::Runit] {
+            let plan = fixture(manager, exe.clone());
+            plan.enable()?;
+            assert!(
+                fs::read_to_string(login_file())?
+                    .contains("Exec=\"/opt/My NewFM/NewFM.AppImage\" --prewarm-login")
+            );
+            let body = fs::read_to_string(unit(manager))?;
+            assert!(body.contains("--prewarm-service"));
+            if manager == Manager::Runit {
+                let dir = unit(manager).parent().unwrap().join("supervise");
+                fs::create_dir_all(&dir)?;
+                fs::write(dir.join("ok"), [])?;
+            }
+            plan.start()?;
+            let guard = fs::File::create(runtime().join("running"))?;
+            guard.lock()?;
+            plan.disable(false)?;
+            assert!(!login_file().exists());
+        }
+        let calls = fs::read_to_string(crate::files::home().join("calls"))?;
+        for arg in [
+            "systemctl --user --no-ask-password enable newfm-prewarm.service",
+            "systemctl --user --no-ask-password stop newfm-prewarm.service",
+            "rc-service --user newfm-prewarm start",
+            "rc-update --user del newfm-prewarm default",
+            "sv up ",
+            "sv exit ",
+        ] {
+            assert!(calls.contains(arg), "{calls}");
+        }
+        Ok(())
     }
 }

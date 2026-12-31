@@ -49,5 +49,8 @@ fn main() -> std::io::Result<()> {
     {
         return Ok(());
     }
-    Err(Command::new(exe).args(env::args_os().skip(1)).exec())
+    Err(Command::new(exe)
+        .env("NEWFM_LAUNCHER", env::current_exe()?)
+        .args(env::args_os().skip(1))
+        .exec())
 }

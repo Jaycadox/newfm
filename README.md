@@ -33,7 +33,13 @@ NewFM runs executable ELF files and scripts with a shebang directly. Other files
 
 With **Fast reopening** enabled (the default), closing the main window starts a fresh renderer for up to three minutes. It prepares fonts, icons and graphics pipelines offscreen. It holds no directory listings or file monitors. The next compatible launch transfers one or two absolute paths to it over a same-user Linux socket, then the launcher exits. The renderer reads current settings and permissions and becomes the interactive window. Requests for a different display, GPU, build or configuration root launch independently.
 
-For a warm first window, run `./newfm --prewarm` from the graphical session at login. This explicitly keeps the renderer available between windows for the session while **Fast reopening** is enabled. It consumes memory and may keep a discrete GPU awake. No login entry is installed automatically. Set `NEWFM_NO_STANDBY=1` for a standalone launch without handoff or background preparation. AppImages use standalone launches because their temporary mounts are per process.
+For a warm first window, open **Settings → Prewarm at login → Install & enable**. This is optional and needs no administrator access. Hover the label to see the manager and status. **Stop** pauses the service until the next login, **Start** resumes it immediately, and **Disable** keeps it off across launches and updates. Choose **Remove** after disabling to delete the service definition. None of these actions close open windows. **Fast reopening** controls the separate three-minute fallback.
+
+After seven days without opening a window the service disables itself. The next normal launch restores it. Logging in and preparing an offscreen renderer do not reset this timer. The service uses memory and can keep a discrete GPU awake.
+
+NewFM selects a systemd user unit, OpenRC user service or private runit supervisor, with XDG desktop autostart as a fallback. OpenRC needs user-mode support. The runit and desktop options need a session that processes XDG autostart entries. NewFM keeps the subscription in `$XDG_CONFIG_HOME/newfm/prewarm.json` and writes session launch data under `$XDG_RUNTIME_DIR/newfm-prewarm`. The login target follows the last native executable or AppImage you open. AppImage mounts are temporary, so the service records the outer package path. Replacing a version can require one fresh launch.
+
+For manual session prewarming, run `./newfm --prewarm`. Set `NEWFM_NO_STANDBY=1` for a standalone launch without handoff or background preparation.
 
 A fresh process still pays for driver and display initialization. Directory scanning and sorting overlap that work. During a warm activation, the background worker gives the two scans a shared two milliseconds to finish. Slow folders continue loading asynchronously. The window never displays a previous session's directory contents.
 

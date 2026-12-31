@@ -53,8 +53,8 @@ pub fn prepare() {
     {
         return;
     }
-    if let Ok(exe) = env::current_exe() {
-        let _ = Command::new(exe)
+    if let Ok(exe) = service::executable() {
+        let _ = service::host_command(&exe)
             .arg(if persistent() {
                 "--prewarm"
             } else {
@@ -245,7 +245,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     slot
 }
 
-fn managed() -> bool {
+pub fn managed() -> bool {
     env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--managed-standby")

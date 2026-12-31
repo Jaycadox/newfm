@@ -55,17 +55,32 @@ pub const SESSION_KEYS: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
+// A new AppImage mount has a different inode and path on every launch.
+// Use the outer file only when this process actually runs inside that image.
+// A native NewFM started from another AppImage can inherit both variables.
+pub fn image_file() -> Option<PathBuf> {
+    let root = PathBuf::from(env::var_os("APPDIR")?);
+    let image = PathBuf::from(env::var_os("APPIMAGE")?);
+    (image.is_absolute() && env::current_exe().ok()?.parent()? == root.join("usr/bin"))
+        .then_some(image)
+}
+
+pub fn session_value(key: &str) -> Option<std::ffi::OsString> {
+    match key {
+        "PATH" if image_file().is_some() => {
+            env::var_os("NEWFM_HOST_PATH").or_else(|| env::var_os(key))
+        }
+        "FONTCONFIG_FILE" if image_file().is_some() => env::var_os("NEWFM_HOST_FONTS"),
+        _ => env::var_os(key),
+    }
+}
+
 const HANDSHAKE: Duration = Duration::from_millis(300);
 
 pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
-    if [
-        "NEWFM_NO_STANDBY",
-        "WAYLAND_SOCKET",
-        "APPIMAGE",
-        "GPUI_HEADLESS",
-    ]
-    .iter()
-    .any(|k| env::var_os(k).is_some())
+    if ["NEWFM_NO_STANDBY", "WAYLAND_SOCKET", "GPUI_HEADLESS"]
+        .iter()
+        .any(|k| env::var_os(k).is_some())
     {
         return None;
     }
@@ -77,7 +92,8 @@ pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
         PathBuf::from(format!("/tmp/.X11-unix/X{number}"))
     };
     let mut digest = blake3::Hasher::new();
-    let binary = fs::metadata(exe).ok()?;
+    let image = image_file();
+    let binary = fs::metadata(image.as_deref().unwrap_or(exe)).ok()?;
     let display = fs::metadata(display).ok()?;
     // The compositor may adjust X socket permissions while clients connect.
     // A chmod changes ctime but does not replace the display.
@@ -91,7 +107,7 @@ pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
     // Isolate sessions, GPU overrides, shells and configuration roots.
     for &key in SESSION_KEYS {
         digest
-            .update(env::var_os(key).unwrap_or_default().as_bytes())
+            .update(session_value(key).unwrap_or_default().as_bytes())
             .update(&[0]);
     }
     SocketAddr::from_abstract_name(
