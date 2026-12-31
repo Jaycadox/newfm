@@ -46,6 +46,12 @@ pub(crate) struct Panel {
     name: Entity<InputState>,
     key: Entity<InputState>,
     format: Format,
+    options: archives::Options,
+    estimate: Option<archives::Estimate>,
+    estimating: bool,
+    choosing: bool,
+    contents: bool,
+    plan_error: String,
     password: bool,
     waiting: bool,
     error: String,
@@ -127,6 +133,12 @@ impl Browser {
             name: title,
             key,
             format: Format::Zip,
+            options: Default::default(),
+            estimate: None,
+            estimating: false,
+            choosing: false,
+            contents: false,
+            plan_error: String::new(),
             password: false,
             waiting: false,
             error: String::new(),
@@ -136,6 +148,8 @@ impl Browser {
         });
         if action != Compress {
             self.archive_index(w, cx)
+        } else {
+            self.estimate_archive(cx)
         }
     }
     fn archive_index(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -223,9 +237,10 @@ impl Browser {
         let Some(panel) = self.archives.panel.as_mut() else {
             return;
         };
-        let Some(index) = panel.index.clone() else {
-            return;
-        };
+        let index = panel.index.clone();
+        if panel.action == Compress {
+            panel.choosing = true;
+        }
         panel.dest = dest.clone();
         panel.generation += 1;
         panel.waiting = true;
@@ -235,8 +250,11 @@ impl Browser {
         let token = (panel.name.entity_id(), panel.generation);
         let smart = panel.smart();
         let job = cx.background_executor().spawn(async move {
-            let mut proposed: std::collections::BTreeMap<_, _> =
-                index.roots(smart).into_iter().collect();
+            let mut proposed: std::collections::BTreeMap<_, _> = index
+                .map(|i| i.roots(smart))
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
             let mut existing = vec![];
             for entry in fs::read_dir(&dest)? {
                 let entry = entry?;
@@ -306,6 +324,12 @@ impl Browser {
             return;
         }
         let dir = panel.dest.clone();
+        if panel.choosing {
+            panel.choosing = false;
+            panel.error.clear();
+            cx.notify();
+            return;
+        }
         if panel.action == Compress {
             let fmt = panel.format;
             let name = panel.name.read(cx).value();
@@ -322,15 +346,16 @@ impl Browser {
                 format!("{name}{suffix}")
             });
             let pass = Zeroizing::new(panel.key.read(cx).value().to_string());
-            if !pass.is_empty() && fmt != Format::Zip {
-                panel.error = "Choose ZIP or clear the password".into();
+            if !pass.is_empty() && !matches!(fmt, Format::Zip | Format::Seven) {
+                panel.error = "Choose ZIP or 7z, or clear the password".into();
                 cx.notify();
                 return;
             }
+            let opts = panel.options;
             let paths = panel.paths.clone();
             self.dismiss(w, cx);
             self.archive_job("Compressing", out.clone(), cx, move |p| {
-                archives::pack(&paths, &out, fmt, &pass, None, p)?;
+                archives::create(&paths, &out, fmt, &pass, None, p, opts)?;
                 Ok(Done::Reveal(out))
             })
         } else if let Some(index) = panel.index.clone() {
@@ -521,7 +546,7 @@ impl Browser {
                     ),
             );
         let mut action = "Extract";
-        if create {
+        if create && !a.choosing {
             action = "Create";
             let f = a.format;
             body = body
@@ -545,14 +570,18 @@ impl Browser {
                                     MouseButton::Left,
                                     cx.listener(move |s, _, _, cx| {
                                         if let Some(a) = s.archives.panel.as_mut() {
-                                            if fmt != Format::Zip
+                                            if !matches!(fmt, Format::Zip | Format::Seven)
                                                 && !a.key.read(cx).value().is_empty()
                                             {
                                                 a.error =
                                                     "Clear the password to change format".into();
                                             } else {
                                                 a.format = fmt;
+                                                if fmt != Format::Zip && a.options.effort == 0 {
+                                                    a.options.effort = 2;
+                                                }
                                                 a.error.clear();
+                                                s.estimate_archive(cx);
                                             }
                                             cx.notify()
                                         }
@@ -561,7 +590,10 @@ impl Browser {
                         })),
                 );
         }
-        if a.password || create && a.format == Format::Zip {
+        if create && !a.choosing {
+            body = body.child(self.pack_options(a, w, cx));
+        }
+        if a.password || create && !a.choosing && matches!(a.format, Format::Zip | Format::Seven) {
             if !create {
                 action = "Unlock"
             }
@@ -574,7 +606,10 @@ impl Browser {
                     .child(Input::new(&a.key).appearance(false)),
             );
         }
-        if !create && a.index.is_some() {
+        if a.choosing {
+            action = "Choose folder";
+        }
+        if a.choosing || !create && a.index.is_some() {
             let mut nav = row()
                 .gap_1()
                 .px_2()
@@ -676,7 +711,11 @@ impl Browser {
         } else if !a.error.is_empty() {
             a.error.clone()
         } else if create {
-            a.dest.display().to_string()
+            if a.choosing {
+                "Select a destination".into()
+            } else {
+                a.dest.display().to_string()
+            }
         } else if a.password {
             "Encrypted archive".into()
         } else {
@@ -698,6 +737,24 @@ impl Browser {
                         .truncate()
                         .when(!a.error.is_empty(), |d| d.text_color(rgb(0xe28b56))),
                 )
+                .when(create && !a.choosing, |d| {
+                    d.child(
+                        button("archive-change-dest")
+                            .child(icon("folder-open", 16., p.soft))
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new("Change destination")
+                                    .build(w, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, _, cx| {
+                                    if let Some(a) = &s.archives.panel {
+                                        s.archive_dir(a.dest.clone(), cx)
+                                    }
+                                }),
+                            ),
+                    )
+                })
                 .when(a.ready(), |d| {
                     d.child(
                         button("arc-apply")
@@ -773,5 +830,292 @@ impl Browser {
             }
         })
         .detach()
+    }
+}
+
+impl Browser {
+    fn estimate_archive(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.archives.panel.as_mut() else {
+            return;
+        };
+        a.progress.cancel();
+        a.progress = Arc::default();
+        let token = a.progress.clone();
+        let paths = a.paths.clone();
+        let opts = a.options;
+        let fmt = a.format;
+        a.estimating = true;
+        a.plan_error.clear();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(145))
+                .await;
+            if token.check().is_err() {
+                return;
+            }
+            let p = token.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { archives::estimate(&paths, fmt, opts, &p) })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                if let Some(a) = s
+                    .archives
+                    .panel
+                    .as_mut()
+                    .filter(|a| Arc::ptr_eq(&a.progress, &token))
+                {
+                    a.estimating = false;
+                    match result {
+                        Ok(info) => a.estimate = Some(info),
+                        Err(e) => {
+                            a.estimate = None;
+                            a.plan_error = e.to_string();
+                        }
+                    }
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn pack_options(&self, a: &Panel, w: &Window, cx: &Context<Self>) -> impl IntoElement {
+        use archives::Options;
+        let o = a.options;
+        let f = a.format;
+        let p = palette();
+        let mut controls = col().px_2().py_1().gap_1();
+        let choice = |name: &'static str,
+                      items: Vec<(&'static str, usize)>,
+                      selected: usize,
+                      set: fn(&mut Options, usize)| {
+            row()
+                .h(dp(29.))
+                .gap_1()
+                .child(small(name).w(dp(112.)).pl_1())
+                .children(items.into_iter().map(|(label, value)| {
+                    segment((name, value), label)
+                        .when(selected == value, |d| d.bg(self.tint()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                if let Some(a) = s.archives.panel.as_mut() {
+                                    set(&mut a.options, value);
+                                    s.estimate_archive(cx)
+                                }
+                            }),
+                        )
+                }))
+        };
+        if f != Format::Tar {
+            let mut effort = vec![("Fast", 1), ("Balanced", 2), ("Maximum", 3)];
+            if f == Format::Zip {
+                effort.insert(0, ("Store", 0))
+            }
+            controls = controls.child(choice("Compression", effort, o.effort, |o, n| o.effort = n));
+        }
+        if f == Format::Seven {
+            controls = controls.child(choice(
+                "Dictionary",
+                vec![("1 MiB", 1), ("4 MiB", 4), ("16 MiB", 16), ("32 MiB", 32)],
+                o.dictionary as usize,
+                |o, n| o.dictionary = n as u32,
+            ));
+        }
+        if matches!(f, Format::Xz | Format::Zstd) {
+            controls = controls.child(choice(
+                "Threads",
+                vec![("1", 1), ("2", 2), ("4", 4)],
+                o.threads as usize,
+                |o, n| o.threads = n as u32,
+            ));
+        }
+        type Toggle = (&'static str, &'static str, fn(&mut Options) -> &mut bool);
+        let mut toggles: Vec<Toggle> = vec![
+            (
+                "Include hidden",
+                "Include hidden items within selected folders",
+                |o| &mut o.hidden,
+            ),
+            (
+                "Skip build files",
+                "Exclude .git, .hg, .svn, .DS_Store, Thumbs.db, __MACOSX, __pycache__, node_modules and target",
+                |o| &mut o.clean,
+            ),
+            (
+                "Wrap in folder",
+                "Place the selection under a folder named after the archive",
+                |o| &mut o.wrap,
+            ),
+            ("Keep timestamps", "Preserve modification times", |o| {
+                &mut o.timestamps
+            }),
+            (
+                "Keep permissions",
+                "Preserve Unix permissions when supported by the format",
+                |o| &mut o.permissions,
+            ),
+            (
+                "Verify after writing",
+                "Read back and check the archive before publishing it",
+                |o| &mut o.verify,
+            ),
+        ];
+        if f == Format::Seven {
+            toggles.push((
+                "Encrypt filenames",
+                "Encrypt the 7z header when a password is provided",
+                |o| &mut o.hide_names,
+            ));
+        }
+        for group in toggles.chunks(3) {
+            let mut line = row().gap_1().h(dp(28.));
+            for &(name, hint, field) in group {
+                let mut current = o;
+                let on = *field(&mut current);
+                line = line.child(
+                    row()
+                        .id(name)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px_1()
+                        .gap_1()
+                        .rounded(dp(4.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(p.hover)))
+                        .child(
+                            row()
+                                .size(dp(14.))
+                                .justify_center()
+                                .rounded(dp(3.))
+                                .border_1()
+                                .border_color(rgb(p.soft))
+                                .when(on, |d| {
+                                    d.bg(rgb(p.accent))
+                                        .border_color(rgb(p.accent))
+                                        .child(icon("check", 12., 0xffffff))
+                                }),
+                        )
+                        .child(div().truncate().text_size(text_dp(12.)).child(name))
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                if let Some(a) = s.archives.panel.as_mut() {
+                                    *field(&mut a.options) = !on;
+                                    if a.options.hidden != o.hidden || a.options.clean != o.clean {
+                                        s.estimate_archive(cx)
+                                    }
+                                    cx.notify()
+                                }
+                            }),
+                        ),
+                );
+            }
+            controls = controls.child(line);
+        }
+        let mut info = row()
+            .id("estimate")
+            .px_1()
+            .h(dp(32.))
+            .border_t_1()
+            .border_color(rgb(p.line))
+            .gap_2();
+        if let Some(e) = &a.estimate {
+            let ratio = e.output as f64 / e.input.max(1) as f64;
+            let saved = if e.output < e.input {
+                format!("  ·  {:.0}% smaller", (1. - ratio) * 100.)
+            } else {
+                String::new()
+            };
+            let hint = if e.sampled == 0 {
+                "Based on input size and format overhead".into()
+            } else {
+                format!(
+                    "Estimate from {} of sample data · excludes encryption overhead",
+                    bytes(e.sampled)
+                )
+            };
+            info = info
+                .cursor_pointer()
+                .tooltip(move |w, cx| {
+                    gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                })
+                .child(icon(
+                    if a.contents {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    14.,
+                    p.soft,
+                ))
+                .child(
+                    small(format!("{} files · {} folders", e.files, e.folders))
+                        .flex_1()
+                        .truncate(),
+                )
+                .child(div().truncate().child(if a.estimating {
+                    "Estimating…".into()
+                } else {
+                    format!("{}  →  ≈ {}{}", bytes(e.input), bytes(e.output), saved)
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        if let Some(a) = &mut s.archives.panel {
+                            a.contents = !a.contents;
+                            cx.notify()
+                        }
+                    }),
+                );
+            controls = controls.child(info);
+            if a.contents {
+                let root = if o.wrap {
+                    format!("{}/", a.name.read(cx).value())
+                } else {
+                    String::new()
+                };
+                controls = controls.children(
+                    e.names
+                        .iter()
+                        .map(|n| small(format!("{root}{n}")).truncate().pl_2()),
+                );
+                if e.files + e.folders > e.names.len() {
+                    controls = controls.child(small(format!(
+                        "… and {} more",
+                        e.files + e.folders - e.names.len()
+                    )));
+                }
+            }
+        } else {
+            controls = controls.child(
+                info.child(
+                    small(if a.estimating {
+                        "Estimating…".into()
+                    } else {
+                        a.plan_error.clone()
+                    })
+                    .truncate(),
+                ),
+            );
+        }
+        let scroll = &self.scrolls.settings;
+        self.viewport(
+            Surface::Settings,
+            Some(scroll),
+            controls
+                .id("archive-controls")
+                .track_scroll(scroll)
+                .overflow_y_scroll()
+                .max_h(px((f32::from(content_bounds(w).size.height) - units(235.))
+                    .max(units(65.))
+                    .min(units(370.)))),
+            cx,
+        )
     }
 }

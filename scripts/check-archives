@@ -43,7 +43,7 @@ grep -q 'Hello from the archive' "$HOME/Pack/sample/inside/readme.txt"
 ark -M ctrl -k p -m ctrl -s 200 -d 15 'create archive' -s 200 -k Return
 grim archive-create.png
 ark -d 15 'sealed'
-click_at 595 460
+click_at 595 526
 ark -d 15 'example'
 grim archive-password.png
 ark -k Return

@@ -30,6 +30,7 @@ backhand = {version="0.25.5", default-features=false, features=["gzip","xz","zst
 symphonia = { version = "0.5.5", features = ["aac", "isomp4", "mp3", "alac", "aiff"] }
 lofty = "0.22"
 nucleo-matcher = "0.3"
+libc = "0.2"
 rustix = {version="1",features=["fs","process","net","event"]}
 two-face = "0.5.3"
 syntect = {version="5.3", default-features=false, features=["parsing","regex-onig"]}
@@ -49,6 +50,7 @@ base64="0.23"
 roxmltree="0.21"
 gio = "0.22"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sevenz-rust2 = { version = "0.30", default-features=false, features=["aes256","compress","ppmd","bzip2","deflate"] }
 quick-xml = "0.41"
 zeroize = "1"
 toml = {version="1", default-features=false, features=["std","parse","serde"]}

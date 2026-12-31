@@ -1,5 +1,26 @@
 //! Archive paths stay virtual. Never hand untrusted archive paths to an unpacker.
 mod codec;
+mod planning;
+mod seven;
+pub use planning::{Estimate, Options, estimate};
+fn visit(
+    path: &Path,
+    fmt: Option<Format>,
+    key: &str,
+    list: bool,
+    mut callback: impl FnMut(Member, &mut dyn Read) -> Result<bool>,
+) -> Result<()> {
+    if fmt == Some(Format::Seven) {
+        return seven::visit(path, key, list, callback);
+    }
+    let mut reader = Reader::open(path, key)?;
+    while let Some(m) = reader.next()? {
+        if !callback(m, &mut reader)? {
+            break;
+        }
+    }
+    Ok(())
+}
 use crate::{
     files::{Entry, Snapshot, label, stamp},
     transfer::Progress,
@@ -152,12 +173,12 @@ impl Index {
     }
     pub fn read(root: PathBuf, key: Zeroizing<String>, p: &Progress) -> Result<Self> {
         let initial = version(&root)?;
-        let mut reader = Reader::open(&root, &key)?;
+
         let mut members = vec![];
         let mut tree = BTreeMap::new();
         let mut checked = false;
         let mut budget = 0usize;
-        while let Some(m) = reader.next()? {
+        visit(&root, Format::detect(&root), &key, true, |m, reader| {
             p.check()?;
             if m.encrypted && !checked {
                 ensure!(!key.is_empty(), "Password required");
@@ -192,7 +213,8 @@ impl Index {
                 )
             }
             members.push(m);
-        }
+            Ok(true)
+        })?;
         ensure!(
             version(&root)? == initial,
             "Archive changed during indexing"
@@ -318,40 +340,43 @@ impl Index {
             .prefix(".newfm-")
             .tempdir_in(dest)?;
         let _hide = crate::transfer::Staging::register(staging.path());
-        let mut reader = Reader::open(&self.root, &self.key)?;
+
         let mut buf = vec![0; 256 * 1024];
-        while let Some(m) = reader.next()? {
-            p.check()?;
-            let Some(out) = plan.remove(&m.path) else {
-                continue;
-            };
-            let path = staging.path().join(out);
-            p.current(&m.path);
-            if m.dir {
-                fs::create_dir_all(path)?;
-            } else {
-                fs::create_dir_all(path.parent().unwrap())?;
-                let mut file = File::options()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&path)?;
-                stream(&m, &mut reader, &mut buf, p, |data| {
-                    Ok(file.write_all(data)?)
-                })?;
-                if m.mtime > 0
-                    && let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(m.mtime as u64))
-                {
-                    let _ = file.set_modified(time);
+        visit(
+            &self.root,
+            Format::detect(&self.root),
+            &self.key,
+            false,
+            |m, reader| {
+                p.check()?;
+                let Some(out) = plan.remove(&m.path) else {
+                    return Ok(true);
+                };
+                let path = staging.path().join(out);
+                p.current(&m.path);
+                if m.dir {
+                    fs::create_dir_all(path)?;
+                } else {
+                    fs::create_dir_all(path.parent().unwrap())?;
+                    let mut file = File::options()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&path)?;
+                    stream(&m, reader, &mut buf, p, |data| Ok(file.write_all(data)?))?;
+                    if m.mtime > 0
+                        && let Some(time) =
+                            UNIX_EPOCH.checked_add(Duration::from_secs(m.mtime as u64))
+                    {
+                        let _ = file.set_modified(time);
+                    }
+                    file.set_permissions(fs::Permissions::from_mode(0o600 | (m.mode & 0o155)))?;
+                    file.sync_all()?;
                 }
-                file.set_permissions(fs::Permissions::from_mode(0o600 | (m.mode & 0o155)))?;
-                file.sync_all()?;
-            }
-            p.item_done();
-            if plan.is_empty() {
-                break;
-            }
-        }
+                p.item_done();
+                Ok(!plan.is_empty())
+            },
+        )?;
         ensure!(plan.is_empty(), "Incomplete archive");
         self.current()?;
         p.check()?;
@@ -376,7 +401,7 @@ fn vacant(path: &Path) -> Result<()> {
 }
 fn stream(
     m: &Member,
-    reader: &mut impl Read,
+    reader: &mut dyn Read,
     buf: &mut [u8],
     p: &Progress,
     mut write: impl FnMut(&[u8]) -> Result<()>,
@@ -398,7 +423,13 @@ fn stream(
     );
     Ok(())
 }
-fn gather(src: &Path, rel: &Path, items: &mut Vec<(PathBuf, Member)>, p: &Progress) -> Result<()> {
+fn gather(
+    src: &Path,
+    rel: &Path,
+    items: &mut Vec<(PathBuf, Member)>,
+    p: &Progress,
+    opts: Options,
+) -> Result<()> {
     p.check()?;
     let meta = src.symlink_metadata()?;
     ensure!(
@@ -423,7 +454,9 @@ fn gather(src: &Path, rel: &Path, items: &mut Vec<(PathBuf, Member)>, p: &Progre
     if meta.is_dir() {
         for item in fs::read_dir(src)? {
             let item = item?;
-            gather(&item.path(), &rel.join(item.file_name()), items, p)?
+            if opts.include(&item.file_name()) {
+                gather(&item.path(), &rel.join(item.file_name()), items, p, opts)?
+            }
         }
     }
     Ok(())
@@ -436,10 +469,33 @@ pub fn pack(
     update: Option<(&Index, &Path)>,
     p: &Progress,
 ) -> Result<()> {
+    create(paths, out, format, pass, update, p, Options::default())
+}
+pub fn create(
+    paths: &[PathBuf],
+    out: &Path,
+    format: Format,
+    pass: &str,
+    update: Option<(&Index, &Path)>,
+    p: &Progress,
+    opts: Options,
+) -> Result<()> {
     let parent = out.parent().context("Missing parent")?;
     let mut total = 0u64;
     let mut count = 0;
-    let mut prefix = Path::new("");
+    let wrapper = label(out);
+    let mut prefix = if opts.wrap {
+        let (stem, _) = wrapper
+            .split_at_checked(wrapper.len().saturating_sub(format.suffix().len() + 1))
+            .context("Invalid archive name")?;
+        ensure!(
+            !stem.is_empty(),
+            "Enter a folder name before the archive extension"
+        );
+        Path::new(stem)
+    } else {
+        Path::new("")
+    };
     let mut key = pass;
     if let Some((old, dir)) = update {
         old.current()?;
@@ -477,7 +533,7 @@ pub fn pack(
                 label(src)
             );
         }
-        gather(src, &prefix.join(name), &mut items, p)?;
+        gather(src, &prefix.join(name), &mut items, p, opts)?;
     }
     ensure!(!items.is_empty(), "Select files first");
     for (_, m) in &items {
@@ -488,17 +544,23 @@ pub fn pack(
         .prefix(".newfm-")
         .tempfile_in(parent)?;
     let _hide = crate::transfer::Staging::register(temp.path());
-    let mut writer = Writer::new(temp.as_file(), format, key)?;
+    let mut writer = Writer::new(temp.as_file(), format, key, opts)?;
     let mut buf = vec![0; 256 * 1024];
     if let Some((old, _)) = update {
-        let mut reader = Reader::open(out, &old.key)?;
-        while let Some(m) = reader.next()? {
+        visit(out, Some(format), &old.key, false, |m, reader| {
             p.check()?;
             p.current(&m.path);
-            writer.member(&m, &mut reader, p, &mut buf)?;
-        }
+            writer.member(&m, reader, p, &mut buf)?;
+            Ok(true)
+        })?;
     }
-    for (src, m) in items {
+    for (src, mut m) in items {
+        if !opts.timestamps {
+            m.mtime = 0;
+        }
+        if !opts.permissions {
+            m.mode = if m.dir { 0o755 } else { 0o644 };
+        }
         p.check()?;
         p.current(&m.path);
         if m.dir {
@@ -517,6 +579,25 @@ pub fn pack(
         }
     }
     writer.finish()?;
+    if opts.verify {
+        p.current(Path::new("Verifying archive"));
+        visit(temp.path(), Some(format), key, false, |m, reader| {
+            p.check()?;
+            if !m.dir {
+                let mut n = 0u64;
+                loop {
+                    p.check()?;
+                    let read = reader.read(&mut buf)?;
+                    if read == 0 {
+                        break;
+                    }
+                    n += read as u64;
+                }
+                ensure!(n == m.size, "Integrity check failed");
+            }
+            Ok(true)
+        })?;
+    }
     if update.is_some() {
         temp.as_file()
             .set_permissions(out.metadata()?.permissions())?;
@@ -537,8 +618,8 @@ mod tests {
     use super::*;
     #[test]
     fn roundtrip_and_add() -> Result<()> {
-        for format in FORMATS.into_iter().chain([Format::Zip]) {
-            for key in if format == Format::Zip {
+        for format in FORMATS {
+            for key in if matches!(format, Format::Zip | Format::Seven) {
                 vec!["", "sample secret"]
             } else {
                 vec![""]
@@ -633,6 +714,141 @@ mod tests {
                 .extract(tmp.path(), false, &[], &Progress::default())
                 .is_err()
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+    #[test]
+    fn estimates_and_filtered_verified_archives() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let src = d.path().join("Résumé");
+        fs::create_dir_all(src.join("node_modules"))?;
+        fs::write(src.join("node_modules/bin"), "not included")?;
+        fs::write(src.join(".private"), "not included")?;
+        fs::write(src.join("文章.txt"), "text ".repeat(1024))?;
+        let paths = [src];
+        for fmt in FORMATS {
+            let opts = Options {
+                verify: true,
+                clean: true,
+                hidden: false,
+                wrap: true,
+                threads: 2,
+                effort: if fmt == Format::Zip { 0 } else { 1 },
+                ..Default::default()
+            };
+            let dest = d.path().join(format!("example.{}", fmt.suffix()));
+            let plan = estimate(&paths, fmt, opts, &Progress::default())
+                .with_context(|| format!("Estimate {fmt:?}"))?;
+            assert_eq!((plan.files, plan.folders, plan.input), (1, 1, 5120));
+            let pass = if matches!(fmt, Format::Seven | Format::Zip) {
+                "example"
+            } else {
+                ""
+            };
+            create(&paths, &dest, fmt, pass, None, &Progress::default(), opts)
+                .with_context(|| format!("Create {fmt:?}"))?;
+            let index = Index::read(
+                dest.clone(),
+                Zeroizing::new(pass.into()),
+                &Progress::default(),
+            )?;
+            assert_eq!(
+                index.list(&dest.join("example/Résumé")).unwrap()[0].name,
+                "文章.txt"
+            );
+            assert_eq!(index.size(), 5120);
+            let target = tempfile::tempdir()?;
+            index.extract(target.path(), false, &[], &Progress::default())?;
+            assert_eq!(
+                fs::read_to_string(target.path().join("example/Résumé/文章.txt"))?,
+                "text ".repeat(1024)
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn small_estimates_include_empty_files_and_folders() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("small");
+        fs::create_dir_all(src.join("empty"))?;
+        fs::write(src.join("empty.txt"), "")?;
+        fs::write(src.join("text.txt"), "hello")?;
+        let paths = [src];
+        for fmt in FORMATS {
+            let out = temp.path().join(format!("test.{}", fmt.suffix()));
+            let plan = estimate(&paths, fmt, Options::default(), &Progress::default())?;
+            pack(&paths, &out, fmt, "", None, &Progress::default())?;
+            assert_eq!(plan.output, out.metadata()?.len(), "{fmt:?}");
+        }
+        Ok(())
+    }
+    #[test]
+    fn encrypted_interoperability() -> Result<()> {
+        if std::process::Command::new("7z").arg("i").output().is_err() {
+            return Ok(());
+        }
+        let d = tempfile::tempdir()?;
+        let file = d.path().join("example.txt");
+        fs::write(&file, "test payload")?;
+        for fmt in [Format::Zip, Format::Seven] {
+            let out = d.path().join(format!("test.{}", fmt.suffix()));
+            pack(
+                std::slice::from_ref(&file),
+                &out,
+                fmt,
+                "example",
+                None,
+                &Progress::default(),
+            )?;
+            let read = |pass: &str| {
+                std::process::Command::new("7z")
+                    .args(["x", "-so", pass])
+                    .arg(&out)
+                    .output()
+            };
+            assert!(!read("-pwrong")?.status.success());
+            let result = read("-pexample")?;
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(result.stdout, b"test payload");
+        }
+        Ok(())
+    }
+    #[test]
+    fn cancelled_or_stale_update_preserves_original() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let file = d.path().join("x");
+        fs::write(&file, "abc")?;
+        let dest = d.path().join("example.zip");
+        pack(&[file], &dest, Format::Zip, "", None, &Progress::default())?;
+        let index = Index::read(dest.clone(), Zeroizing::default(), &Progress::default())?;
+        let extra = d.path().join("new");
+        fs::write(&extra, "extra")?;
+        let before = fs::read(&dest)?;
+        let paste = |p: &Progress| {
+            pack(
+                std::slice::from_ref(&extra),
+                &dest,
+                Format::Zip,
+                "",
+                Some((&index, &dest)),
+                p,
+            )
+        };
+        let p = Progress::default();
+        p.cancel();
+        assert!(paste(&p).is_err());
+        assert_eq!(fs::read(&dest)?, before);
+        fs::write(&dest, "changed")?;
+        assert!(paste(&Progress::default()).is_err());
+        assert_eq!(fs::read(&dest)?, b"changed");
         Ok(())
     }
 }

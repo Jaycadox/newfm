@@ -55,7 +55,7 @@ bindings! {
     write_free(A)->c_int;
     write_close(A)->c_int;
     write_set_format_zip(A)->c_int;
-    write_set_format_7zip(A)->c_int;
+
     write_set_format_pax_restricted(A)->c_int;
     write_add_filter_gzip(A)->c_int;
     write_add_filter_xz(A)->c_int;
@@ -75,11 +75,42 @@ bindings! {
     entry_set_size(A,i64)->();
     entry_set_mtime(A,i64,i64)->();
 }
-struct Stream {
+// libarchive converts PAX and ZIP names using the calling thread's C
+// locale. Rust processes can still be in the ASCII C locale on UTF-8 hosts.
+// Scope the switch to synchronous codec work, never the process or UI.
+struct Utf8Locale {
+    previous: libc::locale_t,
+    current: libc::locale_t,
+}
+impl Utf8Locale {
+    fn enter() -> Result<Self> {
+        unsafe {
+            let current =
+                libc::newlocale(libc::LC_CTYPE_MASK, c"C.UTF-8".as_ptr(), ptr::null_mut());
+            ensure!(!current.is_null(), "UTF-8 locale unavailable");
+            let previous = libc::uselocale(current);
+            if previous.is_null() {
+                libc::freelocale(current);
+                anyhow::bail!("Cannot select UTF-8 locale");
+            }
+            Ok(Self { previous, current })
+        }
+    }
+}
+impl Drop for Utf8Locale {
+    fn drop(&mut self) {
+        unsafe {
+            libc::uselocale(self.previous);
+            libc::freelocale(self.current);
+        }
+    }
+}
+pub(super) struct Stream {
     api: &'static Api,
     raw: A,
     writing: bool,
     _file: File,
+    _locale: Utf8Locale,
 }
 impl Drop for Stream {
     fn drop(&mut self) {
@@ -95,6 +126,7 @@ impl Drop for Stream {
 impl Stream {
     fn new(file: File, writing: bool) -> Result<Self> {
         let api = Api::get()?;
+        let locale = Utf8Locale::enter()?;
         let raw = unsafe {
             if writing {
                 (api.write_new)()
@@ -108,6 +140,7 @@ impl Stream {
             raw,
             writing,
             _file: file,
+            _locale: locale,
         })
     }
     fn error(&self) -> String {
@@ -206,15 +239,21 @@ impl Read for Reader {
         Ok(n as usize)
     }
 }
-pub(super) struct Writer(Stream);
+pub(super) enum Writer {
+    Native(Stream),
+    Seven(Box<sevenz_rust2::ArchiveWriter<File>>),
+}
 impl Writer {
-    pub fn new(file: &File, format: Format, key: &str) -> Result<Self> {
+    pub fn new(file: &File, format: Format, key: &str, opts: Options) -> Result<Self> {
+        if format == Format::Seven {
+            return Ok(Self::Seven(Box::new(seven::writer(file, key, opts)?)));
+        }
         let s = Stream::new(file.try_clone()?, true)?;
         let a = s.api;
         unsafe {
             match format {
                 Format::Zip => s.check((a.write_set_format_zip)(s.raw))?,
-                Format::Seven => s.check((a.write_set_format_7zip)(s.raw))?,
+
                 _ => s.check((a.write_set_format_pax_restricted)(s.raw))?,
             }
             let filter = match format {
@@ -227,6 +266,22 @@ impl Writer {
             if let Some(filter) = filter {
                 s.check(filter(s.raw))?
             }
+            if format != Format::Tar {
+                let module = match format {
+                    Format::Zip => "zip",
+                    Format::Gzip => "gzip",
+                    Format::Xz => "xz",
+                    Format::Zstd => "zstd",
+                    Format::Bzip => "bzip2",
+                    _ => unreachable!(),
+                };
+                let mut settings = format!("{module}:compression-level={}", opts.level(format));
+                if matches!(format, Format::Zstd | Format::Xz) {
+                    settings.push_str(&format!(",{module}:threads={}", opts.threads));
+                }
+                let options = CString::new(settings)?;
+                s.check((a.write_set_options)(s.raw, options.as_ptr()))?;
+            }
             if !key.is_empty() {
                 ensure!(format == Format::Zip, "Choose ZIP for AES encryption");
                 s.password(key)?;
@@ -237,16 +292,19 @@ impl Writer {
             }
             s.check((a.write_open_fd)(s.raw, file.as_raw_fd()))?;
         }
-        Ok(Self(s))
+        Ok(Self::Native(s))
     }
     pub fn member(
         &mut self,
         m: &Member,
-        src: &mut impl Read,
+        src: &mut dyn Read,
         p: &Progress,
         buf: &mut [u8],
     ) -> Result<()> {
-        let s = &self.0;
+        let s = match self {
+            Self::Native(s) => s,
+            Self::Seven(w) => return seven::write(w, m, src, p),
+        };
         let a = s.api;
         let name = CString::new(m.path.as_os_str().as_encoded_bytes())?;
         unsafe {
@@ -273,7 +331,12 @@ impl Writer {
         Ok(())
     }
     pub fn finish(self) -> Result<()> {
-        self.0
-            .check(unsafe { (self.0.api.write_close)(self.0.raw) })
+        match self {
+            Self::Native(s) => s.check(unsafe { (s.api.write_close)(s.raw) }),
+            Self::Seven(w) => {
+                w.finish()?;
+                Ok(())
+            }
+        }
     }
 }
