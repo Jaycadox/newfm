@@ -5,6 +5,7 @@ use std::collections::HashMap;
 mod export;
 mod search;
 mod services;
+mod software;
 mod tasks;
 mod windows;
 
@@ -16,10 +17,11 @@ pub enum Kind {
     Convert,
     Tasks,
     Services,
+    Software,
 }
 use Kind::*;
 impl Kind {
-    pub const ALL: &'static [Self] = &[Search, Usage, Windows, Convert, Tasks, Services];
+    pub const ALL: &'static [Self] = &[Search, Usage, Windows, Convert, Tasks, Services, Software];
     pub fn command(self) -> Cmd {
         match self {
             Search => SystemSearch,
@@ -28,6 +30,7 @@ impl Kind {
             Convert => ConvertFiles,
             Tasks => TaskManager,
             Services => ServiceManager,
+            Software => PackageManager,
         }
     }
     pub fn title(self) -> &'static str {
@@ -42,6 +45,7 @@ impl Kind {
             Usage => "Filter items…",
             Tasks => "Filter processes, users or PIDs…",
             Services => "Filter services…",
+            Software => "Search packages…",
             Convert => "Source file path…",
             Windows => "Executable path or search Steam games…",
         }
@@ -55,6 +59,7 @@ pub struct Tools {
     export: export::Export,
     tasks: tasks::Monitor,
     services: services::ServicesView,
+    software: software::Store,
 }
 struct Page {
     input: Entity<InputState>,
@@ -80,6 +85,9 @@ impl Tools {
             self.export = Default::default()
         }
         self.pages.remove(&k);
+        if k == Software {
+            self.software = Default::default()
+        }
         if k == Tasks {
             self.tasks = Default::default()
         }
@@ -199,6 +207,7 @@ impl Browser {
                     Windows | Convert => {}
                     Tasks => s.task_filter(cx),
                     Services => s.units_filter(cx),
+                    Software => s.filter_packages(cx),
                 }
                 cx.notify();
             })
@@ -238,6 +247,7 @@ impl Browser {
                 self.export_load(files, w, cx)
             }
             Services if new => self.units_refresh(true, cx),
+            Software if new || path.is_some() => self.software_open(path, cx),
             Windows if new || path.is_some() => self.windows_load(path, w, cx),
             Search | Usage if new || path.is_some() => {
                 let root = path.unwrap_or_else(|| {
@@ -292,6 +302,7 @@ impl Browser {
             "f" if m.control => self.tools.pages[&k]
                 .input
                 .update(cx, |i, cx| i.select_all(w, cx)),
+            "escape" if k == Software && self.software_escape(cx) => {}
             "escape" if k == Services && self.clear_unit_review(cx) => {}
             "escape" if k == Tasks && self.clear_task_review(cx) => {}
             "escape" if !self.tools.pages[&k].text.is_empty() => {
@@ -300,6 +311,7 @@ impl Browser {
                     Search | Usage => self.query_index(k, cx),
                     Tasks => self.task_filter(cx),
                     Services => self.units_filter(cx),
+                    Software => self.filter_packages(cx),
                     _ => {}
                 }
             }
@@ -309,6 +321,7 @@ impl Browser {
                     Windows => self.windows_key(key, w, cx),
                     Tasks => self.task_key(key, w, cx),
                     Services => self.service_key(key, w, cx),
+                    Software => self.package_key(key, w, cx),
                     Convert => self.export_key(key, m.control, w, cx),
                 };
                 if !used {
@@ -359,6 +372,7 @@ impl Browser {
             Windows => self.windows_panel(width, cx),
             Tasks => self.tasks_panel(width, cx),
             Services => self.units_panel(width, cx),
+            Software => self.software_panel(width, cx),
             Convert => self.export_panel(width, cx),
         };
         div()
@@ -560,6 +574,7 @@ impl Browser {
             format!("Command exited with {code} · See terminal")
         };
         match k {
+            Software => self.package_finished(status, cx),
             Services => {
                 self.tools.services.status = status;
                 self.units_refresh(false, cx)

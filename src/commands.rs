@@ -54,6 +54,8 @@ commands! {
 
  Home,"Home folder","house","alt-home";
  Pin,"Toggle bookmark","bookmark","ctrl-d";
+ PackageManager,"Packages","layers","";
+ InstallLocal,"Install package…","layers","";
  TaskManager,"Task manager","pulse","ctrl-shift-escape";
  ServiceManager,"Service manager","server","";
  ConvertFiles,"Convert files…","arrow-left-right","";
@@ -168,6 +170,7 @@ impl Browser {
             Some(_) => &[
                 Open,
                 RestoreTrash,
+                InstallLocal,
                 WindowsOptions,
                 ConvertFiles,
                 OpenArchive,
@@ -798,6 +801,20 @@ impl Browser {
                 w,
                 cx,
             ),
+            PackageManager => self.open_tool(ui::tools::Kind::Software, Side::Tab, None, w, cx),
+            InstallLocal => {
+                if self.available(a) {
+                    self.open_tool(
+                        ui::tools::Kind::Software,
+                        Side::Tab,
+                        self.selected().pop(),
+                        w,
+                        cx,
+                    )
+                } else {
+                    self.message = "Select a local package first".into()
+                }
+            }
             TaskManager => self.open_tool(ui::tools::Kind::Tasks, Side::Tab, None, w, cx),
             ServiceManager => self.open_tool(ui::tools::Kind::Services, Side::Tab, None, w, cx),
             WindowsApps | WindowsOptions => {
@@ -1677,6 +1694,14 @@ impl Cmd {
                 "Tools",
                 "Convert and compress files, crop or trim video and extract audio.",
             ),
+            PackageManager => (
+                "Tools",
+                "Package manager · Discover apps, install software and check for updates.",
+            ),
+            InstallLocal => (
+                "Tools",
+                "Review a local distribution package or Flatpak before installing.",
+            ),
             TaskManager => (
                 "Tools",
                 "Processes, performance, disks, network, startup apps and system information.",
@@ -1822,6 +1847,14 @@ impl Browser {
                             .iter()
                             .all(|p| convert::source(&convert::extension(p)).is_some())
                     }
+            }
+            InstallLocal => {
+                n == 1
+                    && !inside
+                    && t.path != recycle::place()
+                    && t.inspected().is_some_and(|e| {
+                        e.regular && !e.link && distribution::local_backend(&e.path).is_some()
+                    })
             }
             WindowsOptions => n == 1 && !inside && t.inspected().is_some_and(runner::windows),
             OpenArchive => archive,

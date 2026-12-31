@@ -69,6 +69,14 @@ Startup controls XDG desktop entries for your account. Disabling a system entry 
 
 **Service manager** detects systemd, runit and OpenRC. Filter running, enabled or failed services, see recent logs where available, jump to the main process or reveal a definition. Live polling is optional. Review the exact command before running it in the embedded terminal. Enabling a service and starting it are separate systemd actions. OpenRC changes target the default runlevel. For runit, enabling adds a supervised link and disabling only removes a link.
 
+### Packages
+
+Browse installed software, discover apps and check updates for each detected source. The app categories are curated shortcuts within the repository list. Search matches names and available descriptions. For remote searches, type a query and press Enter. Refresh contacts configured Flatpak remotes when their cached summaries are missing.
+
+Supported command-line backends include pacman, APT, DNF, XBPS, Zypper, APK, Portage, rpm-ostree, Flatpak (system and user), Snap, Homebrew, Nix profiles and Guix. AUR builds use paru or yay and should always be reviewed. The foreign package inventory can include manual installs. With checkupdates, Arch online checks use a separate package database. Nix and Guix use profile-wide upgrade previews. Available commands and metadata depend on installed tools and repositories.
+
+You can also right-click a local Arch package, DEB, RPM, Flatpak bundle or reference. Only install files and build scripts you trust. NewFM shows the command before opening it in a terminal. It passes separate arguments to the package tool and leaves dependency resolution, signatures and transaction prompts to that tool.
+
 ### Convert files
 
 Select a file or several files of the same kind and choose **Convert files**. The preview toolbar also converts the specific file on display. Drag on an image or video to crop it. Scrub the timeline and mark the start and end, or type exact times. Select an audio format to extract a soundtrack, or PNG or JPEG for a still at the start time. **Ctrl+Enter** starts the export.

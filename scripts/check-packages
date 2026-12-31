@@ -1,0 +1,41 @@
+# No package installs or updates. The query shim only serves a fixture.
+(
+export HOME="$tmp/package-home" XDG_CONFIG_HOME="$tmp/package-config"
+mkdir -p "$HOME" "$tmp/package-bin" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+cat >"$tmp/package-bin/pacman" <<'MOCK'
+#!/bin/sh
+echo "$*" >> "$HOME/queries"
+case "$1" in
+ -Qs) printf 'local/pencil 2.7-2\n    Pencil drawing tools\nlocal/gimp 3.0\n    Image editor\n' ;;
+ -Ss) printf 'extra/krita 5.2\n    Digital painting and drawing\nextra/inkscape 1.4\n    Vector design\nextra/gimp 3.1 [installed: 3.0]\n    Image editor\n' ;;
+ -Qi|-Si) printf 'Name            : %s\nVersion         : 5.2\nDescription     : Fixture\nInstalled Size  : 4 MiB\n' "$5" ;;
+ -Qu) printf 'gimp 3.0 -> 3.1\n' ;;
+ *) exit 2 ;;
+esac
+MOCK
+chmod +x "$tmp/package-bin/pacman"
+PATH="$tmp/package-bin:$PATH" "$app" "$HOME" >packages.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+pkg_keys(){ wtype -k Shift_L -s 80 "$@" -s 460; }
+pkg_keys -M ctrl -k p -m ctrl -s 200 -d 10 "package manager" -s 200 -k Return
+grim packages.png
+click_at 301 50
+sleep .4
+grim packages-discover.png
+pkg_keys -d 20 krta -s 150 -k Return
+grim packages-selected.png
+cat packages.log
+cat "$HOME/queries"
+grep -q '^-Si .*krita' "$HOME/queries"
+click_at 1320 196
+grim packages-review.png
+pkg_keys -k Escape
+click_at 375 52
+sleep .3
+grim packages-updates.png
+grep -q '^-Qu' "$HOME/queries"
+test "$(wc -l < "$HOME/queries")" -eq 4
+)

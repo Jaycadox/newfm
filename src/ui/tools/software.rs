@@ -1,0 +1,731 @@
+use super::*;
+use crate::distribution::{
+    self as dist, Action, Inventory, Package, Page as Mode, Section, Source,
+};
+use std::collections::VecDeque;
+type Cached = (Source, Mode, String, Arc<Inventory>);
+#[derive(Default)]
+pub(super) struct Store {
+    sources: Vec<Source>,
+    source: Source,
+    mode: Mode,
+    section: Section,
+    list: Arc<Inventory>,
+    visible: Vec<usize>,
+    cache: VecDeque<Cached>,
+    query: String,
+    selected: Option<usize>,
+    details: String,
+    checked: bool,
+    loading: bool,
+    filtering: bool,
+    busy: bool,
+    status: String,
+    error: String,
+    review: Option<(String, runner::Plan)>,
+    read: Arc<()>,
+    filter: Arc<()>,
+    inspect: Arc<()>,
+}
+impl Store {
+    fn explicit(&self) -> bool {
+        self.mode == Mode::Discover && self.source.explicit_search()
+    }
+    fn reset_detail(&mut self) {
+        self.inspect = Arc::new(());
+        self.details.clear();
+        self.selected = None;
+        self.review = None;
+    }
+    fn begin(&mut self, clear: bool) {
+        self.reset_detail();
+        self.read = Arc::new(());
+        self.filter = Arc::new(());
+        self.filtering = false;
+        self.error.clear();
+        self.loading = true;
+        if clear {
+            self.checked = false;
+            self.visible.clear();
+            self.list = Default::default();
+            self.query.clear()
+        }
+    }
+    fn cache(&mut self) {
+        // Cache just the most recent small inventories. Large distribution
+        // catalogues can otherwise consume more memory than the file list.
+        self.cache
+            .retain(|(s, p, q, _)| (*s, *p, q.as_str()) != (self.source, self.mode, &self.query));
+        if self.mode != Mode::Updates && self.list.rows.len() <= 30000 && !self.list.rows.is_empty()
+        {
+            self.cache.push_front((
+                self.source,
+                self.mode,
+                self.query.clone(),
+                self.list.clone(),
+            ));
+            self.cache.truncate(4);
+        }
+    }
+}
+impl Browser {
+    pub(super) fn software_open(&mut self, local: Option<PathBuf>, cx: &mut Context<Self>) {
+        let v = &mut self.tools.software;
+        if v.busy {
+            return;
+        }
+        v.begin(true);
+        let ticket = Arc::downgrade(&v.read);
+        let job = cx.background_executor().spawn(async move {
+            let sources = Source::detect();
+            let install = local.map(|path| {
+                dist::local_plan(&path).map(|(source, plan)| (source, label(&path), plan))
+            });
+            (sources, install)
+        });
+        cx.spawn(async move |view, cx| {
+            let (sources, install) = job.await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let v = &mut s.tools.software;
+                v.sources = sources;
+                v.loading = false;
+                v.mode = Mode::Installed;
+                v.section = Section::All;
+                match install {
+                    Some(Ok((source, name, plan))) => {
+                        v.source = source;
+                        let msg =
+                            format!("Install {name} · Only continue if you trust this package");
+                        v.review = Some((msg, plan));
+                    }
+                    Some(Err(e)) => v.error = format!("{e:#}"),
+                    None => {
+                        if let Some(source) = v.sources.first() {
+                            v.source = *source;
+                            s.packages_load(false, false, cx)
+                        } else {
+                            v.error = "No supported package manager found".into()
+                        }
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn packages_load(&mut self, online: bool, force: bool, cx: &mut Context<Self>) {
+        let v = &mut self.tools.software;
+        let source = v.source;
+        let mode = v.mode;
+        let query = if v.explicit() {
+            self.tools.pages[&Software].text.trim().to_owned()
+        } else {
+            String::new()
+        };
+        v.begin(!force || query != v.query);
+        v.query = query.clone();
+        if v.explicit() && query.is_empty() || source.remote(mode) && !online {
+            v.loading = false;
+            v.query.clear();
+            cx.notify();
+            return;
+        }
+        if !force
+            && let Some((_, _, _, list)) = v
+                .cache
+                .iter()
+                .find(|(s, m, q, _)| (*s, *m, q.as_str()) == (source, mode, &query))
+        {
+            v.list = list.clone();
+            v.loading = false;
+            self.filter_packages(cx);
+            return;
+        }
+        let ticket = Arc::downgrade(&v.read);
+        let job = cx
+            .background_executor()
+            .spawn(async move { dist::load(source, mode, &query, online) });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let v = &mut s.tools.software;
+                v.loading = false;
+                match result {
+                    Ok(list) => {
+                        v.checked = true;
+                        v.list = Arc::new(list);
+                        v.visible.clear();
+                        v.cache();
+                        s.filter_packages(cx)
+                    }
+                    Err(e) => v.error = format!("{e:#}"),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn change_packages(
+        &mut self,
+        source: Source,
+        mode: Mode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let v = &mut self.tools.software;
+        v.source = source;
+        v.mode = mode;
+        v.section = Section::All;
+        v.status.clear();
+        let text = if mode == Mode::Updates {
+            String::new()
+        } else {
+            self.tools.pages[&Software].text.clone()
+        };
+        self.set_tool_input(Software, text, w, cx);
+        self.tools.focus(Software, w, cx);
+        self.packages_load(false, false, cx)
+    }
+    pub(super) fn filter_packages(&mut self, cx: &mut Context<Self>) {
+        let v = &mut self.tools.software;
+        v.reset_detail();
+        v.filter = Arc::new(());
+        let ticket = Arc::downgrade(&v.filter);
+        let list = v.list.clone();
+        let mode = v.mode;
+        let section = v.section;
+        let text = if v.explicit() && v.query == self.tools.pages[&Software].text.trim() {
+            String::new()
+        } else {
+            self.tools.pages[&Software].text.clone()
+        };
+        v.filtering = true;
+        cx.spawn(async move |view, cx| {
+            if !text.is_empty() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(24))
+                    .await
+            }
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let indices = cx
+                .background_executor()
+                .spawn(
+                    async move { dist::filter(&list.rows, section, &text, mode == Mode::Discover) },
+                )
+                .await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let v = &mut s.tools.software;
+                v.filtering = false;
+                v.visible = indices;
+                s.reset_tool_position(Software);
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn select_package(&mut self, index: usize, cx: &mut Context<Self>) {
+        let v = &mut self.tools.software;
+        if v.loading {
+            return;
+        }
+        let Some(&row) = v.visible.get(index) else {
+            return;
+        };
+        let Some(pkg) = v.list.rows.get(row).cloned() else {
+            return;
+        };
+        v.reset_detail();
+        v.selected = Some(row);
+        v.status.clear();
+        self.tools.pages[&Software]
+            .body
+            .set_offset(Default::default());
+        self.tools.pages.get_mut(&Software).unwrap().selected = index;
+        let source = v.source;
+        let ticket = Arc::downgrade(&v.inspect);
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(90))
+                .await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let text = cx
+                .background_executor()
+                .spawn(async move {
+                    dist::details(source, &pkg)
+                        .unwrap_or_else(|e| format!("{}\n\n{e:#}", pkg.information()))
+                })
+                .await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                s.tools.software.details = text;
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn package_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        let v = &mut self.tools.software;
+        if v.busy || v.loading {
+            return;
+        }
+        let source = v.source;
+        let pkg = if matches!(action, Action::Refresh | Action::All) {
+            None
+        } else {
+            v.selected.and_then(|i| v.list.rows.get(i).cloned())
+        };
+        let name = pkg
+            .as_ref()
+            .map(|v| v.name.as_ref())
+            .unwrap_or_else(|| source.name());
+        let mut title = format!("{}  ·  {name}", action.label());
+        if source == Source::Aur && action != Action::Remove {
+            title.push_str("  ·  Community build scripts run as your user. Review the PKGBUILD.")
+        }
+        if source == Source::Ostree {
+            title.push_str("  ·  Deployment may require a restart")
+        }
+        let ticket = Arc::downgrade(&v.inspect);
+        let job = cx
+            .background_executor()
+            .spawn(async move { dist::action_plan(source, action, pkg.as_ref()) });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let v = &mut s.tools.software;
+                match result {
+                    Ok(plan) => v.review = Some((title, plan)),
+                    Err(e) => v.status = format!("{e:#}"),
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    pub(super) fn package_finished(&mut self, status: String, cx: &mut Context<Self>) {
+        let v = &mut self.tools.software;
+        v.busy = false;
+        v.status = status;
+        v.cache.clear();
+        v.mode = Mode::Installed;
+        v.section = Section::All;
+        self.packages_load(false, true, cx)
+    }
+    pub(super) fn software_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let v = &mut self.tools.software;
+        if v.review.take().is_some() {
+            if v.selected.is_none() && v.list.rows.is_empty() {
+                self.packages_load(false, false, cx)
+            }
+        } else if v.selected.is_some() {
+            v.reset_detail()
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+    pub(super) fn package_key(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let v = &self.tools.software;
+        let page = &self.tools.pages[&Software];
+        let len = v.visible.len();
+        match key {
+            "escape" => self.layout_close(Item::Tool(Software), w, cx),
+            "f5" => self.packages_load(true, true, cx),
+            "enter" if v.explicit() && v.query != page.text.trim() => {
+                self.packages_load(true, true, cx)
+            }
+            "up" | "down" | "pageup" | "pagedown" | "enter" if len > 0 => {
+                let pos = page.selected;
+                let i = match key {
+                    "up" => pos.saturating_sub(1),
+                    "down" if v.selected.is_some() => pos + 1,
+                    "pageup" => pos.saturating_sub(15),
+                    "pagedown" => pos + 15,
+                    _ => pos,
+                }
+                .min(len - 1);
+                self.select_package(i, cx);
+                self.scroll_tool_to(Software, i)
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl Browser {
+    pub(super) fn software_panel(&self, width: f32, cx: &Context<Self>) -> Div {
+        let v = &self.tools.software;
+        let page = &self.tools.pages[&Software];
+        let mut root = col();
+        let mut top = bar().flex_wrap();
+        for &mode in Mode::ALL {
+            top = top.child(
+                action(
+                    ("packages-page", mode as usize),
+                    mode.name(),
+                    mode == v.mode,
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.change_packages(s.tools.software.source, mode, w, cx)
+                })),
+            );
+        }
+        top = top.child(panel_input(&page.input).min_w(dp(132.)));
+        if v.explicit() {
+            top = top.child(pill("package-search", "Search", cx, |s, _, cx| {
+                s.packages_load(true, true, cx)
+            }))
+        }
+        top = top.child(
+            glyph(
+                "package-refresh",
+                "refresh-cw",
+                "Refresh package list    F5",
+            )
+            .on_click(cx.listener(|s, _, _, cx| s.packages_load(true, true, cx))),
+        );
+        root = root.child(top);
+        if !v.sources.is_empty() {
+            let mut providers = bar().flex_wrap();
+            for &source in &v.sources {
+                providers = providers.child(
+                    action(
+                        ("packages-source", source as usize),
+                        source.name(),
+                        source == v.source,
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.change_packages(source, s.tools.software.mode, w, cx)
+                    })),
+                );
+            }
+            let count = match v.visible.len() {
+                1 => "1 package".to_string(),
+                n => format!("{n} packages"),
+            };
+            providers = providers.child(div().flex_1()).child(small(if v.loading {
+                "Reading…".to_string()
+            } else if v.filtering {
+                "Filtering…".to_string()
+            } else {
+                count
+            }));
+            root = root.child(providers);
+        }
+        if v.mode == Mode::Discover && !v.explicit() {
+            let mut filters = bar().flex_wrap();
+            for &section in Section::ALL {
+                filters = filters.child(
+                    action(
+                        ("package-type", section as usize),
+                        section.name(),
+                        v.section == section,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.tools.software.section = section;
+                        s.filter_packages(cx)
+                    })),
+                );
+            }
+            root = root.child(filters)
+        }
+        if v.mode == Mode::Updates {
+            let mut actions = bar().flex_wrap().child(pill(
+                "query-upgrades",
+                if v.source.remote(v.mode) || v.source == Source::Pacman || v.source == Source::Dnf
+                {
+                    "Check online"
+                } else {
+                    "Check updates"
+                },
+                cx,
+                |s, _, cx| s.packages_load(true, true, cx),
+            ));
+            if v.source.offers_refresh() {
+                actions = actions.child(pill(
+                    "refresh-index",
+                    Action::Refresh.label(),
+                    cx,
+                    |s, _, cx| s.package_action(Action::Refresh, cx),
+                ))
+            }
+            actions = actions.child(div().flex_1()).child(
+                action("upgrade-all", "Update all", true)
+                    .on_click(cx.listener(|s, _, _, cx| s.package_action(Action::All, cx))),
+            );
+            root = root.child(actions);
+        }
+        if v.explicit() && v.query.is_empty() && !v.loading && v.error.is_empty() {
+            root = root.child(empty_note(format!(
+                "Type a package or app name and press Enter to search {}.",
+                v.source.name()
+            )))
+        }
+        let notice = if !v.error.is_empty() {
+            &v.error
+        } else {
+            &v.list.note
+        };
+        if !notice.is_empty() {
+            root = root.child(
+                bar()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(text_dp(12.))
+                            .text_color(rgb(palette().soft))
+                            .child(notice.clone()),
+                    )
+                    .when(
+                        matches!(v.source, Source::Flatpak | Source::FlatpakUser)
+                            && v.mode == Mode::Discover,
+                        |d| {
+                            d.child(pill("flatpak-refresh", "Refresh", cx, |s, _, cx| {
+                                s.packages_load(true, true, cx)
+                            }))
+                        },
+                    ),
+            );
+        }
+        if !v.status.is_empty() {
+            root = root.child(empty_note(v.status.clone()))
+        }
+        if let Some((title, plan)) = &v.review {
+            root = root.child(command_review(
+                plan,
+                title.clone(),
+                |s, cx| {
+                    s.software_escape(cx);
+                },
+                |s, w, cx| {
+                    let v = &mut s.tools.software;
+                    if let Some((_, p)) = v.review.take() {
+                        v.busy = true;
+                        v.status = "Running in terminal…".into();
+                        s.run_reviewed(Software, p, w, cx)
+                    }
+                },
+                cx,
+            ))
+        }
+        let selected = v.selected.and_then(|i| v.list.rows.get(i));
+        let side = if width >= 735. && selected.is_some() {
+            (width * 0.43).clamp(350., 595.)
+        } else {
+            0.
+        };
+        let room = width - side;
+        let mut list = col().flex_1().min_h_0().min_w_0();
+        if v.visible.is_empty()
+            && !v.filtering
+            && !v.loading
+            && v.error.is_empty()
+            && v.review.is_none()
+            && v.list.note.is_empty()
+            && !v.explicit()
+        {
+            let msg = match v.mode {
+                Mode::Installed if page.text.is_empty() => "No installed packages in this source.",
+                Mode::Updates if !v.checked && v.source.remote(v.mode) => {
+                    "Check online to see available updates."
+                }
+                Mode::Updates if v.list.rows.is_empty() => "No updates reported by this source.",
+                _ => "No matching packages.",
+            };
+            list = list.child(empty_note(msg))
+        }
+        list = list.child(
+            self.tool_list(Software, v.visible.len(), cx, move |s, i, _, cx| {
+                s.package_row(i, room, cx)
+            }),
+        );
+        if let Some(p) = selected {
+            let detail = self.package_detail(p, cx);
+            if side > 0. {
+                root.child(
+                    row().flex_1().items_stretch().min_h_0().child(list).child(
+                        detail
+                            .w(dp(side))
+                            .border_l_1()
+                            .border_color(rgb(palette().line)),
+                    ),
+                )
+            } else {
+                root.child(list).child(
+                    detail
+                        .h(relative(0.52))
+                        .border_t_1()
+                        .border_color(rgb(palette().line)),
+                )
+            }
+        } else {
+            root.child(list)
+        }
+    }
+    fn package_row(&self, i: usize, width: f32, cx: &Context<Self>) -> AnyElement {
+        let v = &self.tools.software;
+        let Some(&idx) = v.visible.get(i) else {
+            return div().into_any_element();
+        };
+        let Some(p) = v.list.rows.get(idx) else {
+            return div().into_any_element();
+        };
+        let selected = Some(idx) == v.selected;
+        let section = dist::category(&p.name.to_ascii_lowercase());
+        let color = match section {
+            Section::Media => 0xda8fa8,
+            Section::Office => 0x6aafed,
+            Section::Utilities => 0xe2a251,
+            Section::Games => 0x9595ed,
+            Section::Development => 0x49be9a,
+            Section::Internet => 0x54c2d0,
+            Section::Graphics => 0xc888f8,
+            _ => palette().soft,
+        };
+        row()
+            .id(("pkg-row", i))
+            .w(dp(width))
+            .h(dp(29.))
+            .overflow_hidden()
+            .px_2()
+            .gap_2()
+            .cursor_pointer()
+            .when(selected, |d| d.bg(self.tint()))
+            .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
+            .child(icon(section.icon(), 15., color))
+            .child(
+                div()
+                    .w(dp((width * 0.31).max(115.).min(290.)))
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(p.name.to_string()),
+            )
+            .when(width >= 535., |d| {
+                d.child(small(p.summary.to_string()).flex_1().min_w_0())
+            })
+            .when(width < 535., |d| d.child(div().flex_1()))
+            .when(width >= 820. && v.mode == Mode::Discover, |d| {
+                d.child(small(p.repo.to_string()).w(dp(91.)))
+            })
+            .when(v.mode == Mode::Discover && p.installed, |d| {
+                d.child(icon("check", 14., 0x47b999))
+            })
+            .child(
+                small(p.version_label())
+                    .w(dp(if width > 670. {
+                        200.
+                    } else {
+                        (width * 0.36).min(155.)
+                    }))
+                    .text_right(),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| s.select_package(i, cx)))
+            .into_any_element()
+    }
+    fn package_detail(&self, p: &Package, cx: &Context<Self>) -> Div {
+        let v = &self.tools.software;
+        let name = p.name.to_string();
+        let mut detail = col().min_h_0().overflow_hidden().child(
+            bar()
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.clone()),
+                )
+                .child(glyph("copy-package", "copy", "Copy package name").on_click(
+                    move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())),
+                ))
+                .child(
+                    glyph("close-package", "x", "Close details").on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.tools.software.reset_detail();
+                            cx.notify()
+                        },
+                    )),
+                ),
+        );
+        let mut actions = bar().flex_wrap().child(small(p.version_label()).flex_1());
+        for a in p.actions(v.source, v.mode) {
+            actions = actions.child(
+                action(
+                    ("package-action", a as usize),
+                    a.label(),
+                    matches!(a, Action::Install | Action::Upgrade),
+                )
+                .when(a == Action::Remove, |d| d.text_color(rgb(0xf17b6e)))
+                .on_click(cx.listener(move |s, _, _, cx| s.package_action(a, cx))),
+            )
+        }
+        detail = detail.child(actions);
+        let mut body = col().p_2().gap_1();
+        if !p.summary.is_empty() {
+            body = body.child(div().flex_shrink_0().child(p.summary.to_string()))
+        }
+        let mut labels = HashSet::new();
+        for (j, line) in v.details.lines().enumerate() {
+            let text = line.trim();
+            if text.is_empty() || text == &*p.name || text == &*p.version || text == &*p.summary {
+                continue;
+            }
+            if let Some((key, value)) = text.split_once(':')
+                && key.len() < 30
+                && !key.contains('/')
+                && !value.trim().is_empty()
+                && labels.insert(key)
+            {
+                body = body.child(copyable(
+                    ("pkg-field", j),
+                    key.trim().into(),
+                    value.trim().into(),
+                    cx,
+                ))
+            } else {
+                body = body.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(text_dp(12.))
+                        .text_color(rgb(palette().soft))
+                        .child(text.to_string()),
+                )
+            }
+        }
+        if !v.details.is_empty() {
+            let copy = v.details.clone();
+            body = body.child(pill("copy-details", "Copy details", cx, move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+            }))
+        }
+        detail.child(self.tool_scroll(Software, body, cx))
+    }
+}

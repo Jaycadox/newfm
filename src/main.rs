@@ -8,6 +8,7 @@ mod commands;
 mod convert;
 mod create;
 mod database;
+mod distribution;
 mod doctor;
 mod editor;
 mod executable;

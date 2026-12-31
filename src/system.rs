@@ -34,11 +34,11 @@ pub fn query(
     ok: &[i32],
 ) -> Result<String> {
     let mut cmd = command(program)?;
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
-    let (status, data) = helper::run(&mut cmd, Duration::from_secs(seconds), limit)
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (status, data, errors) = helper::capture(&mut cmd, Duration::from_secs(seconds), limit)
         .with_context(|| format!("{program} · query did not finish"))?;
     if !status.code().is_some_and(|n| ok.contains(&n)) {
-        let message = String::from_utf8_lossy(&data);
+        let message = String::from_utf8_lossy(if errors.is_empty() { &data } else { &errors });
         let detail = message
             .lines()
             .find(|s| !s.trim().is_empty())

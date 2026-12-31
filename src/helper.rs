@@ -91,23 +91,31 @@ fn finish(child: &mut Child, pid: Pid, deadline: Instant) -> io::Result<ExitStat
     }
 }
 
-pub(crate) fn run(
+pub(crate) fn capture(
     cmd: &mut Command,
     budget: Duration,
     limit: usize,
-) -> io::Result<(ExitStatus, Vec<u8>)> {
+) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let deadline = Instant::now() + budget;
     let mut child = cmd.process_group(0).spawn()?;
     let pid = Pid::from_raw(child.id() as i32).unwrap();
     let result = (|| {
-        let data = if let Some(pipe) = child.stdout.take() {
-            drain(pipe, limit, deadline)?
-        } else if let Some(pipe) = child.stderr.take() {
-            drain(pipe, limit, deadline)?
-        } else {
-            vec![]
+        let (data, errors) = match (child.stdout.take(), child.stderr.take()) {
+            (Some(out), Some(err)) => std::thread::scope(|scope| -> io::Result<_> {
+                let errors = scope.spawn(move || drain(err, 256 << 10, deadline));
+                let data = drain(out, limit, deadline)?;
+                Ok((
+                    data,
+                    errors
+                        .join()
+                        .map_err(|_| io::Error::other("failed to read diagnostics"))??,
+                ))
+            })?,
+            (Some(pipe), None) => (drain(pipe, limit, deadline)?, vec![]),
+            (None, Some(pipe)) => (drain(pipe, limit, deadline)?, vec![]),
+            _ => Default::default(),
         };
-        Ok((finish(&mut child, pid, deadline)?, data))
+        Ok((finish(&mut child, pid, deadline)?, data, errors))
     })();
     if result.is_err() {
         // Signal before reaping, while the child still owns the group ID.
@@ -118,6 +126,9 @@ pub(crate) fn run(
     result
 }
 
+fn run(cmd: &mut Command, budget: Duration, limit: usize) -> io::Result<(ExitStatus, Vec<u8>)> {
+    capture(cmd, budget, limit).map(|(status, data, _)| (status, data))
+}
 pub fn output(cmd: &mut Command, seconds: u64, limit: usize) -> Option<Vec<u8>> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
