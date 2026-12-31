@@ -126,19 +126,10 @@ pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
             ]),
         20 << 20,
     )?;
-    let max_level = |data: &[u8]| {
-        data.chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
-            .max()
-    };
-    let peak = f32::from(max_level(&pcm)?.max(32));
-    let samples = pcm.len() / 2;
+    let bars = envelope(&pcm)?;
     let mut im = image::RgbaImage::new(960, 288);
-    for i in 0..240 {
-        let a = samples * i / 240;
-        let b = (samples * (i + 1) / 240).max(a + 1);
-        let level = f32::from(max_level(&pcm[2 * a..2 * b])?) / peak;
-        let h = 2 + (level.sqrt() * 137.) as u32;
+    for (i, level) in bars.into_iter().enumerate() {
+        let h = 2 + (level * 120.) as u32;
         for y in (144 - h)..(144 + h) {
             let t = i as f32 / 240.;
             let c = image::Rgba([
@@ -153,6 +144,28 @@ pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
         }
     }
     im.save(dst).ok()
+}
+
+fn envelope(pcm: &[u8]) -> Option<[f32; 240]> {
+    let samples = pcm.len() / 2;
+    if samples == 0 {
+        return None;
+    }
+    let mut bars = [0.; 240];
+    for (i, bar) in bars.iter_mut().enumerate() {
+        let a = samples * i / 240;
+        let b = (samples * (i + 1) / 240).max(a + 1);
+        let mut power = 0.;
+        let mut peak = 0f32;
+        for v in pcm[2 * a..2 * b].chunks_exact(2) {
+            let x = i16::from_le_bytes([v[0], v[1]]).unsigned_abs() as f32;
+            power += x * x;
+            peak = peak.max(x);
+        }
+        *bar = 0.8 * (power / (b - a) as f32).sqrt() + 0.2 * peak;
+    }
+    let max = bars.iter().copied().fold(256f32, f32::max);
+    Some(bars.map(|x| x / max))
 }
 
 #[derive(Default)]

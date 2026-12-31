@@ -11,6 +11,7 @@ use std::{
 type Key = (PathBuf, i64);
 
 pub struct Probes {
+    ticks: std::collections::HashMap<PathBuf, Instant>,
     ready: RefCell<lru::LruCache<Key, Option<Arc<Detected>>>>,
     pending: RefCell<HashSet<Key>>,
     queue: async_channel::Sender<(Key, bool)>,
@@ -198,7 +199,7 @@ fn candidate(e: &Entry) -> bool {
         )
 }
 
-fn set_execute(path: &Path, stamp: i64, enable: bool) -> Result<i64> {
+fn set_execute(path: &Path, stamp: i64) -> Result<i64> {
     ensure!(prefetch::local(path), "File is no longer on a local SSD");
     let (file, magic) = header(path)?;
     let meta = file.metadata()?;
@@ -207,11 +208,8 @@ fn set_execute(path: &Path, stamp: i64, enable: bool) -> Result<i64> {
         "File changed. Refresh and retry."
     );
     let mode = meta.permissions().mode();
-    ensure!(
-        mode & 0o6111 == if enable { 0 } else { 0o100 },
-        "Permissions changed"
-    );
-    file.set_permissions(fs::Permissions::from_mode(mode ^ 0o100))?;
+    ensure!(mode & 0o6111 == 0, "Permissions changed");
+    file.set_permissions(fs::Permissions::from_mode(mode | 0o100))?;
     Ok(files::stamp(&file.metadata()?))
 }
 
@@ -256,6 +254,7 @@ impl Probes {
         })
         .detach();
         Self {
+            ticks: Default::default(),
             ready: RefCell::new(lru::LruCache::new(4096.try_into().unwrap())),
             pending: Default::default(),
             queue,
@@ -283,28 +282,26 @@ impl Probes {
         self.get(e, false)
             .map_or_else(|| e.kind(), |v| v.label.clone())
     }
+    pub fn tick(&self, path: &Path) -> Option<f32> {
+        self.ticks
+            .get(path)
+            .map(|time| ((0.85 - time.elapsed().as_secs_f32()) / 0.35).clamp(0., 1.))
+    }
     pub fn toggle(&self, e: &Entry) -> Option<bool> {
         if !candidate(e) || !self.get(e, false)?.elf {
             return None;
         }
         match e.mode & 0o6111 {
             0 => Some(false),
-            0o100 => Some(true),
             _ => None,
         }
     }
 }
 
 impl Browser {
-    pub fn change_execute(
-        &mut self,
-        path: PathBuf,
-        stamp: i64,
-        enable: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn change_execute(&mut self, path: PathBuf, stamp: i64, cx: &mut Context<Self>) {
         let task = cx.background_executor().spawn(async move {
-            let result = set_execute(&path, stamp, enable);
+            let result = set_execute(&path, stamp);
             (path, result)
         });
         cx.spawn(async move |view, cx| {
@@ -312,12 +309,32 @@ impl Browser {
             let _ = view.update(cx, |s, cx| {
                 match result {
                     Ok(_) => {
-                        s.message = if enable {
-                            "Executable enabled"
-                        } else {
-                            "Execute permission removed"
-                        }
-                        .into();
+                        let key = path.clone();
+                        s.probes.ticks.insert(key.clone(), Instant::now());
+                        cx.spawn(async move |view, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(500))
+                                .await;
+                            loop {
+                                if !view
+                                    .update(cx, |s, cx| {
+                                        cx.notify();
+                                        if s.probes.tick(&key).unwrap_or_default() > 0. {
+                                            return true;
+                                        }
+                                        s.probes.ticks.remove(&key);
+                                        false
+                                    })
+                                    .unwrap_or(false)
+                                {
+                                    break;
+                                }
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(16))
+                                    .await;
+                            }
+                        })
+                        .detach();
                     }
                     Err(err) => s.message = err.to_string(),
                 }

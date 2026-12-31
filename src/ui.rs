@@ -1175,6 +1175,9 @@ impl Browser {
                     palette().row_line
                 }))
             })
+            .when(!selected && e.regular && e.mode & 0o111 != 0, |d| {
+                d.bg(rgba((self.accent() << 8) | 0x1c))
+            })
             .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
             .when(selected, |d| {
                 d.when(t.cursor == Some(j), |d| d.text_color(rgb(0xffffff)))
@@ -1292,7 +1295,8 @@ impl Browser {
         } else {
             None
         };
-        let permission = self.probes.toggle(e);
+        let tick = self.probes.tick(&e.path);
+        let permission = tick.map(|_| true).or_else(|| self.probes.toggle(e));
         let hover_entry = prefetch::hover(hover.clone(), hover_path, Some((i, j)));
         let execute = permission
             .filter(|&enabled| {
@@ -1306,18 +1310,27 @@ impl Browser {
                             self.active == i && self.focus.is_focused(w)
                         })
             })
-            .map(|enabled| {
+            .map(|_| {
                 let view = source.clone();
                 let path = e.path.clone();
                 let stamp = e.stamp;
                 let theme = palette();
-                let ink = if !enabled {
-                    theme.text
-                } else if theme.light {
-                    0x116546
-                } else {
-                    0x78dabb
-                };
+                if let Some(alpha) = tick {
+                    let ink = if selected {
+                        0xffffff
+                    } else if theme.light {
+                        0x116546
+                    } else {
+                        0x78dabb
+                    };
+                    return row()
+                        .id("exec-ok")
+                        .justify_center()
+                        .size(dp(19.))
+                        .opacity(alpha)
+                        .child(icon("check", 16., ink));
+                }
+                let ink = theme.text;
                 let compact = if t.grid {
                     width / units(1.) / (self.columns(w, i) as f32) < 140.
                 } else {
@@ -1341,29 +1354,18 @@ impl Browser {
                         d.bg(rgb(if selected { theme.bg } else { self.accent() }))
                             .text_color(rgb(if selected { ink } else { 0xffffff }))
                     })
-                    .when(enabled, |d| {
-                        d.child(icon("check", if compact { 12. } else { 14. }, ink))
-                    })
-                    .child(if enabled {
-                        "Executable"
-                    } else if compact {
+                    .child(if compact {
                         "Allow exec"
                     } else {
                         "Make executable"
                     })
-                    .tooltip(move |w, cx| {
-                        gpui::component::tooltip::Tooltip::new(if enabled {
-                            "Remove execute permission"
-                        } else {
-                            "Make executable for your user"
-                        })
-                        .build(w, cx)
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Make executable for your user")
+                            .build(w, cx)
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |s, cx| {
-                            s.change_execute(path.clone(), stamp, !enabled, cx)
-                        });
+                        let _ = view.update(cx, |s, cx| s.change_execute(path.clone(), stamp, cx));
                         cx.stop_propagation()
                     })
             });
@@ -1905,7 +1907,10 @@ impl Browser {
                             list,
                             cx,
                         ))
-                        .child(Scrollbar::vertical(handle))
+                        .child(
+                            Scrollbar::vertical(handle)
+                                .id(SharedString::from(format!("scroll-{i}-{}", section.key))),
+                        )
                         .when(section.key == "pins", |d| {
                             d.child(
                                 div()
