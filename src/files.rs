@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::os::unix::fs::symlink;
 use std::{
     fs, io,
-    os::unix::fs::{MetadataExt, symlink},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
@@ -363,25 +365,10 @@ fn move_new(src: &Path, dst: &Path) -> Result<()> {
     .map_err(io::Error::from)?;
     Ok(())
 }
+#[cfg(test)]
 fn copy_new(src: &Path, dst: &Path) -> Result<()> {
-    let m = src.symlink_metadata()?;
-    if m.is_symlink() {
-        symlink(fs::read_link(src)?, dst)?
-    } else if m.is_dir() {
-        fs::create_dir(dst)?;
-        for item in fs::read_dir(src)? {
-            let item = item?;
-            copy_new(&item.path(), &dst.join(item.file_name()))?
-        }
-        fs::set_permissions(dst, m.permissions())?;
-    } else {
-        ensure!(m.is_file(), "Cannot copy a special file");
-        let mut input = fs::File::open(src)?;
-        let mut output = fs::File::create_new(dst)?;
-        io::copy(&mut input, &mut output)?;
-        output.set_permissions(m.permissions())?;
-    }
-    Ok(())
+    let mut buf = vec![0; 1024 * 1024];
+    crate::transfer::Progress::default().copy(src, dst, &mut buf)
 }
 impl Operation {
     pub fn run(self) -> Result<()> {
@@ -427,6 +414,9 @@ impl Operation {
             }
             Self::Paste(paths, dir, cut) => {
                 let dir = dir.canonicalize()?;
+                if !cut {
+                    return crate::transfer::Progress::default().run(&paths, &dir);
+                }
                 for src in paths {
                     let dst = dir.join(src.file_name().context("Missing name")?);
                     if src.symlink_metadata()?.is_dir() {
@@ -435,12 +425,8 @@ impl Operation {
                             "Cannot put a folder inside itself"
                         )
                     }
-                    if cut {
-                        move_new(&src, &dst)
-                    } else {
-                        copy_new(&src, &dst)
-                    }
-                    .with_context(|| format!("Cannot transfer {}", src.display()))?;
+                    move_new(&src, &dst)
+                        .with_context(|| format!("Cannot transfer {}", src.display()))?;
                 }
             }
         }

@@ -9,6 +9,7 @@ mod storage;
 mod terminal;
 mod text;
 mod thumbs;
+mod transfer;
 mod ui;
 mod video;
 use commands::*;
@@ -212,6 +213,7 @@ struct Browser {
     volumes: Vec<storage::Volume>,
     storage_refresh: std::sync::mpsc::Sender<()>,
     storage_note: String,
+    transfer: Option<transfer::Transfer>,
     busy: bool,
     thumbs: thumbs::Thumbs,
     cache: VecDeque<CachedDirectory>,
@@ -464,6 +466,7 @@ impl Browser {
             volumes: vec![],
             storage_refresh: Self::watch_storage(cx),
             storage_note: String::new(),
+            transfer: None,
             busy: false,
             thumbs,
             cache: Default::default(),
@@ -753,15 +756,39 @@ impl Browser {
         }
         self.busy = true;
         self.message = "Working…".into();
-        let task = cx.background_executor().spawn(async move { op.run() });
+        self.storage_note.clear();
+        let copy = self.begin_transfer(&op, cx);
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            if let (Some(progress), Operation::Paste(paths, dir, false)) = (&copy, &op) {
+                let result = progress.run(paths, dir).map(|_| progress.message());
+                (result, true)
+            } else {
+                (op.run().map(|_| "Done".to_string()), false)
+            }
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, copy) = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                let ok = result.is_ok();
                 s.message = match result {
-                    Ok(()) => "Done".into(),
+                    Ok(msg) => msg,
                     Err(e) => format!("{e:#}"),
                 };
+                s.storage_note.clear();
+                if copy {
+                    let _ = s.storage_refresh.send(());
+                    if let Some(t) = &mut s.transfer {
+                        t.sample();
+                        if ok {
+                            s.transfer = None
+                        } else {
+                            t.outcome = Some((s.message.clone(), false))
+                        }
+                    }
+                }
+                cx.notify();
                 if s.folder_preview.is_some() {
                     s.load_target(None, true, cx)
                 }

@@ -1739,6 +1739,9 @@ impl Render for Browser {
                     ),
             );
         }
+        if let Some(t) = &self.transfer {
+            root = root.child(self.copy_panel(t, w, cx))
+        }
         if let Some(a) = self.dialog
             && !matches!(a, Rename | File | Folder)
         {
@@ -3974,5 +3977,118 @@ impl Browser {
             );
         }
         r.child(end)
+    }
+}
+impl Browser {
+    fn copy_panel(&self, t: &transfer::Transfer, w: &Window, cx: &Context<Self>) -> Div {
+        let (title, detail, fraction) = t.status();
+        let error = t.outcome.is_some();
+        let color = if error { 0xff947d } else { 0x59c3e8 };
+        let mut panel = col()
+            .absolute()
+            .right(px(12.))
+            .bottom(px(36.))
+            .w(px((f32::from(w.viewport_size().width) - 24.).min(390.)))
+            .bg(rgb(0x1d2021))
+            .rounded(px(6.))
+            .shadow_lg()
+            .border_1()
+            .border_color(rgb(LINE))
+            .occlude()
+            .px_3()
+            .pb_2()
+            .gap_1();
+        let mut header = row()
+            .h(px(31.))
+            .gap_2()
+            .child(icon("copy", 15., color))
+            .child(div().flex_1().truncate().child(if error {
+                "Copy stopped".to_owned()
+            } else {
+                title.clone()
+            }));
+        if !error {
+            header = header.child(
+                button("collapse-copy")
+                    .child(icon(if t.collapsed { "plus" } else { "minus" }, 15., SOFT))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            if let Some(t) = &mut s.transfer {
+                                t.collapsed = !t.collapsed;
+                                cx.notify()
+                            }
+                        }),
+                    ),
+            );
+        }
+        header = header.child(
+            button("stop-copy")
+                .child(icon("x", 14., SOFT))
+                .tooltip(move |w, cx| {
+                    gpui::component::tooltip::Tooltip::new(if error {
+                        "Dismiss"
+                    } else {
+                        "Cancel copy · Completed items will be kept"
+                    })
+                    .build(w, cx)
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        if let Some(t) = &s.transfer {
+                            if t.outcome.is_some() {
+                                s.transfer = None
+                            } else {
+                                t.cancel()
+                            }
+                        }
+                        cx.notify()
+                    }),
+                ),
+        );
+        panel = panel.child(header);
+        if error {
+            return panel.child(div().text_color(rgb(color)).child(title));
+        }
+        if !t.collapsed {
+            let rates = t.rates.clone();
+            let peak = rates.iter().copied().fold(1f32, f32::max);
+            panel = panel
+                .child(small(t.destination.clone()))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, w, _| {
+                            let mut line = PathBuilder::stroke(px(1.6));
+                            let step = f32::from(bounds.size.width) / 79.;
+                            for (i, rate) in rates.iter().enumerate() {
+                                let at = bounds.origin
+                                    + point(
+                                        px(i as f32 * step),
+                                        px(2.
+                                            + (1. - rate / peak)
+                                                * (f32::from(bounds.size.height) - 4.)),
+                                    );
+                                if i == 0 {
+                                    line.move_to(at)
+                                } else {
+                                    line.line_to(at)
+                                }
+                            }
+                            if rates.len() > 1
+                                && let Ok(path) = line.build()
+                            {
+                                w.paint_path(path, rgb(color))
+                            }
+                        },
+                    )
+                    .w_full()
+                    .h(px(45.))
+                    .bg(rgb(BG)),
+                )
+                .child(small(detail).text_color(rgb(TEXT)));
+        }
+        panel.child(meter(fraction, color, 5.))
     }
 }
