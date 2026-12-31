@@ -81,10 +81,22 @@ fn font_face() -> Result<&'static FontArc> {
     if let Some(f) = FONT.get() {
         return Ok(f);
     }
-    let out = Command::new("fc-match")
-        .args(["-f", "%{file}", "sans-serif:style=Bold"])
-        .output()?;
-    let f = FontArc::try_from_vec(fs::read(String::from_utf8(out.stdout)?)?)?;
+    use resvg::usvg::fontdb::{Family, Query, Weight};
+    let db = crate::typefaces::database();
+    let id = db
+        .query(&Query {
+            families: &[Family::SansSerif],
+            weight: Weight::BOLD,
+            ..Default::default()
+        })
+        .or_else(|| db.faces().next().map(|f| f.id))
+        .context("No system fonts available")?;
+    let f = db
+        .with_face_data(id, |data, index| {
+            ab_glyph::FontVec::try_from_vec_and_index(data.to_vec(), index)
+        })
+        .context("Cannot read annotation font")??
+        .into();
     Ok(FONT.get_or_init(|| f))
 }
 fn blend(im: &mut RgbaImage, x: i32, y: i32, c: u32, a: f32) {

@@ -6,7 +6,6 @@ use std::{
     fs, io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
     time::SystemTime,
 };
@@ -585,12 +584,10 @@ impl Operation {
             Self::Rename(a, b) => move_new(a, b)?,
             Self::Trash(paths) => {
                 for p in paths {
-                    let out = Command::new("gio").arg("trash").arg("--").arg(p).output()?;
-                    ensure!(
-                        out.status.success(),
-                        "{}",
-                        String::from_utf8_lossy(&out.stderr)
-                    )
+                    use gio::prelude::FileExt;
+                    gio::File::for_path(p)
+                        .trash(gio::Cancellable::NONE)
+                        .with_context(|| format!("Cannot move {} to trash", p.display()))?;
                 }
             }
             Self::Paste(paths, dir, cut) => {

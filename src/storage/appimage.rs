@@ -71,10 +71,31 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
         reader.limits(limits);
         return Some(reader.decode().ok()?.thumbnail(192, 192).into_rgba8());
     }
+    raster_svg(std::str::from_utf8(bytes).ok()?, 192, true)
+}
+
+pub(crate) fn raster_svg(svg: &str, edge: u32, square: bool) -> Option<image::RgbaImage> {
     let mut opt = resvg::usvg::Options::default();
     opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    opt.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
-    let svg = std::str::from_utf8(bytes).ok()?;
+    opt.image_href_resolver.resolve_data = Box::new(move |_, bytes, _| {
+        use resvg::usvg::ImageKind;
+        if square || bytes.len() > 4 << 20 {
+            return None;
+        }
+        let reader = image::ImageReader::new(Cursor::new(&**bytes))
+            .with_guessed_format()
+            .ok()?;
+        let format = reader.format()?;
+        let (w, h) = reader.into_dimensions().ok()?;
+        if u64::from(w) * u64::from(h) > 4_000_000 {
+            return None;
+        }
+        match format {
+            image::ImageFormat::Png => Some(ImageKind::PNG(bytes)),
+            image::ImageFormat::Jpeg => Some(ImageKind::JPEG(bytes)),
+            _ => None,
+        }
+    });
     if svg.contains("<text") {
         opt.fontdb = crate::typefaces::database();
         opt.font_family = opt
@@ -84,15 +105,23 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     }
     let tree = resvg::usvg::Tree::from_str(svg, &opt).ok()?;
     let size = tree.size();
-    let scale = 192. / size.width().max(size.height());
-    let mut pix = resvg::tiny_skia::Pixmap::new(192, 192)?;
+    let scale = edge as f32 / size.width().max(size.height());
+    let dim = |n: f32| {
+        if square {
+            edge
+        } else {
+            (n * scale).round().clamp(1., edge as f32) as u32
+        }
+    };
+    let (w, h) = (dim(size.width()), dim(size.height()));
+    let mut pix = resvg::tiny_skia::Pixmap::new(w, h)?;
     let transform = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(
-        (192. - size.width() * scale) / 2.,
-        (192. - size.height() * scale) / 2.,
+        (w as f32 - size.width() * scale) / 2.,
+        (h as f32 - size.height() * scale) / 2.,
     );
     resvg::render(&tree, transform, &mut pix.as_mut());
-    Some(image::RgbaImage::from_fn(192, 192, |x, y| {
-        let c = pix.pixels()[(y * 192 + x) as usize].demultiply();
+    Some(image::RgbaImage::from_fn(w, h, |x, y| {
+        let c = pix.pixels()[(y * w + x) as usize].demultiply();
         image::Rgba([c.red(), c.green(), c.blue(), c.alpha()])
     }))
 }

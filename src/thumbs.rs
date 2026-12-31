@@ -1,4 +1,5 @@
 //! Fixed worker count, bounded backlog and decoded cache. Only visible rows ask for work.
+mod native;
 use crate::files::{Entry, xdg};
 use crate::{media, model};
 use async_channel::{Receiver, Sender};
@@ -337,10 +338,6 @@ fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
 // Poppler writes RGB directly into a bounded pipe. Don't encode a PNG in
 // Poppler and then open and decode it again before the first paint.
 fn pdf_page(pdf: &Path, page: u32, edge: u32, dst: &Path) -> Thumb {
-    use image::{
-        ImageEncoder,
-        codecs::png::{CompressionType, FilterType, PngEncoder},
-    };
     let data = media::output(
         Command::new("timeout")
             .args([
@@ -358,27 +355,9 @@ fn pdf_page(pdf: &Path, page: u32, edge: u32, dst: &Path) -> Thumb {
     let rgb = image::load_from_memory_with_format(&data, image::ImageFormat::Pnm)
         .ok()?
         .into_rgb8();
-    if let Some(root) = dst.parent()
-        && let Ok(mut tmp) = tempfile::NamedTempFile::new_in(root)
-    {
-        let encoder = PngEncoder::new_with_quality(
-            tmp.as_file_mut(),
-            CompressionType::Fast,
-            FilterType::NoFilter,
-        );
-        if encoder
-            .write_image(
-                &rgb,
-                rgb.width(),
-                rgb.height(),
-                image::ExtendedColorType::Rgb8,
-            )
-            .is_ok()
-        {
-            let _ = tmp.persist(dst);
-        }
-    }
-    render(image::DynamicImage::ImageRgb8(rgb).into_rgba8())
+    let rgba = image::DynamicImage::ImageRgb8(rgb).into_rgba8();
+    native::cache(dst, &rgba);
+    render(rgba)
 }
 
 fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
@@ -389,6 +368,12 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
     }
     let size = edge.to_string();
     let dst = root.join(format!("{}.png", j.key));
+    if !dst.exists()
+        && let Some(im) = native::decode(&j.path, j.format, edge)
+    {
+        native::cache(&dst, &im);
+        return render(im);
+    }
     // Coalesce simultaneous waveform requests without blocking other tracks.
     static WAVES: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
     let guard = (matches!(j.format, "audio" | "package") && !dst.exists())
@@ -396,6 +381,18 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
     if !dst.exists() {
         let tmp = dst.with_extension(format!("{}.tmp.png", std::process::id()));
         let ext = j.path.extension()?.to_str()?.to_lowercase();
+        let embedded = match j.format {
+            "document" if media::book(&ext) => Some(media::cover(&j.path, &ext, j.page, edge)?),
+            "embedded" => Some(media::embedded(&j.path, &ext, edge)?),
+            "document" if edge == 320 && media::office(&ext) => {
+                media::embedded(&j.path, &ext, edge)
+            }
+            _ => None,
+        };
+        if let Some(im) = embedded {
+            native::cache(&dst, &im);
+            return render(im);
+        }
         let custom = match j.format {
             "audio" => Some(media::waveform(&j.path, &tmp)),
             "font" => Some(media::specimen(&j.path, &tmp, edge)),
@@ -403,17 +400,6 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
                 Some(crate::packages::icon(&j.path, &ext).and_then(|im| im.save(&tmp).ok()))
             }
             "pe" => Some(windows_icon(&j.path).and_then(|im| im.save(&tmp).ok())),
-            "document" if media::book(&ext) => {
-                Some(media::cover(&j.path, &ext, j.page, &tmp, edge))
-            }
-            "embedded" => Some(media::embedded(&j.path, &ext, &tmp, edge)),
-            "document"
-                if edge == 320
-                    && media::office(&ext)
-                    && media::embedded(&j.path, &ext, &tmp, edge).is_some() =>
-            {
-                Some(Some(()))
-            }
             _ => None,
         };
         if let Some(done) = custom {
@@ -429,11 +415,7 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
                         .arg("-o")
                         .arg(&tmp);
                 }
-                "svg" => {
-                    cmd.args(["rsvg-convert", "-a", "-w", &size, "-h", &size, "-o"])
-                        .arg(&tmp)
-                        .stdin(fs::File::open(&j.path).ok()?);
-                }
+                "svg" => return None,
                 "document" => {
                     let pdf = media::document(&j.path, j.stamp, &ext)?;
                     return pdf_page(&pdf, j.page, edge, &dst);

@@ -1,5 +1,7 @@
 //! Helpers used only by preview workers. Do not launch external tools from render().
+mod archive;
 use super::*;
+pub(crate) use archive::{cover, embedded, listing};
 use std::{io::Read, path::Path, process::Stdio};
 
 pub fn audio(ext: &str) -> bool {
@@ -85,17 +87,6 @@ pub fn output(cmd: &mut Command, limit: usize) -> Option<Vec<u8>> {
     }
     child.wait().ok()?.success().then_some(buf)
 }
-pub fn extract(path: &Path, member: &str, max: usize) -> Option<Vec<u8>> {
-    output(
-        Command::new("timeout")
-            .args(["5s", "bsdtar", "-xOf"])
-            .arg(path)
-            .arg("--")
-            .arg(member),
-        max,
-    )
-}
-
 // Rectify before resampling so high frequencies still contribute to the
 // envelope. Store hundreds of values per second rather than full-rate PCM.
 pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
@@ -229,7 +220,7 @@ impl Inspector {
                     audio_info(&path).map(|info| (info, 1.))
                 } else if book(&ext) {
                     Some((
-                        (book_pages(&path, &ext)?.len() as u32, String::new(), 0.),
+                        (archive::page_count(&path, &ext)?, String::new(), 0.),
                         1.414,
                     ))
                 } else {
@@ -439,22 +430,6 @@ pub fn document(path: &Path, stamp: i64, ext: &str) -> Option<PathBuf> {
     Some(result)
 }
 
-pub fn embedded(path: &Path, ext: &str, dst: &Path, edge: u32) -> Option<()> {
-    let members: &[&str] = match ext {
-        "ora" | "kra" => &["mergedimage.png", "preview.png", "Thumbnails/thumbnail.png"],
-        "fcstd" => &["thumbnails/Thumbnail.png", "Thumbnails/thumbnail.png"],
-        _ => &[
-            "Thumbnails/thumbnail.png",
-            "docProps/thumbnail.jpeg",
-            "docProps/thumbnail.png",
-            "docProps/thumbnail.jpg",
-        ],
-    };
-    members
-        .iter()
-        .find_map(|name| decode_member(path, name, dst, edge))
-}
-
 pub fn specimen(path: &Path, dst: &Path, edge: u32) -> Option<()> {
     use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
     if path.metadata().ok()?.len() > 24 << 20 {
@@ -519,66 +494,9 @@ pub fn archive(ext: &str) -> bool {
             | "iso"
     )
 }
-pub fn listing(path: &Path) -> Option<String> {
-    let names = output(
-        Command::new("timeout")
-            .args(["4s", "bsdtar", "-tf"])
-            .arg(path),
-        2 << 20,
-    )?;
-    Some(String::from_utf8_lossy(&names).into_owned())
-}
 pub fn book(ext: &str) -> bool {
     matches!(ext, "cbz" | "cbr" | "cb7" | "cbt" | "epub")
 }
-fn book_pages(path: &Path, ext: &str) -> Option<Vec<String>> {
-    let mut names = listing(path)?
-        .lines()
-        .filter(|s| {
-            !s.contains(['*', '?', '[', '\\'])
-                && !s.starts_with("__MACOSX/")
-                && s.rsplit_once('.').is_some_and(|(_, ext)| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "png" | "jpg" | "jpeg" | "webp"
-                    )
-                })
-        })
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    names.sort();
-    if ext == "epub" {
-        let i = names
-            .iter()
-            .position(|p| p.to_lowercase().contains("cover"))
-            .unwrap_or(0);
-        if !names.is_empty() {
-            names.swap(0, i);
-        }
-        names.truncate(1);
-    }
-    (!names.is_empty()).then_some(names)
-}
-
-pub fn cover(path: &Path, ext: &str, page: u32, dst: &Path, edge: u32) -> Option<()> {
-    let names = book_pages(path, ext)?;
-    let member = names.get(page.checked_sub(1)? as usize)?;
-    decode_member(path, member, dst, edge)
-}
-
-fn decode_member(path: &Path, name: &str, dst: &Path, edge: u32) -> Option<()> {
-    let buf = extract(path, name, 24 << 20)?;
-    let mut decoder = image::ImageReader::new(std::io::Cursor::new(buf))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(160 << 20);
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    decoder.limits(limits);
-    decoder.decode().ok()?.thumbnail(edge, edge).save(dst).ok()
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
