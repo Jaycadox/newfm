@@ -423,10 +423,9 @@ impl Browser {
             WithTerminal | WithoutTerminal => {
                 if self.available(a) {
                     let mode = if a == WithTerminal {
-                        terminal::LaunchMode::Show(terminal::dimensions(
-                            w,
-                            self.dock.share(self.dock.active),
-                        ))
+                        terminal::LaunchMode::Show(
+                            self.dock.dimensions(w, self.dock.share(self.dock.active)),
+                        )
                     } else {
                         terminal::LaunchMode::Off
                     };
@@ -748,6 +747,7 @@ impl Browser {
         }
         if self.dialog.is_none() && self.term_focus.is_focused(w) && self.dock.visible {
             match (m.control, m.shift, key) {
+                (true, _, "+" | "=" | "-" | "0") => self.dock.zoom(key),
                 (true, true, "t") => self.add_terminal(false, w, cx),
                 (true, true, "d") => self.add_terminal(true, w, cx),
                 (true, true, "w") => self.close_terminal(self.dock.active, w, cx),

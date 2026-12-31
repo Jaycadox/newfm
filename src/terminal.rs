@@ -27,6 +27,9 @@ pub struct Dock {
     pub active: usize,
     pub ratio: Option<f32>,
     pub resizing: bool,
+    pub height: Option<f32>,
+    pub sizing_height: bool,
+    pub font: Option<f32>,
     pub panes: Vec<usize>,
     pub sessions: std::collections::BTreeMap<usize, Shell>,
     pub prompt: Option<Prompt>,
@@ -125,19 +128,49 @@ fn duplicate(master: &dyn MasterPty) -> anyhow::Result<std::os::fd::OwnedFd> {
     // SAFETY: the borrowed master owns the descriptor throughout the duplication.
     Ok(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?)
 }
-pub fn dimensions(w: &Window, share: f32) -> PtySize {
-    let fonts = w.text_system();
-    let width = fonts
-        .advance(fonts.resolve_font(&font(mono(w))), px(12.), '0')
-        .map(|size| f32::from(size.width))
-        .unwrap_or(8.)
-        .max(1.);
-
-    PtySize {
-        rows: (f32::from(ui::content_bounds(w).size.height) * 0.32 / 17.).clamp(4., 28.) as u16,
-        cols: ((f32::from(ui::content_bounds(w).size.width) * share - 24.) / width).clamp(10., 500.)
-            as u16,
-        ..Default::default()
+impl Dock {
+    pub fn font_size(&self) -> f32 {
+        self.font.unwrap_or(12.)
+    }
+    pub fn line(&self) -> f32 {
+        (self.font_size() * 1.4).round()
+    }
+    pub fn height(&self, w: &Window) -> f32 {
+        let h = f32::from(ui::content_bounds(w).size.height);
+        self.height
+            .unwrap_or_else(|| (h * 0.32 / 17.).clamp(4., 28.).floor() * 17. + 39.)
+            .clamp(84., (h - 135.).max(84.))
+    }
+    pub fn zoom(&mut self, key: &str) {
+        self.font = match key {
+            "0" => None,
+            "-" => Some((self.font_size() - 1.).max(8.)),
+            _ => Some((self.font_size() + 1.).min(36.)),
+        };
+    }
+    pub fn dimensions(&self, w: &Window, share: f32) -> PtySize {
+        self.fit(
+            w,
+            f32::from(ui::content_bounds(w).size.width) * share,
+            self.height(w) - 29.,
+        )
+    }
+    pub fn fit(&self, w: &Window, width: f32, height: f32) -> PtySize {
+        let fonts = w.text_system();
+        let advance = fonts
+            .advance(
+                fonts.resolve_font(&font(mono(w))),
+                px(self.font_size()),
+                '0',
+            )
+            .map(|size| f32::from(size.width))
+            .unwrap_or(8.)
+            .max(1.);
+        PtySize {
+            rows: ((height - 10.) / self.line()).clamp(1., 300.) as u16,
+            cols: ((width - 24.) / advance).clamp(2., 600.) as u16,
+            ..Default::default()
+        }
     }
 }
 struct Started {
@@ -334,7 +367,7 @@ impl Dock {
         let job = start(
             dir,
             None,
-            dimensions(
+            self.dimensions(
                 w,
                 if split {
                     1. - self.ratio.unwrap_or(0.5)
@@ -469,7 +502,7 @@ impl Browser {
         if self.settings.no_program_terminal {
             LaunchMode::Off
         } else {
-            LaunchMode::Auto(dimensions(w, self.dock.share(self.dock.active)))
+            LaunchMode::Auto(self.dock.dimensions(w, self.dock.share(self.dock.active)))
         }
     }
     pub fn launch_file(&mut self, path: PathBuf, mode: LaunchMode, cx: &mut Context<Self>) {
@@ -621,8 +654,7 @@ impl Shell {
         let screen = parser.screen_mut();
         screen.set_scrollback((screen.scrollback() as f32 + delta).max(0.) as usize);
     }
-    pub fn lines(&self, w: &Window, focused: bool, share: f32) -> Vec<StyledText> {
-        let size = dimensions(w, share);
+    pub fn lines(&self, focused: bool, size: PtySize) -> Vec<StyledText> {
         let mut p = self.parser.lock().unwrap();
         let dims = (size.rows.try_into().unwrap(), size.cols.try_into().unwrap());
         if p.screen().size() != dims && self.master.resize(size).is_ok() {

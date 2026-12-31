@@ -1963,6 +1963,19 @@ impl Render for Browser {
             .text_color(rgb(TEXT))
             .font_family("Inter")
             .text_size(px(12.5))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                if s.dock.sizing_height {
+                    s.dock.sizing_height = e.pressed_button == Some(MouseButton::Left);
+                    if s.dock.sizing_height {
+                        s.dock.height = Some(f32::from(content_bounds(w).bottom() - e.position.y));
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| s.dock.sizing_height = false),
+            )
             .child(root.flex_1().min_h_0());
         if !self.full && self.dock.visible {
             root = root.child(self.terminal_panel(w, cx));
@@ -3222,11 +3235,7 @@ impl Browser {
         let mut sections = Vec::with_capacity(3);
         let height = self.row_height(i);
         let terminal = if !self.full && self.dock.visible {
-            (f32::from(content_bounds(w).size.height) * 0.32 / 17.)
-                .clamp(4., 28.)
-                .floor()
-                * 17.
-                + 39.
+            self.dock.height(w)
         } else {
             0.
         };

@@ -154,62 +154,12 @@ impl Browser {
         let mut panes = row().relative().w_full().items_stretch();
         let boundary = f32::from(content_bounds(w).size.width) * dock.ratio.unwrap_or(0.5);
         for (index, &id) in dock.panes.iter().enumerate() {
-            let Some(sh) = dock.sessions.get(&id) else {
-                continue;
-            };
-            let active = dock.active == id;
-            let lines = sh.lines(
-                w,
-                active && self.term_focus.is_focused(w) && sh.exit.is_none(),
-                dock.share(id),
-            );
+            let width = f32::from(content_bounds(w).size.width) * dock.share(id);
             panes = panes.child(
-                col()
+                self.terminal_body(id, width, dock.height(w) - 29., split, w, cx)
                     .when(split && index == 0, |d| d.w(px(boundary)).flex_shrink_0())
                     .when(!split || index > 0, |d| d.flex_1())
-                    .min_w_0()
-                    .overflow_hidden()
-                    .relative()
-                    .when(index > 0, |d| d.border_l_1().border_color(rgb(LINE)))
-                    .when(active && split, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .h(px(2.))
-                                .w_full()
-                                .bg(rgb(self.accent())),
-                        )
-                    })
-                    .map(|d| {
-                        drag::target(d, cx.weak_entity(), Destination::Terminal(id), self.tint())
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            s.dock.select(id);
-                            s.term_focus.focus(w, cx);
-                            cx.notify()
-                        }),
-                    )
-                    .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {
-                        if let Some(sh) = s.dock.sessions.get(&id) {
-                            sh.scroll(f32::from(e.delta.pixel_delta(px(51.)).y) / 17.);
-                            cx.notify()
-                        }
-                    }))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .font_family(mono(w))
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .children(lines.into_iter().map(|line| {
-                        div()
-                            .h(px(17.))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .child(line)
-                    })),
+                    .when(index > 0, |d| d.border_l_1().border_color(rgb(LINE))),
             );
         }
         if split {
@@ -256,7 +206,93 @@ impl Browser {
             .bg(rgb(0x101213))
             .track_focus(&self.term_focus)
             .child(bar)
-            .child(panes)
+            .h(px(dock.height(w)))
+            .overflow_hidden()
+            .relative()
+            .child(panes.flex_1().min_h_0())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .w_full()
+                    .h(px(5.))
+                    .id("resize-dock")
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .hover(|d| d.bg(self.tint()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                            s.dock.sizing_height = e.click_count == 1;
+                            if !s.dock.sizing_height {
+                                s.dock.height = None;
+                            }
+                            cx.stop_propagation();
+                            cx.notify()
+                        }),
+                    ),
+            )
+    }
+    pub(super) fn terminal_body(
+        &self,
+        id: usize,
+        width: f32,
+        height: f32,
+        split: bool,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let dock = &self.dock;
+        let Some(sh) = dock.sessions.get(&id) else {
+            return div();
+        };
+        let active = dock.active == id;
+        let line_height = dock.line();
+        let lines = sh.lines(
+            active && self.term_focus.is_focused(w) && sh.exit.is_none(),
+            dock.fit(w, width, height),
+        );
+        col()
+            .bg(rgb(0x101213))
+            .min_w_0()
+            .overflow_hidden()
+            .relative()
+            .when(active && split, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h(px(2.))
+                        .w_full()
+                        .bg(rgb(self.accent())),
+                )
+            })
+            .map(|d| drag::target(d, cx.weak_entity(), Destination::Terminal(id), self.tint()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, w, cx| {
+                    s.dock.select(id);
+                    s.term_focus.focus(w, cx);
+                    cx.notify()
+                }),
+            )
+            .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {
+                if let Some(sh) = s.dock.sessions.get(&id) {
+                    sh.scroll(f32::from(e.delta.pixel_delta(px(line_height * 3.)).y) / line_height);
+                    cx.notify()
+                }
+            }))
+            .px(px(10.))
+            .py(px(5.))
+            .font_family(mono(w))
+            .text_size(px(dock.font_size()))
+            .line_height(px(line_height))
+            .children(lines.into_iter().map(|line| {
+                div()
+                    .h(px(line_height))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(line)
+            }))
     }
 
     pub(super) fn program_setting(&self, cx: &Context<Self>) -> Div {
