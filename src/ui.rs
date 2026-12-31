@@ -71,7 +71,7 @@ pub(crate) fn content_bounds(w: &Window) -> Bounds<Pixels> {
 // the expanding icon. On an accent-filled selection, lift the existing hue.
 fn launch_wave(progress: f32, accent: u32, selected: bool) -> Div {
     let (color, strength) = if selected {
-        (0xffffff, 0.15)
+        (0xffffff, 0.40)
     } else {
         (accent, 0.26)
     };
