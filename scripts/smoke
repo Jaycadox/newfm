@@ -319,11 +319,21 @@ wtype -k Shift_L -s 100 -k Escape -s 200 -M ctrl -k n -m ctrl -s 180 -d 20 'exam
 grim draft-rust.png
 wtype -k Shift_L -s 80 -k BackSpace -k BackSpace -d 25 'py' -s 160
 grim draft-python.png
+touch "$HOME/Documents/example.py"
+sleep .45
+grim draft-conflict.png
+rm "$HOME/Documents/example.py"
+sleep .45
+grim draft-resolved.png
 wtype -k Shift_L -s 100 -k Escape
 python - <<'PY'
 from PIL import Image
 def draft(name):
     return Image.open(name+".png").crop((198,95,228,126)).tobytes()
+def warning(name):
+    row=Image.open(name+".png").convert("RGB").crop((300,95,1350,126))
+    return sum(r > 210 and r > g + 60 and r > b + 60 for r,g,b in row.getdata())
+assert warning("draft-conflict") > warning("draft-resolved")+10, "stale collision hint"
 assert draft("draft-rust") != draft("draft-python"), "stale draft icon"
 PY
 # Use the builder's local SSD for hover reads, since /tmp may be tmpfs.

@@ -1356,6 +1356,11 @@ impl Render for Browser {
                     ),
             );
         }
+        let parent = self.pinned.as_ref().and_then(|e| e.path.parent());
+        if parent != self.pinned_parent.as_deref() {
+            self.pinned_parent = parent.map(ToOwned::to_owned);
+            self.watch_visible();
+        }
         let entry = if self.inspector {
             self.pinned
                 .as_ref()
@@ -2399,12 +2404,20 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let cols = if self.folder_preview.is_some() {
+            self.columns(w, PREVIEW)
+        } else {
+            return false;
+        };
         let Some(t) = self.folder_preview.as_mut() else {
             return false;
         };
         match key {
             "escape" | "tab" => self.focus.focus(w, cx),
             "space" => {
+                if self.full {
+                    self.toggle_full(w, cx);
+                }
                 self.pinned = None;
                 self.inspector = false;
                 self.focus.focus(w, cx)
@@ -2425,15 +2438,17 @@ impl Browser {
                     }
                 }
             }
-            "up" | "down" | "home" | "end" if !t.ids.is_empty() => {
+            "up" | "down" | "left" | "right" | "home" | "end" if !t.ids.is_empty() => {
                 let j = match key {
                     "home" => 0,
                     "end" => t.ids.len() - 1,
-                    "up" => t.cursor.unwrap_or(0).saturating_sub(1),
+                    "left" => t.cursor.unwrap_or(0).saturating_sub(1),
+                    "up" => t.cursor.unwrap_or(0).saturating_sub(cols),
+                    "down" => t.cursor.map_or(0, |i| (i + cols).min(t.ids.len() - 1)),
                     _ => t.cursor.map_or(0, |i| (i + 1).min(t.ids.len() - 1)),
                 };
                 t.pick(j, m.control, m.shift);
-                t.scroll.scroll_to_item(j, ScrollStrategy::Nearest);
+                self.reveal_in(PREVIEW, j, w);
             }
             "enter" if t.cursor.is_some() => {
                 let e = t.entry(t.cursor.unwrap()).clone();
@@ -2736,10 +2751,13 @@ impl Browser {
         sections
     }
     pub fn reveal(&self, j: usize, w: &Window) {
-        for section in self.sections(self.active, w) {
+        self.reveal_in(self.active, j, w)
+    }
+    fn reveal_in(&self, i: usize, j: usize, w: &Window) {
+        for section in self.sections(i, w) {
             if (section.start..section.end).contains(&j) {
                 section.handle.scroll_to_item(
-                    (j - section.start) / self.columns(w, self.active),
+                    (j - section.start) / self.columns(w, i),
                     ScrollStrategy::Nearest,
                 );
                 break;

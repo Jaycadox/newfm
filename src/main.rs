@@ -58,6 +58,7 @@ struct Tab {
     token: Arc<()>,
     error: Option<String>,
     loading: bool,
+    scanning: bool,
 }
 impl Tab {
     fn new(path: PathBuf, grid: bool) -> Self {
@@ -83,6 +84,7 @@ impl Tab {
             token: Arc::new(()),
             error: None,
             loading: true,
+            scanning: false,
         }
     }
     fn scale(&self) -> f32 {
@@ -164,7 +166,7 @@ struct Browser {
     scrub: video::Scrub,
     git_page: usize,
     git_wait: bool,
-    edit_names: HashSet<String>,
+    edit_names: Option<(Snapshot, Vec<usize>)>,
     full: bool,
     restore_full: bool,
     strip_visible: bool,
@@ -190,6 +192,8 @@ struct Browser {
     context_at: Option<Point<Pixels>>,
     inspector: bool,
     pinned: Option<Entry>,
+    pinned_parent: Option<PathBuf>,
+    pin_request: Arc<()>,
     folder_preview: Option<Tab>,
     folder_focus: FocusHandle,
     inspector_width: Option<f32>,
@@ -349,6 +353,32 @@ impl Browser {
                 }
                 if this
                     .update(cx, |s, cx| {
+                        if s.pinned_parent
+                            .as_ref()
+                            .is_some_and(|p| changed.contains(p))
+                            && let Some(entry) = &s.pinned
+                        {
+                            let path = entry.path.clone();
+                            s.pin_request = Arc::new(());
+                            let ticket = Arc::downgrade(&s.pin_request);
+                            let job = cx
+                                .background_executor()
+                                .spawn(async move { Entry::read(path) });
+                            cx.spawn(async move |view, cx| {
+                                let updated = job.await;
+                                let _ = view.update(cx, |s, cx| {
+                                    if ticket.strong_count() > 0
+                                        && s.pinned.as_ref().is_some_and(|e| {
+                                            e.path == updated.path && e.stamp != updated.stamp
+                                        })
+                                    {
+                                        s.pinned = Some(updated);
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
                         if s.folder_preview
                             .as_ref()
                             .is_some_and(|t| changed.contains(&t.path))
@@ -410,6 +440,8 @@ impl Browser {
             context_at: None,
             inspector: false,
             pinned: None,
+            pinned_parent: None,
+            pin_request: Arc::new(()),
             folder_preview: None,
             folder_focus: cx.focus_handle(),
             inspector_width: None,
@@ -470,6 +502,7 @@ impl Browser {
                 .iter()
                 .map(|p| p.tab().path.clone())
                 .chain(self.folder_preview.iter().map(|t| t.path.clone()))
+                .chain(self.pinned_parent.iter().cloned())
                 .chain(
                     self.panes
                         .iter()
@@ -479,6 +512,8 @@ impl Browser {
         );
     }
     fn load_target(&mut self, target: Option<usize>, rescan: bool, cx: &mut Context<Self>) {
+        // A new filter or sort must not make the first 256 entries a complete snapshot.
+        let rescan = rescan || self.view_tab(target.unwrap_or(PREVIEW)).scanning;
         self.watch_visible();
         if rescan {
             let i = target.unwrap_or(PREVIEW);
@@ -495,6 +530,7 @@ impl Browser {
         };
         t.request = req;
         t.loading = true;
+        t.scanning = rescan;
         let path = t.path.clone();
         let filter = t.filter.clone();
         let s = &self.settings;
@@ -584,6 +620,7 @@ impl Browser {
                     return;
                 };
                 t.loading = false;
+                t.scanning = false;
                 t.error = None;
                 match result {
                     Ok((data, ids)) => {
@@ -631,6 +668,9 @@ impl Browser {
                         t.selection.clear();
                         t.cursor = None;
                     }
+                }
+                if rescan && s.tab().request == req {
+                    s.index_names(cx);
                 }
                 cx.notify()
             });

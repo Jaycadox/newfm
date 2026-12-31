@@ -14,7 +14,7 @@ Build locally with `cargo build --release --locked`, or use the desktop builder 
 
 The launcher uses the build in `target/release`. On hybrid laptops with a connected AMD internal display and both Radeon and NVIDIA Vulkan drivers, it prefers Radeon to avoid waking the discrete GPU. Set `NEWFM_SYSTEM_GPU=1` to leave GPU selection to the system. Set `NEWFM_TIMING=1` to print startup milestones.
 
-File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv` plus a working graphics driver.
+File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv git fontconfig` plus a working graphics driver.
 
 ## Navigation
 
@@ -22,7 +22,10 @@ File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegt
 | --- | --- |
 | Ctrl+P | Search commands |
 | Ctrl+L | Browse paths, Tab to expand, Ctrl+Enter for the other pane |
-| / or Ctrl+F | Fuzzy search this folder. Use Up and Down to select a result, Enter to keep the filter, Escape to clear it |
+| Type a name, / or Ctrl+F | Fuzzy search the current folder |
+| Ctrl+G | Git changes, history and worktrees |
+| Ctrl+E | Edit the selected image |
+| F11 | Fullscreen preview. Left and Right cycle files |
 | Escape | Go back in the current tab when no dialog or search is active |
 | Alt+Left / Alt+Right | Go back or forward and restore the scroll position |
 | Ctrl+grave | Show or hide the embedded terminal |
@@ -44,21 +47,33 @@ File opening uses xdg-open and trash uses GIO. Previews use ImageMagick, ffmpegt
 | Ctrl+Shift+C | Copy paths as system clipboard text |
 | Delete | Confirm moving items to trash |
 
+Search ranks matches as you type. With the first suggestion untouched, Enter keeps the results and returns focus to the list. Press Enter again to open it or Space to preview. After moving the selection with the wheel or arrow keys, Enter opens it directly and Space previews it. Escape clears the filter.
+
 Click the path bar to append to the current path. Ctrl+A selects the entire path. Pinch or hold Ctrl while scrolling to zoom around the pointer. Details and grid have separate zoom levels. Explicit view choices are shared across tabs and panes for the same folder. New folders use Details by default, except ~/Videos which starts in grid view.
 
 Long mixed directories in Details have independently scrolling folder and file sections. Both follow the active sort. Each gets half the available height unless a shorter section can give space back. Pinned contains bookmarked subfolders and, in Home, your standard sidebar places. Search results use one relevance-ranked list.
 
 Drag the inspector’s left edge to resize it or double-click to reset. Select a folder and press Shift+Space to keep its contents open. Click inside the preview to give it keyboard focus. Ctrl+C and Ctrl+V work in either direction, as do drag and drop and the preview footer buttons. Tab returns focus to the file list. Double-click a preview entry to inspect it.
 
+Drag over highlighted text and press Ctrl+C to copy. In fullscreen preview, move the pointer to the bottom to reveal the thumbnail strip. In the grid, hover over a video thumbnail and move horizontally to sample frames without sound on supported local SSDs.
+
 Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon retain the Windows glyph.
 
 Use the terminal icon in a pane footer to start a shell in that folder. Hiding the dock keeps the session running. Reopening it from the same folder restores that session, including any directory changes made in the shell. Use the × in the terminal header to end it. Ctrl+Shift+V pastes into the shell.
 
-Create and rename directly in the file list. Enter commits the name and Escape cancels. Drag the split divider to resize panes or double-click it to reset. Middle-click a folder to open it in a new tab. Drag a file into another pane to copy it. Right-click to search applicable actions.
+Create and rename directly in the file list. The icon, type, hidden status and collision warning follow the current name. Enter commits the name and Escape cancels. Drag the split divider to resize panes or double-click it to reset. Middle-click a folder to open it in a new tab. Drag a file into another pane to copy it. Right-click to search applicable actions.
 
 Batch rename follows the visible sort order. Use `{n}` for the sequence number and `{name}` for the original stem. File extensions are preserved. Existing destinations block the batch. Operations are not transactional, so a later I/O error can leave partially completed work. Moves across filesystems are unsupported. Copy first and verify before removing originals.
 
+## Images and Git
+
+Ctrl+E opens the image editor for static PNG, JPEG and WebP images up to 48 megapixels. Drag to crop, draw or add a line. For text, type a caption and click its position. Use Ctrl+Z and Ctrl+Shift+Z to undo and redo. Ctrl+S replaces the original. Ctrl+Shift+S saves a new file in the same folder and uses the extension to choose the format. Edits are applied at full resolution on save. Export re-encodes the pixels and can discard metadata, color profiles and transparency in JPEG. Use Save as to preserve the source.
+
+Git integration is read-only. The footer shows the branch and latest commit. Ignored items fade and changes are marked in the list. Ctrl+G shows staged, modified, conflicted and untracked paths, recent commits and linked worktrees. Select a file before opening History to scope the log. Open a worktree in a new tab from the worktree list.
+
 ## State and performance
+
+Hovering or pausing on a selection for 115 ms can warm a folder snapshot, highlighted text, an image preview and nearby thumbnails. Automatic Git inspection and speculative reads require a recognized local SSD. Network, rotating and unknown storage still support explicit previews and Ctrl+G. Pinch keeps the grid column count stable during a gesture and reflows when it ends.
 
 Settings and bookmarks live in `$XDG_CONFIG_HOME/newfm/settings.json` (default `~/.config/newfm`). Thumbnail files live under `$XDG_CACHE_HOME/newfm` (default `~/.cache/newfm`). The cache is pruned toward 512 MiB at startup. Decoded previews have separate bounded caches for rows and the inspector. Directory reads run in the background, with an initial batch for large directories and cached snapshots on return. The list and grid use virtual rows.
 
@@ -74,6 +89,6 @@ scripts/desktop smoke
 
 The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. Successful builds return the release executable. The builder and client need compatible Linux architectures and libraries.
 
-The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wayland-scanner, a C compiler, Python with Pillow and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
+The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with Pillow and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
 
 Filled Material Design Icons from Pictogrammers, version 7.4.47, are bundled under `assets/mdi` with their license.

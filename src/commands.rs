@@ -135,12 +135,8 @@ impl Browser {
         cx.notify()
     }
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
-        self.edit_names.clear();
-        if matches!(a, File | Folder | Rename) {
-            let data = self.tab().data.clone();
-            self.edit_names.extend(data.iter().map(|e| e.name.clone()));
-        }
         self.dialog = Some(a);
+        self.index_names(cx);
         self.search_moved = false;
         self.search_pixels = 0.;
         self.highlight = 0;
@@ -179,6 +175,30 @@ impl Browser {
         }
         cx.notify()
     }
+    pub fn index_names(&mut self, cx: &mut Context<Self>) {
+        self.edit_names = None;
+        if !matches!(self.dialog, Some(File | Folder | Rename)) {
+            return;
+        }
+        let data = self.tab().data.clone();
+        let job = cx.background_executor().spawn(async move {
+            let mut order: Vec<_> = (0..data.len()).collect();
+            order.sort_unstable_by(|&a, &b| data[a].name.cmp(&data[b].name));
+            (data, order)
+        });
+        cx.spawn(async move |view, cx| {
+            let (data, order) = job.await;
+            let _ = view.update(cx, |s, cx| {
+                if matches!(s.dialog, Some(File | Folder | Rename))
+                    && Arc::ptr_eq(&data, &s.tab().data)
+                {
+                    s.edit_names = Some((data, order));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
     pub fn name_error(
         &self,
         t: &Tab,
@@ -191,7 +211,12 @@ impl Browser {
         if draft.name.len() > 255 {
             return Some("Name too long");
         }
-        if !original.is_some_and(|e| e.path == draft.path) && self.edit_names.contains(&draft.name)
+        if !original.is_some_and(|e| e.path == draft.path)
+            && let Some((data, order)) = &self.edit_names
+            && Arc::ptr_eq(data, &t.data)
+            && order
+                .binary_search_by(|&idx| data[idx].name.cmp(&draft.name))
+                .is_ok()
         {
             return Some("Already exists");
         }
@@ -603,7 +628,12 @@ impl Browser {
                 w.prevent_default();
                 return;
             }
-            if key == "f11" || self.full {
+            if key == "f11"
+                || (self.full
+                    && !(self.folder_focus.is_focused(w)
+                        && self.folder_preview.is_some()
+                        && key != "escape"))
+            {
                 match key {
                     "f11" | "escape" => self.toggle_full(w, cx),
                     "left" | "right" => self.cycle(if key == "left" { -1 } else { 1 }, cx),
