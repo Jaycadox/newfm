@@ -30,6 +30,8 @@ use std::{
 struct Visit {
     path: PathBuf,
     scroll: UniformListScrollHandle,
+    file_scroll: UniformListScrollHandle,
+    pin_scroll: UniformListScrollHandle,
 }
 struct Tab {
     path: PathBuf,
@@ -43,6 +45,8 @@ struct Tab {
     anchor: usize,
     cursor: Option<usize>,
     scroll: UniformListScrollHandle,
+    file_scroll: UniformListScrollHandle,
+    pin_scroll: UniformListScrollHandle,
     filter: String,
     request: u64,
     token: Arc<()>,
@@ -63,6 +67,8 @@ impl Tab {
             anchor: 0,
             cursor: None,
             scroll: UniformListScrollHandle::new(),
+            file_scroll: UniformListScrollHandle::new(),
+            pin_scroll: UniformListScrollHandle::new(),
             filter: String::new(),
             request: 0,
             token: Arc::new(()),
@@ -77,6 +83,8 @@ impl Tab {
         Visit {
             path: self.path.clone(),
             scroll: self.scroll.clone(),
+            file_scroll: self.file_scroll.clone(),
+            pin_scroll: self.pin_scroll.clone(),
         }
     }
     fn entry(&self, i: usize) -> &Entry {
@@ -126,12 +134,13 @@ struct CachedDirectory {
     path: PathBuf,
     data: Snapshot,
     ids: Arc<Vec<usize>>,
-    options: (bool, Sort, bool, String),
+    options: (bool, Sort, bool, String, Vec<PathBuf>),
 }
 struct Browser {
     player: video::Player,
     text: text::Preview,
     motion: motion::Motion,
+    pinch: Option<(usize, usize, f32)>,
     dock: terminal::Dock,
     term_focus: FocusHandle,
     places: Vec<(String, &'static str, PathBuf)>,
@@ -222,6 +231,11 @@ impl Browser {
         });
         let keys = cx.weak_entity();
         cx.intercept_keystrokes(move |e, w, cx| {
+            #[cfg(feature = "ui-test")]
+            if e.keystroke.key == "f8" {
+                motion::simulate_pinch(w);
+                return;
+            }
             let _ = keys.update(cx, |s, cx| s.key(e, w, cx));
         })
         .detach();
@@ -326,6 +340,7 @@ impl Browser {
             player: Default::default(),
             text: Default::default(),
             motion: Default::default(),
+            pinch: None,
             dock: Default::default(),
             term_focus: cx.focus_handle(),
             places: vec![],
@@ -422,7 +437,16 @@ impl Browser {
         let filter = t.filter.clone();
         let s = &self.settings;
         let (hidden, sort, reverse) = (s.hidden, s.sort, s.reverse);
-        let options = (hidden, sort, reverse, filter.clone());
+        let pins = if target.is_some() && filter.is_empty() {
+            s.bookmarks
+                .iter()
+                .filter(|p| p.parent() == Some(&path))
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
+        let options = (hidden, sort, reverse, filter.clone(), pins.clone());
         if rescan
             && t.data.is_empty()
             && let Some(cached) = self
@@ -439,13 +463,21 @@ impl Browser {
         let fresh = current.is_empty() && rescan;
         let (first, rx) = async_channel::bounded(1);
         let task = cx.background_executor().spawn(async move {
+            let project_visible = |entries: &[Entry]| {
+                let mut ids = project(entries, hidden, &filter, sort, reverse);
+                if !pins.is_empty() {
+                    let dirs = ids.partition_point(|&id| entries[id].dir);
+                    ids[..dirs].sort_by_key(|&id| !pins.contains(&entries[id].path));
+                }
+                ids
+            };
             let data = if rescan {
                 scan(
                     &path,
                     || token.strong_count() > 0,
                     |entries| {
                         if fresh {
-                            let ids = project(entries, hidden, &filter, sort, reverse);
+                            let ids = project_visible(entries);
                             let _ = first.try_send((Arc::new(entries.to_vec()), Arc::new(ids)));
                         }
                     },
@@ -454,7 +486,7 @@ impl Browser {
                 current
             };
             anyhow::ensure!(token.strong_count() > 0, "Scan superseded");
-            let ids = project(&data, hidden, &filter, sort, reverse);
+            let ids = project_visible(&data);
             Ok::<_, anyhow::Error>((data, ids))
         });
         cx.spawn(async move |this, cx| {

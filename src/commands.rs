@@ -309,7 +309,9 @@ impl Browser {
                         t.back.push(t.visit())
                     }
                     self.go(p.path, false, cx);
-                    self.tab_mut().scroll = p.scroll
+                    self.tab_mut().scroll = p.scroll;
+                    self.tab_mut().file_scroll = p.file_scroll;
+                    self.tab_mut().pin_scroll = p.pin_scroll
                 }
             }
             Home => self.go(home(), true, cx),
@@ -361,7 +363,8 @@ impl Browser {
                 } else {
                     pins.push(dir)
                 }
-                self.persist(cx)
+                self.persist(cx);
+                self.reproject(cx)
             }
             Refresh => self.load(idx, true, cx),
             Grid | List => {
@@ -370,6 +373,8 @@ impl Browser {
                     if tab.path == dir && tab.grid != (a == Grid) {
                         tab.grid = a == Grid;
                         tab.scroll = UniformListScrollHandle::new();
+                        tab.file_scroll = UniformListScrollHandle::new();
+                        tab.pin_scroll = UniformListScrollHandle::new();
                     }
                 }
                 self.persist(cx)
@@ -463,10 +468,7 @@ impl Browser {
                                 .iter()
                                 .position(|&i| t.data[i].path == self.rename_items[0].0)
                             {
-                                t.scroll.scroll_to_item(
-                                    j / self.columns(w, self.active),
-                                    ScrollStrategy::Nearest,
-                                );
+                                self.reveal(j, w);
                             }
                             label(&self.rename_items[0].0)
                         } else {
@@ -543,8 +545,7 @@ impl Browser {
                         }
                     });
                     t.pick(next, false, false);
-                    t.scroll
-                        .scroll_to_item(next / cols, ScrollStrategy::Nearest);
+                    self.reveal(next, w);
                 }
                 cx.stop_propagation();
                 w.prevent_default();
@@ -628,8 +629,7 @@ impl Browser {
             }
             .min(n - 1);
             t.pick(next, m.control, m.shift);
-            t.scroll
-                .scroll_to_item(next / cols, ScrollStrategy::Nearest);
+            self.reveal(next, w);
             cx.notify()
         } else {
             return;

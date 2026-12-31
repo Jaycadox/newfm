@@ -142,12 +142,13 @@ sleep .03
 grim motion-release.png
 sleep .23
 grim motion-after.png
-sleep .8
-wtype -k Shift_L -s 100 -M ctrl -k equal -k equal -m ctrl -s 300
+sleep 1.9
+grim detail-before.png
+wtype -k Shift_L -s 100 -k F8 -s 450
 grim zoom.png
 wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 350
 grim grid-before.png
-wtype -k Shift_L -s 100 -M ctrl -k equal -k equal -m ctrl -s 350
+wtype -k Shift_L -s 100 -k F8 -s 450
 grim grid-after.png
 python - <<'PY'
 from PIL import Image
@@ -155,6 +156,7 @@ def content(name):
     return Image.open(name+".png").crop((220,125,565,605)).tobytes()
 assert content("motion-before")!=content("motion-release"), "no scroll"
 assert content("motion-after")!=content("motion-release"), "no momentum"
+assert content("detail-before")!=content("zoom"),"no details pinch"
 assert content("grid-before")!=content("grid-after"), "no grid zoom"
 PY
 cp src/main.rs "$HOME/Documents/demo.rs"
@@ -227,4 +229,56 @@ def changed(a,b):
 assert changed("movie1","movie2"),"playback did not advance"
 assert not changed("paused1","paused2"),"pause failed"
 assert changed("paused2","seek"),"seek failed"
+PY
+# Bookmark the first folder, then make its parent long enough to split.
+wtype -k Shift_L -s 100 -k space -s 180 -k Home -s 100 -k Return -s 350 -M ctrl -k d -m ctrl -s 200 -k Escape -s 350
+mkdir "$HOME/Documents/sub-"{001..110}
+sleep .7
+move_cursor 500 50
+grim grouped.png
+move_cursor 500 240
+for i in {1..8};do echo "500 240 3" >&3; sleep .012;done
+grim spring.png
+sleep .7
+move_cursor 500 50
+grim settled.png
+move_cursor 500 240
+for i in {1..6};do echo "500 240 2" >&3; sleep .012;done
+sleep 1.9
+move_cursor 500 50
+grim folders-scrolled.png
+move_cursor 510 665
+for i in {1..6};do echo "510 665 2" >&3; sleep .012;done
+sleep 1.9
+move_cursor 500 50
+grim files-scrolled.png
+cat "$tmp/log2"
+python - <<'PY'
+from PIL import Image
+def part(name,y,h):
+    return Image.open(name+".png").crop((218,y,400,y+h)).tobytes()
+def top(name):return part(name,190,240)
+def bottom(name):return part(name,550,235)
+assert top("spring")!=top("grouped"),"no top overscroll"
+assert top("settled")==top("grouped"),"top overscroll failed to settle"
+assert top("folders-scrolled")!=top("grouped")
+assert bottom("folders-scrolled")==bottom("grouped"),"files moved with folders"
+assert bottom("files-scrolled")!=bottom("grouped")
+assert top("files-scrolled")==top("folders-scrolled"),"folders moved with files"
+assert part("files-scrolled",95,55)==part("grouped",95,55),"bookmark moved"
+PY
+
+wtype -k Shift_L -s 100 -k End -s 300
+move_cursor 510 665
+grim bottom.png
+for i in {1..8}; do echo "510 665 2" >&3; sleep .012; done
+grim bottom-spring.png
+sleep .75
+grim bottom-settled.png
+python - <<'PY'
+from PIL import Image
+def files(name):
+    return Image.open(name+".png").crop((220,550,410,798)).tobytes()
+assert files("bottom")!=files("bottom-spring")
+assert files("bottom")==files("bottom-settled")
 PY

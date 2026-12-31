@@ -17,7 +17,10 @@ export CARGO_TARGET_DIR="$(dirname "$PWD")/target"
 if [[ $1 != build ]]; then cargo test --release --locked; fi
 cargo build --release --locked
 cp "$CARGO_TARGET_DIR/release/newfm" newfm
-if [[ $1 == smoke ]]; then scripts/smoke ./newfm || touch smoke-failed; fi
+if [[ $1 == smoke ]]; then
+  cargo build --release --locked --features ui-test
+  scripts/smoke "$CARGO_TARGET_DIR/release/newfm" || touch smoke-failed
+fi
 REMOTE
 mkdir -p target/release
 if [[ $mode == smoke ]]; then rsync -az "$host:$job/*.png" target/; ssh "$host" "test ! -e $job/smoke-failed"; fi

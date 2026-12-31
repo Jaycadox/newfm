@@ -3,6 +3,9 @@ name = "newfm"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+ui-test=[]
+
 [dependencies]
 gpui = { package = "gpui-kit", version = "1.2", default-features = false, features = ["component","assets","gpui-fast","x11"] }
 anyhow = "1"

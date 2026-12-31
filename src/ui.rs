@@ -834,7 +834,7 @@ impl Browser {
             .w(px(width))
             .on_pinch(cx.listener(move |s, e: &PinchEvent, w, cx| {
                 if s.dialog.is_none() {
-                    s.zoom(i, e.position, 1. + e.delta, w, cx);
+                    s.pinch_event(i, e, w, cx);
                     cx.stop_propagation()
                 }
             }))
@@ -936,42 +936,78 @@ impl Browser {
                     .child(small(msg)),
             )
         } else {
-            let entity = cx.weak_entity();
             let height = self.row_height(i);
-            let list = uniform_list(("files", i), n.div_ceil(cols), move |range, _, cx| {
-                let Some(view) = entity.upgrade() else {
-                    return vec![];
-                };
-                let s = view.read(cx);
-                range
-                    .map(|r| {
-                        let mut cells = row()
-                            .w(px(width - 1.))
-                            .h(px(height))
-                            .px(px(4.))
-                            .when(cols > 1, |d| d.gap_1().py_1());
-                        for j in r * cols..(r + 1) * cols {
-                            cells = cells.child(if j < n {
-                                s.item(i, j, width, entity.clone())
-                            } else {
-                                div().flex_1()
+            for section in self.sections(i, w) {
+                let entity = cx.weak_entity();
+                let start = section.start;
+                let end = section.end;
+                let handle = section.handle;
+                let count = end - start;
+                if !section.title.is_empty() {
+                    d = d.child(
+                        row()
+                            .flex_shrink_0()
+                            .h(px(24.))
+                            .px_3()
+                            .gap_2()
+                            .bg(rgb(SIDE))
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .when(section.title == "Pinned", |d| {
+                                d.child(icon("pin", 13., SOFT))
                             })
-                        }
-                        cells
-                    })
-                    .collect()
-            })
-            .track_scroll(&t.scroll)
-            .size_full();
-            d = d.child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(list)
-                    .child(Scrollbar::vertical(&t.scroll)),
-            )
+                            .child(small(section.title).text_color(rgb(TEXT)))
+                            .child(small(count.to_string())),
+                    );
+                }
+                let list = uniform_list(
+                    (section.key, i),
+                    count.div_ceil(cols),
+                    move |range, _, cx| {
+                        let Some(view) = entity.upgrade() else {
+                            return vec![];
+                        };
+                        let s = view.read(cx);
+                        range
+                            .map(|r| {
+                                let mut cells = row()
+                                    .w(px(width - 1.))
+                                    .h(px(height))
+                                    .px(px(4.))
+                                    .when(cols > 1, |d| d.gap_1().py_1());
+                                let first = start + r * cols;
+                                for j in first..first + cols {
+                                    cells = cells.child(if j < end {
+                                        s.item(i, j, width, entity.clone())
+                                    } else {
+                                        div().flex_1()
+                                    })
+                                }
+                                cells
+                            })
+                            .collect()
+                    },
+                )
+                .track_scroll(handle)
+                .size_full();
+                let mut region = div().relative().min_h_0().overflow_hidden();
+                region = if let Some(h) = section.height {
+                    region.h(px(h)).flex_shrink_0()
+                } else {
+                    region.flex_1()
+                };
+                d = d.child(
+                    region
+                        .child(
+                            div()
+                                .size_full()
+                                .relative()
+                                .top(px(self.motion.displacement(handle)))
+                                .child(list),
+                        )
+                        .child(Scrollbar::vertical(handle)),
+                );
+            }
         }
         let count = t.selection.len();
         let status = if i == self.active && !self.message.is_empty() {
@@ -983,7 +1019,11 @@ impl Browser {
         } else {
             String::new()
         };
-        let dirs = t.ids.partition_point(|&id| t.data[id].dir);
+        let dirs = if t.filter.is_empty() {
+            t.ids.partition_point(|&id| t.data[id].dir)
+        } else {
+            t.ids.iter().filter(|&&id| t.data[id].dir).count()
+        };
         d.child(
             footer()
                 .px_2()
@@ -1837,7 +1877,13 @@ impl Browser {
                             .font_family(mono(w))
                             .text_size(px(12.))
                             .line_height(px(18.))
-                            .child(list)
+                            .child(
+                                div()
+                                    .size_full()
+                                    .relative()
+                                    .top(px(self.motion.displacement(&self.text.scroll)))
+                                    .child(list),
+                            )
                             .child(Scrollbar::vertical(&self.text.scroll)),
                     )
                     .child(
@@ -2161,7 +2207,13 @@ impl Browser {
                             cx.notify()
                         }),
                     )
-                    .child(list)
+                    .child(
+                        div()
+                            .size_full()
+                            .relative()
+                            .top(px(self.motion.displacement(&t.scroll)))
+                            .child(list),
+                    )
                     .child(Scrollbar::vertical(&t.scroll)),
             )
             .child(
@@ -2309,5 +2361,105 @@ impl Browser {
                             .on_mouse_down(MouseButton::Left, toggle(Control::Mute)),
                     ),
             )
+    }
+}
+
+pub struct Section<'a> {
+    key: &'static str,
+    title: &'static str,
+    start: usize,
+    end: usize,
+    height: Option<f32>,
+    pub handle: &'a UniformListScrollHandle,
+}
+impl Browser {
+    pub fn sections(&self, i: usize, w: &Window) -> Vec<Section<'_>> {
+        let t = self.panes[i].tab();
+        let n = t.ids.len();
+        let mut sections = Vec::with_capacity(3);
+        let height = self.row_height(i);
+        let terminal = if self.dock.visible.is_some() {
+            (f32::from(w.viewport_size().height) * 0.32 / 17.)
+                .clamp(4., 28.)
+                .floor()
+                * 17.
+                + 39.
+        } else {
+            0.
+        };
+        let mut available =
+            f32::from(w.viewport_size().height) - terminal - if t.grid { 94. } else { 123. };
+        let dirs = if t.filter.is_empty() {
+            t.ids.partition_point(|&id| t.data[id].dir)
+        } else {
+            0
+        };
+        let pins = t.ids[..dirs]
+            .iter()
+            .take_while(|&&id| self.settings.bookmarks.contains(&t.data[id].path))
+            .count();
+        if pins > 0 && available > 160. {
+            let h = (pins.div_ceil(self.columns(w, i)) as f32 * height)
+                .min((available * 0.28).max(height).min(available * 0.55));
+            sections.push(Section {
+                key: "pinned-items",
+                title: "Pinned",
+                start: 0,
+                end: pins,
+                height: (pins < n).then_some(h),
+                handle: &t.pin_scroll,
+            });
+            available -= 24. + h;
+        }
+        let start = if sections.is_empty() { 0 } else { pins };
+        let folder_count = dirs - start;
+        let file_count = n - dirs;
+        let split = !t.grid
+            && folder_count >= 4
+            && file_count >= 4
+            && available >= height * 6. + 48.
+            && (n - start) as f32 * height > available;
+        if split {
+            let half = (available - 48.) * 0.5;
+            let short = folder_count.min(file_count) as f32 * height;
+            let fixed = short < half;
+            sections.push(Section {
+                key: "directories",
+                title: "Folders",
+                start,
+                end: dirs,
+                height: (fixed && folder_count < file_count).then_some(short),
+                handle: &t.scroll,
+            });
+            sections.push(Section {
+                key: "documents",
+                title: "Files",
+                start: dirs,
+                end: n,
+                height: (fixed && folder_count > file_count).then_some(short),
+                handle: &t.file_scroll,
+            });
+        } else if start < n {
+            sections.push(Section {
+                key: "files",
+                title: if start > 0 { "Other items" } else { "" },
+                start,
+                end: n,
+                height: None,
+                handle: &t.scroll,
+            });
+        }
+        sections
+    }
+    pub fn reveal(&self, j: usize, w: &Window) {
+        for section in self.sections(self.active, w) {
+            if (section.start..section.end).contains(&j) {
+                section.handle.scroll_to_item(
+                    (j - section.start) / self.columns(w, self.active),
+                    ScrollStrategy::Nearest,
+                );
+                break;
+            }
+        }
     }
 }

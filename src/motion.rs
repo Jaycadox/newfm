@@ -1,25 +1,70 @@
 use super::*;
-
+use std::rc::Rc;
 #[derive(Default)]
 pub struct Motion {
     last: Option<Instant>,
     frame: Option<Instant>,
     velocity: f32,
+    bounce: f32,
+    spring_velocity: f32,
+    samples: VecDeque<(Instant, f32)>,
     target: Option<UniformListScrollHandle>,
     scheduled: bool,
 }
 impl Motion {
     pub fn stop(&mut self) {
-        self.last = None;
-        self.velocity = 0.;
-        self.target = None;
-        self.frame = None
+        let scheduled = self.scheduled;
+        *self = Self {
+            scheduled,
+            ..Default::default()
+        };
     }
-    fn step(h: &ScrollHandle, dy: f32) -> bool {
-        let old = f32::from(h.offset().y);
-        let new = (old + dy).clamp(-f32::from(h.max_offset().y).max(0.), 0.);
-        h.set_offset(point(px(0.), px(new)));
-        new != old
+    fn matches(&self, h: &UniformListScrollHandle) -> bool {
+        self.target.as_ref().is_some_and(|t| Rc::ptr_eq(&t.0, &h.0))
+    }
+    pub fn displacement(&self, h: &UniformListScrollHandle) -> f32 {
+        if self.matches(h) {
+            self.bounce.round()
+        } else {
+            0.
+        }
+    }
+    // Keep virtual-list offsets valid. Rubber-band only the clipped content.
+    fn step(&mut self, dy: f32) {
+        let Some(target) = &self.target else { return };
+        let h = target.0.borrow().base_handle.clone();
+        let max = f32::from(h.max_offset().y).max(0.);
+        let offset = h.offset();
+        let wanted = f32::from(offset.y) + dy;
+        let next = wanted.clamp(-max, 0.);
+        h.set_offset(point(offset.x, px(next)));
+        let excess = wanted - next;
+        if excess.abs() > 0.01 && max > 0. {
+            let limit = (f32::from(h.bounds().size.height) * 0.19).clamp(18., 82.);
+            let drag = (1. - self.bounce.abs() / limit).max(0.);
+            self.bounce = (self.bounce + excess * 0.43 * drag).clamp(-limit, limit);
+            self.spring_velocity = (self.velocity * 0.34).clamp(-1150., 1150.);
+            self.velocity = 0.;
+        } else if dy * self.bounce < 0. {
+            self.bounce = 0.;
+            self.spring_velocity = 0.
+        }
+    }
+    fn tick(&mut self, dt: f32) {
+        if self.velocity.abs() > 15. {
+            let decay = (-dt / 0.34).exp();
+            let dy = self.velocity * 0.34 * (1. - decay);
+            self.velocity *= decay;
+            self.step(dy);
+        } else {
+            self.velocity = 0.
+        }
+        // Closed-form critically damped spring, independent of refresh rate.
+        let rate = 19.;
+        let decay = (-dt * rate).exp();
+        let impulse = self.spring_velocity + rate * self.bounce;
+        self.bounce = (self.bounce + impulse * dt) * decay;
+        self.spring_velocity = (self.spring_velocity - impulse * rate * dt) * decay;
     }
     fn schedule(&mut self, w: &Window, cx: &Context<Browser>) {
         if self.scheduled {
@@ -30,16 +75,12 @@ impl Motion {
         w.on_next_frame(move |w, cx| {
             let _ = view.update(cx, |s, cx| {
                 s.motion.scheduled = false;
-                let Some(target) = s.motion.target.as_ref() else {
+                if s.motion.target.is_none() {
                     return;
-                };
-                if s.dialog.is_some()
-                    || !s
-                        .panes
-                        .iter()
-                        .any(|p| std::rc::Rc::ptr_eq(&p.tab().scroll.0, &target.0))
-                {
+                }
+                if s.dialog.is_some() {
                     s.motion.stop();
+                    cx.notify();
                     return;
                 }
                 let now = Instant::now();
@@ -48,21 +89,46 @@ impl Motion {
                     .duration_since(s.motion.frame.replace(now).unwrap())
                     .as_secs_f32()
                     .min(0.05);
-                if since > 0.041 {
-                    let decay = (-dt / 0.185).exp();
-                    let dy = s.motion.velocity * 0.185 * (1. - decay);
-                    s.motion.velocity *= decay;
-                    if s.motion.velocity.abs() < 22.
-                        || !Self::step(&target.0.borrow().base_handle, dy)
+                if since >= 0.026 {
+                    s.motion.tick(dt);
+                    cx.notify();
+                    if s.motion.velocity == 0.
+                        && s.motion.bounce.abs() < 0.4
+                        && s.motion.spring_velocity.abs() < 5.
                     {
                         s.motion.stop();
                         return;
                     }
-                    cx.notify()
                 }
-                s.motion.schedule(w, cx);
+                s.motion.schedule(w, cx)
             });
         });
+    }
+    fn sample(&mut self, now: Instant, dy: f32) {
+        if self
+            .samples
+            .back()
+            .is_some_and(|(t, last)| now.duration_since(*t).as_secs_f32() > 0.07 || dy * last < 0.)
+        {
+            self.samples.clear()
+        }
+        self.samples.push_back((now, dy));
+        while self
+            .samples
+            .front()
+            .is_some_and(|(time, _)| now.duration_since(*time).as_secs_f32() > 0.085)
+        {
+            self.samples.pop_front();
+        }
+        let elapsed = now.duration_since(self.samples[0].0).as_secs_f32();
+        // libinput often ends a flick with tiny deltas. Measure travel over
+        // the last several frames so a single slow sample cannot erase it.
+        let dt = (elapsed / (self.samples.len() - 1).max(1) as f32).clamp(0.006, 0.018);
+        self.velocity = if self.samples.len() < 2 {
+            0.
+        } else {
+            (self.samples.iter().map(|p| p.1).sum::<f32>() / (elapsed + dt)).clamp(-7400., 7400.)
+        };
     }
     fn scroll(
         &mut self,
@@ -71,34 +137,19 @@ impl Motion {
         w: &Window,
         cx: &mut Context<Browser>,
     ) {
-        if dy == 0. {
-            return;
-        }
-        if !Self::step(&target.0.borrow().base_handle, dy) {
-            self.stop();
+        if dy.abs() < 0.001 {
             return;
         }
         let now = Instant::now();
-        let dt = self
-            .last
-            .map_or(1., |t| now.duration_since(t).as_secs_f32());
-        self.velocity = if dt > 0.065
-            || self.velocity * dy < 0.
-            || !self
-                .target
-                .as_ref()
-                .is_some_and(|t| std::rc::Rc::ptr_eq(&t.0, &target.0))
-        {
-            0.
-        } else {
-            (self.velocity * 0.58 + 0.42 * dy / dt.max(0.006)).clamp(-5500., 5500.)
-        };
+        if !self.matches(&target) {
+            self.stop();
+            self.target = Some(target)
+        }
+        self.sample(now, dy);
+        self.step(dy);
         self.last = Some(now);
         self.frame = Some(now);
-        self.target = Some(target);
-        if self.velocity.abs() > 22. {
-            self.schedule(w, cx)
-        }
+        self.schedule(w, cx);
         cx.notify();
     }
 }
@@ -114,6 +165,14 @@ impl Browser {
         };
         (base * t.scale()).round()
     }
+    pub fn pinch_event(&mut self, i: usize, e: &PinchEvent, w: &Window, cx: &mut Context<Self>) {
+        if !matches!(e.phase, TouchPhase::Moved) {
+            self.pinch = None
+        }
+        if matches!(e.phase, TouchPhase::Started | TouchPhase::Moved) {
+            self.zoom_around(i, e.position, 1. + e.delta, true, w, cx)
+        }
+    }
     pub fn zoom(
         &mut self,
         i: usize,
@@ -122,9 +181,27 @@ impl Browser {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.pinch = None;
+        self.zoom_around(i, at, ratio, false, w, cx)
+    }
+    fn zoom_around(
+        &mut self,
+        i: usize,
+        at: Point<Pixels>,
+        ratio: f32,
+        gesture: bool,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.motion.stop();
         let t = self.panes[i].tab();
-        let h = t.scroll.0.borrow().base_handle.clone();
+        let at_handle = self
+            .sections(i, w)
+            .into_iter()
+            .find(|sec| sec.handle.0.borrow().base_handle.bounds().contains(&at))
+            .map(|sec| sec.handle)
+            .unwrap_or(&t.scroll);
+        let h = at_handle.0.borrow().base_handle.clone();
         let old_cols = self.columns(w, i);
         let bounds = h.bounds();
         let y = f32::from(at.y - bounds.origin.y).max(0.);
@@ -132,6 +209,12 @@ impl Browser {
             (f32::from(at.x - bounds.origin.x) / self.pane_width(w, i).max(1.)).clamp(0., 0.999);
         let row = (y - f32::from(h.offset().y)) / self.row_height(i);
         let item = row.floor() as usize * old_cols + (x * old_cols as f32) as usize;
+        // Preserve the original item through every column reflow of a pinch.
+        let (_, item, fraction) = if gesture {
+            *self.pinch.get_or_insert((i, item, row.fract()))
+        } else {
+            (i, item, row.fract())
+        };
         let t = self.panes[i].tab_mut();
         let scale = if ratio == 0. {
             1.
@@ -143,7 +226,7 @@ impl Browser {
         };
         t.zoom[t.grid as usize] = scale;
         let cols = self.columns(w, i);
-        let offset = y - ((item / cols) as f32 + row.fract()) * self.row_height(i);
+        let offset = y - ((item / cols) as f32 + fraction) * self.row_height(i);
         h.set_offset(point(px(0.), px(offset.min(0.))));
         cx.notify()
     }
@@ -160,26 +243,41 @@ impl Browser {
                         if s.dialog.is_some() {
                             return;
                         }
-                        let Some(i) = s.panes.iter().position(|p| {
-                            !p.tab().ids.is_empty()
-                                && p.tab()
-                                    .scroll
-                                    .0
-                                    .borrow()
-                                    .base_handle
-                                    .bounds()
-                                    .contains(&e.position)
-                        }) else {
+                        let hit = |h: &UniformListScrollHandle| {
+                            h.0.borrow().base_handle.bounds().contains(&e.position)
+                        };
+                        let pane = (0..s.panes.len()).find_map(|i| {
+                            s.sections(i, w)
+                                .into_iter()
+                                .find(|sec| hit(sec.handle))
+                                .map(|sec| (Some(i), sec.handle.clone()))
+                        });
+                        let inspector = || {
+                            s.folder_preview
+                                .as_ref()
+                                .map(|t| &t.scroll)
+                                .or_else(|| s.text.document().map(|_| &s.text.scroll))
+                                .filter(|h| hit(h))
+                                .map(|h| (None, h.clone()))
+                        };
+                        let Some((pane, handle)) = pane.or_else(inspector) else {
                             return;
                         };
-                        let handle = s.panes[i].tab().scroll.clone();
-                        if e.modifiers.control {
+                        if e.modifiers.control
+                            && let Some(i) = pane
+                        {
                             let dy = f32::from(e.delta.pixel_delta(px(38.)).y);
                             s.zoom(i, e.position, (dy * 0.003).clamp(-0.24, 0.24).exp(), w, cx);
                         } else if let ScrollDelta::Pixels(d) = e.delta
                             && matches!(e.source, ScrollSource::Pointer)
                         {
-                            s.motion.scroll(handle, f32::from(d.y) * 1.7, w, cx);
+                            if d.y.abs() <= d.x.abs() {
+                                if pane.is_some() {
+                                    cx.stop_propagation()
+                                }
+                                return;
+                            }
+                            s.motion.scroll(handle, f32::from(d.y) * 1.95, w, cx)
                         } else {
                             s.motion.stop();
                             return;
@@ -191,4 +289,62 @@ impl Browser {
         )
         .absolute()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Motion;
+    use std::time::{Duration, Instant};
+    #[test]
+    fn flick_survives_tail_and_reverses() {
+        let mut m = Motion::default();
+        let start = Instant::now();
+        for (i, dy) in [10., 18., 25., 15., 5., 0.3].into_iter().enumerate() {
+            m.sample(start + Duration::from_millis(10 * i as u64), dy)
+        }
+        assert!(m.velocity > 1000.);
+        m.sample(start + Duration::from_millis(60), -2.);
+        assert_eq!(m.velocity, 0.);
+    }
+    #[test]
+    fn spring_settles_at_any_frame_rate() {
+        for fps in [30, 60, 144] {
+            let mut m = Motion {
+                bounce: 52.,
+                spring_velocity: 450.,
+                ..Default::default()
+            };
+            for _ in 0..fps {
+                m.tick(1. / fps as f32)
+            }
+            assert!(m.bounce.abs() < 0.01);
+        }
+    }
+}
+
+// Sway's virtual pointer protocol lacks a pinch request. Dispatch at GPUI's
+// native event boundary in the dedicated smoke-test executable only.
+#[cfg(feature = "ui-test")]
+pub fn simulate_pinch(w: &mut Window) {
+    fn frame(w: &mut Window, cx: &mut App, index: usize) {
+        let phase = match index {
+            0 => TouchPhase::Started,
+            7 => TouchPhase::Ended,
+            _ => TouchPhase::Moved,
+        };
+        let position = w.mouse_position();
+        w.dispatch_event(
+            PlatformInput::Pinch(PinchEvent {
+                position,
+                phase,
+                delta: if index > 0 && index < 7 { 0.05 } else { 0. },
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+        if index < 7 {
+            w.on_next_frame(move |w, cx| frame(w, cx, index + 1))
+        }
+    }
+    w.on_next_frame(|w, cx| frame(w, cx, 0));
 }
