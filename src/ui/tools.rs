@@ -4,6 +4,8 @@ use crate::layout::Side;
 use std::collections::HashMap;
 mod export;
 mod search;
+mod services;
+mod tasks;
 mod windows;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -12,16 +14,20 @@ pub enum Kind {
     Usage,
     Windows,
     Convert,
+    Tasks,
+    Services,
 }
 use Kind::*;
 impl Kind {
-    pub const ALL: &'static [Self] = &[Search, Usage, Windows, Convert];
+    pub const ALL: &'static [Self] = &[Search, Usage, Windows, Convert, Tasks, Services];
     pub fn command(self) -> Cmd {
         match self {
             Search => SystemSearch,
             Usage => DiskUsage,
             Windows => WindowsApps,
             Convert => ConvertFiles,
+            Tasks => TaskManager,
+            Services => ServiceManager,
         }
     }
     pub fn title(self) -> &'static str {
@@ -34,6 +40,8 @@ impl Kind {
         match self {
             Search => "Search names · ext:pdf  size:>1m  path:work",
             Usage => "Filter items…",
+            Tasks => "Filter processes, users or PIDs…",
+            Services => "Filter services…",
             Convert => "Source file path…",
             Windows => "Executable path or search Steam games…",
         }
@@ -45,6 +53,8 @@ pub struct Tools {
     pub return_to: Option<Kind>,
     wine: windows::Manager,
     export: export::Export,
+    tasks: tasks::Monitor,
+    services: services::ServicesView,
 }
 struct Page {
     input: Entity<InputState>,
@@ -70,6 +80,15 @@ impl Tools {
             self.export = Default::default()
         }
         self.pages.remove(&k);
+        if k == Tasks {
+            self.tasks = Default::default()
+        }
+        if k == Services {
+            self.services = Default::default()
+        }
+        if self.return_to == Some(k) {
+            self.return_to = None
+        }
         if k == Windows {
             self.wine = Default::default();
         }
@@ -178,6 +197,8 @@ impl Browser {
                 match k {
                     Search | Usage => s.query_index(k, cx),
                     Windows | Convert => {}
+                    Tasks => s.task_filter(cx),
+                    Services => s.units_filter(cx),
                 }
                 cx.notify();
             })
@@ -216,6 +237,7 @@ impl Browser {
                 files.sort();
                 self.export_load(files, w, cx)
             }
+            Services if new => self.units_refresh(true, cx),
             Windows if new || path.is_some() => self.windows_load(path, w, cx),
             Search | Usage if new || path.is_some() => {
                 let root = path.unwrap_or_else(|| {
@@ -270,16 +292,23 @@ impl Browser {
             "f" if m.control => self.tools.pages[&k]
                 .input
                 .update(cx, |i, cx| i.select_all(w, cx)),
+            "escape" if k == Services && self.clear_unit_review(cx) => {}
+            "escape" if k == Tasks && self.clear_task_review(cx) => {}
             "escape" if !self.tools.pages[&k].text.is_empty() => {
                 self.set_tool_input(k, String::new(), w, cx);
-                if matches!(k, Search | Usage) {
-                    self.query_index(k, cx)
+                match k {
+                    Search | Usage => self.query_index(k, cx),
+                    Tasks => self.task_filter(cx),
+                    Services => self.units_filter(cx),
+                    _ => {}
                 }
             }
             _ => {
                 let used = match k {
                     Search | Usage => self.index_key(k, key, m, w, cx),
                     Windows => self.windows_key(key, w, cx),
+                    Tasks => self.task_key(key, w, cx),
+                    Services => self.service_key(key, w, cx),
                     Convert => self.export_key(key, m.control, w, cx),
                 };
                 if !used {
@@ -328,6 +357,8 @@ impl Browser {
         let view = match k {
             Search | Usage => self.index_panel(k, width, cx),
             Windows => self.windows_panel(width, cx),
+            Tasks => self.tasks_panel(width, cx),
+            Services => self.units_panel(width, cx),
             Convert => self.export_panel(width, cx),
         };
         div()
@@ -430,8 +461,8 @@ impl Browser {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .child(self.viewport(Surface::Tools(k), Some(h), contents, cx))
-            .child(Scrollbar::vertical(h).id(("tools-scroll", k as usize)))
+            .child(self.viewport(Surface::ToolDetails(k), Some(h), contents, cx))
+            .child(Scrollbar::vertical(h).id(("tool-details-scroll", k as usize)))
     }
 }
 fn section(title: impl Into<SharedString>) -> Div {
@@ -463,4 +494,192 @@ fn form_toggle(id: impl Into<ElementId>, title: &'static str, on: bool) -> State
                 }),
         )
         .child(div().truncate().child(title))
+}
+
+/// Schedule from a visible render only. A hidden tab can finish its current
+/// read, then the next deadline expires without scheduling another sample.
+#[derive(Default)]
+struct Timer {
+    pending: bool,
+    due: Option<Instant>,
+    ticket: Arc<()>,
+}
+impl Timer {
+    fn reset(&mut self) {
+        *self = Self::default()
+    }
+    fn ready(&mut self, k: Kind, cx: &mut Context<Browser>) -> bool {
+        if self.pending {
+            return false;
+        }
+        let Some(wait) = self
+            .due
+            .and_then(|v| v.checked_duration_since(Instant::now()))
+        else {
+            return true;
+        };
+        self.pending = true;
+        let ticket = Arc::downgrade(&self.ticket);
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(wait).await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let timer = match k {
+                    Tasks => &mut s.tools.tasks.timer,
+                    Services => &mut s.tools.services.timer,
+                    _ => return,
+                };
+                timer.pending = false;
+                if s.workspace.visible_anywhere(Item::Tool(k)) {
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+        false
+    }
+}
+impl Browser {
+    pub(super) fn live_tools(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.workspace.rect(w, Item::Tool(Tasks)).is_some() {
+            self.poll_tasks(cx)
+        }
+        if self.workspace.rect(w, Item::Tool(Services)).is_some() {
+            self.poll_services(cx)
+        }
+    }
+    pub fn tool_complete(&mut self, k: Kind, code: u32, cx: &mut Context<Self>) {
+        if !self.tools.pages.contains_key(&k) {
+            return;
+        }
+        let status = if code == 0 {
+            "Completed".to_owned()
+        } else {
+            format!("Command exited with {code} · See terminal")
+        };
+        match k {
+            Services => {
+                self.tools.services.status = status;
+                self.units_refresh(false, cx)
+            }
+            _ => {}
+        }
+        cx.notify()
+    }
+    fn run_reviewed(&mut self, k: Kind, plan: runner::Plan, w: &Window, cx: &mut Context<Self>) {
+        self.start_plan_tab(
+            plan,
+            k.title().into(),
+            terminal::ProgramTerminal::Always,
+            Some(k),
+            w,
+            cx,
+        )
+    }
+    fn reset_tool_position(&mut self, k: Kind) {
+        if let Some(p) = self.tools.pages.get_mut(&k) {
+            p.selected = 0;
+            p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            p.body.set_offset(Default::default());
+        }
+    }
+    fn scroll_tool_to(&mut self, k: Kind, n: usize) {
+        let p = self.tools.pages.get_mut(&k).unwrap();
+        p.selected = n;
+        p.scroll.scroll_to_item(n, ScrollStrategy::Nearest)
+    }
+}
+fn command_review(
+    plan: &runner::Plan,
+    title: String,
+    cancel: impl Fn(&mut Browser, &mut Context<Browser>) + 'static,
+    run: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
+    cx: &Context<Browser>,
+) -> Div {
+    let line = plan.line();
+    col()
+        .px_2()
+        .py_1()
+        .gap_1()
+        .flex_shrink_0()
+        .border_y_1()
+        .border_color(rgb(0xd3a64c).opacity(0.5))
+        .bg(rgb(0xd3a64c).opacity(0.08))
+        .child(
+            row()
+                .gap_1()
+                .child(icon("shield-account", 16., 0xe6b65a))
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(
+                    action("cancel-plan", "Cancel", false)
+                        .on_click(cx.listener(move |s, _, _, cx| cancel(s, cx))),
+                )
+                .child(
+                    action("apply-plan", "Run in terminal", true)
+                        .on_click(cx.listener(move |s, _, w, cx| run(s, w, cx))),
+                ),
+        )
+        .child(
+            row()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(text_dp(12.))
+                        .child(line.clone()),
+                )
+                .child(
+                    glyph("copy-plan", "copy", "Copy command").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(line.clone()))
+                    }),
+                ),
+        )
+}
+fn pill(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    cx: &Context<Browser>,
+    f: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
+) -> Stateful<Div> {
+    action(id, text, false).on_click(cx.listener(move |s, _, w, cx| f(s, w, cx)))
+}
+fn info_pair(title: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
+    row()
+        .gap_1()
+        .h(dp(24.))
+        .flex_shrink_0()
+        .min_w_0()
+        .child(small(title).w(dp(122.)).truncate())
+        .child(div().flex_1().truncate().child(value.into()))
+}
+fn copyable(
+    id: impl Into<ElementId>,
+    title: String,
+    value: String,
+    cx: &Context<Browser>,
+) -> Stateful<Div> {
+    let tip = value.clone();
+    info_pair(title, value.clone())
+        .id(id)
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(palette().hover)))
+        .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()))
+        }))
+}
+fn empty_note(text: impl Into<SharedString>) -> Div {
+    row().px_3().py_2().gap_1().child(small(text))
+}
+fn status_tone(on: bool, bad: bool) -> u32 {
+    if bad {
+        0xf07575
+    } else if on {
+        0x49b993
+    } else {
+        palette().soft
+    }
 }

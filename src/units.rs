@@ -1,0 +1,620 @@
+//! Service inventory. Enumeration never triggers privilege escalation.
+use crate::{
+    runner::{self, Plan},
+    system,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Manager {
+    #[default]
+    System,
+    User,
+    Runit,
+    OpenRc,
+}
+impl Manager {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::User => "User",
+            Self::Runit => "runit",
+            Self::OpenRc => "OpenRC",
+        }
+    }
+    fn flag(self) -> &'static str {
+        if self == Self::User {
+            "--user"
+        } else {
+            "--system"
+        }
+    }
+    pub fn detect() -> Vec<Self> {
+        let mut v = vec![];
+        if runner::executable("systemctl").is_some() {
+            v.extend([Self::System, Self::User])
+        }
+        if runner::executable("sv").is_some() {
+            v.push(Self::Runit)
+        }
+        if runner::executable("rc-service").is_some() {
+            v.push(Self::OpenRc)
+        }
+        if !Path::new("/run/systemd/system").exists() {
+            v.sort_by_key(|m| matches!(m, Self::System | Self::User))
+        }
+        v
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct Unit {
+    pub name: String,
+    pub description: String,
+    pub state: String,
+    pub sub: String,
+    pub startup: String,
+    pub pid: Option<u32>,
+    path: Option<PathBuf>,
+    supervised_link: bool,
+}
+impl Unit {
+    pub fn active(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "active" | "running" | "started" | "starting" | "activating" | "reloading" | "run"
+        )
+    }
+    pub fn failed(&self) -> bool {
+        matches!(self.state.as_str(), "failed" | "crashed" | "error" | "fail")
+    }
+    pub fn enabled(&self) -> bool {
+        self.startup.starts_with("enabled") || self.startup == "default"
+    }
+    pub fn matches(&self, q: &str) -> bool {
+        q.is_empty()
+            || format!(
+                "{} {} {} {} {}",
+                self.name, self.description, self.state, self.sub, self.startup
+            )
+            .to_lowercase()
+            .contains(q)
+    }
+}
+#[derive(Default)]
+pub struct Detail {
+    pub pid: Option<u32>,
+    pub file: Option<PathBuf>,
+    pub props: Vec<(String, String)>,
+    pub logs: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Start,
+    Stop,
+    Restart,
+    Reload,
+    Enable,
+    Disable,
+    Mask,
+    Unmask,
+    Reset,
+    DaemonReload,
+}
+impl Action {
+    pub fn name(self) -> &'static str {
+        use Action::*;
+        match self {
+            Start => "Start",
+            Stop => "Stop",
+            Restart => "Restart",
+            Reload => "Reload",
+            Enable => "Enable",
+            Disable => "Disable",
+            Mask => "Mask",
+            Unmask => "Unmask",
+            Reset => "Reset failed",
+            DaemonReload => "Reload units",
+        }
+    }
+    fn verb(self) -> &'static str {
+        use Action::*;
+        match self {
+            Start => "start",
+            Stop => "stop",
+            Restart => "restart",
+            Reload => "reload",
+            Enable => "enable",
+            Disable => "disable",
+            Mask => "mask",
+            Unmask => "unmask",
+            Reset => "reset-failed",
+            DaemonReload => "daemon-reload",
+        }
+    }
+}
+fn valid(s: &str) -> bool {
+    if system::safe_name(s) {
+        return true;
+    }
+    // systemd-escaped paths may contain \xHH, never arbitrary globs.
+    let mut parts = s.split("\\x");
+    let first = parts.next().unwrap_or_default();
+    if !system::safe_name(first) {
+        return false;
+    }
+    parts.all(|v| {
+        v.len() >= 2
+            && v.is_ascii()
+            && v[..2].bytes().all(|c| c.is_ascii_hexdigit())
+            && system::safe_name(&format!("u{v}"))
+    })
+}
+fn service_name(s: &str) -> bool {
+    s.ends_with(".service") && valid(s)
+}
+fn merge_systemd(data: &str, files: &str) -> Result<Vec<Unit>> {
+    let mut map = BTreeMap::<String, Unit>::new();
+    if data.trim().starts_with('[') {
+        #[derive(serde::Deserialize)]
+        struct Active {
+            unit: String,
+            active: String,
+            sub: String,
+            description: Option<String>,
+        }
+        for row in serde_json::from_str::<Vec<Active>>(data)? {
+            if !service_name(&row.unit) {
+                continue;
+            }
+            map.insert(
+                row.unit.clone(),
+                Unit {
+                    name: row.unit,
+                    state: row.active,
+                    sub: row.sub,
+                    description: row.description.unwrap_or_default(),
+                    ..Default::default()
+                },
+            );
+        }
+    } else {
+        for line in data.lines() {
+            let mut f = line
+                .split_whitespace()
+                .skip_while(|s| *s == "●" || *s == "×");
+            let Some(name) = f.next().filter(|v| service_name(v)) else {
+                continue;
+            };
+            let state = f.nth(1).unwrap_or("").to_owned();
+            let sub = f.next().unwrap_or("").to_owned();
+            map.insert(
+                name.into(),
+                Unit {
+                    name: name.into(),
+                    state,
+                    sub,
+                    description: f.collect::<Vec<_>>().join(" "),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    let mut merge = |name: &str, state: &str| {
+        if !service_name(name) {
+            return;
+        }
+        let u = map.entry(name.to_owned()).or_insert_with(|| Unit {
+            name: name.to_owned(),
+            state: "inactive".into(),
+            ..Default::default()
+        });
+        u.startup = state.to_owned();
+    };
+    if files.trim().starts_with('[') {
+        #[derive(serde::Deserialize)]
+        struct File {
+            unit_file: String,
+            state: String,
+        }
+        for f in serde_json::from_str::<Vec<File>>(files)? {
+            merge(&f.unit_file, &f.state)
+        }
+    } else {
+        for l in files.lines() {
+            let mut items = l.split_whitespace();
+            if let (Some(k), Some(v)) = (items.next(), items.next()) {
+                merge(k, v)
+            }
+        }
+    }
+    Ok(map.into_values().collect())
+}
+fn systemd(m: Manager) -> Result<Vec<Unit>> {
+    let list = |verb| {
+        system::read(
+            "systemctl",
+            &[
+                m.flag(),
+                "--no-pager",
+                "--plain",
+                "--all",
+                "--type=service",
+                "--no-legend",
+                "--full",
+                "--output=json",
+                verb,
+            ],
+        )
+        .or_else(|_| {
+            system::read(
+                "systemctl",
+                &[
+                    m.flag(),
+                    "--no-pager",
+                    "--plain",
+                    "--all",
+                    "--type=service",
+                    "--no-legend",
+                    "--full",
+                    verb,
+                ],
+            )
+        })
+    };
+    let data = list("list-units")?;
+    let files = list("list-unit-files")?;
+    merge_systemd(&data, &files)
+}
+fn runit_root() -> Option<PathBuf> {
+    [
+        "/var/service",
+        "/run/runit/service",
+        "/service",
+        "/etc/service",
+        "/etc/runit/runsvdir/default",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_dir())
+}
+fn runit_status(entries: &mut BTreeMap<String, Unit>, data: &str) {
+    for line in data.lines() {
+        let Some((state, tail)) = line.split_once(": ") else {
+            continue;
+        };
+        let Some((path, text)) = tail.split_once(':') else {
+            continue;
+        };
+        let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if let Some(u) = entries.get_mut(name) {
+            u.state = state.trim().into();
+            u.sub = text.split(';').next().unwrap_or("").trim().to_owned();
+            u.pid = text
+                .split_once("(pid ")
+                .and_then(|(_, tail)| tail.split(')').next()?.parse().ok())
+        }
+    }
+}
+fn runit() -> Result<Vec<Unit>> {
+    let root = runit_root().context("No runit service directory found")?;
+    let mut entries = BTreeMap::new();
+    for dir in [&root, Path::new("/etc/sv"), Path::new("/etc/runit/sv")] {
+        let Ok(d) = fs::read_dir(dir) else { continue };
+        for ent in d.flatten().take(4096) {
+            let path = ent.path();
+            let Some(name) = path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .filter(|s| system::safe_name(s))
+            else {
+                continue;
+            };
+            if !path.join("run").is_file() {
+                continue;
+            }
+            entries.entry(name.to_string()).or_insert_with(|| Unit {
+                name: name.into(),
+                startup: if dir == root { "enabled" } else { "disabled" }.into(),
+                state: "down".into(),
+                description: path.display().to_string(),
+                path: Some(path.clone()),
+                supervised_link: path.is_symlink(),
+                ..Default::default()
+            });
+        }
+    }
+    let active = entries
+        .values()
+        .filter(|u| u.enabled())
+        .map(|u| u.description.clone())
+        .collect::<Vec<_>>();
+    for batch in active.chunks(128) {
+        let args = std::iter::once("status")
+            .chain(batch.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        let data = system::query("sv", &args, 5, 512 << 10, &(0..=128).collect::<Vec<_>>())?;
+        runit_status(&mut entries, &data)
+    }
+    Ok(entries.into_values().collect())
+}
+fn openrc_data(names: &str, status: &str, levels: &str) -> Vec<Unit> {
+    let mut map = BTreeMap::new();
+    for n in names.split_whitespace().filter(|s| system::safe_name(s)) {
+        map.insert(
+            n,
+            Unit {
+                name: n.into(),
+                state: "stopped".into(),
+                startup: "disabled".into(),
+                path: Some(Path::new("/etc/init.d").join(n)),
+                ..Default::default()
+            },
+        );
+    }
+    for line in status.lines() {
+        let Some((name, rest)) = line.split_once('[') else {
+            continue;
+        };
+        if let Some(u) = map.get_mut(name.trim()) {
+            u.state = rest.trim().trim_end_matches(']').trim().to_lowercase()
+        }
+    }
+    for line in levels.lines() {
+        if let Some((n, levels)) = line.split_once('|')
+            && let Some(u) = map.get_mut(n.trim())
+        {
+            let levels: Vec<_> = levels.split_whitespace().collect();
+            if levels.contains(&"default") {
+                u.startup = "default".into()
+            }
+            if !levels.is_empty() {
+                u.description = format!("Runlevels · {}", levels.join(", "))
+            }
+        }
+    }
+    map.into_values().collect()
+}
+pub fn list(m: Manager) -> Result<Vec<Unit>> {
+    match m {
+        Manager::System | Manager::User => systemd(m),
+        Manager::Runit => runit(),
+        Manager::OpenRc => Ok(openrc_data(
+            &system::read("rc-service", &["--list"])?,
+            &system::read("rc-status", &["--all", "--nocolor"])?,
+            &system::read("rc-update", &["show"])?,
+        )),
+    }
+}
+pub fn detail(m: Manager, u: &Unit, logs: bool) -> Result<Detail> {
+    ensure!(valid(&u.name), "Unsupported service name");
+    let mut d = Detail {
+        pid: u.pid,
+        ..Default::default()
+    };
+    match m {
+        Manager::System | Manager::User => {
+            let fields = "MainPID,FragmentPath,User,Group,ActiveEnterTimestamp,Result,MemoryCurrent,TasksCurrent,NRestarts,After,Wants,Requires,PartOf,TriggeredBy,DropInPaths";
+            let data = system::read(
+                "systemctl",
+                &[
+                    m.flag(),
+                    "show",
+                    "--no-pager",
+                    "--property",
+                    fields,
+                    "--",
+                    &u.name,
+                ],
+            )?;
+            for line in data.lines() {
+                let Some((key, v)) = line.split_once('=') else {
+                    continue;
+                };
+                if v.is_empty() || matches!(v, "[not set]" | "18446744073709551615") {
+                    continue;
+                }
+                match key {
+                    "MainPID" => d.pid = v.parse().ok().filter(|v| *v > 0),
+                    "FragmentPath" => d.file = Some(PathBuf::from(v)),
+                    _ => d.props.push((
+                        match key {
+                            "MemoryCurrent" => "Memory",
+                            "TasksCurrent" => "Tasks",
+                            "ActiveEnterTimestamp" => "Active since",
+                            "NRestarts" => "Restarts",
+                            "DropInPaths" => "Overrides",
+                            "TriggeredBy" => "Triggered by",
+                            v => v,
+                        }
+                        .into(),
+                        if key == "MemoryCurrent" {
+                            crate::files::bytes(v.parse().unwrap_or(0))
+                        } else {
+                            v.into()
+                        },
+                    )),
+                }
+            }
+            if logs {
+                d.logs = system::read(
+                    "journalctl",
+                    &[
+                        m.flag(),
+                        "--no-pager",
+                        "--quiet",
+                        "-o",
+                        "short-iso",
+                        "-n",
+                        "120",
+                        "-u",
+                        &u.name,
+                    ],
+                )
+                .unwrap_or_else(|e| format!("{e:#}"));
+            }
+        }
+        Manager::Runit => {
+            let path = u.path.as_ref().context("No service path")?;
+            d.file = Some(path.join("run"));
+            let log = path.join("log/main/current");
+            if logs && log.is_file() {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut file = fs::File::open(log)?;
+                let start = file.metadata()?.len().saturating_sub(128 << 10);
+                file.seek(SeekFrom::Start(start))?;
+                let mut text = vec![];
+                file.take(128 << 10).read_to_end(&mut text)?;
+                d.logs = String::from_utf8_lossy(&text).into_owned()
+            }
+        }
+        Manager::OpenRc => {
+            d.file = u.path.clone();
+            if let Ok(v) =
+                system::query("rc-service", &[&u.name, "status"], 4, 128 << 10, &[0, 1, 3])
+            {
+                d.props.push(("Status".into(), v.trim().into()));
+                d.logs = v
+            }
+        }
+    }
+    Ok(d)
+}
+pub fn actions(m: Manager, u: &Unit) -> Vec<Action> {
+    use Action::*;
+    let mut v = vec![];
+    let systemd = matches!(m, Manager::System | Manager::User);
+    if u.startup.starts_with("masked") {
+        return vec![Unmask];
+    }
+    if !u.name.ends_with("@.service") && (m != Manager::Runit || u.enabled()) {
+        if u.active() {
+            v.extend([Stop, Restart, Reload])
+        } else {
+            v.push(Start)
+        }
+    }
+    if u.enabled() {
+        if m != Manager::Runit || u.supervised_link {
+            v.push(Disable)
+        }
+    } else if u.startup == "disabled" {
+        v.push(Enable)
+    }
+    if systemd {
+        if u.failed() {
+            v.push(Reset)
+        }
+        v.extend([Mask, DaemonReload])
+    }
+    v
+}
+pub fn plan(m: Manager, u: &Unit, a: Action) -> Result<Plan> {
+    use Action::*;
+    ensure!(
+        valid(&u.name) && actions(m, u).contains(&a),
+        "This action is not available"
+    );
+    let mut p;
+    match m {
+        Manager::User | Manager::System => {
+            ensure!(service_name(&u.name), "Expected a service");
+            p = system::plan("systemctl", m == Manager::System)?;
+            p.args([m.flag(), a.verb()]);
+            if a != DaemonReload {
+                p.args(["--", &u.name]);
+            }
+        }
+        Manager::Runit => {
+            let root = runit_root().context("Service directory not found")?;
+            let target = root.join(&u.name);
+            match a {
+                Enable => {
+                    let source = u.path.as_ref().context("Missing service path")?;
+                    ensure!(
+                        [Path::new("/etc/sv"), Path::new("/etc/runit/sv")]
+                            .iter()
+                            .any(|d| d.join(&u.name) == *source)
+                            && source.join("run").is_file(),
+                        "Service path has changed"
+                    );
+                    p = system::plan("ln", true)?;
+                    p.args(["-sT", "--"]).arg(source).arg(target);
+                }
+                Disable => {
+                    ensure!(
+                        target.is_symlink(),
+                        "Only supervised symlinks can be disabled"
+                    );
+                    p = system::plan("unlink", true)?;
+                    p.arg("--").arg(target);
+                }
+                _ => {
+                    p = system::plan("sv", true)?;
+                    p.arg(a.verb()).arg(target);
+                }
+            }
+        }
+        Manager::OpenRc => {
+            if matches!(a, Enable | Disable) {
+                p = system::plan("rc-update", true)?;
+                p.args([if a == Enable { "add" } else { "del" }, &u.name, "default"]);
+            } else if matches!(a, Start | Stop | Restart | Reload) {
+                p = system::plan("rc-service", true)?;
+                p.args([u.name.as_str(), a.verb()]);
+            } else {
+                bail!("Unsupported OpenRC action")
+            }
+        }
+    }
+    Ok(p)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn service_inventory_merges_active_and_unloaded() {
+        let units=merge_systemd(r#"[{"unit":"www.service","active":"active","sub":"running","description":"Web"}]"#,r#"[{"unit_file":"www.service","state":"enabled"},{"unit_file":"cron.service","state":"disabled"}]"#).unwrap();
+        assert_eq!(units.len(), 2);
+        assert!(!units[0].active());
+        assert!(units[1].active() && units[1].enabled());
+        let plain = merge_systemd(
+            "● test.service loaded failed failed Test failure",
+            "test.service disabled enabled",
+        )
+        .unwrap();
+        assert!(plain[0].failed() && actions(Manager::System, &plain[0]).contains(&Action::Reset));
+        assert!(service_name(r"foo@dev\x2ddisk.service"));
+        for bad in [
+            "*.service",
+            "-H.service",
+            "foo/bar.service",
+            "a.service b.service",
+            "file?",
+        ] {
+            assert!(!service_name(bad))
+        }
+    }
+    #[test]
+    fn supervised_inventory() {
+        let mut units = BTreeMap::from([("sshd".into(), Unit::default())]);
+        runit_status(
+            &mut units,
+            "run: /var/service/sshd: (pid 112) 230s; run: log: (pid 23) 1s",
+        );
+        assert_eq!(units["sshd"].pid, Some(112));
+        let units = openrc_data(
+            "cron\nsshd\n",
+            "Runlevel: default\n cron  [ started ]\n sshd [ stopped ]",
+            " cron | boot default\n",
+        );
+        assert!(units[0].active() && units[0].enabled());
+        assert!(!units[1].active());
+    }
+}

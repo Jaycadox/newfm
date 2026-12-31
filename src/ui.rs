@@ -2622,6 +2622,9 @@ impl Render for Browser {
         self.layout_sync(w, cx);
         let tiled = self.tiled(w);
         let divs = if tiled { self.arrange(w) } else { vec![] };
+        if tiled && !self.full {
+            self.live_tools(w, cx)
+        }
         if self.workspace.input_window == Some(w.window_handle().window_id()) {
             if self.font_scroll && self.dialog.is_some_and(|a| a.is_font() || a == SyntaxTheme) {
                 let syntax = self.dialog == Some(SyntaxTheme);

@@ -68,6 +68,7 @@ pub struct Shell {
     pub dir: PathBuf,
     pub program: Option<PathBuf>,
     pub exit: Option<u32>,
+    origin: Option<ui::tools::Kind>,
     pub revealed: bool,
     master: Box<dyn MasterPty + Send>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
@@ -287,6 +288,7 @@ fn start_plan(
             revealed: program.is_none(),
             program,
             exit: None,
+            origin: None,
             master: pair.master,
             killer,
             pidfd,
@@ -478,6 +480,7 @@ impl Dock {
                     return;
                 };
                 sh.exit = Some(code);
+                let origin = sh.origin;
                 if !sh.revealed || sh.program.is_none() {
                     if code != 0 && sh.program.is_some() {
                         s.message = sh.title();
@@ -486,6 +489,9 @@ impl Dock {
                 }
                 if dock.prompt.is_some_and(|p| p.id == Some(id)) {
                     dock.prompt = None;
+                }
+                if let Some(k) = origin {
+                    s.tool_complete(k, code, cx)
                 }
                 cx.notify()
             });
@@ -575,6 +581,17 @@ impl Browser {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_plan_tab(plan, title, mode, None, w, cx)
+    }
+    pub fn start_plan_tab(
+        &mut self,
+        plan: runner::Plan,
+        title: PathBuf,
+        mode: ProgramTerminal,
+        origin: Option<ui::tools::Kind>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let size = self.dock.dimensions(w, self.dock.share(self.dock.active));
         let task = cx.background_executor().spawn(async move {
             if let Some(prefix) = plan.env.get("WINEPREFIX") {
@@ -603,6 +620,7 @@ impl Browser {
             }
             let mut job = start_plan(plan.cwd.clone(), Some(title), &[], size, Some(&plan))?;
             job.shell.revealed = mode == ProgramTerminal::Always;
+            job.shell.origin = origin;
             Ok(Some(job))
         });
         cx.spawn(async move |view, cx| {
@@ -611,7 +629,12 @@ impl Browser {
                 match result {
                     Ok(Some(job)) => s.dock.attach(job, false, cx),
                     Ok(None) => {}
-                    Err(e) => s.message = format!("Could not start program · {e:#}"),
+                    Err(e) => {
+                        s.message = format!("Could not start program · {e:#}");
+                        if let Some(k) = origin {
+                            s.tool_complete(k, 1, cx)
+                        }
+                    }
                 }
                 cx.notify()
             });

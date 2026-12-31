@@ -91,7 +91,11 @@ fn finish(child: &mut Child, pid: Pid, deadline: Instant) -> io::Result<ExitStat
     }
 }
 
-fn run(cmd: &mut Command, budget: Duration, limit: usize) -> io::Result<(ExitStatus, Vec<u8>)> {
+pub(crate) fn run(
+    cmd: &mut Command,
+    budget: Duration,
+    limit: usize,
+) -> io::Result<(ExitStatus, Vec<u8>)> {
     let deadline = Instant::now() + budget;
     let mut child = cmd.process_group(0).spawn()?;
     let pid = Pid::from_raw(child.id() as i32).unwrap();

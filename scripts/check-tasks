@@ -1,0 +1,76 @@
+# Only a disposable process, desktop entry and simulated systemctl are managed.
+(
+export HOME="$tmp/task-home" XDG_CONFIG_HOME="$tmp/task-config" XDG_CONFIG_DIRS="$tmp/task-system"
+mkdir -p "$HOME" "$tmp/task-bin" "$XDG_CONFIG_HOME/newfm" "$XDG_CONFIG_DIRS/autostart"
+echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+printf '[Desktop Entry]\nType=Application\nName=NewFM fixture\nExec=/bin/true\n' > "$XDG_CONFIG_DIRS/autostart/fixture.desktop"
+cp /usr/bin/sleep "$tmp/task-bin/newfm-worker"
+"$tmp/task-bin/newfm-worker" 90 &
+worker=$!
+export NEWFM_FIXTURE_PID="$worker"
+cat >"$tmp/task-bin/systemctl" <<'MOCK'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/units.log"
+case "$*" in
+  *list-units*) echo '[{"unit":"worker.service","active":"active","sub":"running","description":"Desktop test worker"}]' ;;
+  *list-unit-files*) echo '[{"unit_file":"worker.service","state":"enabled"},{"unit_file":"printer.service","state":"disabled"}]' ;;
+  *show*) printf 'MainPID=%s\nUser=fixture\nMemoryCurrent=1048576\nResult=success\nFragmentPath=/etc/systemd/system/worker.service\n' "$NEWFM_FIXTURE_PID" ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$tmp/task-bin/systemctl"
+PATH="$tmp/task-bin:$PATH" "$app" "$HOME" >tasks.log 2>&1 &
+pid=$!
+trap 'kill "$pid" "$worker" 2>/dev/null || true' EXIT
+sleep 1
+task_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
+task_keys -M ctrl -M shift -k Escape -m shift -m ctrl
+sleep 1.5
+grim task-processes.png
+task_keys -d 10 'newfm-worker' -s 250 -k Return
+grim task-detail.png
+click_at 326 52
+sleep 1.7
+grim task-graphs.png
+click_at 402 52
+sleep .35
+grim task-disks.png
+click_at 460 52
+sleep .35
+grim task-network.png
+click_at 525 52
+sleep .35
+grim task-startup.png
+click_at 1310 87
+grim task-startup-review.png
+click_at 1320 88
+sleep .45
+grim task-startup-disabled.png
+grep -Fx 'Hidden=true' "$XDG_CONFIG_HOME/autostart/fixture.desktop"
+click_at 1310 87
+click_at 1320 88
+sleep .35
+test ! -e "$XDG_CONFIG_HOME/autostart/fixture.desktop"
+click_at 592 52
+sleep .35
+grim task-system.png
+task_keys -M ctrl -k p -m ctrl -s 150 -d 10 "service manager" -s 250 -k Return
+sleep .3
+grim services.png
+task_keys -d 5 worker -s 250 -k Return
+sleep .4
+grim service-detail.png
+click_at 941 236
+sleep .3
+grim service-review.png
+task_keys -k Escape
+! grep -E '(start|stop|restart) -- ' "$HOME/units.log"
+click_at 940 265
+sleep .5
+grim service-process.png
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "$worker"
+cat tasks.log
+grep -q 'show .*worker.service' "$HOME/units.log"
+kill -0 "$worker"
+)

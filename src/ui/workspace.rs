@@ -94,6 +94,11 @@ impl Workspace {
         self.menu = None;
         active
     }
+    pub fn visible_anywhere(&self, item: Item) -> bool {
+        self.groups.iter().any(|(id, groups)| {
+            Some(*id) != self.full_window && groups.iter().any(|g| !g.collapsed && g.active == item)
+        })
+    }
     pub fn active_here(&self, w: &Window, item: Item) -> bool {
         !self.custom() || self.rect(w, item).is_some()
     }

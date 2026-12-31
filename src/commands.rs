@@ -54,6 +54,8 @@ commands! {
 
  Home,"Home folder","house","alt-home";
  Pin,"Toggle bookmark","bookmark","ctrl-d";
+ TaskManager,"Task manager","pulse","ctrl-shift-escape";
+ ServiceManager,"Service manager","server","";
  ConvertFiles,"Convert files…","arrow-left-right","";
  WindowsApps,"Proton & Wine","application","";
  WindowsOptions,"Windows launch options…","application","";
@@ -796,6 +798,8 @@ impl Browser {
                 w,
                 cx,
             ),
+            TaskManager => self.open_tool(ui::tools::Kind::Tasks, Side::Tab, None, w, cx),
+            ServiceManager => self.open_tool(ui::tools::Kind::Services, Side::Tab, None, w, cx),
             WindowsApps | WindowsOptions => {
                 let path = self
                     .tab()
@@ -1252,6 +1256,12 @@ impl Browser {
         if self.code_keys(e, w, cx) {
             return;
         }
+        if self.dialog.is_none() && key == "escape" && m.control && m.shift && !self.full {
+            self.run(TaskManager, w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.tool_keys(e, w, cx) {
             return;
         }
@@ -1666,6 +1676,14 @@ impl Cmd {
             ConvertFiles => (
                 "Tools",
                 "Convert and compress files, crop or trim video and extract audio.",
+            ),
+            TaskManager => (
+                "Tools",
+                "Processes, performance, disks, network, startup apps and system information.",
+            ),
+            ServiceManager => (
+                "Tools",
+                "Manage services, startup, status and logs for systemd, runit and OpenRC.",
             ),
             WindowsApps | WindowsOptions => (
                 "Tools",

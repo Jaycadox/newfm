@@ -1,0 +1,389 @@
+use super::*;
+use crate::monitor::{
+    self, Control, Grouping, Identity, Page as View, ProcessOrder as Order, Snapshot,
+};
+mod lists;
+mod performance;
+mod process;
+use performance::History;
+enum Review {
+    Signal(Identity, String, Control),
+    Startup(monitor::Startup),
+}
+pub(super) struct Monitor {
+    page: View,
+    sample: Arc<Snapshot>,
+    rows: Vec<monitor::Row>,
+    history: History,
+    sort: Order,
+    reverse: bool,
+    group: Grouping,
+    expanded: HashSet<Identity>,
+    selected: Option<Identity>,
+    wanted: Option<u32>,
+    detail: Option<monitor::Detail>,
+    details_ticket: Arc<()>,
+    pause: bool,
+    interval: u64,
+    manual: bool,
+    fresh: bool,
+    pub(super) timer: Timer,
+    review: Option<Review>,
+    message: String,
+    core_grid: bool,
+}
+impl Default for Monitor {
+    fn default() -> Self {
+        Self {
+            page: View::Processes,
+            sample: Default::default(),
+            rows: vec![],
+            history: Default::default(),
+            sort: Order::Cpu,
+            reverse: true,
+            group: Grouping::Flat,
+            expanded: Default::default(),
+            selected: None,
+            wanted: None,
+            detail: None,
+            details_ticket: Default::default(),
+            pause: false,
+            interval: 1000,
+            manual: true,
+            fresh: true,
+            timer: Default::default(),
+            review: None,
+            message: String::new(),
+            core_grid: true,
+        }
+    }
+}
+impl Monitor {
+    fn request(&mut self) {
+        self.timer.reset();
+        self.manual = true
+    }
+    fn filter(&mut self, q: &str) {
+        if self.page == View::Processes {
+            self.rows = monitor::arrange(
+                &self.sample,
+                q,
+                self.group,
+                self.sort,
+                self.reverse,
+                &self.expanded,
+            )
+        }
+    }
+}
+impl Browser {
+    pub(super) fn poll_tasks(&mut self, cx: &mut Context<Self>) {
+        let v = &mut self.tools.tasks;
+        let fixed = matches!(v.page, View::Startup | View::System);
+        if (!v.manual && (fixed || v.pause || v.review.is_some())) || !v.timer.ready(Tasks, cx) {
+            return;
+        }
+        v.timer.pending = true;
+        let last = v.sample.clone();
+        let ticket = Arc::downgrade(&v.timer.ticket);
+        let (page, selected, manual) = (v.page, v.selected, v.manual);
+        v.manual = false;
+        let result = cx.background_executor().spawn(async move {
+            let mut sample = Snapshot::read(Some(&last), page, selected, manual);
+            let detail = sample.detail.take();
+            (Arc::new(sample), detail)
+        });
+        cx.spawn(async move |view, cx| {
+            let (sample, detail) = result.await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let Some(page) = s.tools.pages.get_mut(&Tasks) else {
+                    return;
+                };
+                let v = &mut s.tools.tasks;
+                v.timer.pending = false;
+                let interval = if v.page == View::Network {
+                    v.interval.max(2000)
+                } else {
+                    v.interval
+                };
+                v.timer.due = Some(Instant::now() + Duration::from_millis(interval));
+                if !manual && (v.pause || v.review.is_some()) {
+                    return;
+                }
+                v.history.push(&sample);
+                v.sample = sample;
+                v.fresh = false;
+                if let Some(pid) = v.wanted.take() {
+                    v.selected = v.sample.processes.get(&pid).map(|p| p.id);
+                    if v.selected.is_none() {
+                        v.message = format!("Process {pid} has exited")
+                    }
+                }
+                if let Some(id) = v.selected {
+                    if v.sample.processes.get(&id.pid).is_none_or(|p| p.id != id) {
+                        v.selected = None;
+                        v.detail = None;
+                        v.message = format!("Process {} ended", id.pid)
+                    } else if detail.as_ref().is_some_and(|d| d.id == id) {
+                        v.detail = detail
+                    }
+                }
+                v.filter(&page.text);
+                if let Some(id) = v.selected
+                    && let Some(i) = v.rows.iter().position(|r| r.pid == id.pid && r.count == 1)
+                {
+                    page.selected = i;
+                    if manual {
+                        page.scroll.scroll_to_item(i, ScrollStrategy::Nearest)
+                    }
+                    if v.detail.is_none() {
+                        s.select_process(id, cx)
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    fn task_page(&mut self, page: View, w: &mut Window, cx: &mut Context<Self>) {
+        let v = &mut self.tools.tasks;
+        v.selected = None;
+        v.wanted = None;
+        v.detail = None;
+        v.review = None;
+        v.message.clear();
+        v.page = page;
+        v.fresh = true;
+        v.request();
+        self.tools.pages[&Tasks].input.update(cx, |i, cx| {
+            i.set_placeholder(
+                match page {
+                    View::Processes => "Filter processes, users or PIDs…",
+                    View::Performance => "Filter metrics and sensors…",
+                    View::Network => "Filter connections or processes…",
+                    View::Storage => "Filter devices and mounts…",
+                    View::Startup => "Filter startup entries…",
+                    View::System => "Filter specifications…",
+                },
+                w,
+                cx,
+            )
+        });
+        self.set_tool_input(Tasks, String::new(), w, cx);
+        self.reset_tool_position(Tasks);
+        self.tools.focus(Tasks, w, cx);
+        cx.notify()
+    }
+    pub(super) fn open_process(&mut self, pid: u32, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_tool(Tasks, Side::Tab, None, w, cx);
+        self.task_page(View::Processes, w, cx);
+        let v = &mut self.tools.tasks;
+        v.group = Grouping::Flat;
+        v.wanted = Some(pid);
+        self.set_tool_input(Tasks, pid.to_string(), w, cx)
+    }
+    pub(super) fn task_filter(&mut self, cx: &mut Context<Self>) {
+        let v = &mut self.tools.tasks;
+        v.filter(&self.tools.pages[&Tasks].text);
+        v.selected = None;
+        v.wanted = None;
+        v.detail = None;
+        v.review = None;
+        self.reset_tool_position(Tasks);
+        cx.notify()
+    }
+    pub(super) fn clear_task_review(&mut self, cx: &mut Context<Self>) -> bool {
+        let v = &mut self.tools.tasks;
+        if v.review.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if v.selected.take().is_some() {
+            v.detail = None;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+    pub(super) fn task_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let v = &mut self.tools.tasks;
+        let len = v.rows.len();
+        match key {
+            "f5" => v.request(),
+            "escape" => self.layout_close(Item::Tool(Tasks), w, cx),
+            "up" | "down" | "pageup" | "pagedown" | "enter"
+                if v.page == View::Processes && len > 0 =>
+            {
+                let curr = self.tools.pages[&Tasks].selected;
+                let i = match key {
+                    "up" => curr.saturating_sub(1),
+                    "down" if v.selected.is_some() => curr + 1,
+                    "pageup" => curr.saturating_sub(15),
+                    "pagedown" => curr + 15,
+                    _ => curr,
+                }
+                .min(len - 1);
+                let row = &v.rows[i];
+                let id = v.sample.processes[&row.pid].id;
+                let group = row.count > 1;
+                self.scroll_tool_to(Tasks, i);
+                if group && key == "enter" {
+                    self.toggle_group(id, cx)
+                } else if !group {
+                    self.select_process(id, cx)
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+    fn task_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = self.tools.tasks.review.take() else {
+            return;
+        };
+        let ticket = Arc::downgrade(&self.tools.tasks.timer.ticket);
+        let job = cx.background_executor().spawn(async move {
+            match review {
+                Review::Signal(id, _, action) => monitor::control(id, action),
+                Review::Startup(entry) => monitor::change_startup(&entry),
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let v = &mut s.tools.tasks;
+                v.message = result.err().map(|e| format!("{e:#}")).unwrap_or_default();
+                v.request();
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    pub(super) fn tasks_panel(&self, width: f32, cx: &Context<Self>) -> Div {
+        let v = &self.tools.tasks;
+        let p = &self.tools.pages[&Tasks];
+        let mut tabs = bar().flex_wrap();
+        for &page in View::ALL {
+            tabs = tabs.child(
+                action(("task-page", page as usize), page.name(), page == v.page)
+                    .on_click(cx.listener(move |s, _, w, cx| s.task_page(page, w, cx))),
+            );
+        }
+        tabs = tabs.child(pill("see-services", "Services ↗", cx, |s, w, cx| {
+            s.run(ServiceManager, w, cx)
+        }));
+        let fixed = matches!(v.page, View::System | View::Startup);
+        let mut controls = row()
+            .gap_1()
+            .flex_1()
+            .min_w(dp(204.))
+            .child(panel_input(&p.input));
+        if !fixed {
+            controls = controls
+                .child(pill(
+                    "task-interval",
+                    format!("{:.1} s", v.interval as f32 / 1000.),
+                    cx,
+                    |s, _, cx| {
+                        let v = &mut s.tools.tasks;
+                        v.interval = match v.interval {
+                            500 => 1000,
+                            1000 => 2000,
+                            2000 => 5000,
+                            _ => 500,
+                        };
+                        v.request();
+                        cx.notify()
+                    },
+                ))
+                .child(
+                    action(
+                        "task-pause",
+                        if v.pause { "Resume" } else { "Pause" },
+                        v.pause,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        let v = &mut s.tools.tasks;
+                        v.pause = !v.pause;
+                        if !v.pause {
+                            v.request()
+                        }
+                        cx.notify()
+                    })),
+                );
+        }
+        controls = controls.child(
+            glyph("task-refresh", "refresh-cw", "Sample now    F5").on_click(cx.listener(
+                |s, _, _, cx| {
+                    s.tools.tasks.request();
+                    cx.notify()
+                },
+            )),
+        );
+        let mut root = if width > 960. {
+            col().child(tabs.child(controls))
+        } else {
+            col().child(tabs).child(bar().child(controls))
+        };
+        if let Some(review) = &v.review {
+            let text = match review {
+                Review::Signal(id, name, a) => format!(
+                    "{} · {name} ({}){}",
+                    a.title(),
+                    id.pid,
+                    if matches!(a, Control::End | Control::Kill) {
+                        " · Unsaved work may be lost"
+                    } else {
+                        ""
+                    }
+                ),
+                Review::Startup(entry) => format!(
+                    "{} {} at login?",
+                    if entry.enabled { "Disable" } else { "Enable" },
+                    entry.name
+                ),
+            };
+            root = root.child(
+                bar()
+                    .bg(rgb(0xd6a353).opacity(0.12))
+                    .child(div().flex_1().child(text))
+                    .child(pill("task-back", "Cancel", cx, |s, _, cx| {
+                        s.clear_task_review(cx);
+                    }))
+                    .child(
+                        pill("task-apply", "Confirm", cx, |s, _, cx| s.task_confirm(cx))
+                            .text_color(rgb(0xe88473)),
+                    ),
+            );
+        }
+        if !v.message.is_empty() {
+            root = root.child(bar().child(small(v.message.clone()).flex_1()).child(
+                glyph("task-clear", "x", "Dismiss").on_click(cx.listener(|s, _, _, cx| {
+                    s.tools.tasks.message.clear();
+                    cx.notify()
+                })),
+            ))
+        }
+        if v.fresh {
+            return root.child(empty_note("Reading system…"));
+        }
+        let q = p.text.to_lowercase();
+        let content = match v.page {
+            View::Processes => self.task_processes(width, cx),
+            View::Performance => self.task_performance(width, &q, cx),
+            View::Storage => self.task_disks(width, &q, cx),
+            View::Network => self.task_network(width, &q, cx),
+            View::Startup => self.task_startup(width, &q, cx),
+            View::System => self.task_information(width, &q, cx),
+        };
+        root.child(content.flex_1().min_h_0().overflow_hidden())
+    }
+}

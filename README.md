@@ -59,6 +59,16 @@ Open an EXE or MSI normally, or choose **Windows launch options** to pick a runn
 
 **Proton & Wine** lists saved profiles, known prefixes, Steam titles and detected runners. Wine and UMU installation commands are shown for review on supported distributions and run in the embedded terminal. UMU may fetch the Steam runtime and Proton on first use. Applications inherit your user permissions. A separate Wine prefix separates settings and installed components and provides no security sandbox.
 
+### Task manager and services
+
+**Ctrl+Shift+Escape** opens Task manager. Click a column to sort or switch to grouped apps or the process tree. CPU per process uses 100% per logical CPU. Grouped memory is the sum of resident sizes, which can include shared pages more than once. Select a process for details, its folder, its executable and a link to its systemd service when identifiable. Process controls ask for confirmation, work only on your own processes and use Linux pidfds.
+
+Performance tracks up to 90 samples of CPU, kernel time, RAM and GPU activity. Hardware readings depend on the kernel and driver. Suspended GPUs are skipped. Disks shows I/O and links to disk usage. Network shows interface rates and the local kernel’s socket table. Process attribution is limited to accessible file descriptors. The network page does no DNS lookups. Background sampling stops when the tab is hidden.
+
+Startup controls XDG desktop entries for your account. Disabling a system entry writes a private mask. Enabling it again removes the unchanged mask. Desktop-specific restrictions can still affect whether an entry starts. System shows specifications and lets you copy values.
+
+**Service manager** detects systemd, runit and OpenRC. Filter running, enabled or failed services, see recent logs where available, jump to the main process or reveal a definition. Live polling is optional. Review the exact command before running it in the embedded terminal. Enabling a service and starting it are separate systemd actions. OpenRC changes target the default runlevel. For runit, enabling adds a supervised link and disabling only removes a link.
+
 ### Convert files
 
 Select a file or several files of the same kind and choose **Convert files**. The preview toolbar also converts the specific file on display. Drag on an image or video to crop it. Scrub the timeline and mark the start and end, or type exact times. Select an audio format to extract a soundtrack, or PNG or JPEG for a still at the start time. **Ctrl+Enter** starts the export.

@@ -16,6 +16,7 @@ pub enum Surface {
     Database,
     Places,
     Tools(crate::ui::tools::Kind),
+    ToolDetails(crate::ui::tools::Kind),
     Settings,
     Properties,
     Sort,
