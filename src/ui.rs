@@ -1,5 +1,5 @@
 pub(crate) mod appearance;
-use appearance::palette;
+use appearance::{dp, palette, units};
 mod chrome;
 mod dock;
 mod drag;
@@ -70,7 +70,7 @@ fn row() -> Div {
 // Each shared edge has one owner. Keep these fixed even when content overflows.
 fn strip() -> Div {
     row()
-        .h(px(35.))
+        .h(dp(35.))
         .flex_shrink_0()
         .bg(rgb(palette().bar))
         .border_b_1()
@@ -78,14 +78,14 @@ fn strip() -> Div {
 }
 fn navigation() -> Div {
     row()
-        .h(px(30.))
+        .h(dp(30.))
         .flex_shrink_0()
         .border_b_1()
         .border_color(rgb(palette().line))
 }
 fn footer() -> Div {
     row()
-        .h(px(29.))
+        .h(dp(29.))
         .flex_shrink_0()
         .border_t_1()
         .border_color(rgb(palette().line))
@@ -97,13 +97,13 @@ fn col() -> Div {
 fn icon(name: &'static str, n: f32, c: u32) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))
-        .size(px(n))
+        .size(dp(n))
         .flex_shrink_0()
         .text_color(rgb(c))
 }
 fn small(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(12.))
+        .text_size(dp(12.))
         .text_color(rgb(palette().soft))
         .truncate()
         .child(text.into())
@@ -112,13 +112,14 @@ fn button(id: impl Into<ElementId>) -> Stateful<Div> {
     row()
         .id(id)
         .justify_center()
-        .size(px(27.))
-        .rounded(px(4.))
+        .size(dp(27.))
+        .rounded(dp(4.))
         .cursor_pointer()
         .flex_shrink_0()
         .hover(|s| s.bg(rgb(palette().hover)))
 }
 fn folder(n: f32) -> Div {
+    let n = units(n);
     div()
         .relative()
         .w(px(n))
@@ -160,7 +161,7 @@ fn folder(n: f32) -> Div {
                 .w_full()
                 .h(px(n * 0.52))
                 .rounded(px(n * 0.075))
-                .bg(rgb(if palette().light { 0x865900 } else { 0xffda80 })),
+                .bg(rgb(0xffda80)),
         )
 }
 type Place = (String, &'static str, PathBuf);
@@ -220,9 +221,9 @@ impl Browser {
         }
         if thumbs::video(&e.ext) && n > 24. {
             return row()
-                .w(px(n * 1.65))
-                .h(px(n))
-                .rounded(px(4.))
+                .w(dp(n * 1.65))
+                .h(dp(n))
+                .rounded(dp(4.))
                 .border_1()
                 .border_color(rgb(0x584d72))
                 .bg(rgb(0x312c40))
@@ -247,7 +248,7 @@ impl Browser {
                         (_, true) => "windows/dll-32.png",
                         (_, false) => "windows/dll-256.png",
                     };
-                    return img(resource).size(px(n)).into_any_element();
+                    return img(resource).size(dp(n)).into_any_element();
                 }
                 "pdf" => ("file-text", 0xff826e),
                 "xls" | "xlsm" | "xlsx" | "ods" => ("file-delimited", 0x61cd94),
@@ -327,10 +328,12 @@ impl Browser {
             return 0.;
         }
         let width = f32::from(content_bounds(w).size.width);
-        let max = (width - 300. * self.panes.len() as f32).max(width * 0.32);
+        let max = (width - units(300.) * self.panes.len() as f32).max(width * 0.32);
         self.inspector_width
-            .unwrap_or_else(|| (width * if self.panes.len() == 1 { 0.44 } else { 0.30 }).min(670.))
-            .clamp(220f32.min(max), max)
+            .unwrap_or_else(|| {
+                (width * if self.panes.len() == 1 { 0.44 } else { 0.30 }).min(units(670.))
+            })
+            .clamp(units(220.).min(max), max)
             .round()
     }
     fn side_width(&self, w: &Window) -> f32 {
@@ -338,20 +341,20 @@ impl Browser {
             return if self.workspace.owner(Item::Places).is_none()
                 && !self.settings.no_sidebar
                 && self.workspace.main == w.window_handle().window_id()
-                && content_bounds(w).size.width >= px(740.)
+                && content_bounds(w).size.width >= dp(740.)
             {
-                196.
+                units(196.)
             } else {
                 0.
             };
         }
         if self.settings.no_sidebar
             || content_bounds(w).size.width - px(self.inspect_width(w))
-                < px(if self.panes.len() == 2 { 880. } else { 670. })
+                < dp(if self.panes.len() == 2 { 880. } else { 670. })
         {
             0.
         } else {
-            196.
+            units(196.)
         }
     }
     fn available_width(&self, w: &Window) -> f32 {
@@ -382,7 +385,7 @@ impl Browser {
             return cols;
         }
         ((self.pane_width(w, i)
-            / self.view_tab(i).scale()
+            / units(self.view_tab(i).scale())
             / if self.settings.large { 210. } else { 154. }) as usize)
             .max(1)
     }
@@ -457,7 +460,7 @@ impl Browser {
                 d.child(
                     strip()
                         .px_2()
-                        .pl(px(8. + chrome::space(w, cx, true)))
+                        .pl(px(units(8.) + chrome::space(w, cx, true)))
                         .child(
                             button("drag-places")
                                 .child(icon("panels-top-left", 16., palette().soft))
@@ -525,7 +528,7 @@ impl Browser {
                 row()
                     .mt_1()
                     .px_2()
-                    .h(px(25.))
+                    .h(dp(25.))
                     .gap_2()
                     .child(icon(
                         if section == "Places" {
@@ -553,9 +556,9 @@ impl Browser {
                     .filter(|_| path != std::path::Path::new("/"));
                 places = places.child(
                     row()
-                        .h(px(30.))
-                        .rounded(px(3.))
-                        .pl(px(SIDEBAR_INDENT))
+                        .h(dp(30.))
+                        .rounded(dp(3.))
+                        .pl(dp(SIDEBAR_INDENT))
                         .pr_2()
                         .gap_2()
                         .cursor_pointer()
@@ -571,8 +574,8 @@ impl Browser {
                                 d.relative().child(
                                     div()
                                         .absolute()
-                                        .left(px(SIDEBAR_LABEL))
-                                        .right(px(9.))
+                                        .left(dp(SIDEBAR_LABEL))
+                                        .right(dp(9.))
                                         .bottom(px(1.))
                                         .child(meter(f, v.color(), 2.)),
                                 )
@@ -610,7 +613,7 @@ impl Browser {
         }
         places = places.child(
             row()
-                .h(px(28.))
+                .h(dp(28.))
                 .mt_1()
                 .px_2()
                 .gap_2()
@@ -633,9 +636,9 @@ impl Browser {
                 places = places.child(
                     row()
                         .id("more-volumes")
-                        .h(px(26.))
+                        .h(dp(26.))
                         .flex_shrink_0()
-                        .pl(px(SIDEBAR_INDENT))
+                        .pl(dp(SIDEBAR_INDENT))
                         .pr_2()
                         .gap_2()
                         .cursor_pointer()
@@ -685,7 +688,6 @@ impl Browser {
     }
     fn tabs(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let pane = &self.panes[i];
-        let active = i == self.active;
         let last = i == self.panes.len() - 1;
         let left = if i == 0 && self.side_width(w) == 0. {
             chrome::space(w, cx, true)
@@ -697,11 +699,11 @@ impl Browser {
         } else {
             0.
         };
-        let room = self.pane_width(w, i) - left - right;
+        let room = (self.pane_width(w, i) - left - right) / units(1.);
         let mut strip = strip()
-            .pl(px(4. + left))
-            .pr(px(4. + right))
-            .pt(px(4.))
+            .pl(px(units(4.) + left))
+            .pr(px(units(4.) + right))
+            .pt(dp(4.))
             .gap_1();
         if i == 0 && self.side_width(w) == 0. {
             strip = strip.child(self.tool(Sidebar, i, cx))
@@ -725,19 +727,19 @@ impl Browser {
             .overflow_x_scroll()
             .flex_1()
             .gap_1()
-            .h(px(29.));
+            .h(dp(29.));
         for (j, t) in pane.tabs.iter().enumerate() {
             let on = j == pane.current;
             let tab = row()
                 .min_w_0()
-                .max_w(px(if merged && on { 520. } else { 186. }))
+                .max_w(dp(if merged && on { 520. } else { 186. }))
                 .when(overflow, |d| {
                     d.flex_shrink_0()
-                        .w(px(if merged && on { 265. } else { 146. }))
+                        .w(dp(if merged && on { 265. } else { 146. }))
                 })
                 .when(!overflow, |d| d.flex_1())
-                .when(merged && on && !overflow, |d| d.flex_basis(px(300.)))
-                .h(px(29.))
+                .when(merged && on && !overflow, |d| d.flex_basis(dp(300.)))
+                .h(dp(29.))
                 .gap_2()
                 .pl_3()
                 .pr_1()
@@ -750,11 +752,7 @@ impl Browser {
                         .border_l_1()
                         .border_t_1()
                         .border_r_1()
-                        .border_color(rgb(if active {
-                            palette().line
-                        } else {
-                            palette().line
-                        }))
+                        .border_color(rgb(palette().line))
                 })
                 .map(|d| {
                     drag::target(
@@ -780,7 +778,7 @@ impl Browser {
                 })
                 .child(
                     button("close-tab")
-                        .size(px(22.))
+                        .size(dp(22.))
                         .child(icon("x", 13., palette().soft))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -851,7 +849,7 @@ impl Browser {
         strip = strip
             .child(self.tool(NewTab, i, cx))
             .child(chrome::drag_area(
-                div().when(!overflow, |d| d.flex_1()).min_w(px(18.)),
+                div().when(!overflow, |d| d.flex_1()).min_w(dp(18.)),
                 w,
                 cx,
             ));
@@ -873,7 +871,8 @@ impl Browser {
     fn combined(&self, i: usize, w: &Window) -> bool {
         self.settings.combine_toolbar
             && i != PREVIEW
-            && self.pane_width(w, i) >= if self.workspace.custom() { 840. } else { 760. }
+            && self.pane_width(w, i) / units(1.)
+                >= if self.workspace.custom() { 840. } else { 760. }
     }
     fn breadcrumb(&self, i: usize, space: f32, cx: &Context<Self>) -> Div {
         let t = self.view_tab(i);
@@ -941,7 +940,7 @@ impl Browser {
                         if let ClickEvent::Mouse(e) = event
                             && (e.up.position.x - e.down.position.x).abs()
                                 + (e.up.position.y - e.down.position.y).abs()
-                                > px(6.)
+                                > dp(6.)
                         {
                             return;
                         }
@@ -967,18 +966,18 @@ impl Browser {
         )
     }
     fn toolbar(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
-        let wide = self.pane_width(w, i) > 460.;
+        let wide = self.pane_width(w, i) > units(460.);
         let bar = navigation()
             .px_2()
             .gap_1()
             .child(self.tool(Back, i, cx))
             .when(
-                wide || self.workspace.custom() && self.pane_width(w, i) > 300.,
+                wide || self.workspace.custom() && self.pane_width(w, i) > units(300.),
                 |d| d.child(self.tool(Forward, i, cx)),
             )
             .child(self.tool(Up, i, cx))
-            .child(div().w(px(1.)).h(px(16.)).bg(rgb(palette().line)))
-            .child(self.breadcrumb(i, self.pane_width(w, i) - 280., cx));
+            .child(div().w(px(1.)).h(dp(16.)).bg(rgb(palette().line)))
+            .child(self.breadcrumb(i, self.pane_width(w, i) / units(1.) - 280., cx));
         self.toolbar_end(bar, i, wide, cx)
     }
     fn toolbar_end(&self, bar: Div, i: usize, wide: bool, cx: &Context<Self>) -> Div {
@@ -1034,23 +1033,23 @@ impl Browser {
         );
         let shell = col()
             .absolute()
-            .left(px((right - 340.).max(4.)))
+            .left(px((right - units(340.)).max(4.)))
             .top(px(tile.map_or(0., |r| r.y)
                 + if self.combined(self.active, w) {
-                    35.
+                    units(35.)
                 } else {
-                    64.
+                    units(64.)
                 }))
-            .w(px(324.))
+            .w(dp(324.))
             .bg(rgb(palette().bar))
             .border_1()
             .border_color(rgb(palette().line))
-            .rounded(px(5.))
+            .rounded(dp(5.))
             .shadow_lg()
             .p_1()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)));
         let mut menu = col()
-            .max_h(px(f32::from(content_bounds(w).size.height) - 80.))
+            .max_h(px(f32::from(content_bounds(w).size.height) - units(80.)))
             .id("sort-list")
             .track_scroll(&self.scrolls.sort)
             .overflow_y_scroll();
@@ -1124,7 +1123,7 @@ impl Browser {
             let name = c.field == Field::Name;
             let mut line = row()
                 .id(("column", idx))
-                .h(px(31.))
+                .h(dp(31.))
                 .flex_shrink_0()
                 .px_1()
                 .gap_1()
@@ -1157,7 +1156,7 @@ impl Browser {
             } else {
                 for (id, step) in [("minus", -12i16), ("plus", 12)] {
                     if step > 0 {
-                        line = line.child(small(format!("{} px", c.width)).w(px(48.)).text_center())
+                        line = line.child(small(format!("{} px", c.width)).w(dp(48.)).text_center())
                     }
                     line = line.child(
                         button((id, idx))
@@ -1218,16 +1217,16 @@ impl Browser {
             },
             draft.kind()
         ))
-        .max_w(px(145.))
+        .max_w(dp(145.))
     }
     fn name_editor(&self, view: WeakEntity<Self>) -> Div {
         div()
             .flex_1()
             .min_w_0()
-            .bg(rgb(0x101213))
+            .bg(rgb(palette().bg))
             .border_1()
             .border_color(rgb(self.accent()))
-            .rounded(px(3.))
+            .rounded(dp(3.))
             .on_mouse_down_out(move |_, w, cx| {
                 let _ = view.update(cx, |s, cx| {
                     if matches!(s.dialog, Some(File | Folder | Rename)) {
@@ -1282,17 +1281,17 @@ impl Browser {
             .when(git.is_some_and(|state| state.ignored) && !selected, |d| {
                 d.opacity(0.46)
             })
-            .text_size(px((12.5 * scale).clamp(11., 19.)))
+            .text_size(dp((12.5 * scale).clamp(11., 19.)))
             .min_w_0()
             .flex_1()
             .h_full()
-            .rounded(px(3.))
+            .rounded(dp(3.))
             .when(t.grid, |d| d.border_1().border_color(transparent_black()))
             .when(!t.grid, |d| {
                 d.border_b_1().border_color(rgb(if pin_boundary {
                     palette().line
                 } else {
-                    palette().side
+                    palette().row_line
                 }))
             })
             .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
@@ -1419,14 +1418,14 @@ impl Browser {
             let color = if enabled { 0x78dabb } else { 0xeabc72 };
             row()
                 .id("execute-permission")
-                .h(px(18.))
-                .w(px(30.))
+                .h(dp(18.))
+                .w(dp(30.))
                 .justify_center()
                 .flex_shrink_0()
-                .rounded(px(3.))
+                .rounded(dp(3.))
                 .cursor_pointer()
                 .bg(rgb(palette().hover))
-                .text_size(px(11.))
+                .text_size(dp(11.))
                 .text_color(rgb(color))
                 .hover(|d| d.bg(rgb(palette().hover)))
                 .child(if enabled { "✓ x" } else { "+x" })
@@ -1489,9 +1488,9 @@ impl Browser {
                         d.relative().child(
                             div()
                                 .absolute()
-                                .bottom(px(3.))
-                                .left(px(14.))
-                                .right(px(14.))
+                                .bottom(dp(3.))
+                                .left(dp(14.))
+                                .right(dp(14.))
                                 .child(meter(f, v.color(), 3.)),
                         )
                     })
@@ -1499,13 +1498,13 @@ impl Browser {
         } else {
             let visual = match thumb {
                 Some(data) => img(data)
-                    .size(px(20. * scale))
+                    .size(dp(20. * scale))
                     .object_fit(ObjectFit::Contain)
                     .into_any_element(),
                 None => self.file_icon(e, 18. * scale),
             };
-            let layout = self.settings.layout(width);
-            let mut line = cell.flex().items_center().px(px(10.));
+            let layout = self.settings.layout(width / units(1.));
+            let mut line = cell.flex().items_center().px(dp(10.));
             let mut name = Some(
                 row()
                     .flex_1()
@@ -1514,19 +1513,29 @@ impl Browser {
                     .child(
                         row()
                             .justify_center()
-                            .w(px(20. * scale))
+                            .w(dp(20. * scale))
                             .flex_shrink_0()
                             .child(visual),
                     )
                     .child(div().truncate().child(filename))
                     .children(execute)
-                    .when(pinned, |d| d.child(icon("pin", 13., palette().soft)))
+                    .when(pinned, |d| {
+                        d.child(icon(
+                            "pin",
+                            13.,
+                            if selected && t.cursor == Some(j) {
+                                0xffffff
+                            } else {
+                                palette().soft
+                            },
+                        ))
+                    })
                     .when_some(mount, |d, v| {
                         let room = width
                             - layout
                                 .iter()
                                 .filter(|c| c.show && c.field != Field::Name)
-                                .map(|c| c.width as f32)
+                                .map(|c| units(c.width as f32))
                                 .sum::<f32>();
                         mount_usage(d, v, room, scale, selected)
                     }),
@@ -1553,7 +1562,7 @@ impl Browser {
                         .when(selected && t.cursor == Some(j), |d| {
                             d.text_color(rgb(0xffffff))
                         })
-                        .w(px(c.width as f32))
+                        .w(dp(c.width as f32))
                         .when(c.field == Field::Size, |d| d.text_right().pr_1()),
                 );
             }
@@ -1574,13 +1583,13 @@ impl Browser {
                         row()
                             .absolute()
                             .left(px(2.))
-                            .top(px(3.))
+                            .top(dp(3.))
                             .gap(px(1.))
                             .when(g.staged, |d| {
-                                d.child(div().w(px(3.)).h(px(12.)).bg(rgb(0x72d795)))
+                                d.child(div().w(dp(3.)).h(dp(12.)).bg(rgb(0x72d795)))
                             })
                             .when(g.modified || g.new || g.conflict, |d| {
-                                d.child(div().w(px(3.)).h(px(12.)).bg(rgb(g.color())))
+                                d.child(div().w(dp(3.)).h(dp(12.)).bg(rgb(g.color())))
                             }),
                     )
                 })
@@ -1730,14 +1739,14 @@ impl Browser {
             .when(vertical, |d| {
                 d.top_0()
                     .left(px(start - 4.))
-                    .w(px(9.))
+                    .w(dp(9.))
                     .h_full()
                     .cursor(CursorStyle::ResizeLeftRight)
             })
             .when(!vertical, |d| {
                 d.left_0()
                     .top(px(start - 4.))
-                    .h(px(9.))
+                    .h(dp(9.))
                     .w_full()
                     .cursor(CursorStyle::ResizeUpDown)
             })
@@ -1836,7 +1845,7 @@ impl Browser {
                                 let mut cells = row()
                                     .w(px(width - 1.))
                                     .h(px(height))
-                                    .px(px(4.))
+                                    .px(dp(4.))
                                     .when(cols > 1, |d| d.gap_1().py_1());
                                 let first = start + r * cols;
                                 for j in first..first + cols {
@@ -1967,7 +1976,7 @@ impl Browser {
             let draft = Entry::draft(&t.path, &self.query, action == Folder);
             d = d.child(
                 row()
-                    .h(px(34.))
+                    .h(dp(34.))
                     .flex_shrink_0()
                     .px_2()
                     .gap_2()
@@ -2022,7 +2031,7 @@ impl Browser {
                             } else {
                                 t.filter.clone()
                             })
-                            .max_w(px(150.)),
+                            .max_w(dp(150.)),
                         )
                         .on_mouse_down(
                             MouseButton::Left,
@@ -2040,7 +2049,7 @@ impl Browser {
                             .id(("branch", i))
                             .gap_1()
                             .cursor_pointer()
-                            .max_w(px(150.))
+                            .max_w(dp(150.))
                             .hover(|d| d.bg(rgb(palette().hover)))
                             .tooltip(move |w, cx| {
                                 gpui::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
@@ -2143,7 +2152,7 @@ impl Render for Browser {
             .bg(rgb(palette().bg))
             .text_color(rgb(palette().text))
             .font_family("Inter")
-            .text_size(px(12.5))
+            .text_size(dp(12.5))
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
                 s.motion.stop();
@@ -2215,7 +2224,7 @@ impl Render for Browser {
                     .absolute()
                     .left(px(left - 2.))
                     .top_0()
-                    .w(px(5.))
+                    .w(dp(5.))
                     .h_full()
                     .occlude()
                     .cursor(CursorStyle::ResizeLeftRight)
@@ -2248,7 +2257,7 @@ impl Render for Browser {
         } else {
             None
         };
-        let video_width = self.inspect_width(w);
+        let video_width = self.inspect_width(w) * w.scale_factor();
         if !tiled || video_width > 0. || entry.is_none() {
             self.player.sync(entry, video_width, cx);
         }
@@ -2291,7 +2300,7 @@ impl Render for Browser {
                     .absolute()
                     .top_0()
                     .right(px(self.inspect_width(w) - 4.))
-                    .w(px(8.))
+                    .w(dp(8.))
                     .h_full()
                     .occlude()
                     .cursor(CursorStyle::ResizeLeftRight)
@@ -2315,7 +2324,7 @@ impl Render for Browser {
             .relative()
             .text_color(rgb(palette().text))
             .font_family("Inter")
-            .text_size(px(12.5))
+            .text_size(dp(12.5))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 if s.dock.sizing_height {
                     s.dock.sizing_height = e.pressed_button == Some(MouseButton::Left);
@@ -2370,13 +2379,13 @@ fn key_label(a: Cmd) -> String {
 }
 fn cap(text: impl Into<SharedString>) -> Div {
     small(text)
-        .px(px(5.))
+        .px(dp(5.))
         .py(px(1.))
-        .text_size(px(11.))
+        .text_size(dp(11.))
         .bg(rgb(palette().hover))
         .border_1()
         .border_color(rgb(palette().line))
-        .rounded(px(5.))
+        .rounded(dp(5.))
         .text_color(rgb(palette().text))
 }
 fn marked(text: &'static str, query: &str, on: bool) -> StyledText {
@@ -2413,9 +2422,9 @@ impl Browser {
             .track_scroll(&self.scrolls.settings)
             .p_2()
             .overflow_y_scroll()
-            .max_h(px(f32::from(content_bounds(w).size.height) - 130.));
+            .max_h(px(f32::from(content_bounds(w).size.height) - units(130.)));
         let query = self.query.to_lowercase();
-        let (mut body, mut found) = self.appearance(body, &query, cx);
+        let (mut body, mut found) = self.appearance(body, &query, w, cx);
         let filter_by_name = !"syntax theme highlighting code colors text preview".contains(&query);
         if !filter_by_name || !text::matches(&query).is_empty() {
             found = true;
@@ -2427,7 +2436,7 @@ impl Browser {
             body = body.child(
                 row()
                     .id("syntax-theme")
-                    .h(px(40.))
+                    .h(dp(40.))
                     .flex_shrink_0()
                     .px_2()
                     .gap_2()
@@ -2510,7 +2519,7 @@ impl Browser {
             found = true;
             body = body.child(
                 row()
-                    .h(px(40.))
+                    .h(dp(40.))
                     .px_2()
                     .gap_2()
                     .flex_shrink_0()
@@ -2523,9 +2532,9 @@ impl Browser {
                     .child(div().flex_1().child(marked(title, &self.query, false)))
                     .child(
                         row()
-                            .size(px(16.))
+                            .size(dp(16.))
                             .justify_center()
-                            .rounded(px(3.))
+                            .rounded(dp(3.))
                             .border_1()
                             .border_color(rgb(if on { self.accent() } else { palette().soft }))
                             .when(on, |d| {
@@ -2577,7 +2586,7 @@ impl Browser {
                     }))
             });
             body = body.child(
-                row().h(px(40.)).flex_shrink_0().px_2().gap_2()
+                row().h(dp(40.)).flex_shrink_0().px_2().gap_2()
                     .border_t_1().border_color(rgb(palette().line))
                     .child(icon("columns-2", 16., palette().soft))
                     .child(div().flex_1().truncate().child("Folders and files"))
@@ -2651,7 +2660,7 @@ impl Browser {
                         .left(px(left))
                         .bottom(px(bottom))
                         .w(px(self.pane_width(w, self.active).min(370.)))
-                        .h(px(32.))
+                        .h(dp(32.))
                         .bg(rgb(palette().bar))
                         .border_1()
                         .border_color(rgb(palette().line))
@@ -2674,9 +2683,9 @@ impl Browser {
             format!("Move {n} items to trash?")
         };
         let panel = col()
-            .w(px(430.))
+            .w(dp(430.))
             .overflow_hidden()
-            .rounded(px(9.))
+            .rounded(dp(9.))
             .bg(rgb(palette().side))
             .border_1()
             .border_color(rgb(palette().line))
@@ -2684,7 +2693,7 @@ impl Browser {
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
                 row()
-                    .h(px(42.))
+                    .h(dp(42.))
                     .px_3()
                     .gap_2()
                     .child(icon("trash-2", 16., 0xff897a))
@@ -2692,7 +2701,7 @@ impl Browser {
             )
             .child(
                 row()
-                    .h(px(36.))
+                    .h(dp(36.))
                     .border_t_1()
                     .border_color(rgb(palette().line))
                     .px_2()
@@ -2734,10 +2743,10 @@ impl Browser {
 impl Browser {
     fn picker(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
         let location = a == Location;
-        let width = (f32::from(content_bounds(w).size.width) * 0.85).min(760.);
-        let height = (f32::from(content_bounds(w).size.height) * 0.76).min(554.);
+        let width = (f32::from(content_bounds(w).size.width) * 0.94).min(units(760.));
+        let height = (f32::from(content_bounds(w).size.height) * 0.76).min(units(554.));
         let mut top = row()
-            .h(px(40.))
+            .h(dp(40.))
             .px_2()
             .gap_2()
             .border_b_1()
@@ -2775,7 +2784,7 @@ impl Browser {
             );
         }
         top = top
-            .child(div().w(px(1.)).h(px(17.)).bg(rgb(palette().line)))
+            .child(div().w(px(1.)).h(dp(17.)).bg(rgb(palette().line)))
             .child(
                 button("dismiss-picker")
                     .child(icon("x", 15., palette().soft))
@@ -2786,7 +2795,7 @@ impl Browser {
             );
         let mut panel = col()
             .w(px(width))
-            .rounded(px(10.))
+            .rounded(dp(10.))
             .overflow_hidden()
             .bg(rgb(palette().side))
             .border_1()
@@ -2808,7 +2817,10 @@ impl Browser {
                     let mut rows = vec![];
                     for j in range {
                         let _ = view.update(cx, |s, cx| {
-                            rows.push(s.volume_row(j, &matches[j], false, cx).w(px(width - 18.)))
+                            rows.push(
+                                s.volume_row(j, &matches[j], false, cx)
+                                    .w(px(width - units(18.))),
+                            )
                         });
                     }
                     rows
@@ -2819,7 +2831,7 @@ impl Browser {
                     div()
                         .relative()
                         .p_1()
-                        .h(px((n as f32 * 28. + 8.).min(height - 80.)))
+                        .h(px((n as f32 * units(28.) + 8.).min(height - units(80.))))
                         .child(self.list_view(Surface::Picker, &self.menu_scroll, list, cx))
                         .child(Scrollbar::vertical(&self.menu_scroll)),
                 );
@@ -2830,7 +2842,7 @@ impl Browser {
                         .border_t_1()
                         .border_color(rgb(palette().line))
                         .p_2()
-                        .text_color(rgb(if palette().light { 0x865900 } else { 0xffda80 }))
+                        .text_color(rgb(0xffda80))
                         .child(if self.storage_note.is_empty() {
                             "File operation active · Wait before unmounting".to_string()
                         } else {
@@ -2857,7 +2869,18 @@ impl Browser {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(panel.w(px(width.min(560.))).child(self.preferences(w, cx)));
+                .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| s.scale_motion(e, cx)))
+                .capture_any_mouse_up(cx.listener(|s, _, _, cx| s.finish_scale(cx)))
+                .child(
+                    panel
+                        .w(px(width.min(
+                            units(560.).max(
+                                self.scale_drag
+                                    .map_or(0., |r| f32::from(r.size.width) + units(248.)),
+                            ),
+                        )))
+                        .child(self.preferences(w, cx)),
+                );
         }
         let themes = a == SyntaxTheme;
         let options = if themes {
@@ -2897,24 +2920,24 @@ impl Browser {
                         let view = entity.clone();
                         let on = active == i;
                         let mut line = row()
-                            .w(px(width - 20.))
+                            .w(px(width - units(20.)))
                             .px_2()
                             .gap_2()
-                            .h(px(if location { 28. } else { 45. }))
+                            .h(dp(if location { 28. } else { 45. }))
                             .border_b_1()
                             .border_color(rgb(palette().side))
                             .cursor_pointer()
                             .when(on, |d| {
-                                d.bg(rgb(accent)).rounded(px(3.)).text_color(rgb(0xffffff))
+                                d.bg(rgb(accent)).rounded(dp(3.)).text_color(rgb(0xffffff))
                             })
                             .id(("match", i))
-                            .when(!on, |d| d.hover(|d| d.bg(tint).rounded(px(3.))));
+                            .when(!on, |d| d.hover(|d| d.bg(tint).rounded(dp(3.))));
                         if themes {
                             let index = options[i];
                             let (id, name) = text::SCHEMES[index];
                             line = line
-                                .h(px(36.))
-                                .child(div().w(px(18.)).when(id == current, |d| {
+                                .h(dp(36.))
+                                .child(div().w(dp(18.)).when(id == current, |d| {
                                     d.child(icon("check", 16., palette().text))
                                 }))
                                 .child(div().flex_1().truncate().child(name));
@@ -2936,14 +2959,14 @@ impl Browser {
                                     .collect::<Vec<_>>();
                                 line = line.child(
                                     row()
-                                        .w(px((width * 0.5).min(304.)))
-                                        .h(px(26.))
+                                        .w(px((width * 0.5).min(units(304.))))
+                                        .h(dp(26.))
                                         .rounded_sm()
                                         .px_2()
                                         .bg(rgb(sample.palette.bg))
                                         .text_color(rgb(sample.palette.fg))
                                         .font_family(family)
-                                        .text_size(px(12.))
+                                        .text_size(dp(12.))
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .child(
@@ -2975,7 +2998,7 @@ impl Browser {
                             .when(!enabled, |d| d.opacity(0.43).cursor_default())
                             .child(
                                 row()
-                                    .w(px(104.))
+                                    .w(dp(104.))
                                     .gap_2()
                                     .child(icon(act.icon(), 15., fg))
                                     .child(small(group).text_color(rgb(fg)).flex_1())
@@ -2989,7 +3012,7 @@ impl Browser {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(11.5))
+                                            .text_size(dp(11.5))
                                             .text_color(rgb(fg))
                                             .child(marked(detail, &query, on)),
                                     ),
@@ -3009,16 +3032,16 @@ impl Browser {
             panel = panel.child(
                 div()
                     .relative()
-                    .pl(px(5.))
-                    .py(px(5.))
-                    .h(px(height - 73.))
+                    .pl(dp(5.))
+                    .py(dp(5.))
+                    .h(px(height - units(73.)))
                     .child(self.list_view(Surface::Picker, &self.menu_scroll, list, cx))
                     .child(Scrollbar::vertical(&self.menu_scroll)),
             );
         } else if location {
             panel = panel.child(
                 div()
-                    .h(px(height - 73.))
+                    .h(px(height - units(73.)))
                     .p_4()
                     .when(!self.suggestions.pending(), |d| {
                         d.child(small("No matching folders"))
@@ -3034,7 +3057,7 @@ impl Browser {
         let mut bottom = row()
             .border_t_1()
             .border_color(rgb(palette().line))
-            .h(px(32.))
+            .h(dp(32.))
             .justify_center()
             .gap_1();
         for (key, desc) in [
@@ -3053,12 +3076,12 @@ impl Browser {
             ("Ctrl+Enter", "Other pane"),
             ("Esc", "Dismiss"),
         ] {
-            if (!location || width < 535.) && matches!(key, "Tab" | "Ctrl+Enter") {
+            if (!location || width < units(535.)) && matches!(key, "Tab" | "Ctrl+Enter") {
                 continue;
             }
             bottom = bottom
                 .child(cap(key))
-                .child(small(desc).text_size(px(11.)).mr_2());
+                .child(small(desc).text_size(dp(11.)).mr_2());
         }
         div()
             .absolute()
@@ -3103,13 +3126,13 @@ impl Browser {
         let t = self.source_tab();
         let entry = self.pinned.as_ref().or_else(|| t.previewed(&self.peek));
         let controls = chrome::space(w, cx, false);
-        let compact = self.inspect_width(w) - controls < 185.;
+        let compact = self.inspect_width(w) - controls < units(185.);
         if !self.tiled(w) {
             panel = panel.child(
                 strip()
-                    .pl(px(if compact { 2. } else { 8. }))
-                    .pr(px(controls + if compact { 2. } else { 8. }))
-                    .gap(px(if compact { 0. } else { 8. }))
+                    .pl(dp(if compact { 2. } else { 8. }))
+                    .pr(px(controls + units(if compact { 2. } else { 8. })))
+                    .gap(dp(if compact { 0. } else { 8. }))
                     .child(
                         button("close-inspector")
                             .child(icon("x", 14., palette().soft))
@@ -3273,11 +3296,11 @@ impl Browser {
                             let text =
                                 StyledText::new(line.content.clone()).with_highlights(highlights);
                             row()
-                                .h(px(18.))
+                                .h(dp(18.))
                                 .whitespace_nowrap()
                                 .child(
                                     div()
-                                        .w(px(42.))
+                                        .w(dp(42.))
                                         .flex_shrink_0()
                                         .pr_2()
                                         .text_right()
@@ -3329,8 +3352,8 @@ impl Browser {
                                     }
                                 }
                             }))
-                            .text_size(px(12.))
-                            .line_height(px(18.))
+                            .text_size(dp(12.))
+                            .line_height(dp(18.))
                             .child(self.list_view(Surface::Code, &self.text.scroll, list, cx))
                             .child(Scrollbar::vertical(&self.text.scroll)),
                     )
@@ -3395,18 +3418,19 @@ impl Browser {
         let active = self.highlight;
         let entity = cx.weak_entity();
         let color = self.accent();
-        let height = (n.max(1) as f32 * 28.).min(f32::from(content_bounds(w).size.height) - 65.);
+        let height = (n.max(1) as f32 * units(28.))
+            .min(f32::from(content_bounds(w).size.height) - units(65.));
         let x = f32::from(pos.x)
-            .min(f32::from(content_bounds(w).size.width) - 299.)
+            .min(f32::from(content_bounds(w).size.width) - units(299.))
             .max(0.);
         let y = f32::from(pos.y)
-            .min(f32::from(content_bounds(w).size.height) - height - 52.)
+            .min(f32::from(content_bounds(w).size.height) - height - units(52.))
             .max(0.);
         let mut body = col()
             .absolute()
             .left(px(x))
             .top(px(y))
-            .w(px(294.))
+            .w(dp(294.))
             .bg(rgb(palette().side))
             .border_1()
             .border_color(rgb(palette().line))
@@ -3416,7 +3440,7 @@ impl Browser {
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
                 row()
-                    .h(px(36.))
+                    .h(dp(36.))
                     .border_b_1()
                     .border_color(rgb(palette().line))
                     .child(
@@ -3435,15 +3459,15 @@ impl Browser {
                         let (act, title) = acts[j];
                         let view = entity.clone();
                         row()
-                            .h(px(28.))
+                            .h(dp(28.))
                             .px_2()
                             .gap_2()
-                            .w(px(280.))
-                            .rounded(px(3.))
+                            .w(dp(280.))
+                            .rounded(dp(3.))
                             .cursor_pointer()
-                            .when(j == active, |d| d.bg(rgb(color)))
+                            .when(j == active, |d| d.bg(rgb(color)).text_color(rgb(0xffffff)))
                             .id(("action", j))
-                            .hover(|d| d.bg(rgb(color)))
+                            .hover(|d| d.bg(rgb(color)).text_color(rgb(0xffffff)))
                             .child(icon(
                                 act.icon(),
                                 14.,
@@ -3476,7 +3500,7 @@ impl Browser {
 
 // A colored tab and front face stay legible independently of the row selection.
 fn place_icon(glyph: &'static str, n: f32) -> AnyElement {
-    let px = |v: f32| gpui::px((v * n / 19.).round().max(1.));
+    let px = |v: f32| gpui::px(units(v * n / 19.).max(1.));
     let (back, front, ink) = match glyph {
         "house" => (0x15977d, 0x60e1ba, 0x06463d),
         "account-group" => (0x418aca, 0x78c5ff, 0x133f71),
@@ -3706,7 +3730,7 @@ impl Browser {
             )
             .child(visual)
             .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
-                let amount = f32::from(ev.delta.pixel_delta(px(38.)).y);
+                let amount = f32::from(ev.delta.pixel_delta(dp(38.)).y);
                 s.model.zoom((amount * 0.004).clamp(-0.25, 0.25).exp(), cx);
                 cx.stop_propagation()
             }))
@@ -3917,7 +3941,7 @@ impl Browser {
                 .child(
                     row()
                         .relative()
-                        .h(px(148.))
+                        .h(dp(148.))
                         .w_full()
                         .cursor_pointer()
                         .child(
@@ -3952,11 +3976,11 @@ impl Browser {
                     d.child(
                         row()
                             .absolute()
-                            .size(px(48.))
+                            .size(dp(48.))
                             .rounded_full()
                             .bg(rgba(0x090a0cce))
                             .justify_center()
-                            .child(icon("play", 30., palette().text)),
+                            .child(icon("play", 30., 0xffffff)),
                     )
                 })
                 .on_mouse_down(MouseButton::Left, toggle(Control::Play))
@@ -3979,12 +4003,12 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("Back / forward 5s    J / L")
                             .build(w, cx)
                     })
-                    .h(px(14.))
+                    .h(dp(14.))
                     .cursor_pointer()
                     .child(
                         div()
                             .w_full()
-                            .h(px(4.))
+                            .h(dp(4.))
                             .bg(rgb(palette().line))
                             .child(div().h_full().w(relative(progress)).bg(rgb(self.accent()))),
                     )
@@ -4064,9 +4088,9 @@ impl Browser {
                 |r| r.h,
             )
             - if i != PREVIEW && self.combined(i, w) {
-                64.
+                units(64.)
             } else {
-                94.
+                units(94.)
             };
         let dirs = if t.filter.is_empty() {
             t.ids.partition_point(|&id| t.data[id].dir)
@@ -4075,8 +4099,10 @@ impl Browser {
         };
         let layout = match self.settings.folder_layout {
             _ if t.grid || !t.filter.is_empty() => FolderLayout::None,
-            FolderLayout::Vertical if self.pane_width(w, i) >= 760. => FolderLayout::Vertical,
-            FolderLayout::Horizontal if available >= 120. => FolderLayout::Horizontal,
+            FolderLayout::Vertical if self.pane_width(w, i) >= units(760.) => {
+                FolderLayout::Vertical
+            }
+            FolderLayout::Horizontal if available >= units(120.) => FolderLayout::Horizontal,
             _ => FolderLayout::None,
         };
         if layout != FolderLayout::None {
@@ -4198,7 +4224,7 @@ impl Browser {
     fn carousel(&self, w: &Window, cx: &Context<Self>) -> Div {
         let n = self.source_tab().ids.len();
         let current = self.preview_index();
-        let count = ((f32::from(content_bounds(w).size.width) - 100.) / 72.) as usize;
+        let count = ((f32::from(content_bounds(w).size.width) - units(100.)) / units(72.)) as usize;
         let start = current
             .saturating_sub(count / 2)
             .min(n.saturating_sub(count));
@@ -4212,13 +4238,13 @@ impl Browser {
         };
         row()
             .absolute()
-            .bottom(px(48.))
+            .bottom(dp(48.))
             .w_full()
             .justify_center()
             .child(
                 row()
                     .occlude()
-                    .rounded(px(7.))
+                    .rounded(dp(7.))
                     .bg(rgba(0x16191af5))
                     .border_1()
                     .border_color(rgb(palette().line))
@@ -4250,10 +4276,10 @@ impl Browser {
                                             gpui::component::tooltip::Tooltip::new(title.clone())
                                                 .build(w, cx)
                                         })
-                                        .w(px(68.))
-                                        .h(px(58.))
+                                        .w(dp(68.))
+                                        .h(dp(58.))
                                         .justify_center()
-                                        .rounded(px(4.))
+                                        .rounded(dp(4.))
                                         .border_2()
                                         .border_color(if j == current {
                                             rgb(self.accent())
@@ -4282,13 +4308,13 @@ impl Browser {
         };
         let h = self.text.scroll.0.borrow().base_handle.clone();
         let origin = h.bounds().origin + h.offset();
-        let i = ((f32::from(at.y - origin.y) / 18.) as usize).min(doc.lines.len() - 1);
+        let i = ((f32::from(at.y - origin.y) / units(18.)) as usize).min(doc.lines.len() - 1);
         let fonts = w.text_system();
         let width = fonts
-            .advance(fonts.resolve_font(&font(mono(w))), px(12.), '0')
+            .advance(fonts.resolve_font(&font(mono(w))), dp(12.), '0')
             .map(|s| f32::from(s.width))
             .unwrap_or(7.);
-        let col = ((f32::from(at.x - origin.x) - 42.) / width).round() as usize;
+        let col = ((f32::from(at.x - origin.x) - units(42.)) / width).round() as usize;
         let content = &doc.lines[i].content;
         (
             i,
@@ -4304,15 +4330,17 @@ impl Browser {
         let t = self.tab();
         let repo = t.git.as_ref();
         let mut panel = col()
-            .w(px((f32::from(content_bounds(w).size.width) - 40.).min(810.)))
+            .w(px(
+                (f32::from(content_bounds(w).size.width) - 40.).min(units(810.))
+            ))
             .h(px(
-                (f32::from(content_bounds(w).size.height) - 54.).min(565.)
+                (f32::from(content_bounds(w).size.height) - 54.).min(units(565.))
             ))
             .bg(rgb(palette().side))
             .border_1()
             .border_color(rgb(palette().line))
             .shadow_lg()
-            .rounded(px(8.))
+            .rounded(dp(8.))
             .overflow_hidden()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
@@ -4386,7 +4414,7 @@ impl Browser {
                 row()
                     .id(("git-row", j))
                     .px_2()
-                    .h(px(32.))
+                    .h(dp(32.))
                     .flex_shrink_0()
                     .gap_2()
                     .border_b_1()
@@ -4406,7 +4434,7 @@ impl Browser {
                                 .child(
                                     small(state.label())
                                         .text_color(rgb(state.color()))
-                                        .w(px(130.)),
+                                        .w(dp(130.)),
                                 )
                                 .child(div().flex_1().truncate().child(
                                     p.strip_prefix(&g.root).unwrap_or(p).display().to_string(),
@@ -4447,11 +4475,11 @@ impl Browser {
                                     small(hash.clone())
                                         .font_family(mono(w))
                                         .text_color(rgb(0x87c5ef))
-                                        .w(px(82.)),
+                                        .w(dp(82.)),
                                 )
                                 .child(div().truncate().flex_1().child(title.clone()))
-                                .child(small(author.clone()).w(px(124.)))
-                                .child(small(when.clone()).w(px(110.)))
+                                .child(small(author.clone()).w(dp(124.)))
+                                .child(small(when.clone()).w(dp(110.)))
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
                                 }),
@@ -4466,7 +4494,7 @@ impl Browser {
                                 .cursor_pointer()
                                 .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), None))
                                 .child(icon("source-repository", 15., palette().soft))
-                                .child(div().w(px(156.)).truncate().child(branch.clone()))
+                                .child(div().w(dp(156.)).truncate().child(branch.clone()))
                                 .child(small(path.display().to_string()).flex_1())
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -4488,7 +4516,7 @@ impl Browser {
                 ))
                 .child(footer().px_3().child(small(g.last.clone()).flex_1()).child(
                     folder_actions(
-                        small(g.root.display().to_string()).max_w(px(270.)),
+                        small(g.root.display().to_string()).max_w(dp(270.)),
                         cx.weak_entity(),
                         g.root.clone(),
                         None,
@@ -4572,8 +4600,8 @@ impl Browser {
         use editor::{Edit, Tool};
         let ed = self.editor.as_ref().unwrap();
         let mut header = strip()
-            .pl(px(8. + chrome::space(w, cx, true)))
-            .pr(px(8. + chrome::space(w, cx, false)))
+            .pl(px(units(8.) + chrome::space(w, cx, true)))
+            .pr(px(units(8.) + chrome::space(w, cx, false)))
             .gap_2()
             .child(
                 button("edit-close")
@@ -4619,7 +4647,7 @@ impl Browser {
             if ed.saving_as {
                 header = header.child(
                     div()
-                        .w(px(264.))
+                        .w(dp(264.))
                         .child(Input::new(&ed.filename).appearance(false)),
                 )
             }
@@ -4630,7 +4658,7 @@ impl Browser {
                         .px_3()
                         .gap_2()
                         .bg(rgb(self.accent()))
-                        .child(icon("content-save", 14., palette().text))
+                        .child(icon("content-save", 14., 0xffffff))
                         .child(if ed.saving_as { "Save copy" } else { "Save" })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -4651,7 +4679,7 @@ impl Browser {
                 });
         }
         let mut tools = row()
-            .h(px(42.))
+            .h(dp(42.))
             .flex_shrink_0()
             .bg(rgb(palette().side))
             .px_2()
@@ -4692,11 +4720,11 @@ impl Browser {
                         )
                 }),
             )
-            .child(div().w(px(1.)).h(px(19.)).bg(rgb(palette().line)).mx_1());
+            .child(div().w(px(1.)).h(dp(19.)).bg(rgb(palette().line)).mx_1());
         if ed.tool == Tool::Text && !ed.saving_as {
             tools = tools.child(
                 div()
-                    .w(px(150.))
+                    .w(dp(150.))
                     .child(Input::new(&ed.input).appearance(false)),
             )
         }
@@ -4708,7 +4736,7 @@ impl Browser {
                         .enumerate()
                         .map(|(i, c)| {
                             button(("ink", i))
-                                .size(px(18.))
+                                .size(dp(18.))
                                 .rounded_full()
                                 .bg(rgb(c))
                                 .when(ed.color == c, |d| d.border_2().border_color(rgb(0xb6bfce)))
@@ -4723,7 +4751,7 @@ impl Browser {
                 )
                 .children([2., 5., 10.].into_iter().enumerate().map(|(i, weight)| {
                     button(("weight", i))
-                        .w(px(19.))
+                        .w(dp(19.))
                         .when(ed.weight == weight, |d| d.bg(self.tint()))
                         .child(
                             div()
@@ -4757,7 +4785,7 @@ impl Browser {
         );
         let (a, b) = ed.size;
         let width = f32::from(content_bounds(w).size.width);
-        let height = f32::from(content_bounds(w).size.height) - 117.;
+        let height = f32::from(content_bounds(w).size.height) - units(117.);
         let scale = ((width - 44.) / a as f32).min((height - 38.) / b as f32);
         let (iw, ih) = (a as f32 * scale, b as f32 * scale);
         let left = (width - iw) * 0.5;
@@ -4861,7 +4889,7 @@ impl Browser {
             );
         }
         let bottom = row()
-            .h(px(40.))
+            .h(dp(40.))
             .bg(rgb(palette().side))
             .flex_shrink_0()
             .px_2()
@@ -4896,7 +4924,7 @@ impl Browser {
             .size_full()
             .bg(rgb(palette().bg))
             .font_family("Inter")
-            .text_size(px(12.5))
+            .text_size(dp(12.5))
             .text_color(rgb(palette().text))
             .track_focus(&self.focus)
             .child(header)
@@ -4960,13 +4988,13 @@ fn mount_usage(name: Div, v: &storage::Volume, room: f32, scale: f32, selected: 
     let Some(used) = v.fraction() else {
         return name;
     };
-    if room < 270. {
+    if room < units(270.) {
         return name.relative().h_full().child(
             div()
                 .absolute()
                 .bottom(px(1.))
-                .left(px(20. * scale + 12.))
-                .right(px(12.))
+                .left(dp(20. * scale + 12.))
+                .right(dp(12.))
                 .child(meter(used, v.color(), 2.)),
         );
     }
@@ -4974,15 +5002,15 @@ fn mount_usage(name: Div, v: &storage::Volume, room: f32, scale: f32, selected: 
         .child(
             div()
                 .flex_shrink_0()
-                .w(px((room * 0.15).min(100.)))
+                .w(px((room * 0.15).min(units(100.))))
                 .child(meter(used, v.color(), 4.)),
         )
-        .when(room >= 420., |d| {
+        .when(room >= units(420.), |d| {
             d.when_some(v.available(), |d, free| {
                 d.child(
                     small(free)
                         .flex_shrink_0()
-                        .w(px(92.))
+                        .w(dp(92.))
                         .pr_2()
                         .text_right()
                         .when(selected, |d| d.text_color(rgb(0xffffff))),
@@ -4994,9 +5022,9 @@ fn mount_usage(name: Div, v: &storage::Volume, room: f32, scale: f32, selected: 
 fn meter(fraction: f32, color: u32, height: f32) -> Div {
     div()
         .w_full()
-        .h(px(height))
+        .h(dp(height))
         .flex_shrink_0()
-        .bg(rgb(palette().line))
+        .bg(rgb(palette().meter))
         .rounded(px(2.))
         .overflow_hidden()
         .child(
@@ -5029,7 +5057,7 @@ impl Browser {
         let info = div()
             .flex_1()
             .truncate()
-            .when(side, |d| d.text_size(px(12.)))
+            .when(side, |d| d.text_size(dp(12.)))
             .child(v.name.clone());
         let mut r = row()
             .id((if side { "drive" } else { "volume" }, idx))
@@ -5043,13 +5071,15 @@ impl Browser {
             })
             .gap_2()
             .px_2()
-            .when(side, |r| r.pl(px(SIDEBAR_INDENT)).gap_1())
-            .rounded(px(3.))
+            .when(side, |r| r.pl(dp(SIDEBAR_INDENT)).gap_1())
+            .rounded(dp(3.))
             .cursor_pointer()
             .flex_shrink_0()
-            .h(px(28.))
+            .h(dp(28.))
             .relative()
-            .when(active, |d| d.bg(rgb(self.accent())))
+            .when(active, |d| {
+                d.bg(rgb(self.accent())).text_color(rgb(0xffffff))
+            })
             .hover(|d| d.bg(rgb(palette().hover)))
             .when(
                 side && self.tab().path != std::path::Path::new("/")
@@ -5087,21 +5117,21 @@ impl Browser {
                 )
                 .replace(".0 ", " ");
             r = r
-                .child(small(summary).text_size(px(11.)))
+                .child(small(summary).text_size(dp(11.)))
                 .when_some(v.fraction(), |d, f| {
                     d.child(
                         div()
                             .absolute()
                             .bottom(px(1.))
-                            .left(px(SIDEBAR_LABEL))
-                            .right(px(9.))
+                            .left(dp(SIDEBAR_LABEL))
+                            .right(dp(9.))
                             .child(meter(f, v.color(), 2.)),
                     )
                 });
         } else {
             r = r
                 .child(small(v.state()).w(relative(0.22)).text_color(rgb(fg)))
-                .child(small(v.fs.clone()).w(px(62.)).text_color(rgb(fg)))
+                .child(small(v.fs.clone()).w(dp(62.)).text_color(rgb(fg)))
                 .child(
                     div()
                         .w(relative(0.13))
@@ -5109,14 +5139,14 @@ impl Browser {
                 )
                 .child(
                     small(v.capacity())
-                        .w(px(159.))
+                        .w(dp(159.))
                         .text_right()
                         .text_color(rgb(fg)),
                 );
         }
         let mut end = row().justify_end().flex_shrink_0();
         if !side {
-            end = end.w(px(78.))
+            end = end.w(dp(78.))
         }
         let actionable = v.detachable() || v.mountable();
         if actionable {
@@ -5152,11 +5182,11 @@ impl Browser {
         let color = if error { 0xff947d } else { 0x59c3e8 };
         let mut panel = col()
             .absolute()
-            .right(px(12.))
-            .bottom(px(36.))
+            .right(dp(12.))
+            .bottom(dp(36.))
             .w(px((f32::from(content_bounds(w).size.width) - 24.).min(390.)))
             .bg(rgb(palette().side))
-            .rounded(px(6.))
+            .rounded(dp(6.))
             .shadow_lg()
             .border_1()
             .border_color(rgb(palette().line))
@@ -5165,7 +5195,7 @@ impl Browser {
             .pb_2()
             .gap_1();
         let mut header = row()
-            .h(px(31.))
+            .h(dp(31.))
             .gap_2()
             .child(icon("copy", 15., color))
             .child(div().flex_1().truncate().child(if error {
@@ -5255,7 +5285,7 @@ impl Browser {
                         },
                     )
                     .w_full()
-                    .h(px(45.))
+                    .h(dp(45.))
                     .bg(rgb(palette().bg)),
                 )
                 .child(small(detail).text_color(rgb(palette().text)));

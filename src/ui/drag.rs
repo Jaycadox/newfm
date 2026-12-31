@@ -17,7 +17,7 @@ impl Render for Badge {
             .py_1()
             .gap_2()
             .child(icon("files", 14., palette().text))
-            .child(small(self.0.clone()).max_w(px(250.)))
+            .child(small(self.0.clone()).max_w(dp(250.)))
     }
 }
 

@@ -442,7 +442,7 @@ impl Browser {
         } else {
             28.
         };
-        (base * t.scale()).round()
+        ui::appearance::units(base * t.scale()).round()
     }
     pub fn pinch_event(&mut self, i: usize, e: &PinchEvent, w: &Window, cx: &mut Context<Self>) {
         match e.phase {

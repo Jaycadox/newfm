@@ -5,6 +5,7 @@ use std::{
     sync::Mutex,
     thread,
 };
+use ui::appearance::units;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloseAction {
@@ -133,13 +134,15 @@ impl Dock {
         self.font.unwrap_or(12.)
     }
     pub fn line(&self) -> f32 {
-        (self.font_size() * 1.4).round()
+        units(self.font_size() * 1.4).round()
     }
     pub fn height(&self, w: &Window) -> f32 {
         let h = f32::from(ui::content_bounds(w).size.height);
         self.height
-            .unwrap_or_else(|| (h * 0.32 / 17.).clamp(4., 28.).floor() * 17. + 39.)
-            .clamp(84., (h - 135.).max(84.))
+            .unwrap_or_else(|| {
+                (h * 0.32 / self.line()).clamp(4., 28.).floor() * self.line() + units(39.)
+            })
+            .clamp(units(84.), (h - units(135.)).max(units(84.)))
     }
     pub fn zoom(&mut self, key: &str) {
         self.font = match key {
@@ -152,7 +155,7 @@ impl Dock {
         self.fit(
             w,
             f32::from(ui::content_bounds(w).size.width) * share,
-            self.height(w) - 29.,
+            self.height(w) - units(29.),
         )
     }
     pub fn fit(&self, w: &Window, width: f32, height: f32) -> PtySize {
@@ -160,15 +163,15 @@ impl Dock {
         let advance = fonts
             .advance(
                 fonts.resolve_font(&font(mono(w))),
-                px(self.font_size()),
+                px(units(self.font_size())),
                 '0',
             )
             .map(|size| f32::from(size.width))
             .unwrap_or(8.)
             .max(1.);
         PtySize {
-            rows: ((height - 10.) / self.line()).clamp(1., 300.) as u16,
-            cols: ((width - 24.) / advance).clamp(2., 600.) as u16,
+            rows: ((height - units(10.)) / self.line()).clamp(1., 300.) as u16,
+            cols: ((width - units(24.)) / advance).clamp(2., 600.) as u16,
             ..Default::default()
         }
     }

@@ -114,6 +114,7 @@ fn read_layout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FolderLayout, D
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
+    pub ui_scale: u16,
     pub ui_theme: String,
     pub syntax_theme: String,
     pub terminal_side: crate::layout::Side,
@@ -577,6 +578,7 @@ mod tests {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ui_scale: 100,
             ui_theme: "Graphite".into(),
             syntax_theme: crate::text::Scheme::GruvboxDark.as_name().into(),
             terminal_side: crate::layout::Side::Bottom,

@@ -197,7 +197,7 @@ impl Browser {
     fn enable_tab(&mut self, item: Item, w: &Window) {
         self.customize(w);
         if item == Places && self.workspace.owner(Places).is_none() {
-            let share = 196. / f32::from(content_bounds(w).size.width).max(1.);
+            let share = units(196.) / f32::from(content_bounds(w).size.width).max(1.);
             if let Some(root) = self.workspace.roots.get_mut(&self.workspace.main) {
                 root.split(Node::one(Places), Side::Left, share);
             }
@@ -485,13 +485,13 @@ impl Browser {
             return;
         };
         let entity = cx.entity();
-        let bounds = Bounds::centered(None, size(px(820.), px(610.)), cx);
+        let bounds = Bounds::centered(None, size(dp(820.), dp(610.)), cx);
         let task = gpui::open_window(
             WindowOptions {
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("newfm".into()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(280.), px(180.))),
+                window_min_size: Some(size(dp(280.), dp(180.))),
                 ..Default::default()
             },
             cx,
@@ -667,7 +667,7 @@ impl Browser {
         } else {
             0.
         };
-        let space = g.rect.w - right - left;
+        let space = (g.rect.w - right - left) / units(1.);
         let controls = match item {
             Files(_) if space > 380. => 108.,
             Files(_) if space > 305. => 81.,
@@ -738,9 +738,9 @@ impl Browser {
             };
             let mut button_tab = row()
                 .id(("workspace-tab", k * 100000 + j))
-                .w(px(width))
+                .w(dp(width))
                 .flex_shrink_0()
-                .h(px(29.))
+                .h(dp(29.))
                 .rounded_t_md()
                 .gap_1()
                 .pl_2()
@@ -768,7 +768,7 @@ impl Browser {
                 .child(content)
                 .child(
                     button(("tile-close", k * 100000 + j))
-                        .size(px(20.))
+                        .size(dp(20.))
                         .child(icon("x", 13., palette().soft))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -807,7 +807,10 @@ impl Browser {
             }
             tabs = tabs.child(button_tab);
         }
-        let mut bar = strip().pt(px(4.)).pl(px(4. + left)).pr(px(4. + right));
+        let mut bar = strip()
+            .pt(dp(4.))
+            .pl(px(units(4.) + left))
+            .pr(px(units(4.) + right));
         if let Files(i) = item
             && merged
         {
@@ -823,7 +826,7 @@ impl Browser {
                 tabs,
                 cx,
             ))
-            .child(chrome::drag_area(div().w(px(16.)).flex_shrink_0(), w, cx));
+            .child(chrome::drag_area(div().w(dp(16.)).flex_shrink_0(), w, cx));
         match item {
             Files(i) => {
                 if merged {
@@ -928,7 +931,7 @@ impl Browser {
             .find(|(_, g)| g.rect.contains(x, y))?;
         let r = g.rect;
         let side = r.zone(x, y);
-        if y - r.y < 35. {
+        if y - r.y < units(35.) {
             let strip = &self.workspace.strips[&id][k];
             let offset = f32::from(strip.offset().x - content_bounds(w).origin.x);
             let mut before = None;
@@ -950,7 +953,7 @@ impl Browser {
                     x: marker.clamp(r.x, (r.x + r.w - 3.).max(r.x)),
                     y: r.y + 3.,
                     w: 3.,
-                    h: 30.,
+                    h: units(30.),
                 },
             ));
         }
@@ -971,7 +974,7 @@ impl Browser {
             let body = match g.active {
                 Files(i) => self.pane(i, w, cx),
                 Shell(id) => self
-                    .terminal_body(id, r.w, r.h - 35., false, w, cx)
+                    .terminal_body(id, r.w, r.h - units(35.), false, w, cx)
                     .size_full()
                     .track_focus(&self.term_focus),
                 Places => div().size_full().child(self.sidebar(w, cx)),
@@ -1012,8 +1015,8 @@ impl Browser {
                         div()
                             .absolute()
                             .bg(rgb(palette().line))
-                            .when(d.horizontal, |a| a.left(px(3.)).w(px(1.)).h_full())
-                            .when(!d.horizontal, |a| a.top(px(3.)).h(px(1.)).w_full()),
+                            .when(d.horizontal, |a| a.left(dp(3.)).w(px(1.)).h_full())
+                            .when(!d.horizontal, |a| a.top(dp(3.)).h(px(1.)).w_full()),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1074,7 +1077,7 @@ impl Browser {
                 }
             } else if let Some((item, start, dragging)) = s.workspace.moving {
                 if dragging
-                    || (e.position.x - start.x).abs() + (e.position.y - start.y).abs() > px(6.)
+                    || (e.position.x - start.x).abs() + (e.position.y - start.y).abs() > dp(6.)
                 {
                     s.enable_tab(item, w);
                     s.workspace.moving = Some((item, start, true));
@@ -1183,13 +1186,13 @@ impl Browser {
         actions.push(("x", "Close tab", Action::Close));
         let b = content_bounds(w);
         let p = pos - b.origin;
-        let height = actions.len() as f32 * 28. + 10.;
+        let height = units(actions.len() as f32 * 28. + 10.);
         let shell = col()
             .absolute()
-            .w(px(236.))
-            .max_h(b.size.height - px(8.))
+            .w(dp(236.))
+            .max_h(b.size.height - dp(8.))
             .left(px(f32::from(p.x)
-                .min(f32::from(b.size.width) - 241.)
+                .min(f32::from(b.size.width) - units(241.))
                 .max(4.)))
             .top(px(f32::from(p.y)
                 .min(f32::from(b.size.height) - height - 4.)
@@ -1205,7 +1208,7 @@ impl Browser {
                 cx.notify()
             }));
         let mut menu = col()
-            .max_h(b.size.height - px(18.))
+            .max_h(b.size.height - dp(18.))
             .id("panels-menu")
             .track_scroll(&self.scrolls.panels)
             .overflow_y_scroll();
@@ -1227,7 +1230,7 @@ impl Browser {
                     .id(("layout-option", index))
                     .cursor_pointer()
                     .flex_shrink_0()
-                    .h(px(28.))
+                    .h(dp(28.))
                     .gap_2()
                     .px_2()
                     .rounded_sm()
@@ -1309,7 +1312,7 @@ impl Browser {
             self.settings.terminal_side
         };
         let mut r = row()
-            .h(px(40.))
+            .h(dp(40.))
             .flex_shrink_0()
             .px_2()
             .gap_1()

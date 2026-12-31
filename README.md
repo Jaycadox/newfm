@@ -1,6 +1,6 @@
 # NewFM
 
-A native Linux file manager built with Rust, GPUI Fast and GPUI Kit. The interface runs in one window on Wayland or X11.
+A native Linux file manager built with Rust, GPUI Fast and GPUI Kit. The interface supports tiled and detached panels on Wayland and X11.
 
 ## Try the AppImage
 
@@ -28,6 +28,14 @@ Build locally with `cargo build --release --locked`, or use the desktop builder 
 The launcher uses the build in `target/release`. On hybrid laptops with a connected AMD internal display and both Radeon and NVIDIA Vulkan drivers, it prefers Radeon to avoid waking the discrete GPU. Set `NEWFM_SYSTEM_GPU=1` to leave GPU selection to the system. Set `NEWFM_TIMING=1` to print startup milestones.
 
 NewFM runs executable ELF files and scripts with a shebang directly. Other files open with xdg-open. Trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv git fontconfig` plus a working graphics driver.
+
+## Appearance
+
+Open Settings with Ctrl+, and select **Interface theme** to browse 20 palettes. Type a name such as “OLED Black” into the settings search to narrow the gallery. Graphite is the default. The first **Accent** swatch follows the theme. The other swatches keep your choice when you switch themes. Code previews have a separate **Syntax theme**.
+
+Drag **UI scale** for live adjustments from 75% to 175%. The minus and plus buttons change it by five percentage points. Click the percentage or double-click the track to restore 100%. This applies to all panels in the current session and persists across restarts. Folder zoom and terminal font zoom remain independent.
+
+On Wayland, each window follows its output’s scale, including fractional values on compositors supporting the fractional scale protocol. Keep UI scale at 100% to use the desktop’s sizing. X11 uses the display scale reported by GPUI, which can be shared across monitors.
 
 ## Navigation
 

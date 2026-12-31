@@ -232,6 +232,7 @@ struct Browser {
     active: usize,
     settings: Settings,
     theme_gallery: bool,
+    scale_drag: Option<Bounds<Pixels>>,
     focus: FocusHandle,
     input: Entity<InputState>,
     rename_indices: std::collections::HashMap<PathBuf, usize>,
@@ -341,10 +342,11 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings: Settings = fs::read(config())
+        let mut settings: Settings = fs::read(config())
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
             .unwrap_or_default();
+        settings.ui_scale = settings.ui_scale.clamp(75, 175);
         ui::appearance::apply(&settings, cx);
         let view = cx.weak_entity();
         w.on_window_should_close(cx, move |_, cx| {
@@ -532,6 +534,7 @@ impl Browser {
             active: 0,
             settings,
             theme_gallery: false,
+            scale_drag: None,
             focus,
             input,
             rename_indices: Default::default(),

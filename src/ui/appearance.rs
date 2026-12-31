@@ -6,6 +6,8 @@ pub(super) struct PaletteColors {
     pub name: &'static str,
     pub bg: u32,
     pub side: u32,
+    pub row_line: u32,
+    pub meter: u32,
     pub bar: u32,
     pub hover: u32,
     pub line: u32,
@@ -23,6 +25,8 @@ const fn scheme(
         name,
         bg,
         side,
+        row_line: if bg == 0x151718 { 0x1e2021 } else { side },
+        meter: if bg == 0x151718 { 0x414648 } else { line },
         bar,
         hover,
         line,
@@ -64,6 +68,7 @@ const ACCENTS: [u32; 12] = [
     0x447329, 0x505965,
 ];
 thread_local! {
+    static SCALE: Cell<f32> = const { Cell::new(1.) };
     static CURRENT: Cell<PaletteColors> = const { Cell::new(THEMES[0]) };
 }
 
@@ -81,6 +86,7 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
         p.accent = color;
     }
     CURRENT.set(p);
+    SCALE.set(settings.ui_scale as f32 / 100.);
     let mode = if p.light {
         ThemeMode::Light
     } else {
@@ -90,6 +96,7 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
         Theme::change(mode, None, cx);
     }
     Theme::update(cx, |theme| {
+        theme.font_size = dp(16.);
         let c = &mut theme.colors;
         c.background = rgb(p.bg).into();
         c.foreground = rgb(p.text).into();
@@ -108,9 +115,11 @@ impl Browser {
         &self,
         mut body: Stateful<Div>,
         query: &str,
+        w: &Window,
         cx: &Context<Self>,
     ) -> (Stateful<Div>, bool) {
         let p = palette();
+        let compact = content_bounds(w).size.width < dp(460.);
         let all = "interface ui theme appearance colors colours".contains(query);
         let matches: Vec<_> = THEMES
             .iter()
@@ -123,7 +132,7 @@ impl Browser {
             body = body.child(
                 row()
                     .id("ui-theme")
-                    .h(px(40.))
+                    .h(dp(40.))
                     .flex_shrink_0()
                     .gap_2()
                     .px_2()
@@ -150,21 +159,21 @@ impl Browser {
                     ),
             );
             if expanded {
-                for pair in matches.chunks(2) {
-                    let mut line = row().gap_1().h(px(34.)).flex_shrink_0();
+                for pair in matches.chunks(if compact { 1 } else { 2 }) {
+                    let mut line = row().gap_1().h(dp(34.)).flex_shrink_0();
                     for &(i, t) in pair {
                         let active = p.name == t.name;
                         let sample = row()
-                            .w(px(42.))
-                            .h(px(21.))
-                            .rounded(px(4.))
+                            .w(dp(42.))
+                            .h(dp(21.))
+                            .rounded(dp(4.))
                             .border_1()
                             .border_color(rgb(t.line))
                             .overflow_hidden()
                             .bg(rgb(t.bg))
                             .child(
                                 div()
-                                    .w(px(11.))
+                                    .w(dp(11.))
                                     .h_full()
                                     .bg(rgb(t.side))
                                     .border_r_1()
@@ -173,10 +182,10 @@ impl Browser {
                             .child(
                                 col()
                                     .flex_1()
-                                    .gap(px(3.))
+                                    .gap(dp(3.))
                                     .px_1()
-                                    .child(div().h(px(2.)).w(px(14.)).bg(rgb(t.text)))
-                                    .child(div().h(px(4.)).bg(rgb(t.accent))),
+                                    .child(div().h(px(2.)).w(dp(14.)).bg(rgb(t.text)))
+                                    .child(div().h(dp(4.)).bg(rgb(t.accent))),
                             );
                         line = line.child(
                             row()
@@ -206,14 +215,18 @@ impl Browser {
                 }
             }
         }
+        if "ui scale zoom size density scaling interface size".contains(query) {
+            found = true;
+            body = body.child(self.scale_slider(compact, cx));
+        }
         if "accent color colour".contains(query) {
             found = true;
             let mut colors = row()
-                .h(px(40.))
+                .h(dp(40.))
                 .flex_shrink_0()
                 .gap_1()
                 .px_2()
-                .child(icon("settings", 16., p.soft))
+                .when(!compact, |d| d.child(icon("settings", 16., p.soft)))
                 .child(div().flex_1().truncate().child("Accent"));
             for (i, mut color) in ACCENTS.into_iter().enumerate() {
                 if i == 0 {
@@ -221,7 +234,7 @@ impl Browser {
                 }
                 colors = colors.child(
                     button(("accent", i))
-                        .size(px(20.))
+                        .size(dp(if compact { 15. } else { 20. }))
                         .rounded_full()
                         .bg(rgb(color))
                         .when(i == 0, |d| {
@@ -250,4 +263,171 @@ impl Browser {
         }
         (body, found)
     }
+}
+
+// Design units are independent of the output. GPUI applies the current window's
+// device scale at rasterization. Measured bounds and pointer events stay in px.
+pub(crate) fn units(value: f32) -> f32 {
+    value * SCALE.get()
+}
+pub(super) fn dp(value: f32) -> Pixels {
+    px(units(value))
+}
+
+fn percent(bounds: Bounds<Pixels>, x: Pixels) -> u16 {
+    let fraction = f32::from(x - bounds.left()) / f32::from(bounds.size.width).max(1.);
+    75 + (fraction.clamp(0., 1.) * 100.).round() as u16
+}
+
+impl Browser {
+    fn set_ui_scale(&mut self, value: u16, cx: &mut Context<Self>) {
+        let value = value.clamp(75, 175);
+        if value == self.settings.ui_scale {
+            return;
+        }
+        self.settings.ui_scale = value;
+        SCALE.set(value as f32 / 100.);
+        Theme::update(cx, |theme| theme.font_size = dp(16.));
+        cx.notify();
+    }
+    pub(crate) fn finish_scale(&mut self, cx: &mut Context<Self>) {
+        if self.scale_drag.take().is_some() {
+            self.persist(cx)
+        }
+    }
+    pub(super) fn scale_motion(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some(track) = self.scale_drag {
+            if e.pressed_button == Some(MouseButton::Left) {
+                self.set_ui_scale(percent(track, e.position.x), cx);
+            } else {
+                self.finish_scale(cx)
+            }
+        }
+    }
+    fn scale_slider(&self, compact: bool, cx: &Context<Self>) -> Div {
+        let value = self.settings.ui_scale;
+        let p = palette();
+        let fraction = (value - 75) as f32 / 100.;
+        let bounds = std::rc::Rc::new(Cell::new(Bounds::default()));
+        let measure = bounds.clone();
+        let track = row()
+            .id("ui-scale-track")
+            .when(self.scale_drag.is_none(), |d| d.flex_1())
+            .when_some(self.scale_drag, |d, b| d.w(b.size.width).flex_shrink_0())
+            .h_full()
+            .relative()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .child(
+                canvas(move |area, _, _| measure.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(dp(4.))
+                    .rounded_full()
+                    .bg(rgb(p.line))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(fraction))
+                            .rounded_full()
+                            .bg(rgb(p.accent)),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(0.25))
+                    .h(dp(9.))
+                    .w(px(1.))
+                    .bg(rgb(p.soft)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(fraction))
+                    .ml(-dp(6.))
+                    .size(dp(12.))
+                    .bg(rgb(p.text))
+                    .rounded_full()
+                    .shadow_sm(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    // Hold the initial track for the gesture, even if the dialog reflows.
+                    let area = bounds.get();
+                    if e.click_count > 1 {
+                        s.set_ui_scale(100, cx);
+                        s.persist(cx)
+                    } else {
+                        s.scale_drag = Some(area);
+                        s.set_ui_scale(percent(area, e.position.x), cx);
+                    }
+                }),
+            );
+        let step = |id, glyph, delta: i16| {
+            button(id).child(icon(glyph, 14., p.text)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, cx| {
+                    s.set_ui_scale((s.settings.ui_scale as i16 + delta) as u16, cx);
+                    s.persist(cx)
+                }),
+            )
+        };
+        row()
+            .h(dp(40.))
+            .px_2()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                row()
+                    .gap_1()
+                    .when(self.scale_drag.is_none(), |d| {
+                        d.w(dp(if compact { 80. } else { 100. }))
+                    })
+                    .when(self.scale_drag.is_some(), |d| d.flex_1())
+                    .when(!compact, |d| d.child(icon("monitor", 16., p.soft)))
+                    .child(div().flex_1().truncate().child("UI scale"))
+                    .child(step("scale-down", "minus", -5)),
+            )
+            .child(track)
+            .child(
+                row()
+                    .justify_between()
+                    .when(self.scale_drag.is_none(), |d| {
+                        d.w(dp(if compact { 80. } else { 100. }))
+                    })
+                    .when(self.scale_drag.is_some(), |d| d.flex_1())
+                    .child(step("scale-up", "plus", 5))
+                    .child(
+                        button("scale-reset")
+                            .w(dp(52.))
+                            .child(format!("{value}%"))
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new("Reset to 100%").build(w, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, _, cx| {
+                                    s.set_ui_scale(100, cx);
+                                    s.persist(cx)
+                                }),
+                            ),
+                    ),
+            )
+    }
+}
+
+#[::core::prelude::v1::test]
+fn fractional_slider_hits_and_endpoints() {
+    let bounds = Bounds::new(point(px(21.25), px(0.)), size(px(312.5), px(24.)));
+    for i in 0..=100 {
+        assert_eq!(percent(bounds, px(21.25 + i as f32 * 3.125)), 75 + i);
+    }
+    assert_eq!(percent(bounds, px(-10.)), 75);
+    assert_eq!(percent(bounds, px(900.)), 175);
 }

@@ -583,3 +583,6 @@ source scripts/check-media
 source scripts/check-model
 source scripts/check-formats
 source scripts/check-workspace
+kill "$pid"; wait "$pid" || true
+pid=
+source scripts/check-appearance

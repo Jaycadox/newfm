@@ -55,8 +55,8 @@ impl Browser {
                 row()
                     .id(("shell-tab", id))
                     .flex_shrink_0()
-                    .max_w(px(242.))
-                    .h(px(25.))
+                    .max_w(dp(242.))
+                    .h(dp(25.))
                     .pl_2()
                     .gap_2()
                     .rounded_sm()
@@ -102,7 +102,7 @@ impl Browser {
                     })))
                     .child(
                         button(("close-shell", id))
-                            .size(px(22.))
+                            .size(dp(22.))
                             .child(icon("x", 14., palette().soft))
                             .tooltip(|w, cx| {
                                 gpui::component::tooltip::Tooltip::new("Close tab    Ctrl+Shift+W")
@@ -168,7 +168,7 @@ impl Browser {
         for (index, &id) in dock.panes.iter().enumerate() {
             let width = f32::from(content_bounds(w).size.width) * dock.share(id);
             panes = panes.child(
-                self.terminal_body(id, width, dock.height(w) - 29., split, w, cx)
+                self.terminal_body(id, width, dock.height(w) - units(29.), split, w, cx)
                     .when(split && index == 0, |d| d.w(px(boundary)).flex_shrink_0())
                     .when(!split || index > 0, |d| d.flex_1())
                     .when(index > 0, |d| {
@@ -183,7 +183,7 @@ impl Browser {
                     .left(px(boundary - 3.))
                     .top_0()
                     .bottom_0()
-                    .w(px(6.))
+                    .w(dp(6.))
                     .cursor(CursorStyle::ResizeLeftRight)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -229,7 +229,7 @@ impl Browser {
                     .absolute()
                     .top_0()
                     .w_full()
-                    .h(px(5.))
+                    .h(dp(5.))
                     .id("resize-dock")
                     .cursor(CursorStyle::ResizeUpDown)
                     .hover(|d| d.bg(self.tint()))
@@ -295,10 +295,10 @@ impl Browser {
                     None,
                     col()
                         .size_full()
-                        .px(px(10.))
-                        .py(px(5.))
+                        .px(dp(10.))
+                        .py(dp(5.))
                         .font_family(mono(w))
-                        .text_size(px(dock.font_size()))
+                        .text_size(dp(dock.font_size()))
                         .line_height(px(line_height))
                         .children(lines.into_iter().map(|line| {
                             div()
@@ -314,7 +314,7 @@ impl Browser {
 
     fn program_row(label: &'static str) -> Div {
         row()
-            .h(px(40.))
+            .h(dp(40.))
             .flex_shrink_0()
             .px_2()
             .gap_2()
@@ -419,7 +419,7 @@ impl Browser {
                 .bg(rgba(0x00000066))
                 .child(
                     col()
-                        .w(px(434.))
+                        .w(dp(434.))
                         .bg(rgb(palette().side))
                         .border_1()
                         .border_color(rgb(palette().line))
@@ -449,7 +449,7 @@ impl Browser {
                                 )
                                 .child(
                                     row()
-                                        .size(px(15.))
+                                        .size(dp(15.))
                                         .rounded_sm()
                                         .border_1()
                                         .border_color(rgb(palette().soft))

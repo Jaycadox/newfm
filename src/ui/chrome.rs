@@ -41,7 +41,7 @@ pub(super) fn space(w: &Window, cx: &App, left: bool) -> f32 {
     if count == 0 {
         0.
     } else {
-        BUTTON * count as f32 + GAP
+        units(BUTTON * count as f32 + GAP)
     }
 }
 
@@ -81,8 +81,8 @@ fn control(b: WindowButton, w: &Window, cx: &Context<Browser>) -> Stateful<Div> 
     let close = b == WindowButton::Close;
     row()
         .id(b.id())
-        .w(px(BUTTON))
-        .h(px(34.))
+        .w(dp(BUTTON))
+        .h(dp(34.))
         .flex_shrink_0()
         .justify_center()
         .cursor_pointer()
@@ -110,12 +110,12 @@ pub(super) fn decorate(mut root: Div, w: &Window, cx: &Context<Browser>) -> Div 
         if group.iter().all(Option::is_none) {
             continue;
         }
-        let separator = || div().h(px(15.)).w(px(1.)).bg(rgb(palette().line));
+        let separator = || div().h(dp(15.)).w(px(1.)).bg(rgb(palette().line));
         root = root.child(
             row()
                 .absolute()
                 .top_0()
-                .h(px(34.))
+                .h(dp(34.))
                 .occlude()
                 .when(left, |d| d.left_0())
                 .when(!left, |d| d.right_0().child(separator()))
@@ -134,8 +134,8 @@ pub(super) fn decorate(mut root: Div, w: &Window, cx: &Context<Browser>) -> Div 
                 return;
             }
             if let Some(start) = s.window_drag
-                && ((e.position.x - start.x).abs() >= px(3.)
-                    || (e.position.y - start.y).abs() >= px(3.))
+                && ((e.position.x - start.x).abs() >= dp(3.)
+                    || (e.position.y - start.y).abs() >= dp(3.))
             {
                 s.window_drag = None;
                 cx.stop_propagation();
