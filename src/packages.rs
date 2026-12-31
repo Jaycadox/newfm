@@ -168,7 +168,11 @@ fn exported_icon(id: &str) -> Option<image::RgbaImage> {
         return None;
     }
     for root in [
-        crate::files::xdg("XDG_DATA_HOME", ".local/share").join("flatpak/exports"),
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| crate::files::home().join(".local/share"))
+            .join("flatpak/exports"),
         PathBuf::from("/var/lib/flatpak/exports"),
     ] {
         for path in icons(id) {
@@ -220,5 +224,41 @@ pub fn icon(path: &Path, ext: &str) -> Option<image::RgbaImage> {
         "appimage" | "snap" => Archive::open(path)?.icon(ext == "snap"),
         "flatpak" | "flatpakref" => flatpak(path, ext == "flatpakref"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn package_offset_skips_runtime_literals() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut buf = vec![0; 160];
+        buf[0..4].copy_from_slice(b"hsqs");
+        buf[96..100].copy_from_slice(b"hsqs");
+        buf[108..112].copy_from_slice(&131072u32.to_le_bytes());
+        buf[118] = 17;
+        buf[124] = 4;
+        fs::write(tmp.path(), buf).unwrap();
+        assert_eq!(squash_offset(tmp.path()), Some(96));
+    }
+    #[test]
+    fn flatpak_inline_png_and_truncated_metadata() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut bytes = b"flatpak\0icon-128\0".to_vec();
+        bytes.resize(24, 0);
+        fs::write(tmp.path(), &bytes).unwrap();
+        assert!(icon(tmp.path(), "flatpak").is_none());
+        let mut png = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([22, 42, 99, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        bytes.extend(png.into_inner());
+        bytes.extend(b"\0ay");
+        fs::write(tmp.path(), bytes).unwrap();
+        assert_eq!(
+            icon(tmp.path(), "flatpak").unwrap().get_pixel(0, 0).0,
+            [22, 42, 99, 255]
+        );
     }
 }

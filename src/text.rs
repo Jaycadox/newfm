@@ -168,7 +168,10 @@ impl Default for Preview {
 impl Preview {
     pub fn request(&mut self, entry: Option<&Entry>, scheme: Scheme, cx: &mut Context<Browser>) {
         let key = entry
-            .filter(|e| (e.regular || (e.link && !e.dir)) && thumbs::format(&e.ext).is_none())
+            .filter(|e| {
+                (e.regular || (e.link && !e.dir))
+                    && (e.ext == "flatpakref" || thumbs::format(&e.ext).is_none())
+            })
             .map(|e| (e.path.clone(), e.stamp, e.size, scheme));
         if key == self.current {
             return;

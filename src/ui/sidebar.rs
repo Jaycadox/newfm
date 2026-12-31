@@ -104,7 +104,7 @@ impl Order {
         let mut main = vec![];
         let mut extra = vec![];
         for (i, v) in volumes.iter().enumerate() {
-            if v.appimage {
+            if v.application.is_some() {
                 continue;
             }
             let key = drive_key(v);
@@ -508,45 +508,50 @@ impl Browser {
                 }
             }
         }
-        let mut apps: Vec<_> = self
-            .volumes
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| v.appimage)
-            .collect();
-        if !apps.is_empty() {
-            apps.sort_by_cached_key(|(_, v)| v.name.to_lowercase());
-            places = places.child(
-                row()
-                    .id("running-appimages")
-                    .h(dp(28.))
-                    .mt_1()
-                    .px_2()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(palette().hover)))
-                    .child(icon("application", 15., palette().soft))
-                    .child(small("AppImages"))
-                    .child(div().flex_1())
-                    .child(small(apps.len().to_string()))
-                    .child(icon(
-                        if self.apps_collapsed {
-                            "chevron-right"
-                        } else {
-                            "chevron-down"
-                        },
-                        14.,
-                        palette().soft,
-                    ))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.apps_collapsed = !s.apps_collapsed;
-                        cx.notify()
-                    })),
-            );
-            if !self.apps_collapsed {
-                for (i, v) in apps {
-                    places = places.child(self.volume_row(i, v, true, cx));
+        use storage::Application::*;
+        for kind in [AppImage, Flatpak, Snap] {
+            let mut apps: Vec<_> = self
+                .volumes
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.application == Some(kind))
+                .collect();
+            if !apps.is_empty() {
+                apps.sort_by_cached_key(|(_, v)| v.name.to_lowercase());
+                places = places.child(
+                    row()
+                        .id(kind.section())
+                        .h(dp(28.))
+                        .mt_1()
+                        .px_2()
+                        .gap_2()
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(palette().hover)))
+                        .child(icon("application", 15., palette().soft))
+                        .child(small(kind.section()))
+                        .child(div().flex_1())
+                        .child(small(apps.len().to_string()))
+                        .child(icon(
+                            if self.apps_collapsed.contains(&kind) {
+                                "chevron-right"
+                            } else {
+                                "chevron-down"
+                            },
+                            14.,
+                            palette().soft,
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if !s.apps_collapsed.insert(kind) {
+                                s.apps_collapsed.remove(&kind);
+                            }
+                            cx.notify()
+                        })),
+                );
+                if !self.apps_collapsed.contains(&kind) {
+                    for (i, v) in apps {
+                        places = places.child(self.volume_row(i, v, true, cx));
+                    }
                 }
             }
         }

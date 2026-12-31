@@ -288,7 +288,7 @@ impl Browser {
     fn folder_label(&self, path: &std::path::Path) -> String {
         self.mounts
             .get(path)
-            .filter(|v| v.appimage)
+            .filter(|v| v.application.is_some())
             .map_or_else(|| label(path), |v| v.name.clone())
     }
     fn file_icon(&self, e: &Entry, n: f32) -> AnyElement {
@@ -5399,8 +5399,8 @@ impl Browser {
     ) -> Stateful<Div> {
         let target = v.clone();
         let action = v.clone();
-        let caption = if v.appimage {
-            format!("{}  ·  Read-only AppImage  ·  {}", v.name, v.state())
+        let caption = if v.application.is_some() {
+            format!("{}  ·  {}  ·  {}", v.name, v.kind(), v.state())
         } else {
             format!(
                 "{}   {}   {}   {}   {}",
@@ -5422,7 +5422,7 @@ impl Browser {
             .id((if side { "drive" } else { "volume" }, idx))
             .when_some(v.path.as_ref(), |d, path| {
                 let d = folder_actions(d, cx.weak_entity(), path.clone(), None);
-                if v.appimage {
+                if v.application.is_some() {
                     d
                 } else {
                     drag::target(
@@ -5468,9 +5468,9 @@ impl Browser {
                 s.active = s.local_pane(w);
                 s.open_volume(&target, w, cx)
             }));
-        if v.appimage {
+        if v.application.is_some() {
             return r.when(!side, |d| {
-                d.child(small("AppImage").text_color(rgb(fg)).w(dp(86.)))
+                d.child(small(v.kind()).text_color(rgb(fg)).w(dp(86.)))
                     .child(
                         small(v.state())
                             .text_color(rgb(fg))

@@ -251,7 +251,7 @@ mod tests {
         let info = "1 0 0:9 / /tmp/.mount_NewFMaBc123 ro - fuse.NewFM NewFM ro\n2 0 0:10 / /tmp/.mount_ExampleH78deF ro - squashfs /opt/Example_Studio.AppImage ro\n3 0 0:11 / /tmp/.mount_OtherABCDEF rw - ext4 /dev/sda rw\n4 0 0:12 / /tmp/user rw - fuse.sshfs host rw";
         let volumes = super::super::volumes(info, &serde_json::Value::Null);
         assert_eq!(volumes.len(), 4);
-        let apps: Vec<_> = volumes.iter().filter(|v| v.appimage).collect();
+        let apps: Vec<_> = volumes.iter().filter(|v| v.application.is_some()).collect();
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].name, "NewFM");
         assert_eq!(apps[1].name, "Example Studio");

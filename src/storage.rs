@@ -1,6 +1,29 @@
 //! Device discovery uses kernel mount and udev metadata. Capacity probes are
 //! isolated per mount so a stalled share cannot hold up local devices.
 pub(crate) mod appimage;
+mod installed;
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Application {
+    AppImage,
+    Snap,
+    Flatpak,
+}
+impl Application {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::AppImage => "AppImage",
+            Self::Snap => "Snap",
+            Self::Flatpak => "Flatpak",
+        }
+    }
+    pub fn section(self) -> &'static str {
+        match self {
+            Self::AppImage => "AppImages",
+            Self::Snap => "Snaps",
+            Self::Flatpak => "Flatpaks",
+        }
+    }
+}
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
@@ -18,7 +41,7 @@ pub struct Volume {
     pub removable: bool,
     pub network: bool,
     pub gvfs: bool,
-    pub appimage: bool,
+    pub application: Option<Application>,
     pub app_icon: Option<Arc<RenderImage>>,
     id: String,
 }
@@ -36,7 +59,10 @@ fn mount_index(volumes: &[Volume]) -> Mounts {
 
 impl Volume {
     pub fn kind(&self) -> &'static str {
-        ["Local disk", "Removable", "Network", "AppImage"][self.group()]
+        if let Some(app) = self.application {
+            return app.kind();
+        }
+        ["Local disk", "Removable", "Network"][self.group()]
     }
     pub fn icon_color(&self) -> u32 {
         [0xb0b6bc, 0x79caaa, 0x77c8e9, 0x75aef4][self.group()]
@@ -48,7 +74,7 @@ impl Volume {
     }
 
     fn rank(&self) -> u8 {
-        if self.appimage {
+        if self.application.is_some() {
             return 8;
         }
         if self.path.as_deref() == Some(Path::new("/")) {
@@ -80,10 +106,10 @@ impl Volume {
         }
     }
     pub fn secondary(&self) -> bool {
-        !self.appimage && self.rank() >= 5
+        self.application.is_none() && self.rank() >= 5
     }
     pub fn group(&self) -> usize {
-        if self.appimage {
+        if self.application.is_some() {
             3
         } else if self.network {
             2
@@ -115,8 +141,8 @@ impl Volume {
         }
     }
     pub fn capacity(&self) -> String {
-        if self.appimage {
-            return "Read-only AppImage".into();
+        if self.application.is_some() {
+            return format!("Read-only {}", self.kind());
         }
         match (self.total, self.free) {
             (0, _) => "Capacity unavailable".into(),
@@ -133,7 +159,7 @@ impl Volume {
             )
     }
     pub fn detachable(&self) -> bool {
-        if self.appimage {
+        if self.application.is_some() {
             return false;
         }
         self.path.as_ref().is_some_and(|p| {
@@ -254,12 +280,26 @@ fn volumes(info: &str, blocks: &Value) -> Vec<Volume> {
             out.push(Volume {
                 name,
                 id: format!("app:{mount_id}:{}:{source}", path.display()),
-                appimage: true,
+                application: Some(Application::AppImage),
                 path: Some(path),
                 device: source,
                 fs: fs.into(),
                 ..Default::default()
             });
+            continue;
+        }
+        if let Some(name) = installed::snap(&path, fs) {
+            if installed::current_snap(&path) {
+                out.push(Volume {
+                    name,
+                    id: format!("snap:{mount_id}:{}", path.display()),
+                    application: Some(Application::Snap),
+                    path: Some(path),
+                    device: source,
+                    fs: fs.into(),
+                    ..Default::default()
+                });
+            }
             continue;
         }
         if path != Path::new("/")
@@ -411,7 +451,9 @@ impl Sidebar {
                             s.apply_sidebar(next);
                         }
                         for (path, old) in previous.iter() {
-                            if old.appimage && !s.mounts.get(path).is_some_and(|v| v.id == old.id) {
+                            if old.application.is_some_and(|a| a != Application::Flatpak)
+                                && !s.mounts.get(path).is_some_and(|v| v.id == old.id)
+                            {
                                 s.forget_mount(path, true, cx);
                             }
                         }
@@ -549,12 +591,19 @@ fn monitor(
                     current.push_str(&d.file_name().to_string_lossy())
                 }
             }
+            let flatpaks = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(|run| installed::flatpaks(Path::new(&run)))
+                .unwrap_or_default();
+            for v in &flatpaks {
+                current.push_str(&v.id);
+            }
             check = now + Duration::from_millis(1400);
             if fingerprint != current || now >= refresh {
                 if fingerprint != current {
                     next_write = now;
                 }
                 items = discover();
+                items.extend(flatpaks);
                 fingerprint = current;
                 applications.retain(|id, _| items.iter().any(|v| &v.id == id));
                 cached.retain(|id, _| items.iter().any(|v| &v.id == id));
@@ -565,9 +614,16 @@ fn monitor(
                     }
                     let id = v.id.clone();
                     let reply = reply.clone();
-                    if v.appimage {
+                    if let Some(app) = v.application {
+                        let device = v.device.clone();
                         thread::spawn(move || {
-                            let meta = appimage::inspect(&path, "", None);
+                            let meta = match app {
+                                Application::AppImage => appimage::inspect(&path, "", None),
+                                Application::Snap => appimage::inspect(&path, "meta/gui", None),
+                                Application::Flatpak => {
+                                    appimage::inspect(&path, "share/applications", Some(&device))
+                                }
+                            };
                             let _ = reply.send(Request::Application(id, meta));
                         });
                         continue;
@@ -774,12 +830,12 @@ impl Browser {
                     v.device,
                     v.state(),
                     v.fs,
-                    [
-                        "local",
-                        "usb removable",
-                        "network",
-                        "appimage running application"
-                    ][v.group()]
+                    match v.application {
+                        Some(Application::AppImage) => "appimage running application",
+                        Some(Application::Snap) => "snap installed application",
+                        Some(Application::Flatpak) => "flatpak running application",
+                        None => ["local", "usb removable", "network"][v.group()],
+                    }
                 )
                 .to_lowercase();
                 q.split_whitespace().all(|word| detail.contains(word))
