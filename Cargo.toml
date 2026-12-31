@@ -23,6 +23,8 @@ lru="0.16"
 fast_image_resize = "6.2"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
+symphonia = { version = "0.5.5", features = ["aac", "isomp4", "mp3", "alac", "aiff"] }
+lofty = "0.22"
 nucleo-matcher = "0.3"
 rustix = {version="1",features=["fs","process","net","event"]}
 two-face = "0.5.3"

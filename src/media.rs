@@ -1,5 +1,6 @@
 //! Helpers used only by preview workers. Do not launch external tools from render().
 mod archive;
+mod audio;
 use super::*;
 use crate::helper::output;
 pub(crate) use archive::{cover, embedded, listing};
@@ -71,6 +72,27 @@ pub fn paged(ext: &str) -> bool {
 // Rectify before resampling so high frequencies still contribute to the
 // envelope. Store hundreds of values per second rather than full-rate PCM.
 pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
+    let bars = audio::levels(path).or_else(|| fallback_levels(path))?;
+    let mut im = image::RgbaImage::new(960, 288);
+    for (i, level) in bars.into_iter().enumerate() {
+        let h = 2 + (level * 120.) as u32;
+        for y in (144 - h)..(144 + h) {
+            let t = i as f32 / 240.;
+            let c = image::Rgba([
+                (77. + 109. * t) as u8,
+                (212. - 62. * t) as u8,
+                239,
+                if y < 144 { 255 } else { 190 },
+            ]);
+            for x in 0..3 {
+                im.put_pixel((i * 4) as u32 + x, y, c);
+            }
+        }
+    }
+    im.save(dst).ok()
+}
+
+fn fallback_levels(path: &Path) -> Option<[f32; 240]> {
     let pcm = output(
         Command::new("ffmpeg")
             .args([
@@ -97,26 +119,8 @@ pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
         10,
         20 << 20,
     )?;
-    let bars = envelope(&pcm)?;
-    let mut im = image::RgbaImage::new(960, 288);
-    for (i, level) in bars.into_iter().enumerate() {
-        let h = 2 + (level * 120.) as u32;
-        for y in (144 - h)..(144 + h) {
-            let t = i as f32 / 240.;
-            let c = image::Rgba([
-                (77. + 109. * t) as u8,
-                (212. - 62. * t) as u8,
-                239,
-                if y < 144 { 255 } else { 190 },
-            ]);
-            for x in 0..3 {
-                im.put_pixel((i * 4) as u32 + x, y, c);
-            }
-        }
-    }
-    im.save(dst).ok()
+    envelope(&pcm)
 }
-
 fn envelope(pcm: &[u8]) -> Option<[f32; 240]> {
     let samples = pcm.len() / 2;
     if samples == 0 {
@@ -251,6 +255,9 @@ impl Inspector {
 }
 
 fn audio_info(path: &Path) -> Option<(u32, String, f64)> {
+    if let Some(info) = audio::info(path) {
+        return Some(info);
+    }
     let data = output(
         Command::new("ffprobe")
             .args([

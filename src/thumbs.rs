@@ -201,7 +201,7 @@ impl Thumbs {
         };
         h.update(&size.to_le_bytes());
         if media::audio(&e.ext) {
-            h.update(b"rms-v2");
+            h.update(b"rms-v3");
         }
         if e.ext == "3mf" {
             h.update(b"3mf-assembly-v2");
