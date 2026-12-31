@@ -2996,7 +2996,7 @@ impl Browser {
             found = true;
             body = body.child(self.setup_setting(cx));
         }
-        if "doctor dependencies helpers programs services".contains(&query) {
+        if "doctor dependencies helpers diagnostics".contains(&query) {
             found = true;
             body = body.child(self.doctor_setting(cx));
         }
