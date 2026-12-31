@@ -2348,7 +2348,6 @@ impl Browser {
                                 4 => s.single = !on,
                                 5 => s.no_sidebar = on,
                                 6 => s.side_by_side = !on,
-                                7 => s.no_program_terminal = on,
                                 _ => s.split_below = !on,
                             }
                             b.persist(cx);
@@ -2366,6 +2365,10 @@ impl Browser {
         if "new previews inspector dock layout position".contains(&query) {
             found = true;
             body = body.child(self.side_setting(true, cx))
+        }
+        if "terminal when launching programs open terminal on program output don't open don’t open dont open without terminal executable".contains(&query) {
+            found = true;
+            body = body.child(self.program_launch_setting(cx));
         }
         if "terminal close closing a program tab detach terminate ask".contains(&query) {
             found = true;

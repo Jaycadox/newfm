@@ -306,7 +306,7 @@ impl Browser {
             )
     }
 
-    pub(super) fn program_setting(&self, cx: &Context<Self>) -> Div {
+    fn program_row(label: &'static str) -> Div {
         row()
             .h(px(40.))
             .flex_shrink_0()
@@ -315,25 +315,45 @@ impl Browser {
             .border_t_1()
             .border_color(rgb(LINE))
             .child(icon("terminal", 16., SOFT))
-            .child(div().flex_1().child("Closing a program tab"))
-            .children(
-                [(Ask, "Ask"), (Detach, "Detach"), (Terminate, "Terminate")].map(
-                    |(action, name)| {
-                        button(name)
-                            .w_auto()
-                            .px_2()
-                            .child(name)
-                            .when(self.settings.close_program == action, |d| d.bg(self.tint()))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, _, cx| {
-                                    s.settings.close_program = action;
-                                    s.persist(cx);
-                                }),
-                            )
-                    },
-                ),
-            )
+            .child(div().flex_1().child(label))
+    }
+    pub(super) fn program_launch_setting(&self, cx: &Context<Self>) -> Div {
+        Self::program_row("Terminal when launching programs").children(
+            [(false, "On output"), (true, "Don’t open")].map(|(off, name)| {
+                button(name)
+                    .w_auto()
+                    .px_2()
+                    .child(name)
+                    .when(self.settings.no_program_terminal == off, |d| {
+                        d.bg(self.tint())
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            s.settings.no_program_terminal = off;
+                            s.persist(cx);
+                        }),
+                    )
+            }),
+        )
+    }
+    pub(super) fn program_setting(&self, cx: &Context<Self>) -> Div {
+        Self::program_row("Closing a program tab").children(
+            [(Ask, "Ask"), (Detach, "Detach"), (Terminate, "Terminate")].map(|(action, name)| {
+                button(name)
+                    .w_auto()
+                    .px_2()
+                    .child(name)
+                    .when(self.settings.close_program == action, |d| d.bg(self.tint()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            s.settings.close_program = action;
+                            s.persist(cx);
+                        }),
+                    )
+            }),
+        )
     }
     fn answer_program(&mut self, action: CloseAction, w: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt) = self.dock.prompt.take() else {
