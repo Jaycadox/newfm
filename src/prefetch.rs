@@ -78,6 +78,8 @@ const HOVER_DELAY: Duration = Duration::from_millis(100);
 #[derive(Default)]
 pub struct Warm {
     pub selected: Option<(PathBuf, i64)>,
+    // Keep speculative snapshots out of the navigation history cache.
+    pub folders: VecDeque<CachedDirectory>,
     selection: Arc<()>,
     hover: Option<(PathBuf, Arc<()>)>,
 }
@@ -196,11 +198,23 @@ impl Browser {
         } else {
             None
         };
-        if file.is_none() && (self.cache.len() >= 24 || self.cache.iter().any(|c| c.path == path)) {
-            return;
-        }
+        let folder_options = if file.is_none() {
+            let s = &self.settings;
+            let pins = Arc::new(DirectoryPins::for_path(&path, &home(), &s.bookmarks, ""));
+            let options = (s.hidden, s.sort, s.reverse, String::new(), pins);
+            if self
+                .cache
+                .iter()
+                .chain(&self.warm.folders)
+                .any(|c| c.path == path && c.options == options)
+            {
+                return;
+            }
+            Some(options)
+        } else {
+            None
+        };
         let weak = token.clone();
-        let settings = self.settings.clone();
         let cached = file.as_ref().is_some_and(|e| self.text.cached(e));
         let task = cx.background_executor().spawn(async move {
             if weak.strong_count() == 0 || !local(&path) || weak.strong_count() == 0 {
@@ -208,7 +222,7 @@ impl Browser {
             }
             let mut folder = None;
             let mut text = None;
-            if file.is_none() {
+            if let Some(options) = folder_options {
                 let mut entries = vec![];
                 for item in fs::read_dir(&path).ok()? {
                     if entries.len() >= 1024 || weak.strong_count() == 0 {
@@ -221,31 +235,14 @@ impl Browser {
                     }
                     entries.push(Entry::read(item.path()));
                 }
-                let mut ids = project(
-                    &entries,
-                    settings.hidden,
-                    "",
-                    settings.sort,
-                    settings.reverse,
-                );
-                let pins = Arc::new(DirectoryPins::for_path(
-                    &path,
-                    &home(),
-                    &settings.bookmarks,
-                    "",
-                ));
+                let (hidden, sort, reverse, filter, pins) = &options;
+                let mut ids = project(&entries, *hidden, filter, *sort, *reverse);
                 pins.arrange(&entries, &mut ids);
                 folder = Some(CachedDirectory {
                     path,
                     data: Arc::new(entries),
                     ids: Arc::new(ids),
-                    options: (
-                        settings.hidden,
-                        settings.sort,
-                        settings.reverse,
-                        String::new(),
-                        pins,
-                    ),
+                    options,
                 });
             } else if let Some(e) = &file
                 && !cached
@@ -272,13 +269,16 @@ impl Browser {
                 && token.strong_count() != 0
             {
                 let _ = view.update(cx, |s, _| {
-                    if let Some(folder) = folder {
-                        if s.cache.len() < 24
-                            && s.cache.iter().map(|c| c.data.len()).sum::<usize>() < 198000
-                            && !s.cache.iter().any(|c| c.path == folder.path)
-                        {
-                            s.cache.push_back(folder)
-                        }
+                    if let Some(folder) = folder
+                        && !s
+                            .cache
+                            .iter()
+                            .any(|c| c.path == folder.path && c.options == folder.options)
+                    {
+                        // At most four recent targets, each bounded to 1,024 entries.
+                        s.warm.folders.retain(|c| c.path != folder.path);
+                        s.warm.folders.push_front(folder);
+                        s.warm.folders.truncate(4);
                     }
                     if let Some(e) = file {
                         if let Some(doc) = text {

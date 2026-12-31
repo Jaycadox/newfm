@@ -564,6 +564,7 @@ impl Browser {
             && let Some(cached) = self
                 .cache
                 .iter()
+                .chain(&self.warm.folders)
                 .find(|c| c.path == path && c.options == options)
         {
             t.data = cached.data.clone();
@@ -652,6 +653,7 @@ impl Browser {
                         if !t.filter.is_empty() && t.cursor.is_none() && !t.ids.is_empty() {
                             t.pick(0, false, false)
                         }
+                        s.warm.folders.retain(|c| c.path != t.path);
                         s.cache.retain(|c| c.path != t.path);
                         if data.len() <= 150000 {
                             s.cache.push_front(CachedDirectory {
