@@ -196,7 +196,7 @@ impl Policy {
             Trash(items) => {
                 items.iter().any(|p| inspect(p, None));
             }
-            Create(dst, _) => {
+            Create(dst, _, _) => {
                 inspect(dst, None);
             }
         }
@@ -343,7 +343,7 @@ mod tests {
         );
         assert!(
             policy
-                .check(&Create("/etc/example".into(), false))
+                .check(&Create("/etc/example".into(), false, "/etc".into()))
                 .is_some()
         );
         assert!(

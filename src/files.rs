@@ -439,6 +439,33 @@ pub fn scan(path: &Path, live: impl Fn() -> bool, preview: impl Fn(&[Entry])) ->
     }
     Ok(Arc::new(all))
 }
+fn compare(a: &Entry, b: &Entry, sort: Sort, reverse: bool) -> std::cmp::Ordering {
+    b.dir.cmp(&a.dir).then_with(|| {
+        let cmp = match sort {
+            Sort::Name => std::cmp::Ordering::Equal,
+            Sort::Kind => a.ext.cmp(&b.ext),
+            Sort::Size => a.size.cmp(&b.size),
+            Sort::Modified => a.modified.cmp(&b.modified),
+        }
+        .then_with(|| a.lower.cmp(&b.lower))
+        .then_with(|| a.path.cmp(&b.path));
+        if reverse { cmp.reverse() } else { cmp }
+    })
+}
+impl DirectoryPins {
+    pub fn precedes(&self, a: &Entry, b: &Entry, sort: Sort, reverse: bool) -> bool {
+        if a.dir && b.dir {
+            let rank = |e: &Entry| self.promoted.get(&e.path);
+            match (rank(a), rank(b)) {
+                (Some(x), Some(y)) if x != y => return x < y,
+                (Some(_), None) => return true,
+                (None, Some(_)) => return false,
+                _ => {}
+            }
+        }
+        compare(a, b, sort, reverse).is_lt()
+    }
+}
 pub fn project(data: &[Entry], hidden: bool, query: &str, sort: Sort, reverse: bool) -> Vec<usize> {
     use nucleo_matcher::{
         Config, Matcher, Utf32Str,
@@ -488,24 +515,14 @@ pub fn project(data: &[Entry], hidden: bool, query: &str, sort: Sort, reverse: b
             return scores[b].cmp(&scores[a]);
         }
         let (a, b) = (&data[a], &data[b]);
-        b.dir.cmp(&a.dir).then_with(|| {
-            let cmp = match sort {
-                Sort::Name => std::cmp::Ordering::Equal,
-                Sort::Kind => a.ext.cmp(&b.ext),
-                Sort::Size => a.size.cmp(&b.size),
-                Sort::Modified => a.modified.cmp(&b.modified),
-            }
-            .then_with(|| a.lower.cmp(&b.lower))
-            .then_with(|| a.path.cmp(&b.path));
-            if reverse { cmp.reverse() } else { cmp }
-        })
+        compare(a, b, sort, reverse)
     });
     ids
 }
 
 pub enum Operation {
     Batch(Vec<(PathBuf, PathBuf)>),
-    Create(PathBuf, bool),
+    Create(PathBuf, bool, PathBuf),
     Rename(PathBuf, PathBuf),
     Paste(Vec<PathBuf>, PathBuf, bool),
     Trash(Vec<PathBuf>),
@@ -539,13 +556,7 @@ fn copy_new(src: &Path, dst: &Path) -> Result<()> {
 impl Operation {
     pub fn run(&self) -> Result<()> {
         match self {
-            Self::Create(p, folder) => {
-                if *folder {
-                    fs::create_dir(p)?
-                } else {
-                    fs::File::create_new(p)?;
-                }
-            }
+            Self::Create(dst, folder, base) => crate::create::commit(base, dst, *folder)?,
             Self::Batch(pairs) => {
                 let mut seen = std::collections::HashSet::new();
                 for (src, dst) in pairs {

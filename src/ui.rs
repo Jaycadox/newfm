@@ -434,7 +434,7 @@ impl Browser {
         if i == 0 { left } else { full - left }
     }
     pub fn columns(&self, w: &Window, i: usize) -> usize {
-        if !self.view_tab(i).grid {
+        if !self.display_tab(i).grid {
             return 1;
         }
         if let Some((pane, cols)) = self.grid_lock
@@ -443,7 +443,7 @@ impl Browser {
             return cols;
         }
         ((self.pane_width(w, i)
-            / units(self.view_tab(i).scale())
+            / units(self.display_tab(i).scale())
             / if self.settings.large { 210. } else { 154. }) as usize)
             .max(1)
     }
@@ -701,7 +701,7 @@ impl Browser {
                 >= if self.workspace.custom() { 840. } else { 760. }
     }
     fn breadcrumb(&self, i: usize, space: f32, cx: &Context<Self>) -> Div {
-        let t = self.view_tab(i);
+        let t = self.display_tab(i);
         let mut crumbs = row()
             .flex_1()
             .overflow_hidden()
@@ -720,6 +720,26 @@ impl Browser {
         }
         for (j, p) in paths.into_iter().enumerate().rev() {
             let path = p.to_owned();
+            if let Some(d) = self.creation.as_ref().filter(|d| d.pane == i) {
+                let virtual_dir = d.missing.as_ref().is_some_and(|first| p.starts_with(first));
+                crumbs = crumbs.child(
+                    div()
+                        .truncate()
+                        .px_1()
+                        .text_color(rgb(if virtual_dir {
+                            self.accent()
+                        } else if j == 0 {
+                            palette().text
+                        } else {
+                            palette().soft
+                        }))
+                        .child(label(p)),
+                );
+                if j > 0 {
+                    crumbs = crumbs.child(icon("chevron-right", 12., palette().soft));
+                }
+                continue;
+            }
             crumbs = crumbs.child(
                 div()
                     .min_w_0()
@@ -814,7 +834,7 @@ impl Browser {
         if self.searching(i) {
             return bar.child(div().w(dp(328.)).flex_shrink_0());
         }
-        let t = self.panes[i].tab();
+        let t = self.display_tab(i);
         let wide = room >= 650.;
         let status = if i == self.active && !self.message.is_empty() {
             self.message.clone()
@@ -890,7 +910,7 @@ impl Browser {
             })
             .when(!t.filter.is_empty(), |d| d.child(self.tool(Filter, i, cx)))
             .when(room >= 400. && t.filter.is_empty(), |d| {
-                let dirs = t.ids.partition_point(|&id| t.data[id].dir);
+                let dirs = t.ids.partition_point(|&id| t.by_id(id).dir);
                 d.child(
                     row()
                         .id(("counts", i))
@@ -1179,8 +1199,13 @@ impl Browser {
             .child(Input::new(&self.input).appearance(false))
     }
     fn item(&self, i: usize, j: usize, width: f32, entity: WeakEntity<Self>, w: &Window) -> Div {
-        let t = self.view_tab(i);
+        let t = self.display_tab(i);
         let e = t.entry(j);
+        let drafting = t.draft.is_some();
+        let creating = drafting && t.ids[j] == t.data.len();
+        let draft = self.creation.as_ref().filter(|_| creating);
+        let note = draft.and_then(create::Draft::note);
+        let invalid = draft.is_some_and(|d| d.error.is_some());
         let selected = t.selection.contains(&e.path);
         let single_click = self.settings.single_click(e.dir);
         let pinned = e.dir && t.pins.contains(&e.path);
@@ -1231,13 +1256,37 @@ impl Browser {
             w.request_animation_frame();
             Some(elapsed)
         });
-        let filename = div()
-            .truncate()
-            .when(executable, |d| {
-                d.font_family(executable_font(w))
-                    .font_weight(FontWeight::BOLD)
-            })
-            .child(filename);
+        let filename = if creating {
+            let view = entity.clone();
+            let input = Input::new(&self.input)
+                .appearance(false)
+                .p_0()
+                .text_size(dp((12.5 * t.scale()).clamp(11., 19.)))
+                .h(dp(20.));
+            let field = row()
+                .min_w_0()
+                .overflow_hidden()
+                .when(!t.grid, |d| d.flex_1())
+                .when(t.grid, |d| d.w_full())
+                .on_mouse_down_out(move |_, w, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        if s.creation.is_some() {
+                            s.dismiss(w, cx)
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(input);
+            field
+        } else {
+            div()
+                .truncate()
+                .when(executable, |d| {
+                    d.font_family(executable_font(w))
+                        .font_weight(FontWeight::BOLD)
+                })
+                .child(filename)
+        };
         let git = t.git.as_ref().and_then(|g| g.files.get(&e.path)).copied();
         let scale = t.scale();
         let mut cell = div()
@@ -1270,6 +1319,13 @@ impl Browser {
                     })
                     .border_color(rgba((self.accent() << 8) | 0xb0))
             });
+        if creating {
+            cell = cell.bg(self.tint()).border_color(rgb(if invalid {
+                0xff9585
+            } else {
+                self.accent()
+            }));
+        }
         if executable && let Some(elapsed) = opening {
             let solid_selection = selected && t.cursor == Some(j);
             cell =
@@ -1349,7 +1405,7 @@ impl Browser {
                     s.context(ev.position, None, w, cx)
                 });
             });
-        if let Some(path) = dest {
+        if let Some(path) = dest.filter(|_| !drafting) {
             let open = path.clone();
             let tint = self.tint();
             cell = cell
@@ -1387,6 +1443,7 @@ impl Browser {
         let permission = tick.map(|_| true).or_else(|| self.probes.toggle(e));
         let hover_entry = prefetch::hover(hover.clone(), hover_path, Some((i, j)));
         let execute = permission
+            .filter(|_| !drafting)
             .filter(|&enabled| {
                 enabled
                     || self.warm.over_entry(w, i, j, &e.path)
@@ -1465,6 +1522,7 @@ impl Browser {
             } else {
                 64.
             };
+        let thumb = if creating { None } else { thumb };
         let visual = |factor: f32| match &thumb {
             Some(image) => img(image.clone())
                 .size_full()
@@ -1511,6 +1569,7 @@ impl Browser {
                 .map(|d| {
                     // Reuse the metadata line so small tiles never cover the model or filename.
                     let meta = small(match mount {
+                        _ if creating => note.clone().unwrap_or_else(|| e.kind()),
                         Some(v) => v.available().unwrap_or_else(|| v.kind().into()),
                         None if e.dir => "Folder".into(),
                         None => e.bytes(),
@@ -1545,7 +1604,18 @@ impl Browser {
                     })
                 })
         } else {
-            let layout = self.settings.layout(width / units(1.));
+            let mut layout = self.settings.layout(width / units(1.));
+            // Keep feedback out of the editable name, even in narrow splits.
+            let note_column = note.as_ref().and_then(|_| {
+                layout
+                    .iter()
+                    .position(|c| c.show && c.field == Field::Modified)
+            });
+            if note.is_some() && note_column.is_none() {
+                for c in &mut layout {
+                    c.show = c.field == Field::Name;
+                }
+            }
             let mut line = cell.flex().items_center().px(dp(10.));
             let mut name = Some(
                 row()
@@ -1590,17 +1660,22 @@ impl Browser {
                         }
                         continue;
                     }
+                    Field::Permissions if creating => String::new(),
+                    Field::Kind if creating => e.kind(),
                     Field::Kind => mount.map_or_else(|| self.probes.kind(e), |v| v.kind().into()),
                     Field::Size => mount
                         .filter(|v| v.total > 0 && v.free.is_some())
                         .map_or_else(|| e.bytes(), |v| bytes(v.total)),
-                    Field::Modified => e.date(),
+                    Field::Modified => note.clone().unwrap_or_else(|| e.date()),
                     Field::Extension => e.ext.clone(),
                     Field::Permissions => format!("{:04o}", e.mode & 0o7777),
                     Field::Git => git.map_or("", |g| g.label()).to_string(),
                 };
                 line = line.child(
                     small(text)
+                        .when(invalid && c.field == Field::Modified, |d| {
+                            d.text_color(rgb(0xff9585))
+                        })
                         .when(selected && t.cursor == Some(j), |d| {
                             d.text_color(rgb(0xffffff))
                         })
@@ -1608,8 +1683,18 @@ impl Browser {
                         .when(c.field == Field::Size, |d| d.text_right().pr_1()),
                 );
             }
-            line
+            line.when_some(note.filter(|_| note_column.is_none()), |d, n| {
+                d.child(
+                    small(n)
+                        .max_w(relative(0.48))
+                        .when(invalid, |d| d.text_color(rgb(0xff9585))),
+                )
+            })
         };
+        // Draft indices belong to the projected directory, never the live tab.
+        if drafting {
+            return content;
+        }
         wrapper.child(
             content
                 .when(pinned && t.grid, |d| {
@@ -1825,7 +1910,7 @@ impl Browser {
             )
     }
     fn file_area(&self, mut d: Div, i: usize, w: &Window, cx: &Context<Self>) -> Div {
-        let t = self.view_tab(i);
+        let t = self.display_tab(i);
         let n = t.ids.len();
         let width = self.pane_width(w, i);
         let cols = self.columns(w, i);
@@ -2116,11 +2201,7 @@ impl Browser {
                     s.context(ev.position, None, w, cx)
                 }),
             );
-        if self.active == i
-            && (matches!(self.dialog, Some(File | Folder)) || self.rename_items.len() > 1)
-        {
-            let action = self.dialog.unwrap();
-            let draft = Entry::draft(&t.path, &self.query, action == Folder);
+        if self.active == i && self.rename_items.len() > 1 {
             d = d.child(
                 row()
                     .h(dp(34.))
@@ -2128,18 +2209,9 @@ impl Browser {
                     .px_2()
                     .gap_2()
                     .bg(self.tint())
-                    .child(if action == Rename {
-                        icon("pencil", 17., palette().soft).into_any_element()
-                    } else {
-                        self.file_icon(&draft, 18.)
-                    })
+                    .child(icon("pencil", 17., palette().soft))
                     .child(self.name_editor(cx.weak_entity()))
-                    .when(action != Rename, |d| {
-                        d.child(self.name_hint(t, &draft, None))
-                    })
-                    .when(action == Rename && width > 440., |d| {
-                        d.child(small("{n} number   {name} stem"))
-                    }),
+                    .when(width > 440., |d| d.child(small("{n} number   {name} stem"))),
             );
         }
         self.file_area(d, i, w, cx)
@@ -2180,6 +2252,26 @@ impl Render for Browser {
         self.layout_sync(w, cx);
         let tiled = self.tiled(w);
         let divs = if tiled { self.arrange(w) } else { vec![] };
+        if self.workspace.input_window == Some(w.window_handle().window_id()) {
+            if let Some(d) = &mut self.creation {
+                if std::mem::take(&mut d.reveal)
+                    && let Some(row) = d.row
+                {
+                    let pane = d.pane;
+                    self.reveal_in(pane, row, w);
+                }
+            } else if !self.tab().loading
+                && let Some(path) = self.tab_mut().created.take()
+                && let Some(j) = self
+                    .tab()
+                    .ids
+                    .iter()
+                    .position(|&id| self.tab().data[id].path == path)
+            {
+                self.tab_mut().pick(j, false, false);
+                self.reveal(j, w);
+            }
+        }
         let selected = self.tab().inspected().map(|e| (e.path.clone(), e.stamp));
         // Reconcile before measuring panes, including when switching tabs or
         // splits. A refresh or deselection in the same folder is not navigation.
@@ -4254,15 +4346,15 @@ pub struct Section<'a> {
 }
 impl Browser {
     pub fn sticky_count(&self, i: usize) -> usize {
-        let t = self.view_tab(i);
+        let t = self.display_tab(i);
         if self.settings.pin_mode != PinMode::Sticky || !t.filter.is_empty() {
             return 0;
         }
         t.ids
-            .partition_point(|&id| t.data[id].dir && t.pins.contains(&t.data[id].path))
+            .partition_point(|&id| t.by_id(id).dir && t.pins.contains(&t.by_id(id).path))
     }
     pub fn sections(&self, i: usize, w: &Window) -> (Vec<Section<'_>>, FolderLayout, f32) {
-        let t = self.view_tab(i);
+        let t = self.display_tab(i);
         let n = t.ids.len();
         let mut sections = Vec::with_capacity(3);
         let terminal = if !self.workspace.custom() && !self.full && self.dock.visible {
@@ -4296,7 +4388,7 @@ impl Browser {
                 units(65.)
             };
         let dirs = if t.filter.is_empty() {
-            t.ids.partition_point(|&id| t.data[id].dir)
+            t.ids.partition_point(|&id| t.by_id(id).dir)
         } else {
             0
         };

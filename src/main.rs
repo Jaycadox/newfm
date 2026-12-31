@@ -2,6 +2,7 @@ mod admin;
 mod checks;
 mod code_io;
 mod commands;
+mod create;
 mod editor;
 mod executable;
 mod files;
@@ -60,6 +61,8 @@ struct FolderDrag {
     extent: f32,
 }
 struct Tab {
+    draft: Option<Entry>,
+    created: Option<PathBuf>,
     folder_height: f32,
     folder_share: f32,
     git: Option<Arc<git::Repo>>,
@@ -93,6 +96,8 @@ impl Tab {
     fn new(path: PathBuf, grid: bool) -> Self {
         Self {
             path,
+            draft: None,
+            created: None,
             grid,
             zoom: [1.; 2],
             folder_share: DEFAULT_FOLDER_SHARE,
@@ -134,7 +139,12 @@ impl Tab {
         }
     }
     fn entry(&self, i: usize) -> &Entry {
-        &self.data[self.ids[i]]
+        self.by_id(self.ids[i])
+    }
+    fn by_id(&self, id: usize) -> &Entry {
+        self.data
+            .get(id)
+            .unwrap_or_else(|| self.draft.as_ref().expect("draft row"))
     }
     // Wait for a complete listing: a cached or partially streamed folder
     // can still gain rows. Never reselect after a manual clear or refresh.
@@ -250,6 +260,7 @@ struct Browser {
     focus: FocusHandle,
     input: Entity<InputState>,
     rename_indices: std::collections::HashMap<PathBuf, usize>,
+    creation: Option<create::Draft>,
     rename_items: Vec<(PathBuf, bool)>,
     dialog: Option<Cmd>,
     properties: Option<ui::property_panel::Panel>,
@@ -387,6 +398,9 @@ impl Browser {
         cx.subscribe_in(&input, w, |this, input, event, w, cx| match event {
             EditEvent::Change => {
                 this.query = input.read(cx).value().to_string();
+                if matches!(this.dialog, Some(Cmd::File | Cmd::Folder)) {
+                    this.update_creation(cx);
+                }
                 if this.dialog == Some(Cmd::Filter) {
                     this.filter_changed(cx);
                 }
@@ -492,6 +506,13 @@ impl Browser {
                             })
                             .detach();
                         }
+                        if let Some(d) = &s.creation
+                            && let Some(changed) = changed
+                                .iter()
+                                .find(|p| **p != d.base && d.tab.path.starts_with(p))
+                        {
+                            s.refresh_creation(changed, cx);
+                        }
                         if s.folder_preview
                             .as_ref()
                             .is_some_and(|t| changed.contains(&t.path))
@@ -558,6 +579,7 @@ impl Browser {
             focus,
             input,
             rename_indices: Default::default(),
+            creation: None,
             rename_items: vec![],
             dialog: None,
             properties: None,
@@ -630,6 +652,18 @@ impl Browser {
                 .map(|p| p.tab().path.clone())
                 .chain(self.folder_preview.iter().map(|t| t.path.clone()))
                 .chain(self.pinned_parent.iter().cloned())
+                .chain(
+                    self.creation
+                        .iter()
+                        .filter(|d| !d.tab.loading && d.tab.error.is_none())
+                        .map(|d| {
+                            d.missing
+                                .as_deref()
+                                .and_then(|p| p.parent())
+                                .unwrap_or(&d.tab.path)
+                                .to_owned()
+                        }),
+                )
                 .chain(
                     self.panes
                         .iter()
@@ -858,6 +892,10 @@ impl Browser {
                 }
                 if rescan && s.tab().request == req {
                     s.index_names(cx);
+                    if s.creation.is_some() {
+                        let path = s.tab().path.clone();
+                        s.refresh_creation(&path, cx);
+                    }
                 }
                 cx.notify()
             });
@@ -1017,6 +1055,16 @@ impl Browser {
                     }
                 }
                 cx.notify();
+                if ok
+                    && let Operation::Create(dst, _, base) = &op
+                    && s.tab().path == *base
+                    && let Some(parent) = dst.parent()
+                {
+                    if parent != base || !s.tab().filter.is_empty() {
+                        s.go(parent.to_owned(), true, cx);
+                    }
+                    s.tab_mut().created = Some(dst.clone());
+                }
                 // Do not discard an authorized listing for changes in other panes.
                 let refresh = |tab: &Tab| {
                     tab.access == admin::Access::Normal || (ok && admin::affects(&op, &tab.path))

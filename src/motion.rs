@@ -419,7 +419,7 @@ impl Browser {
         cx.notify();
     }
     pub fn row_height(&self, i: usize) -> f32 {
-        let t = self.view_tab(i);
+        let t = self.display_tab(i);
         let base = if t.grid {
             if self.settings.large { 202. } else { 158. }
         } else if self.settings.compact {

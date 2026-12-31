@@ -267,6 +267,9 @@ impl Browser {
         self.suggestions = Default::default();
         self.rename_indices.clear();
         self.rename_items.clear();
+        if self.creation.take().is_some() {
+            self.watch_visible();
+        }
         self.context_menu = None;
         self.focus.focus(w, cx);
         cx.notify()
@@ -281,6 +284,9 @@ impl Browser {
         self.highlight = 0;
         self.menu_scroll = UniformListScrollHandle::new();
         self.query = value.clone();
+        if matches!(a, File | Folder) {
+            self.update_creation(cx);
+        }
         if a == SyntaxTheme {
             text::prepare_samples(cx)
         }
@@ -321,7 +327,7 @@ impl Browser {
     }
     pub fn index_names(&mut self, cx: &mut Context<Self>) {
         self.edit_names = None;
-        if !matches!(self.dialog, Some(File | Folder | Rename)) {
+        if !matches!(self.dialog, Some(Rename)) {
             return;
         }
         let data = self.tab().data.clone();
@@ -333,9 +339,7 @@ impl Browser {
         cx.spawn(async move |view, cx| {
             let (data, order) = job.await;
             let _ = view.update(cx, |s, cx| {
-                if matches!(s.dialog, Some(File | Folder | Rename))
-                    && Arc::ptr_eq(&data, &s.tab().data)
-                {
+                if matches!(s.dialog, Some(Rename)) && Arc::ptr_eq(&data, &s.tab().data) {
                     s.edit_names = Some((data, order));
                     cx.notify();
                 }
@@ -375,13 +379,40 @@ impl Browser {
     pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = self.dialog else { return };
         let text = self.query.clone();
-        if matches!(a, File | Folder | Rename) && self.rename_items.len() <= 1 {
-            let t = self.tab();
-            let draft = Entry::draft(&t.path, &text, a == Folder);
-            if self
-                .name_error(t, &draft, if a == Rename { t.inspected() } else { None })
-                .is_some()
+        if matches!(a, File | Folder) {
+            let Some(d) = &self.creation else { return };
+            if text.is_empty()
+                || d.error.is_some()
+                || d.base != self.tab().path
+                || d.pane != self.active
             {
+                return;
+            }
+            if self.busy {
+                self.message = "Wait for the current operation to finish".into();
+                cx.notify();
+                return;
+            }
+            if d.tab.loading {
+                self.creation.as_mut().unwrap().confirm = true;
+                return;
+            }
+            if d.inside_existing() {
+                let path = d.tab.path.clone();
+                self.dismiss(w, cx);
+                self.go(path, true, cx);
+                return;
+            }
+            let entry = d.tab.draft.as_ref().unwrap();
+            let op = Operation::Create(entry.path.clone(), entry.dir, d.base.clone());
+            self.dismiss(w, cx);
+            self.operate(op, cx);
+            return;
+        }
+        if a == Rename && self.rename_items.len() <= 1 {
+            let t = self.tab();
+            let draft = Entry::draft(&t.path, &text, false);
+            if self.name_error(t, &draft, t.inspected()).is_some() {
                 return;
             }
         }
@@ -469,15 +500,14 @@ impl Browser {
                 .detach()
             }
             Trash => self.operate(Operation::Trash(selected), cx),
-            Rename | File | Folder => match named(&dir, &text) {
-                Ok(dst) if a == Rename => {
+            Rename => match named(&dir, &text) {
+                Ok(dst) => {
                     if let Some(src) = selected.first() {
                         if src != &dst {
                             self.operate(Operation::Rename(src.clone(), dst), cx)
                         }
                     }
                 }
-                Ok(dst) => self.operate(Operation::Create(dst, a == Folder), cx),
                 Err(e) => self.message = e.to_string(),
             },
             _ => {}

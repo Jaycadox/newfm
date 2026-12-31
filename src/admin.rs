@@ -130,7 +130,7 @@ fn enumerate(file: &File, path: &Path, live: impl Fn() -> bool) -> Result<Snapsh
 pub fn affects(op: &Operation, dir: &Path) -> bool {
     let child = |p: &std::path::PathBuf| p.parent() == Some(dir);
     match op {
-        Operation::Create(p, _) => child(p),
+        Operation::Create(p, _, base) => child(p) || base == dir,
         Operation::Rename(a, b) => child(a) || child(b),
         Operation::Paste(paths, dst, cut) => dst == dir || (*cut && paths.iter().any(child)),
         Operation::Trash(paths) => paths.iter().any(child),
@@ -143,8 +143,8 @@ pub fn affects(op: &Operation, dir: &Path) -> bool {
 pub fn review(op: &Operation, mounts: &Mounts) -> Option<Review> {
     use Operation::*;
     let (action, source, target) = match op {
-        Create(path, true) => ("Create folder", path, None),
-        Create(path, false) => ("Create file", path, None),
+        Create(path, true, _) => ("Create folder", path, None),
+        Create(path, false, _) => ("Create file", path, None),
         Rename(from, to) => ("Rename", from, Some(to.clone())),
         Paste(paths, dir, cut) if paths.len() == 1 => {
             let src = &paths[0];
@@ -184,7 +184,30 @@ const NO_FOLLOW: FileCopyFlags = FileCopyFlags::NOFOLLOW_SYMLINKS;
 pub fn run(op: &Operation, progress: Option<&crate::transfer::Progress>) -> Result<()> {
     use Operation::*;
     match op {
-        Create(path, folder) => {
+        Create(path, folder, base) => {
+            // Verify each component independently before authorizing a nested write.
+            let mut parent = base.clone();
+            for component in path
+                .parent()
+                .context("Missing parent")?
+                .strip_prefix(base)?
+                .components()
+            {
+                anyhow::ensure!(
+                    matches!(component, std::path::Component::Normal(_)),
+                    "Invalid folder"
+                );
+                parent.push(component);
+                let dir = authorize(&parent)?;
+                match dir.query_file_type(
+                    gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                    Cancellable::NONE,
+                ) {
+                    FileType::Directory => (),
+                    FileType::Unknown => dir.make_directory(Cancellable::NONE)?,
+                    _ => anyhow::bail!("Expected a folder at {}", parent.display()),
+                }
+            }
             let file = authorize(path)?;
             if *folder {
                 file.make_directory(Cancellable::NONE)?
@@ -331,8 +354,8 @@ mod tests {
             Operation::Paste(vec![dst.clone()], dst.clone(), false),
             Operation::Trash(vec![src.clone()]),
             Operation::Batch(vec![(src.clone(), dst.clone())]),
-            Operation::Create("/proc/example".into(), false),
-            Operation::Create("/tmp/../dev/example".into(), false),
+            Operation::Create("/proc/example".into(), false, "/".into()),
+            Operation::Create("/tmp/../dev/example".into(), false, "/".into()),
         ] {
             assert!(review(&op, &mounts).is_none());
         }
