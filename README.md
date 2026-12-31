@@ -27,7 +27,9 @@ Build locally with `cargo build --release --locked`, or use the desktop builder 
 
 The launcher uses the build in `target/release`. On hybrid laptops with a connected AMD internal display and both Radeon and NVIDIA Vulkan drivers, it prefers Radeon to avoid waking the discrete GPU. Set `NEWFM_SYSTEM_GPU=1` to leave GPU selection to the system. Set `NEWFM_TIMING=1` to print startup milestones.
 
-NewFM runs executable ELF files and scripts with a shebang directly. Other files open with xdg-open. Trash uses GIO. Previews use ImageMagick, ffmpegthumbnailer, FFmpeg, Poppler and GNU timeout. When a decoder is missing or fails, NewFM keeps a file-type icon. On Arch Linux, the runtime packages include `xdg-utils glib2 imagemagick ffmpegthumbnailer ffmpeg poppler coreutils mpv git fontconfig` plus a working graphics driver.
+NewFM runs executable ELF files and scripts with a shebang directly. Other files open with xdg-open. Trash uses the GIO library. Common images, SVG/SVGZ, ZIP and TAR previews work in-process. NewFM caches font discovery and manages helper deadlines and resource limits directly.
+
+For additional formats and integrations on Arch Linux, install the packages you need. ImageMagick handles uncommon images, FFmpeg and ffmpegthumbnailer handle media previews, Poppler renders PDFs, mpv provides playback and Git provides repository information. If a preview fails, NewFM keeps the file-type icon.
 
 ## Quick setup
 
@@ -137,7 +139,7 @@ Press Space for the inspector or F11 for fullscreen. The preview follows your se
 | Graphics and fonts | JPEG, PNG, SVG, SVGZ, BMP, TIFF, QOI, EXR, HDR, DDS, TGA, ICO and PNM have native decoders. Photoshop composites, XCF, JPEG XL, camera RAW and other fallback formats depend on installed ImageMagick codecs. Krita and OpenRaster use embedded composites. TTF, OTF and TTC show a specimen rendered in the actual font. |
 | Books and archives | CBZ, CBR, CB7 and CBT show image pages. EPUB shows the cover or first image. Select and copy paths inside archive listings, including ZIP, TAR, JAR and 7z. ZIP, TAR, TAR.GZ, CBZ, CBT and EPUB have native readers. Other formats and unusual archives use bsdtar when available. |
 
-On Arch Linux, optional host packages include `libreoffice-fresh` or `libreoffice-still`, `bubblewrap`, `opencascade`, `libarchive`, `librsvg` and `util-linux`. Office and CAD conversion require working unprivileged user namespaces. External helpers are optional for startup. The AppImage uses host applications for Office and CAD.
+On Arch Linux, optional host packages include `libreoffice-fresh` or `libreoffice-still`, `bubblewrap`, `opencascade`, `libarchive` and `util-linux`. Office and CAD conversion require working unprivileged user namespaces. External helpers are optional for startup. The AppImage uses host applications for Office and CAD.
 
 3D previews use geometry with studio lighting. Materials, textures, animations and slicer settings are omitted. NewFM reads 3MF packages directly, with an 80 MiB combined limit on decompressed model parts. Mesh imports run in a separate process with memory and CPU limits. Each input buffer is limited to 80 MiB and the mesh to 800,000 triangles. The disk cache stores a compressed normal map for each thumbnail. Hovering relights its pixels without loading geometry. The inspector keeps the current mesh and rerasterizes only when the pose or zoom changes.
 

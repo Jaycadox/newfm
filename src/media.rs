@@ -1,8 +1,9 @@
 //! Helpers used only by preview workers. Do not launch external tools from render().
 mod archive;
 use super::*;
+use crate::helper::output;
 pub(crate) use archive::{cover, embedded, listing};
-use std::{io::Read, path::Path, process::Stdio};
+use std::path::Path;
 
 pub fn audio(ext: &str) -> bool {
     matches!(
@@ -67,34 +68,12 @@ pub fn paged(ext: &str) -> bool {
     ext == "pdf" || office(ext) || book(ext)
 }
 
-pub fn output(cmd: &mut Command, limit: usize) -> Option<Vec<u8>> {
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let mut buf = vec![];
-    let read = child
-        .stdout
-        .take()?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut buf);
-    if read.is_err() || buf.len() > limit {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-    child.wait().ok()?.success().then_some(buf)
-}
 // Rectify before resampling so high frequencies still contribute to the
 // envelope. Store hundreds of values per second rather than full-rate PCM.
 pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
     let pcm = output(
-        Command::new("timeout")
+        Command::new("ffmpeg")
             .args([
-                "10s",
-                "ffmpeg",
                 "-v",
                 "error",
                 "-nostdin",
@@ -115,6 +94,7 @@ pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
                 "s16le",
                 "-",
             ]),
+        10,
         20 << 20,
     )?;
     let bars = envelope(&pcm)?;
@@ -226,10 +206,8 @@ impl Inspector {
                 } else {
                     let pdf = document(&path, stamp, &ext)?;
                     let data = output(
-                        Command::new("timeout")
-                            .env("LC_ALL", "C")
-                            .args(["5s", "pdfinfo"])
-                            .arg(pdf),
+                        Command::new("pdfinfo").env("LC_ALL", "C").arg(pdf),
+                        5,
                         256 << 10,
                     )?;
                     let n = std::str::from_utf8(&data)
@@ -274,10 +252,8 @@ impl Inspector {
 
 fn audio_info(path: &Path) -> Option<(u32, String, f64)> {
     let data = output(
-        Command::new("timeout")
+        Command::new("ffprobe")
             .args([
-                "4s",
-                "ffprobe",
                 "-v",
                 "error",
                 "-protocol_whitelist",
@@ -290,6 +266,7 @@ fn audio_info(path: &Path) -> Option<(u32, String, f64)> {
                 "json",
             ])
             .arg(path),
+        4,
         128 << 10,
     )?;
     let value: serde_json::Value = serde_json::from_slice(&data).ok()?;
@@ -328,12 +305,9 @@ fn audio_info(path: &Path) -> Option<(u32, String, f64)> {
 // Only expose the input and a scratch directory. The converter gets no home
 // files, network, desktop session or persistent user profile.
 pub fn sandbox(path: &Path, name: &str, out: &Path, memory_limit: u64) -> Command {
-    let mut cmd = Command::new("timeout");
+    let mut cmd = Command::new("bwrap");
+    crate::helper::limits(&mut cmd, memory_limit, None, Some(134217728));
     cmd.args([
-        "-k",
-        "1s",
-        "18s",
-        "bwrap",
         "--die-with-parent",
         "--unshare-all",
         "--clearenv",
@@ -377,14 +351,7 @@ pub fn sandbox(path: &Path, name: &str, out: &Path, memory_limit: u64) -> Comman
     .arg("--bind")
     .arg(out)
     .arg("/out")
-    .args([
-        "--chdir",
-        "/tmp",
-        "prlimit",
-        "--fsize=134217728",
-        &format!("--as={memory_limit}"),
-        "--",
-    ]);
+    .args(["--chdir", "/tmp"]);
     cmd
 }
 pub fn document(path: &Path, stamp: i64, ext: &str) -> Option<PathBuf> {
@@ -421,7 +388,7 @@ pub fn document(path: &Path, stamp: i64, ext: &str) -> Option<PathBuf> {
         "/out",
         &input,
     ]);
-    output(&mut cmd, 64 << 10)?;
+    output(&mut cmd, 18, 64 << 10)?;
     let rendered = dir.path().join("input.pdf");
     if !rendered.symlink_metadata().ok()?.is_file() {
         return None;

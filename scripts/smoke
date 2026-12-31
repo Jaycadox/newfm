@@ -608,6 +608,7 @@ source scripts/check-sidebar-order
 source scripts/check-access
 source scripts/check-safety
 source scripts/check-media
+source scripts/check-native-previews
 source scripts/check-model
 source scripts/check-formats
 source scripts/check-workspace

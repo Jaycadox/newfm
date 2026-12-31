@@ -1,0 +1,46 @@
+# Empty PATH on the application only. Use fresh caches and distinct colors so
+# neither an external decoder nor a stale thumbnail can satisfy these checks.
+export XDG_CONFIG_HOME="$tmp/native-config" XDG_CACHE_HOME="$tmp/native-cache"
+mkdir "$tmp/no-tools"
+python - "$HOME" <<'PY'
+import gzip, io, sys, tarfile, zipfile
+from pathlib import Path
+from PIL import Image
+for i,ext in enumerate(('jpg','png','svg','svgz','cbz','cbt')):
+    path=Path(sys.argv[1])/('Native-'+ext)/('sample.'+ext)
+    path.parent.mkdir()
+    color=(32+32*i,177,87)
+    image=Image.new('RGB',(500,500),color)
+    if ext in ('svg','svgz'):
+        data=('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500">'
+              '<rect width="500" height="500" fill="#%02x%02x%02x"/></svg>'%color).encode()
+        path.write_bytes(gzip.compress(data) if ext=='svgz' else data)
+    elif ext in ('cbz','cbt'):
+        buf=io.BytesIO()
+        image.save(buf,'PNG')
+        if ext=='cbz':
+            with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as z:
+                z.writestr('page.png',buf.getvalue())
+        else:
+            with tarfile.open(path,'w') as t:
+                page=tarfile.TarInfo('page.png')
+                page.size=buf.tell()
+                buf.seek(0)
+                t.addfile(page,buf)
+    else:
+        image.save(path)
+PY
+for ext in jpg png svg svgz cbz cbt; do
+    PATH="$tmp/no-tools" "$app" "$HOME/Native-$ext" >"$tmp/native-$ext.log" 2>&1 &
+    pid=$!
+    sleep .8
+    wtype -k Shift_L -s 90 -k space -s 650
+    grim "native-$ext.png"
+    finish_sample
+done
+python - <<'PY'
+from PIL import Image
+for i,ext in enumerate(('jpg','png','svg','svgz','cbz','cbt')):
+    pixel=Image.open('native-'+ext+'.png').convert('RGB').getpixel((1070,452))
+    assert all(abs(a-b)<10 for a,b in zip(pixel,(32+32*i,177,87))), (ext,pixel)
+PY

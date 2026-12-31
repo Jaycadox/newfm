@@ -105,28 +105,28 @@ impl Check {
 }
 // Fixed tools and flags. In particular, Bash must not read BASH_ENV.
 fn parse_with(tool: &str, args: &[&str], text: &str) -> Result<()> {
-    let mut child = Command::new("/usr/bin/timeout")
-        .arg("5s")
-        .arg(tool)
-        .args(args)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Could not start syntax checker")?;
-    let mut input = child.stdin.take().unwrap();
-    let bytes = text.as_bytes().to_owned();
-    let writer = std::thread::spawn(move || input.write_all(&bytes));
-    let out = child.wait_with_output()?;
-    let wrote = writer
-        .join()
-        .map_err(|_| anyhow::anyhow!("Checker input failed"))?;
-    let error = String::from_utf8_lossy(&out.stderr);
+    use std::io::Seek;
+    // Anonymous, seekable stdin avoids a writer thread and cannot deadlock
+    // when the checker exits without consuming a large draft.
+    let mut input = std::fs::File::from(rustix::fs::memfd_create(
+        "newfm-check",
+        rustix::fs::MemfdFlags::CLOEXEC,
+    )?);
+    input.write_all(text.as_bytes())?;
+    input.rewind()?;
+    let (status, stderr) = crate::helper::diagnostics(
+        Command::new(tool)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .stdin(input),
+        5,
+    )
+    .context("Syntax checker failed or timed out")?;
+    let error = String::from_utf8_lossy(&stderr);
     ensure!(
-        out.status.success(),
+        status.success(),
         "{}",
         if error.trim().is_empty() {
             "Checker failed or timed out"
@@ -134,7 +134,6 @@ fn parse_with(tool: &str, args: &[&str], text: &str) -> Result<()> {
             error.trim()
         }
     );
-    wrote?;
     Ok(())
 }
 fn params(s: &str) -> Result<()> {
@@ -180,27 +179,23 @@ pub fn draft(kind: Check, path: &Path, text: &str) -> Result<&'static str> {
     } else {
         "--system"
     };
-    let mut cmd = Command::new("/usr/bin/timeout");
+    let mut cmd = Command::new("/usr/bin/systemd-analyze");
     crate::Browser::host_environment(&mut cmd);
-    let result = cmd
-        .args([
-            "6s",
-            "/usr/bin/systemd-analyze",
-            scope,
-            "--man=no",
-            "--generators=no",
-            "--recursive-errors=no",
-            "verify",
-        ])
-        .arg(&unit)
-        .env("SYSTEMD_COLORS", "0")
-        .env("SYSTEMD_PAGER", "cat")
-        .stdin(Stdio::null())
-        .output()?;
-    let error =
-        String::from_utf8_lossy(&result.stderr).replace(&format!("{}/", dir.path().display()), "");
+    cmd.args([
+        scope,
+        "--man=no",
+        "--generators=no",
+        "--recursive-errors=no",
+        "verify",
+    ])
+    .arg(&unit)
+    .env("SYSTEMD_COLORS", "0")
+    .env("SYSTEMD_PAGER", "cat")
+    .stdin(Stdio::null());
+    let (status, stderr) = crate::helper::diagnostics(&mut cmd, 6)?;
+    let error = String::from_utf8_lossy(&stderr).replace(&format!("{}/", dir.path().display()), "");
     ensure!(
-        result.status.success() && error.trim().is_empty(),
+        status.success() && error.trim().is_empty(),
         "{}",
         if error.trim().is_empty() {
             "systemd verification failed or timed out"

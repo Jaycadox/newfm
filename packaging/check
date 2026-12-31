@@ -11,7 +11,7 @@ export PATH="$root/bin:$PATH"
 unsquashfs -o "$(stat -c %s "$2/runtime")" -processors 1 -cat "$1" newfm.svg | cmp - "$PWD/squashfs-root/newfm.svg"
 [[ $(fc-match -f '%{file}' Inter) == "$root"/share/fonts/* ]]
 [[ $(fc-match -f '%{file}' 'DejaVu Sans Mono') == "$root"/share/fonts/* ]]
-timeout 7 git --version
+git --version
 gio version
 lsblk --properties-by udev -Jbp -o NAME,TYPE,SIZE >/dev/null
 # UDisks needs a system bus, so check linkage without contacting the daemon.

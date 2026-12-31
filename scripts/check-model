@@ -1,4 +1,5 @@
 export XDG_CONFIG_HOME="$tmp/model-config"
+export XDG_CACHE_HOME="$tmp/model-cache"
 mkdir -p "$HOME/Model"
 python - "$HOME/Model/Ring.obj" <<'PY'
 from math import sin, cos, tau
@@ -40,11 +41,12 @@ sleep .35
 grim model-turned.png
 cat "$tmp/model-log"
 finish_sample
-# Reopen with imports disabled. A disk hit must still respond to lighting.
-mkdir "$tmp/no-import"
-printf '#!/bin/sh\ntouch "$HOME/import-attempt"; exit 1\n' >"$tmp/no-import/prlimit"
-chmod +x "$tmp/no-import/prlimit"
-PATH="$tmp/no-import:$PATH" "$app" "$HOME/Model" >"$tmp/reopen-log" 2>&1 &
+# A cached normal map must light interactively without regenerating the PNG.
+model_maps() {
+    stat -c '%n %i %y' "$XDG_CACHE_HOME"/newfm/thumbs-v1/*.png
+}
+before_maps=$(model_maps)
+"$app" "$HOME/Model" >"$tmp/reopen-log" 2>&1 &
 pid=$!
 sleep 1
 move_cursor 215 84
@@ -53,7 +55,7 @@ grim model-cached-left.png
 move_cursor 322 159
 sleep .15
 grim model-cached-right.png
-test ! -f "$HOME/import-attempt"
+[[ $(model_maps) == "$before_maps" ]]
 finish_sample
 python - <<'PY'
 from PIL import Image,ImageChops

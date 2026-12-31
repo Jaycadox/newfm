@@ -1,7 +1,7 @@
 # Exercise the real Places controls and a live helper install in a private PATH.
 export XDG_CONFIG_HOME="$tmp/setup-config"
 mkdir -p "$XDG_CONFIG_HOME" "$tmp/setup-bin" "$HOME/Setup"
-for helper in sh gio git timeout; do
+for helper in sh gio git; do
     ln -s "$(command -v "$helper")" "$tmp/setup-bin/$helper"
 done
 settings="$XDG_CONFIG_HOME/newfm/settings.json"

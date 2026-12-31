@@ -1,9 +1,6 @@
 // Package thumbnails run on the bounded slow queue. Read individual archive
 // members to stdout only: no installation, execution, mount or extraction tree.
-use crate::{
-    media,
-    storage::appimage::{decode, desktop, icons},
-};
+use crate::storage::appimage::{decode, desktop, icons};
 use std::{
     fs,
     io::Read,
@@ -41,10 +38,11 @@ struct Archive<'a> {
 impl<'a> Archive<'a> {
     fn open(path: &'a Path) -> Option<Self> {
         if let Some(offset) = squash_offset(path)
-            && let Some(list) = media::output(
-                Command::new("timeout")
-                    .args(["4s", "unsquashfs", "-o", &offset.to_string(), "-ls"])
+            && let Some(list) = crate::helper::output(
+                Command::new("unsquashfs")
+                    .args(["-o", &offset.to_string(), "-ls"])
                     .arg(path),
+                4,
                 8 << 20,
             )
         {
@@ -59,10 +57,9 @@ impl<'a> Archive<'a> {
             });
         }
         for exe in ["7zz", "7z"] {
-            if let Some(list) = media::output(
-                Command::new("timeout")
-                    .args(["4s", exe, "l", "-ba", "-slt", "--"])
-                    .arg(path),
+            if let Some(list) = crate::helper::output(
+                Command::new(exe).args(["l", "-ba", "-slt", "--"]).arg(path),
+                4,
                 16 << 20,
             ) {
                 let files = String::from_utf8_lossy(&list)
@@ -86,28 +83,22 @@ impl<'a> Archive<'a> {
             return None;
         }
         if let Some(offset) = self.offset {
-            return media::output(
-                Command::new("timeout")
-                    .args([
-                        "3s",
-                        "unsquashfs",
-                        "-o",
-                        &offset.to_string(),
-                        "-processors",
-                        "1",
-                        "-cat",
-                    ])
+            return crate::helper::output(
+                Command::new("unsquashfs")
+                    .args(["-o", &offset.to_string(), "-processors", "1", "-cat"])
                     .arg(self.path)
                     .arg(name),
+                3,
                 limit,
             );
         }
         ["7zz", "7z"].into_iter().find_map(|exe| {
-            media::output(
-                Command::new("timeout")
-                    .args(["3s", exe, "x", "-so", "-spd", "--"])
+            crate::helper::output(
+                Command::new(exe)
+                    .args(["x", "-so", "-spd", "--"])
                     .arg(self.path)
                     .arg(name),
+                3,
                 limit,
             )
         })

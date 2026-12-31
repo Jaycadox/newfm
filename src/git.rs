@@ -60,11 +60,9 @@ pub struct Repo {
     pub scope: Option<PathBuf>,
 }
 fn git(dir: &Path, args: &[&str], path: Option<&Path>) -> Option<Vec<u8>> {
-    let mut cmd = Command::new("timeout");
+    let mut cmd = Command::new("git");
     cmd.current_dir(dir)
         .args([
-            "7",
-            "git",
             "--no-optional-locks",
             "--literal-pathspecs",
             "-c",
@@ -80,8 +78,7 @@ fn git(dir: &Path, args: &[&str], path: Option<&Path>) -> Option<Vec<u8>> {
     if let Some(p) = path {
         cmd.arg("--").arg(p);
     }
-    let out = cmd.output().ok()?;
-    out.status.success().then_some(out.stdout)
+    crate::helper::output(&mut cmd, 7, 64 << 20)
 }
 fn val(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()

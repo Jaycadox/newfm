@@ -102,7 +102,7 @@ fn cad(path: &Path, ext: &str) -> Option<Vec<u8>> {
     );
     let mut cmd = media::sandbox(path, "/input", dir.path(), 768 << 20);
     cmd.args(["DRAWEXE", "-b", "-c", &script]);
-    media::output(&mut cmd, 1 << 20)?;
+    crate::helper::output(&mut cmd, 18, 1 << 20)?;
     read(&dir.path().join("mesh.stl"))
 }
 fn parse(path: &Path) -> Option<Mesh> {
@@ -187,22 +187,9 @@ pub fn load(path: &Path, stamp: i64) -> Option<Arc<Mesh>> {
     {
         return Some(mesh.clone());
     }
-    let data = media::output(
-        Command::new("timeout")
-            .args([
-                "-k",
-                "1s",
-                "22s",
-                "prlimit",
-                "--as=805306368",
-                "--cpu=12",
-                "--",
-            ])
-            .arg(std::env::current_exe().ok()?)
-            .arg("--newfm-mesh")
-            .arg(path),
-        36 * MAX_FACES,
-    )?;
+    let mut cmd = Command::new(std::env::current_exe().ok()?);
+    crate::helper::limits(&mut cmd, 768 << 20, Some(12), None);
+    let data = crate::helper::output(cmd.arg("--newfm-mesh").arg(path), 22, 36 * MAX_FACES)?;
     if data.is_empty() || !data.len().is_multiple_of(36) {
         return None;
     }

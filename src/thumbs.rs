@@ -338,11 +338,9 @@ fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
 // Poppler writes RGB directly into a bounded pipe. Don't encode a PNG in
 // Poppler and then open and decode it again before the first paint.
 fn pdf_page(pdf: &Path, page: u32, edge: u32, dst: &Path) -> Thumb {
-    let data = media::output(
-        Command::new("timeout")
+    let data = crate::helper::output(
+        Command::new("pdftoppm")
             .args([
-                "10s",
-                "pdftoppm",
                 "-f",
                 &page.to_string(),
                 "-singlefile",
@@ -350,6 +348,7 @@ fn pdf_page(pdf: &Path, page: u32, edge: u32, dst: &Path) -> Thumb {
                 &edge.to_string(),
             ])
             .arg(pdf),
+        10,
         (edge as usize + 1).pow(2) * 3 + 512,
     )?;
     let rgb = image::load_from_memory_with_format(&data, image::ImageFormat::Pnm)
@@ -406,11 +405,12 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
             done?;
             fs::rename(&tmp, &dst).ok()?;
         } else {
-            let mut cmd = Command::new("timeout");
-            cmd.arg("12s");
+            let mut cmd;
             match j.format {
                 "video" => {
-                    cmd.args(["ffmpegthumbnailer", "-s", &size, "-t", "15%", "-i"])
+                    cmd = Command::new("ffmpegthumbnailer");
+                    cmd.stdin(Stdio::null())
+                        .args(["-s", &size, "-t", "15%", "-i"])
                         .arg(&j.path)
                         .arg("-o")
                         .arg(&tmp);
@@ -421,8 +421,8 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
                     return pdf_page(&pdf, j.page, edge, &dst);
                 }
                 fmt => {
+                    cmd = Command::new("magick");
                     cmd.args([
-                        "magick",
                         "-limit",
                         "thread",
                         "1",
@@ -444,41 +444,36 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
                     .stdin(fs::File::open(&j.path).ok()?);
                 }
             }
-            let mut ok = cmd
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+            let mut ok = crate::helper::status(&mut cmd, 12);
             // Short clips and unseekable containers can fail percentage seeks.
             if !ok && j.format == "video" {
-                ok = Command::new("timeout")
-                    .args([
-                        "10s",
-                        "ffmpeg",
-                        "-nostdin",
-                        "-loglevel",
-                        "error",
-                        "-threads",
-                        "1",
-                        "-protocol_whitelist",
-                        "file",
-                        "-i",
-                    ])
-                    .arg(&j.path)
-                    .args([
-                        "-an",
-                        "-frames:v",
-                        "1",
-                        "-vf",
-                        &format!("scale={edge}:{edge}:force_original_aspect_ratio=decrease"),
-                        "-threads",
-                        "1",
-                        "-y",
-                    ])
-                    .arg(&tmp)
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success());
+                ok = crate::helper::status(
+                    Command::new("ffmpeg")
+                        .stdin(Stdio::null())
+                        .args([
+                            "-nostdin",
+                            "-loglevel",
+                            "error",
+                            "-threads",
+                            "1",
+                            "-protocol_whitelist",
+                            "file",
+                            "-i",
+                        ])
+                        .arg(&j.path)
+                        .args([
+                            "-an",
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            &format!("scale={edge}:{edge}:force_original_aspect_ratio=decrease"),
+                            "-threads",
+                            "1",
+                            "-y",
+                        ])
+                        .arg(&tmp),
+                    10,
+                );
             }
             if !ok || fs::rename(&tmp, &dst).is_err() {
                 let _ = fs::remove_file(tmp);

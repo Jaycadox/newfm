@@ -1,6 +1,6 @@
 //! Read archive previews without unpacking paths. Never write a member to disk.
-use super::{Command, Path, Read, fs, output};
-use std::io::{BufReader, Seek, SeekFrom};
+use super::{Command, Path, fs, output};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use zip::ZipArchive;
 
 const MAX_NAMES: usize = 2 << 20;
@@ -155,12 +155,7 @@ pub(crate) fn listing(path: &Path) -> Option<String> {
         }
         _ => {}
     }
-    let data = output(
-        Command::new("timeout")
-            .args(["4s", "bsdtar", "-tf"])
-            .arg(path),
-        MAX_NAMES,
-    )?;
+    let data = output(Command::new("bsdtar").args(["-tf"]).arg(path), 4, MAX_NAMES)?;
     Some(String::from_utf8_lossy(&data).into_owned())
 }
 
@@ -214,11 +209,12 @@ pub(crate) fn cover(path: &Path, ext: &str, page: u32, edge: u32) -> Option<imag
         return None;
     }
     let data = output(
-        Command::new("timeout")
-            .args(["5s", "bsdtar", "-xOf"])
+        Command::new("bsdtar")
+            .args(["-xOf"])
             .arg(path)
             .arg("--")
             .arg(name),
+        5,
         MAX_MEMBER as usize,
     )?;
     decode(data, edge)

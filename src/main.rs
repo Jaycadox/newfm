@@ -9,6 +9,7 @@ mod editor;
 mod executable;
 mod files;
 mod git;
+mod helper;
 mod icons;
 mod layout;
 mod media;
