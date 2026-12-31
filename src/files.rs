@@ -1,0 +1,318 @@
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs, io,
+    os::unix::fs::{MetadataExt, symlink},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::SystemTime,
+};
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub enum Sort {
+    #[default]
+    Name,
+    Size,
+    Modified,
+    Kind,
+}
+#[derive(Default, Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Settings {
+    pub hidden: bool,
+    pub grid: bool,
+    pub compact: bool,
+    pub single: bool,
+    pub no_previews: bool,
+    pub no_sidebar: bool,
+    pub large: bool,
+    pub bookmarks: Vec<PathBuf>,
+    pub accent: usize,
+    pub sort: Sort,
+    pub reverse: bool,
+}
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/".into())
+}
+pub fn xdg(key: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(fallback))
+        .join("newfm")
+}
+pub fn config() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config").join("settings.json")
+}
+pub fn save(s: &Settings) -> Result<()> {
+    let path = config();
+    fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+#[derive(Debug)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: String,
+    pub lower: String,
+    pub dir: bool,
+    pub link: bool,
+    pub ext: String,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub stamp: i64,
+    pub regular: bool,
+}
+impl Entry {
+    pub fn read(path: PathBuf) -> Self {
+        let name = label(&path);
+        let lower = name.to_lowercase();
+        let meta = path.symlink_metadata().ok();
+        let link = meta.as_ref().is_some_and(|m| m.is_symlink());
+        let dir = if link {
+            path.is_dir()
+        } else {
+            meta.as_ref().is_some_and(|m| m.is_dir())
+        };
+        let ext = if dir {
+            String::new()
+        } else {
+            path.extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+        };
+        Self {
+            path,
+            name,
+            lower,
+            dir,
+            link,
+            ext,
+            size: meta.as_ref().map_or(0, |m| m.len()),
+            modified: meta.as_ref().and_then(|m| m.modified().ok()),
+            stamp: meta.as_ref().map_or(0, |m| {
+                m.ctime()
+                    .wrapping_mul(1_000_000_000)
+                    .wrapping_add(m.ctime_nsec())
+            }),
+            regular: meta.is_some_and(|m| m.is_file()),
+        }
+    }
+    pub fn kind(&self) -> String {
+        if self.link {
+            "Link".into()
+        } else if self.dir {
+            "Folder".into()
+        } else if self.ext.is_empty() {
+            "File".into()
+        } else {
+            self.ext.to_uppercase()
+        }
+    }
+    pub fn date(&self) -> String {
+        self.modified
+            .map(|t| {
+                chrono::DateTime::<chrono::Local>::from(t)
+                    .format("%d %b %Y  %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+    pub fn bytes(&self) -> String {
+        if self.dir {
+            "—".into()
+        } else {
+            bytes(self.size)
+        }
+    }
+}
+pub fn bytes(size: u64) -> String {
+    if size < 1024 {
+        return format!("{size} B");
+    }
+    let mut f = size as f64;
+    for unit in ["KB", "MB", "GB", "TB", "PB"] {
+        f /= 1024.;
+        if f < 1024. || unit == "PB" {
+            return format!("{f:.1} {unit}");
+        }
+    }
+    unreachable!()
+}
+pub fn label(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+pub type Snapshot = Arc<Vec<Entry>>;
+pub fn scan(path: &Path) -> Result<Snapshot> {
+    let mut all = Vec::new();
+    for item in fs::read_dir(path).with_context(|| format!("Cannot read {}", path.display()))? {
+        all.push(Entry::read(item?.path()))
+    }
+    Ok(Arc::new(all))
+}
+pub fn project(data: &[Entry], hidden: bool, query: &str, sort: Sort, reverse: bool) -> Vec<usize> {
+    let q = query.to_lowercase();
+    let mut ids: Vec<_> = data
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| (hidden || !e.name.starts_with('.')) && e.lower.contains(&q))
+        .map(|(i, _)| i)
+        .collect();
+    ids.sort_unstable_by(|&a, &b| {
+        let (a, b) = (&data[a], &data[b]);
+        b.dir.cmp(&a.dir).then_with(|| {
+            let cmp = match sort {
+                Sort::Name => std::cmp::Ordering::Equal,
+                Sort::Kind => a.ext.cmp(&b.ext),
+                Sort::Size => a.size.cmp(&b.size),
+                Sort::Modified => a.modified.cmp(&b.modified),
+            }
+            .then_with(|| a.lower.cmp(&b.lower))
+            .then_with(|| a.path.cmp(&b.path));
+            if reverse { cmp.reverse() } else { cmp }
+        })
+    });
+    ids
+}
+
+pub enum Operation {
+    Create(PathBuf, bool),
+    Rename(PathBuf, PathBuf),
+    Paste(Vec<PathBuf>, PathBuf, bool),
+    Trash(Vec<PathBuf>),
+}
+pub fn named(dir: &Path, name: &str) -> Result<PathBuf> {
+    ensure!(
+        !name.is_empty()
+            && !name.contains('/')
+            && !matches!(name, "." | "..")
+            && !name.contains('\0'),
+        "Enter one file name without slashes"
+    );
+    Ok(dir.join(name))
+}
+fn move_new(src: &Path, dst: &Path) -> Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        src,
+        rustix::fs::CWD,
+        dst,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(io::Error::from)?;
+    Ok(())
+}
+fn copy_new(src: &Path, dst: &Path) -> Result<()> {
+    let m = src.symlink_metadata()?;
+    if m.is_symlink() {
+        symlink(fs::read_link(src)?, dst)?
+    } else if m.is_dir() {
+        fs::create_dir(dst)?;
+        for item in fs::read_dir(src)? {
+            let item = item?;
+            copy_new(&item.path(), &dst.join(item.file_name()))?
+        }
+        fs::set_permissions(dst, m.permissions())?;
+    } else {
+        ensure!(m.is_file(), "Cannot copy a special file");
+        let mut input = fs::File::open(src)?;
+        let mut output = fs::File::create_new(dst)?;
+        io::copy(&mut input, &mut output)?;
+        output.set_permissions(m.permissions())?;
+    }
+    Ok(())
+}
+impl Operation {
+    pub fn run(self) -> Result<()> {
+        match self {
+            Self::Create(p, folder) => {
+                if folder {
+                    fs::create_dir(p)?
+                } else {
+                    fs::File::create_new(p)?;
+                }
+            }
+            Self::Rename(a, b) => move_new(&a, &b)?,
+            Self::Trash(paths) => {
+                for p in paths {
+                    let out = Command::new("gio").arg("trash").arg("--").arg(p).output()?;
+                    ensure!(
+                        out.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    )
+                }
+            }
+            Self::Paste(paths, dir, cut) => {
+                let dir = dir.canonicalize()?;
+                for src in paths {
+                    let dst = dir.join(src.file_name().context("Missing name")?);
+                    if src.symlink_metadata()?.is_dir() {
+                        ensure!(
+                            !dir.starts_with(src.canonicalize()?),
+                            "Cannot put a folder inside itself"
+                        )
+                    }
+                    if cut {
+                        move_new(&src, &dst)
+                    } else {
+                        copy_new(&src, &dst)
+                    }
+                    .with_context(|| format!("Cannot transfer {}", src.display()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_overwrite_or_escape() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let d = t.path();
+        let a = d.join("a");
+        let b = d.join("b");
+        for n in [".", "..", "../x", "", "a/b"] {
+            assert!(named(d, n).is_err())
+        }
+        fs::write(&a, "one")?;
+        fs::write(&b, "two")?;
+        assert!(move_new(&a, &b).is_err());
+        assert!(copy_new(&a, &b).is_err());
+        assert_eq!(fs::read_to_string(b)?, "two");
+        assert!(a.exists());
+        Ok(())
+    }
+    #[test]
+    fn directory_projection_and_links() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let d = t.path();
+        fs::create_dir(d.join("z"))?;
+        fs::write(d.join("A"), "")?;
+        symlink("A", d.join(".link"))?;
+        let data = scan(d)?;
+        let ids = project(&data, false, "", Sort::Name, false);
+        assert_eq!(ids.len(), 2);
+        assert!(data[ids[0]].dir);
+        assert_eq!(project(&data, true, "LiNk", Sort::Size, true).len(), 1);
+        assert!(
+            Operation::Paste(vec![d.join("z")], d.join("z"), false)
+                .run()
+                .is_err()
+        );
+        copy_new(&d.join(".link"), &d.join("link"))?;
+        assert!(d.join("link").is_symlink());
+        Ok(())
+    }
+}
