@@ -1,6 +1,6 @@
 export XDG_CONFIG_HOME="$tmp/archive-config"
 mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Pack"
-printf '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+printf '{"setup_dismissed":true,"single_click_folders":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
 python - "$HOME/Pack/sample.zip" <<'PY'
 from zipfile import ZipFile
 import sys
@@ -12,7 +12,8 @@ PY
 pid=$!
 sleep 1
 ark() { wtype -k Shift_L -s 100 "$@" -s 380; }
-ark -k Return
+click_at 264 78
+sleep .45
 grim archive-list.png
 ark -k Home -s 100 -k Return
 grim archive-inside.png
@@ -49,4 +50,38 @@ grim archive-password.png
 ark -k Return
 grim archive-made.png
 test -f "$HOME/Pack/sealed.zip"
+finish_sample
+# Verify normal file activation with a private desktop opener.
+mkdir -p "$tmp/archive-bin" "$HOME/FileMode"
+cp "$HOME/Pack/sample.zip" "$HOME/FileMode/example.zip"
+printf '#!/bin/sh\nprintf "%%s" "$1" > "$HOME/opened-path"\n' > "$tmp/archive-bin/xdg-open"
+chmod +x "$tmp/archive-bin/xdg-open"
+printf '{"archives_as_folders":false,"single_click_folders":true,"single_click_files":false,"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+PATH="$tmp/archive-bin:$PATH" "$app" "$HOME/FileMode" >"$tmp/file-mode-log" 2>&1 &
+pid=$!
+sleep 1
+click_at 264 78
+sleep .55
+test ! -e "$HOME/opened-path"
+double_click_entry
+test "$(cat "$HOME/opened-path")" = "$HOME/FileMode/example.zip"
+finish_sample
+# A JAR stays a file in Folders mode. The explicit action still browses it.
+mkdir -p "$HOME/JarMode"
+cp "$HOME/Pack/sample.zip" "$HOME/JarMode/app.jar"
+printf '{"single_click_folders":true,"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+PATH="$tmp/archive-bin:$PATH" "$app" "$HOME/JarMode" >"$tmp/jar-mode-log" 2>&1 &
+pid=$!
+sleep 1
+double_click_entry
+test "$(cat "$HOME/opened-path")" = "$HOME/JarMode/app.jar"
+echo '264 78 5' >&3
+sleep .08
+echo '264 78 4' >&3
+sleep .25
+grim archive-jar-menu.png
+ark -d 15 'open as archive' -s 200 -k Return
+grim archive-jar.png
+ark -k Home -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/JarMode/app.jar/inside"
 finish_sample

@@ -395,7 +395,7 @@ impl DirectoryPins {
         pins
     }
     pub fn folder(&self, e: &Entry) -> bool {
-        e.dir || (self.archives && crate::archives::supported(e))
+        e.dir || (self.archives && crate::archives::folder_format(e))
     }
     pub fn contains(&self, p: &Path) -> bool {
         self.promoted
@@ -535,7 +535,7 @@ pub fn project_view(
     }
     let folders: Vec<bool> = data
         .iter()
-        .map(|e| e.dir || (archives && crate::archives::supported(e)))
+        .map(|e| e.dir || (archives && crate::archives::folder_format(e)))
         .collect();
     ids.sort_unstable_by(|&a, &b| {
         if !scores.is_empty() && scores[a] != scores[b] {
@@ -656,6 +656,48 @@ mod tests {
         assert!(copy_new(&a, &b).is_err());
         assert_eq!(fs::read_to_string(b)?, "two");
         assert!(a.exists());
+        Ok(())
+    }
+    #[test]
+    fn archive_folder_preference_preserves_specialized_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        fs::create_dir(dir.join("docs"))?;
+        for name in [
+            "a.JAR",
+            "b.ISO",
+            "c.apk",
+            "d.cbz",
+            "e.tar.txt.gz",
+            "f.ZIP",
+            "g.tar.XZ",
+            "h.7z",
+        ] {
+            fs::write(dir.join(name), "")?;
+        }
+        let entries = scan(dir, || true, |_| {})?;
+        let mut settings: Settings = serde_json::from_str(r#"{"single_click_folders":true}"#)?;
+        assert!(settings.archives_as_folders);
+        for enabled in [true, false] {
+            settings.archives_as_folders = enabled;
+            let pins = DirectoryPins::for_view(dir, "", &settings, &Default::default());
+            for e in entries.iter() {
+                let automatic = matches!(e.ext.as_str(), "zip" | "xz" | "7z");
+                assert_eq!(crate::archives::supported(e), !e.dir && e.ext != "gz");
+                assert_eq!(
+                    settings.single_click(pins.folder(e)),
+                    e.dir || (enabled && automatic)
+                );
+            }
+            for sort in [Sort::Name, Sort::Size, Sort::Modified, Sort::Kind] {
+                for reverse in [true, false] {
+                    let ids = project_view(pins.archives, &entries, true, "", sort, reverse);
+                    for (pos, id) in ids.into_iter().enumerate() {
+                        assert_eq!(pins.folder(&entries[id]), pos < if enabled { 4 } else { 1 });
+                    }
+                }
+            }
+        }
         Ok(())
     }
     #[test]

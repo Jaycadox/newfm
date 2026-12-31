@@ -17,6 +17,7 @@ macro_rules! commands{
  }}
 commands! {
  Open,"Open","folder-open","enter";
+ OpenArchive,"Open as archive","archive","";
  ExtractFolderHere,"Extract folder here","folder-plus","";
  ExtractHere,"Extract here","archive","";
  ExtractFolderTo,"Extract folder to…","folder-open","";
@@ -152,6 +153,7 @@ impl Browser {
             ],
             Some(_) => &[
                 Open,
+                OpenArchive,
                 OpenTab,
                 OpenPane,
                 OpenWindow,
@@ -187,6 +189,10 @@ impl Browser {
                 self.context_menu.is_none()
                     || self.available(a)
                         && match a {
+                            OpenArchive => {
+                                !self.settings.archives_as_folders
+                                    || !self.tab().inspected().is_some_and(archives::folder_format)
+                            }
                             Other => !self.workspace.custom() && self.panes.len() == 2,
                             Pin => self.action_folder().is_some(),
                             Terminal => self.action_folder().is_none(),
@@ -702,7 +708,6 @@ impl Browser {
             && matches!(a, OpenTab | OpenPane | OpenWindow)
             && n == 1
             && self.tab().inspected().is_some_and(archives::supported)
-            && self.archives.find(&dir).is_none()
         {
             self.archive_start(a, self.selected(), w, cx);
             return;
@@ -728,6 +733,14 @@ impl Browser {
             return;
         }
         match a {
+            OpenArchive => {
+                if self.available(a) {
+                    self.archive_start(Open, self.selected(), w, cx)
+                } else {
+                    self.message = "Select one archive to browse".into();
+                    cx.notify()
+                }
+            }
             ExtractFolderHere | ExtractHere | ExtractFolderTo | ExtractTo | Compress => {
                 if self.available(a) {
                     self.archive_start(a, self.selected(), w, cx)
@@ -1547,9 +1560,13 @@ impl Browser {
 impl Cmd {
     pub fn details(self) -> (&'static str, &'static str) {
         match self {
+            OpenArchive => (
+                "Archive",
+                "Browse the contents here without launching the file.",
+            ),
             Compress => (
                 "Archive",
-                "Compress selected files and folders. ZIP supports AES-256 passwords.",
+                "Compress selected files and folders. ZIP and 7z support AES-256 passwords.",
             ),
             ExtractHere | ExtractTo => ("Archive", "Extract the contents directly into a folder."),
             ExtractFolderHere | ExtractFolderTo => (
@@ -1633,9 +1650,10 @@ impl Browser {
         let t = self.tab();
         let n = t.selection.len();
         let inside = self.archives.find(&t.path).is_some();
-        let archive = !inside && n == 1 && t.inspected().is_some_and(archives::supported);
+        let archive = n == 1 && t.inspected().is_some_and(archives::supported);
         match a {
-            ExtractHere | ExtractTo | ExtractFolderHere | ExtractFolderTo => archive,
+            OpenArchive => archive,
+            ExtractHere | ExtractTo | ExtractFolderHere | ExtractFolderTo => archive && !inside,
             Compress => n > 0 && !inside,
             File | Folder | Trash | Rename | Cut | Properties | ShellHere if inside => false,
             OpenTab | OpenPane | OpenWindow if archive => true,

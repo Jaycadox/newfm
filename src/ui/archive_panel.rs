@@ -163,9 +163,14 @@ impl Browser {
         let pass = Zeroizing::new(panel.key.read(cx).value().to_string());
         let progress = panel.progress.clone();
         let window = w.window_handle();
-        let task = cx
-            .background_executor()
-            .spawn(async move { Index::read(root, pass, &progress).map(Arc::new) });
+        let parent = self.archives.member(&root).cloned();
+        let task = cx.background_executor().spawn(async move {
+            match parent {
+                Some(parent) => parent.read_nested(root, pass, &progress),
+                None => Index::read(root, pass, &progress),
+            }
+            .map(Arc::new)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = window.update(cx, |_, w, cx| {
@@ -387,6 +392,12 @@ impl Browser {
         let paths = paths.to_vec();
         let dir = dest.to_owned();
         if let Some(target) = target {
+            if target.is_nested() {
+                self.message =
+                    "Nested archives are read-only. Copy the archive out to modify it.".into();
+                cx.notify();
+                return true;
+            }
             self.archive_job("Updating archive", target.root.clone(), cx, move |p| {
                 let format = Format::detect(&target.root)
                     .ok_or_else(|| anyhow::anyhow!("This format is read-only"))?;

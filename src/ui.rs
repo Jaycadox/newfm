@@ -1371,7 +1371,7 @@ impl Browser {
         let invalid = draft.is_some_and(|d| d.error.is_some());
         let selected = t.selection.contains(&e.path);
         let single_click = self.settings.single_click(t.pins.folder(e));
-        let pinned = e.dir && t.pins.contains(&e.path);
+        let pinned = t.pins.folder(e) && t.pins.contains(&e.path);
         let pin_boundary = self.settings.pin_mode != PinMode::IconOnly
             && pinned
             && j + 1 < t.ids.len()
@@ -1591,7 +1591,18 @@ impl Browser {
                     s.context(ev.position, None, w, cx)
                 });
             });
-        if let Some(path) = dest.filter(|_| !drafting) {
+        if !drafting && self.settings.archives_as_folders && archives::folder_format(e) {
+            let path = e.path.clone();
+            cell = cell.on_mouse_down(MouseButton::Middle, move |_, w, cx| {
+                cx.stop_propagation();
+                let _ = middle.update(cx, |s, cx| {
+                    if i != PREVIEW {
+                        s.active = i;
+                    }
+                    s.archive_start(Cmd::OpenTab, vec![path.clone()], w, cx);
+                });
+            });
+        } else if let Some(path) = dest.filter(|_| !drafting) {
             let open = path.clone();
             let tint = self.tint();
             cell = cell
@@ -5251,7 +5262,7 @@ impl Browser {
             return 0;
         }
         t.ids
-            .partition_point(|&id| t.by_id(id).dir && t.pins.contains(&t.by_id(id).path))
+            .partition_point(|&id| t.pins.folder(t.by_id(id)) && t.pins.contains(&t.by_id(id).path))
     }
     pub fn sections(&self, i: usize, w: &Window) -> (Vec<Section<'_>>, FolderLayout, f32) {
         let t = self.display_tab(i);

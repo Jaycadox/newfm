@@ -1049,10 +1049,10 @@ impl Browser {
         let p = e.path.clone();
         if e.dir {
             self.go(p, true, cx)
+        } else if self.settings.archives_as_folders && archives::folder_format(e) {
+            self.archive_start(Cmd::Open, vec![p], w, cx)
         } else if let Some(index) = self.archives.member(&p).cloned() {
             self.archive_open_member(index, p, cx)
-        } else if self.settings.archives_as_folders && archives::supported(e) {
-            self.archive_start(Cmd::Open, vec![p], w, cx)
         } else if e.mode & 0o111 != 0 && (e.regular || e.link) {
             self.launch_file(p, self.program_mode(w), cx)
         } else {

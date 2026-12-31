@@ -137,6 +137,14 @@ Drag over highlighted text and press Ctrl+C to copy. In fullscreen preview, move
 
 Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon show the Windows 11 application window for EXEs or the document with gears for DLLs.
 
+### Archives
+
+**Settings → Treat archives as** defaults to **Folders**. ZIP, 7z, RAR, TAR and other general-purpose archives appear with directories and follow the folder click preference. Choose **Files** to use the normal file opener. JARs, ISOs, application packages, EPUBs and comic books always keep their file behavior. Right-click **Open as archive** to browse these containers in NewFM.
+
+Use Back to leave an archive. Copy entries out with the usual clipboard shortcuts, or paste into a writable archive. Nested archives support browsing and copying out. Copy a nested archive out before modifying it.
+
+**Create archive** supports ZIP, 7z, TAR and TAR compressed with gzip, Zstandard, XZ or bzip2. The dialog estimates size in the background using up to 512 KiB of input. Estimates exclude encryption overhead. ZIP and 7z support AES-256 passwords, and 7z can hide filenames. Enable verification to read back the archive before publishing it. The 7z codec is built in. Other formats use libarchive.
+
 ### Rich previews
 
 Press Space for the inspector or F11 for fullscreen. The preview follows your selection unless pinned.

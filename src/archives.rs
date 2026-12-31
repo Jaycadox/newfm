@@ -83,41 +83,45 @@ impl Format {
             })
     }
 }
-pub fn supported(e: &Entry) -> bool {
+// Only general-purpose archives participate in folder sorting and activation.
+// A container format alone doesn't tell us how users want to open a file.
+pub fn folder_format(e: &Entry) -> bool {
     e.regular
         && !e.dir
-        && matches!(
-            e.ext.as_str(),
-            "zip"
-                | "7z"
-                | "rar"
-                | "tar"
-                | "tgz"
-                | "txz"
-                | "tbz"
-                | "tbz2"
-                | "tzst"
-                | "iso"
-                | "cab"
-                | "cpio"
-                | "xar"
-                | "jar"
-                | "war"
-                | "apk"
-                | "whl"
-                | "deb"
-                | "ar"
-                | "cbz"
-                | "cbr"
-                | "cb7"
-                | "cbt"
-                | "aab"
-                | "ipa"
-                | "vsix"
-        )
+        && match e.ext.as_str() {
+            "zip" | "7z" | "rar" | "tar" | "tgz" | "txz" | "tbz" | "tbz2" | "tzst" | "cab"
+            | "cpio" | "xar" | "ar" => true,
+            "gz" | "bz2" | "xz" | "zst" | "lz4" | "lzma" => e
+                .lower
+                .rsplit_once('.')
+                .is_some_and(|(stem, _)| stem.ends_with(".tar")),
+            _ => false,
+        }
+}
+pub fn supported(e: &Entry) -> bool {
+    folder_format(e)
         || (e.regular
-            && e.lower.contains(".tar.")
-            && matches!(e.ext.as_str(), "gz" | "bz2" | "xz" | "zst" | "lz4" | "lzma"))
+            && !e.dir
+            && matches!(
+                e.ext.as_str(),
+                "iso"
+                    | "jar"
+                    | "war"
+                    | "ear"
+                    | "apk"
+                    | "whl"
+                    | "deb"
+                    | "cbz"
+                    | "cbr"
+                    | "cb7"
+                    | "cbt"
+                    | "aab"
+                    | "ipa"
+                    | "vsix"
+                    | "epub"
+                    | "xpi"
+                    | "aar"
+            ))
 }
 fn safe_path(name: &str) -> Result<PathBuf> {
     ensure!(
@@ -158,6 +162,8 @@ fn version(path: &Path) -> Result<Version> {
 }
 pub struct Index {
     pub root: PathBuf,
+    // The browser always uses the virtual path, even for a nested archive.
+    nested: Option<(tempfile::TempDir, PathBuf)>,
     version: Version,
     members: Vec<Member>,
     folders: HashMap<PathBuf, Snapshot>,
@@ -172,13 +178,36 @@ impl Index {
         self.folders.get(dir).cloned()
     }
     pub fn read(root: PathBuf, key: Zeroizing<String>, p: &Progress) -> Result<Self> {
-        let initial = version(&root)?;
+        Self::read_from(root, None, key, p)
+    }
+    pub fn read_nested(&self, root: PathBuf, key: Zeroizing<String>, p: &Progress) -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        self.extract(temp.path(), false, std::slice::from_ref(&root), p)?;
+        let file = temp
+            .path()
+            .join(root.file_name().context("Missing archive name")?);
+        Self::read_from(root, Some((temp, file)), key, p)
+    }
+    pub fn is_nested(&self) -> bool {
+        self.nested.is_some()
+    }
+    fn backing(&self) -> &Path {
+        self.nested.as_ref().map_or(&self.root, |(_, file)| file)
+    }
+    fn read_from(
+        root: PathBuf,
+        nested: Option<(tempfile::TempDir, PathBuf)>,
+        key: Zeroizing<String>,
+        p: &Progress,
+    ) -> Result<Self> {
+        let source = nested.as_ref().map_or(&root, |(_, file)| file);
+        let initial = version(source)?;
 
         let mut members = vec![];
         let mut tree = BTreeMap::new();
         let mut checked = false;
         let mut budget = 0usize;
-        visit(&root, Format::detect(&root), &key, true, |m, reader| {
+        visit(source, Format::detect(&root), &key, true, |m, reader| {
             p.check()?;
             if m.encrypted && !checked {
                 ensure!(!key.is_empty(), "Password required");
@@ -216,7 +245,7 @@ impl Index {
             Ok(true)
         })?;
         ensure!(
-            version(&root)? == initial,
+            version(source)? == initial,
             "Archive changed during indexing"
         );
         let mut folders: HashMap<PathBuf, Snapshot> = HashMap::new();
@@ -239,6 +268,7 @@ impl Index {
         }
         Ok(Self {
             root,
+            nested,
             version: initial,
             members,
             folders,
@@ -284,7 +314,7 @@ impl Index {
     }
     fn current(&self) -> Result<()> {
         ensure!(
-            version(&self.root)? == self.version,
+            version(self.backing())? == self.version,
             "Archive changed on disk. Reopen it to refresh."
         );
         Ok(())
@@ -343,7 +373,7 @@ impl Index {
 
         let mut buf = vec![0; 256 * 1024];
         visit(
-            &self.root,
+            self.backing(),
             Format::detect(&self.root),
             &self.key,
             false,
@@ -498,6 +528,7 @@ pub fn create(
     };
     let mut key = pass;
     if let Some((old, dir)) = update {
+        ensure!(!old.is_nested(), "Nested archives are read-only");
         old.current()?;
         ensure!(
             Format::detect(out) == Some(format),
@@ -768,6 +799,25 @@ mod option_tests {
                 "text ".repeat(1024)
             );
         }
+        Ok(())
+    }
+    #[test]
+    fn nested_archive_keeps_virtual_paths_and_copies_out() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let src = d.path().join("note.txt");
+        fs::write(&src, "nested")?;
+        let inner = d.path().join("inner.tar.gz");
+        let outer = d.path().join("outer.zip");
+        let p = Progress::default();
+        pack(&[src], &inner, Format::Gzip, "", None, &p)?;
+        pack(&[inner], &outer, Format::Zip, "", None, &p)?;
+        let index = Index::read(outer.clone(), Zeroizing::default(), &p)?;
+        let path = outer.join("inner.tar.gz");
+        let child = index.read_nested(path.clone(), Zeroizing::default(), &p)?;
+        assert_eq!(child.list(&path).unwrap()[0].path, path.join("note.txt"));
+        let dest = tempfile::tempdir()?;
+        child.extract(dest.path(), false, &[path.join("note.txt")], &p)?;
+        assert_eq!(fs::read_to_string(dest.path().join("note.txt"))?, "nested");
         Ok(())
     }
     #[test]
