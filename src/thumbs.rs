@@ -94,7 +94,12 @@ impl Thumbs {
         let root = xdg("XDG_CACHE_HOME", ".cache").join("thumbs-v1");
         if edge == 320 {
             let path = root.clone();
-            std::thread::spawn(move || prune(&path));
+            std::thread::spawn(move || {
+                // Cache housekeeping can walk thousands of files. Give the
+                // visible rows and their first thumbnail reads priority.
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                prune(&path)
+            });
         }
         // Keep document conversion and audio decoding off the fast image queue.
         for i in 0..=workers + usize::from(edge > 320) {

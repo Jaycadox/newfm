@@ -876,7 +876,7 @@ impl Browser {
             self.message.clone()
         } else if t.selection.len() > 1 || (room >= 700. && !t.selection.is_empty()) {
             format!("{} selected", t.selection.len())
-        } else if t.loading {
+        } else if t.loading && t.data.is_empty() {
             "Refreshing…".into()
         } else {
             String::new()

@@ -17,6 +17,7 @@ mod paths;
 mod prefetch;
 mod properties;
 mod safety;
+mod startup;
 mod storage;
 mod terminal;
 mod text;
@@ -368,16 +369,15 @@ impl Browser {
             }
         }
     }
-    fn new(
-        paths: Vec<PathBuf>,
-        sidebar: storage::Sidebar,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut settings: Settings = fs::read(config())
-            .ok()
-            .and_then(|s| serde_json::from_slice(&s).ok())
-            .unwrap_or_default();
+    fn new(launch: startup::Launch, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let startup::Launch {
+            mut settings,
+            paths,
+            scans,
+            sidebar,
+            watch,
+            events,
+        } = launch;
         settings.ui_scale = settings.ui_scale.clamp(75, 175);
         ui::appearance::apply(&settings, cx);
         let view = cx.weak_entity();
@@ -470,7 +470,6 @@ impl Browser {
             }
         })
         .detach();
-        let (watch, events) = watch_dirs();
         cx.spawn(async move |this, cx| {
             while let Ok(dir) = events.recv().await {
                 cx.background_executor()
@@ -620,8 +619,8 @@ impl Browser {
             watch,
         };
         sidebar.attach(&mut b, cx);
-        for i in 0..b.panes.len() {
-            b.load(i, true, cx)
+        for (i, scan) in scans.into_iter().enumerate() {
+            b.load_access(Some(i), true, false, Some(scan), cx)
         }
         b
     }
@@ -685,7 +684,7 @@ impl Browser {
         {
             return;
         }
-        self.load_access(target, rescan, false, cx)
+        self.load_access(target, rescan, false, None, cx)
     }
     fn request_access(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.view_tab_mut(i) else {
@@ -698,13 +697,14 @@ impl Browser {
         if !admin::local(&path, &self.mounts) {
             return;
         }
-        self.load_access((i != PREVIEW).then_some(i), true, true, cx);
+        self.load_access((i != PREVIEW).then_some(i), true, true, None, cx);
     }
     fn load_access(
         &mut self,
         target: Option<usize>,
         rescan: bool,
         authorize: bool,
+        initial: Option<startup::Scan>,
         cx: &mut Context<Self>,
     ) {
         // A new filter or sort must not make the first 256 entries a complete snapshot.
@@ -759,18 +759,139 @@ impl Browser {
             t.data = cached.data.clone();
             t.ids = cached.ids.clone();
         }
-        t.token = Arc::new(());
+        t.token = initial
+            .as_ref()
+            .map(|job| job.token.clone())
+            .unwrap_or_default();
         let token = Arc::downgrade(&t.token);
         let current = t.data.clone();
         let fresh = current.is_empty() && rescan;
         let options_filter = filter.clone();
         let (first, rx) = async_channel::bounded(1);
+        let finish = move |s: &mut Browser,
+                           result: anyhow::Result<(Snapshot, Arc<Vec<usize>>)>,
+                           cx: &mut Context<Browser>| {
+            let Some(t) = s
+                .panes
+                .iter_mut()
+                .flat_map(|p| p.tabs.iter_mut())
+                .chain(s.folder_preview.iter_mut())
+                .find(|t| t.request == req)
+            else {
+                return;
+            };
+            t.loading = false;
+            t.scanning = false;
+            t.error = None;
+            match result {
+                Ok((data, ids)) => {
+                    t.access = if private {
+                        admin::Access::Listing
+                    } else {
+                        admin::Access::Normal
+                    };
+                    if !t.selection.is_empty() {
+                        let selected: HashSet<_> = ids
+                            .iter()
+                            .filter_map(|&idx| {
+                                let p = &data[idx].path;
+                                t.selection.contains(p).then(|| p.clone())
+                            })
+                            .collect();
+                        t.selection = selected;
+                    }
+                    let cursor = t
+                        .cursor
+                        .filter(|&j| j < t.ids.len())
+                        .map(|j| t.entry(j).path.clone());
+                    t.cursor = cursor.and_then(|p| ids.iter().position(|&idx| data[idx].path == p));
+                    t.anchor = t.cursor.unwrap_or(0);
+                    t.data = data.clone();
+                    t.ids = ids;
+                    t.select_on_entry();
+                    if !t.filter.is_empty() && t.cursor.is_none() && !t.ids.is_empty() {
+                        t.pick(0, false, false)
+                    }
+                    s.warm.folders.retain(|c| c.path != t.path);
+                    s.cache.retain(|c| c.path != t.path);
+                    if !private && data.len() <= 150000 {
+                        s.cache.push_front(CachedDirectory {
+                            path: t.path.clone(),
+                            data,
+                            ids: t.ids.clone(),
+                            options,
+                        });
+                    }
+                    while s.cache.len() > 24
+                        || s.cache.iter().map(|c| c.data.len()).sum::<usize>() > 200000
+                    {
+                        s.cache.pop_back();
+                    }
+                }
+                Err(e) => {
+                    if authorize || admin::denied(&e) {
+                        t.access = admin::Access::Locked;
+                        s.cache.retain(|c| c.path != t.path);
+                        s.warm.folders.retain(|c| c.path != t.path);
+                        t.error = Some(if authorize {
+                            format!("{e:#}")
+                        } else if admin::local(&t.path, &s.mounts) {
+                            "This folder requires administrator access.".into()
+                        } else {
+                            "Access denied. Check the mount or account permissions.".into()
+                        });
+                    } else {
+                        t.error = Some(format!("{e:#}"));
+                    }
+                    t.data = Arc::default();
+                    t.ids = Arc::default();
+                    t.selection.clear();
+                    t.cursor = None;
+                }
+            }
+            if authorize && t.access == admin::Access::Listing && t.filter != options_filter {
+                if let Some(i) = s.panes.iter().position(|p| p.tab().request == req) {
+                    s.load(i, false, cx);
+                }
+            }
+            if rescan && s.tab().request == req {
+                s.index_names(cx);
+                if s.creation.is_some() {
+                    let path = s.tab().path.clone();
+                    s.refresh_creation(&path, cx);
+                }
+            }
+            cx.notify()
+        };
+        if let Some(job) = &initial
+            && let Ok(result) = job.result.try_recv()
+        {
+            let result = result.map(|(data, mut ids)| {
+                pins.arrange(&data, &mut ids);
+                (data, Arc::new(ids))
+            });
+            finish(self, result, cx);
+            return;
+        }
         let task = cx.background_executor().spawn(async move {
             let project_visible = |entries: &[Entry]| {
                 let mut ids = project(entries, hidden, &filter, sort, reverse);
                 pins.arrange(entries, &mut ids);
                 Arc::new(ids)
             };
+            if let Some(job) = initial {
+                drop(job.token);
+                // A small folder can finish while constructing the window. Never
+                // show the arbitrary first 256 rows if we already have the sort.
+                if let Ok(entries) = job.preview.recv().await
+                    && job.result.is_empty()
+                {
+                    let _ = first.try_send((entries.clone(), project_visible(&entries)));
+                }
+                let (data, mut ids) = job.result.recv().await??;
+                pins.arrange(&data, &mut ids);
+                return Ok((data, Arc::new(ids)));
+            }
             let data = if authorize {
                 admin::scan(&path, || token.strong_count() > 0)?
             } else if rescan {
@@ -791,15 +912,19 @@ impl Browser {
             let ids = project_visible(&data);
             Ok::<_, anyhow::Error>((data, ids))
         });
+        // Race the preview against completion, without holding back the final sort.
         cx.spawn(async move |this, cx| {
             if let Ok((data, ids)) = rx.recv().await {
+                cx.background_executor()
+                    .timer(Duration::from_millis(75))
+                    .await;
                 let _ = this.update(cx, |s, cx| {
                     if let Some(t) = s
                         .panes
                         .iter_mut()
                         .map(Pane::tab_mut)
                         .chain(s.folder_preview.iter_mut())
-                        .find(|t| t.request == req)
+                        .find(|t| t.request == req && t.scanning && t.data.is_empty())
                     {
                         t.data = data;
                         t.ids = ids;
@@ -807,101 +932,11 @@ impl Browser {
                     }
                 });
             }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |s, cx| {
-                let Some(t) = s
-                    .panes
-                    .iter_mut()
-                    .flat_map(|p| p.tabs.iter_mut())
-                    .chain(s.folder_preview.iter_mut())
-                    .find(|t| t.request == req)
-                else {
-                    return;
-                };
-                t.loading = false;
-                t.scanning = false;
-                t.error = None;
-                match result {
-                    Ok((data, ids)) => {
-                        t.access = if private {
-                            admin::Access::Listing
-                        } else {
-                            admin::Access::Normal
-                        };
-                        if !t.selection.is_empty() {
-                            let selected: HashSet<_> = ids
-                                .iter()
-                                .filter_map(|&idx| {
-                                    let p = &data[idx].path;
-                                    t.selection.contains(p).then(|| p.clone())
-                                })
-                                .collect();
-                            t.selection = selected;
-                        }
-                        let cursor = t
-                            .cursor
-                            .filter(|&j| j < t.ids.len())
-                            .map(|j| t.entry(j).path.clone());
-                        t.cursor =
-                            cursor.and_then(|p| ids.iter().position(|&idx| data[idx].path == p));
-                        t.anchor = t.cursor.unwrap_or(0);
-                        t.data = data.clone();
-                        t.ids = ids;
-                        t.select_on_entry();
-                        if !t.filter.is_empty() && t.cursor.is_none() && !t.ids.is_empty() {
-                            t.pick(0, false, false)
-                        }
-                        s.warm.folders.retain(|c| c.path != t.path);
-                        s.cache.retain(|c| c.path != t.path);
-                        if !private && data.len() <= 150000 {
-                            s.cache.push_front(CachedDirectory {
-                                path: t.path.clone(),
-                                data,
-                                ids: t.ids.clone(),
-                                options,
-                            });
-                        }
-                        while s.cache.len() > 24
-                            || s.cache.iter().map(|c| c.data.len()).sum::<usize>() > 200000
-                        {
-                            s.cache.pop_back();
-                        }
-                    }
-                    Err(e) => {
-                        if authorize || admin::denied(&e) {
-                            t.access = admin::Access::Locked;
-                            s.cache.retain(|c| c.path != t.path);
-                            s.warm.folders.retain(|c| c.path != t.path);
-                            t.error = Some(if authorize {
-                                format!("{e:#}")
-                            } else if admin::local(&t.path, &s.mounts) {
-                                "This folder requires administrator access.".into()
-                            } else {
-                                "Access denied. Check the mount or account permissions.".into()
-                            });
-                        } else {
-                            t.error = Some(format!("{e:#}"));
-                        }
-                        t.data = Arc::default();
-                        t.ids = Arc::default();
-                        t.selection.clear();
-                        t.cursor = None;
-                    }
-                }
-                if authorize && t.access == admin::Access::Listing && t.filter != options_filter {
-                    if let Some(i) = s.panes.iter().position(|p| p.tab().request == req) {
-                        s.load(i, false, cx);
-                    }
-                }
-                if rescan && s.tab().request == req {
-                    s.index_names(cx);
-                    if s.creation.is_some() {
-                        let path = s.tab().path.clone();
-                        s.refresh_creation(&path, cx);
-                    }
-                }
-                cx.notify()
-            });
+            let _ = this.update(cx, |s, cx| finish(s, result, cx));
         })
         .detach();
         cx.notify()
@@ -1137,13 +1172,19 @@ fn main() {
     if paths.is_empty() {
         paths.push(home())
     }
-    let sidebar = storage::Sidebar::start();
+    let launch = startup::Launch::start(paths);
     gpui::application()
         .with_assets(icons::Icons)
         .run(move |cx| {
             if std::env::var_os("NEWFM_TIMING").is_some() {
                 eprintln!("Platform: {:?}", start.elapsed());
             }
+            let text = cx.text_system().clone();
+            cx.background_executor()
+                .spawn(async move {
+                    text.prewarm_fonts(&[font("Inter"), font("Inter").bold()]);
+                })
+                .detach();
             gpui::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
 
@@ -1169,12 +1210,22 @@ fn main() {
                     })
                     .detach();
                     w.set_window_title("NewFM");
-                    w.on_next_frame(move |_, _| {
-                        if std::env::var_os("NEWFM_TIMING").is_some() {
-                            eprintln!("NewFM first frame callback: {:?}", start.elapsed())
-                        }
-                    });
-                    cx.new(|cx| Browser::new(paths, sidebar, w, cx))
+                    let browser = cx.new(|cx| Browser::new(launch, w, cx));
+                    if std::env::var_os("NEWFM_TIMING").is_some() {
+                        let view = browser.downgrade();
+                        w.on_next_frame(move |_, cx| {
+                            if let Some(view) = view.upgrade() {
+                                let b = view.read(cx);
+                                let ready = b.panes.iter().all(|p| !p.tab().loading);
+                                let rows: usize = b.panes.iter().map(|p| p.tab().ids.len()).sum();
+                                eprintln!(
+                                    "NewFM first frame callback: {:?} ready={ready} rows={rows}",
+                                    start.elapsed()
+                                );
+                            }
+                        });
+                    }
+                    browser
                 },
             )
             .detach_and_log_err(cx);
