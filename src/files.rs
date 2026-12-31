@@ -111,6 +111,28 @@ fn read_layout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FolderLayout, D
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PinMode {
+    #[default]
+    Sticky,
+    Scroll,
+    IconOnly,
+}
+
+fn read_pin_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PinMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Mode(PinMode),
+        Sticky(bool),
+    }
+    Ok(match Saved::deserialize(d)? {
+        Saved::Mode(mode) => mode,
+        Saved::Sticky(true) => PinMode::Sticky,
+        Saved::Sticky(false) => PinMode::Scroll,
+    })
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
@@ -140,7 +162,8 @@ pub struct Settings {
     pub no_sidebar: bool,
     pub large: bool,
     pub mounts_first: bool,
-    pub sticky_pins: bool,
+    #[serde(alias = "sticky_pins", deserialize_with = "read_pin_mode")]
+    pub pin_mode: PinMode,
     pub common_sense: bool,
     pub vim: bool,
     pub sidebar: crate::ui::sidebar::Order,
@@ -312,7 +335,10 @@ enum Priority {
     Mount,
 }
 #[derive(Default, PartialEq, Eq)]
-pub struct DirectoryPins(std::collections::HashMap<PathBuf, Priority>);
+pub struct DirectoryPins {
+    promoted: std::collections::HashMap<PathBuf, Priority>,
+    icons_only: std::collections::HashSet<PathBuf>,
+}
 impl DirectoryPins {
     // Include only immediate mount points in the cached projection key.
     // A pinned mount retains its pin and never appears twice.
@@ -323,9 +349,14 @@ impl DirectoryPins {
         mounts: &crate::storage::Mounts,
     ) -> Self {
         let mut pins = Self::for_path(parent, &home(), &settings.bookmarks, query);
+        // A pin can still be a mount. Apply mount ordering independently
+        // after separating the paths that only need an icon.
+        if settings.pin_mode == PinMode::IconOnly {
+            pins.icons_only = std::mem::take(&mut pins.promoted).into_keys().collect();
+        }
         if settings.mounts_first && query.is_empty() {
             for path in mounts.keys().filter(|p| p.parent() == Some(parent)) {
-                pins.0.entry(path.clone()).or_insert(Priority::Mount);
+                pins.promoted.entry(path.clone()).or_insert(Priority::Mount);
             }
         }
         pins
@@ -340,34 +371,39 @@ impl DirectoryPins {
                 .into_iter()
                 .enumerate()
             {
-                pins.0.insert(PathBuf::from(path), Priority::System(rank));
+                pins.promoted
+                    .insert(PathBuf::from(path), Priority::System(rank));
             }
         } else if parent == Path::new("/home") && personal.parent() == Some(parent) {
-            pins.0.insert(personal.to_owned(), Priority::System(0));
+            pins.promoted
+                .insert(personal.to_owned(), Priority::System(0));
         }
         if parent == personal {
             for (_, _, path) in crate::standard_places(personal).into_iter().skip(1) {
-                pins.0.insert(path, Priority::Pinned);
+                pins.promoted.insert(path, Priority::Pinned);
             }
         }
         for p in bookmarks.iter().filter(|p| p.parent() == Some(parent)) {
-            pins.0.entry(p.clone()).or_insert(Priority::Pinned);
+            pins.promoted.entry(p.clone()).or_insert(Priority::Pinned);
         }
         pins
     }
     pub fn contains(&self, p: &Path) -> bool {
-        self.0.get(p).is_some_and(|rank| *rank != Priority::Mount)
+        self.promoted
+            .get(p)
+            .is_some_and(|rank| *rank != Priority::Mount)
+            || self.icons_only.contains(p)
     }
     // Compact ordinary directories in place. Only promoted rows need scratch space.
     pub fn arrange(&self, entries: &[Entry], ids: &mut [usize]) {
-        if self.0.is_empty() {
+        if self.promoted.is_empty() {
             return;
         }
         let dirs = ids.partition_point(|&id| entries[id].dir);
         let mut pinned = Vec::new();
         for i in 0..dirs {
             let id = ids[i];
-            if let Some(&rank) = self.0.get(&entries[id].path) {
+            if let Some(&rank) = self.promoted.get(&entries[id].path) {
                 pinned.push((rank, id));
             } else if !pinned.is_empty() {
                 ids[i - pinned.len()] = id;
@@ -628,7 +664,7 @@ impl Default for Settings {
             no_sidebar: false,
             large: false,
             mounts_first: true,
-            sticky_pins: true,
+            pin_mode: PinMode::default(),
             common_sense: true,
             vim: false,
             sidebar: Default::default(),
@@ -823,16 +859,26 @@ fn single_click_migrates_to_folders_only() {
 }
 
 #[test]
-fn sticky_pins_default_on_and_remember_opt_out() {
-    let mut settings: Settings = serde_json::from_str("{}").unwrap();
-    assert!(settings.sticky_pins);
-    settings.sticky_pins = false;
-    let saved = serde_json::to_string(&settings).unwrap();
-    assert!(
-        !serde_json::from_str::<Settings>(&saved)
-            .unwrap()
-            .sticky_pins
-    );
+fn pin_modes_migrate_and_round_trip() {
+    for (json, mode) in [
+        ("{}", PinMode::Sticky),
+        (r#"{"sticky_pins":true}"#, PinMode::Sticky),
+        (r#"{"sticky_pins":false}"#, PinMode::Scroll),
+    ] {
+        assert_eq!(
+            serde_json::from_str::<Settings>(json).unwrap().pin_mode,
+            mode
+        );
+    }
+    for mode in [PinMode::Sticky, PinMode::Scroll, PinMode::IconOnly] {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        settings.pin_mode = mode;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Settings>(&saved).unwrap().pin_mode,
+            mode
+        );
+    }
 }
 
 #[test]
@@ -944,16 +990,31 @@ fn mounts_follow_pins_in_every_folder_sort() {
     assert!(!order.contains(&entries[1].path));
     assert!(
         DirectoryPins::for_view(parent, "a", &settings, &mounts)
-            .0
+            .promoted
             .is_empty()
     );
     settings.mounts_first = false;
     let disabled = DirectoryPins::for_view(parent, "", &settings, &mounts);
     assert!(disabled != order);
     assert!(disabled == DirectoryPins::for_view(parent, "", &settings, &Default::default()));
+    settings.pin_mode = PinMode::Scroll;
+    assert!(disabled == DirectoryPins::for_view(parent, "", &settings, &mounts));
+    settings.pin_mode = PinMode::IconOnly;
+    let icons = DirectoryPins::for_view(parent, "", &settings, &mounts);
+    assert!(icons != disabled && icons.contains(&entries[3].path));
+    settings.mounts_first = true;
+    let icons_with_mounts = DirectoryPins::for_view(parent, "", &settings, &mounts);
+    assert!(icons_with_mounts.contains(&entries[6].path));
     for sort in [Sort::Name, Sort::Kind, Sort::Size, Sort::Modified] {
         for reverse in [false, true] {
             let initial = project(&entries, true, "", sort, reverse);
+            let mut normal = initial.clone();
+            icons.arrange(&entries, &mut normal);
+            assert_eq!(normal, initial);
+            let mut expected = initial.clone();
+            expected.sort_by_key(|&i| !matches!(i, 1 | 2 | 6));
+            icons_with_mounts.arrange(&entries, &mut normal);
+            assert_eq!(normal, expected);
             for (pins, enabled) in [(&order, true), (&disabled, false)] {
                 let mut expected = initial.clone();
                 expected.sort_by_key(|&i| match i {

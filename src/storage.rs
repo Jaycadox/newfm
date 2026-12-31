@@ -383,7 +383,7 @@ impl Sidebar {
                             && (previous.len() != s.mounts.len()
                                 || previous.keys().any(|p| !s.mounts.contains_key(p)))
                         {
-                            s.refresh_mount_order(cx);
+                            s.refresh_folder_order(cx);
                         }
                         cx.notify()
                     })
@@ -647,7 +647,7 @@ fn change(v: &Volume) -> Result<String> {
     ))
 }
 impl Browser {
-    pub fn refresh_mount_order(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh_folder_order(&mut self, cx: &mut Context<Self>) {
         for target in (0..self.panes.len())
             .map(Some)
             .chain(self.folder_preview.is_some().then_some(None))

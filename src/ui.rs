@@ -1124,7 +1124,10 @@ impl Browser {
         let selected = t.selection.contains(&e.path);
         let single_click = self.settings.single_click(e.dir);
         let pinned = e.dir && t.pins.contains(&e.path);
-        let pin_boundary = pinned && j + 1 < t.ids.len() && !t.pins.contains(&t.entry(j + 1).path);
+        let pin_boundary = self.settings.pin_mode != PinMode::IconOnly
+            && pinned
+            && j + 1 < t.ids.len()
+            && !t.pins.contains(&t.entry(j + 1).path);
         let edit = if self.active == i {
             self.rename_indices.get(&e.path).copied()
         } else {
@@ -2484,12 +2487,6 @@ impl Browser {
                 s.mounts_first,
             ),
             (
-                "pin",
-                "Keep pinned folders visible",
-                "Keep pins at the top while scrolling",
-                s.sticky_pins,
-            ),
-            (
                 "console",
                 "Vim mode",
                 "Modal editing in text previews",
@@ -2549,17 +2546,42 @@ impl Browser {
                                 8 => s.split_below = !on,
                                 9 => s.common_sense = !on,
                                 10 => s.mounts_first = !on,
-                                11 => s.sticky_pins = !on,
                                 _=> s.vim = !on,
                             }
                             b.persist(cx);
-                            if i == 12 {b.refresh_code_mode(cx)} else if i == 3 {
+                            if i == 11 {b.refresh_code_mode(cx)} else if i == 3 {
                                 b.reproject(cx)
                             } else if i == 10 {
-                                b.refresh_mount_order(cx)
+                                b.refresh_folder_order(cx)
                             }
                         }),
                     ),
+            );
+        }
+        if "pinned folders keep pinned folders visible always on top scroll with list scroll past pins sort normally icon only".contains(&query) {
+            found = true;
+            let choices = [
+                (PinMode::Sticky, "Always on top", "Keep pinned folders visible while scrolling"),
+                (PinMode::Scroll, "Scroll with list", "Show pinned folders first, then let them scroll out of view"),
+                (PinMode::IconOnly, "Icon only", "Sort pinned folders normally and keep the pin icon"),
+            ].map(|(mode, label, hint)| {
+                button(label).w_auto().px_2().child(label)
+                    .when(s.pin_mode == mode, |d| d.bg(self.tint()))
+                    .tooltip(move |w,cx| gpui::component::tooltip::Tooltip::new(hint).build(w,cx))
+                    .on_mouse_down(MouseButton::Left,cx.listener(move |b,_,_,cx|{
+                        if b.settings.pin_mode != mode {
+                            b.settings.pin_mode = mode;
+                            b.persist(cx);
+                            b.refresh_folder_order(cx);
+                        }
+                    }))
+            });
+            body = body.child(
+                row().h(dp(40.)).flex_shrink_0().px_2().gap_2()
+                    .border_t_1().border_color(rgb(palette().line))
+                    .child(icon("pin", 16., palette().soft))
+                    .child(div().flex_1().truncate().child("Pinned folders"))
+                    .children(choices),
             );
         }
         if "folders and files folder layout side-by-side split vertically split horizontally stacked none".contains(&query) {
@@ -4190,7 +4212,7 @@ pub struct Section<'a> {
 impl Browser {
     pub fn sticky_count(&self, i: usize) -> usize {
         let t = self.view_tab(i);
-        if !self.settings.sticky_pins || !t.filter.is_empty() {
+        if self.settings.pin_mode != PinMode::Sticky || !t.filter.is_empty() {
             return 0;
         }
         t.ids
