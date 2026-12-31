@@ -31,6 +31,8 @@ int main(void) {
         if (state == 2 || state == 3) {
             zwlr_virtual_pointer_v1_axis_source(pointer, WL_POINTER_AXIS_SOURCE_FINGER);
             zwlr_virtual_pointer_v1_axis(pointer, now, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(state == 2 ? 6 : -6));
+        } else if (state == 4 || state == 5) {
+            zwlr_virtual_pointer_v1_button(pointer, now, BTN_RIGHT, state - 4);
         } else if (state >= 0) zwlr_virtual_pointer_v1_button(pointer, now, BTN_LEFT, state);
         zwlr_virtual_pointer_v1_frame(pointer);
         wl_display_roundtrip(display);

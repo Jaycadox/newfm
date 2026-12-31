@@ -175,7 +175,7 @@ wtype -k Shift_L -s 80 -M ctrl -k c -m ctrl -s 150
 cat "$tmp/log2"
 wl-paste -n >"$tmp/copied"
 cat "$tmp/copied"
-grep -q 'mod files' "$tmp/copied"
+[[ $(cat "$tmp/copied") == "$(head -n 3 src/main.rs)" ]]
 cat "$tmp/log2"
 python - <<'PY'
 from PIL import Image
@@ -535,3 +535,6 @@ for name, expected in [('before', True), ('navigated', False), ('pinned', True)]
     visible = all(im.getpixel((divider, y)) == (52,55,56) for y in (140, 350, 500))
     assert visible == expected, f"unexpected inspector visibility: {name}"
 PY
+
+kill "$pid"; wait "$pid" || true
+source scripts/check-terminals

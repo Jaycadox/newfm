@@ -1,0 +1,136 @@
+# Sourced by scripts/smoke in an isolated compositor and temporary home.
+mkdir "$HOME/Programs"
+cc -x c -o "$HOME/Programs/Tool.AppImage" - <<'C'
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    FILE *pid = fopen("../program-pid", "w");
+    fprintf(pid, "%d", getpid());
+    fclose(pid);
+    // No terminal should be visible until this program writes to stderr.
+    for (int i=0; i<400 && access("../emit", F_OK); ++i) usleep(25000);
+    fputs("Program online\n", stderr);
+    for (int i=0; i<400 && access("../finish", F_OK); ++i) usleep(25000);
+    puts("Program finished");
+    fclose(fopen("../finished", "w"));
+}
+C
+cp /usr/bin/true "$HOME/Programs/Silent"
+cp /usr/bin/pwd "$HOME/Programs/Quick"
+touch -d @2100000000 "$HOME/Programs/Tool.AppImage"
+touch -d @2090000000 "$HOME/Programs/Silent"
+export XDG_CONFIG_HOME="$tmp/terminal-config"
+SHELL=/bin/bash "$app" "$HOME/Programs" >"$tmp/log-terminal" 2>&1 &
+pid=$!
+sleep .9
+click_at 305 106
+wtype -k Shift_L -s 100 -k Return -s 300
+grim program-silent.png
+click_at 305 78
+wtype -k Shift_L -s 100 -k Return -s 300
+program=$(cat "$HOME/program-pid")
+grim program-waiting.png
+touch "$HOME/emit"
+sleep .4
+grim program-output.png
+click_at 139 553
+grim program-close.png
+click_at 846 457
+sleep .25
+if kill -0 "$program" 2>/dev/null; then echo "Program did not terminate"; exit 1; fi
+# A fast exit must leave output in its own tab. Exercise split focus and
+# keyboard tab creation before closing all three tabs.
+click_at 304 134
+wtype -k Shift_L -s 100 -k Return -s 450
+grim program-quick.png
+click_at 1311 553
+sleep .45
+wtype -k Shift_L -s 100 -d 12 'echo right > ../right' -k Return -s 200 -M ctrl -M shift -k t -m shift -m ctrl -s 350
+grim program-tabs.png
+grep -qx right "$HOME/right"
+move_cursor 680 710
+echo "680 710 1" >&3
+sleep .1
+move_cursor 700 710
+move_cursor 840 710
+echo "840 710 0" >&3
+sleep .2
+grim program-resized.png
+for _ in 1 2 3; do wtype -k Shift_L -s 100 -M ctrl -M shift -k w -m shift -m ctrl -s 180; done
+click_at 306 78
+wtype -k Shift_L -s 100 -k Return -s 500
+click_at 139 553
+click_at 488 422
+click_at 757 456
+grep -q '"close_program": "Detach"' "$XDG_CONFIG_HOME/newfm/settings.json"
+wtype -k Shift_L -s 100 -M ctrl -k w -m ctrl -s 350
+if kill -0 "$pid" 2>/dev/null; then echo "Window did not close"; exit 1; fi
+wait "$pid"
+pid=
+touch "$HOME/finish"
+sleep .4
+test -f "$HOME/finished"
+python - <<'PY'
+from PIL import Image
+def screen(name):
+    return Image.open("program-"+name+".png").convert("RGB")
+for name in ("silent", "waiting", "output", "quick"):
+    assert (screen(name).getpixel((1040,700)) == (16,18,19)) == (name in ("output","quick")), name
+for name, boundary in (("tabs",680), ("resized",840)):
+    tabs = screen(name)
+    assert any(all(tabs.getpixel((x,y)) == (52,55,56) for y in (640,710,800))
+               for x in range(boundary-1,boundary+2)), name
+PY
+
+# Output arriving between two keystrokes must never redirect shell input.
+rm "$HOME/emit" "$HOME/finish" "$HOME/program-pid"
+SHELL=/bin/bash "$app" "$HOME/Programs" >"$tmp/log-focus" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -M ctrl -k grave -m ctrl -s 450
+click_at 305 78
+wtype -k Shift_L -s 100 -k Return -s 300
+test -f "$HOME/program-pid"
+click_at 300 650
+wtype -k Shift_L -s 100 -d 10 'echo still'
+touch "$HOME/emit"
+sleep .3
+wtype -k Shift_L -s 100 -d 10 'focused > ../focus-check' -k Return -s 300
+grim focused-shell.png
+touch "$HOME/finish"
+grep -qx stillfocused "$HOME/focus-check"
+
+kill "$pid"; wait "$pid" || true
+# Verify both normal launches and right-click overrides from the child process.
+mkdir "$HOME/Launch"
+cat >"$HOME/Launch/Test" <<'SH'
+#!/bin/sh
+if [ -t 0 ] && [ -t 1 ] && [ -t 2 ]; then mode=tty; else mode=off; fi
+echo "$mode" >> ../modes
+echo visible
+SH
+chmod +x "$HOME/Launch/Test"
+export XDG_CONFIG_HOME="$tmp/mode-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm"
+for off in false true; do
+    printf '{"no_program_terminal":%s}' "$off" > "$XDG_CONFIG_HOME/newfm/settings.json"
+    "$app" "$HOME/Launch" >"$tmp/mode-log" 2>&1 &
+    pid=$!
+    sleep .9
+    click_at 305 78
+    wtype -k Shift_L -s 100 -k Return -s 350
+    grim "program-default-$off.png"
+    move_cursor 305 78
+    echo "305 78 5" >&3
+    sleep .1
+    echo "305 78 4" >&3
+    sleep .3
+    grim "program-context-$off.png"
+    click_at 425 160
+    sleep .4
+    grim "program-override-$off.png"
+    kill "$pid"; wait "$pid" || true
+    pid=
+done
+cat "$HOME/modes"
+printf 'tty\noff\noff\ntty\n' | cmp - "$HOME/modes"
