@@ -161,6 +161,9 @@ impl Thumbs {
         // A single envelope on disk serves the inspector and all grid sizes.
         let size = if media::audio(&e.ext) { 960 } else { self.edge };
         h.update(&size.to_le_bytes());
+        if e.ext == "3mf" {
+            h.update(b"3mf-assembly-v2");
+        }
         if page > 1 {
             h.update(&page.to_le_bytes());
         }

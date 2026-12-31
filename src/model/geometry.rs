@@ -89,33 +89,7 @@ fn gltf(bytes: &[u8], path: &Path) -> Option<Vec<Triangle>> {
     }
     Some(triangles)
 }
-fn three_mf(path: &Path) -> Option<Vec<Triangle>> {
-    let data = media::extract(path, "3D/3dmodel.model", MAX_BYTES)?;
-    let doc = roxmltree::Document::parse(std::str::from_utf8(&data).ok()?).ok()?;
-    let mut faces = vec![];
-    for mesh in doc.descendants().filter(|n| n.tag_name().name() == "mesh") {
-        let mut verts = vec![];
-        for node in mesh.descendants() {
-            let attr = |k: &str| node.attribute(k);
-            match node.tag_name().name() {
-                "vertex" => verts.push(Vec3::new(
-                    attr("x")?.parse().ok()?,
-                    attr("y")?.parse().ok()?,
-                    attr("z")?.parse().ok()?,
-                )),
-                "triangle" => {
-                    let v = |k: &str| verts.get(attr(k)?.parse::<usize>().ok()?).copied();
-                    faces.push([v("v1")?, v("v2")?, v("v3")?]);
-                    if faces.len() > MAX_FACES {
-                        return None;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    Some(faces)
-}
+mod three_mf;
 fn cad(path: &Path, ext: &str) -> Option<Vec<u8>> {
     let dir = tempfile::tempdir().ok()?;
     let import = match ext {
@@ -135,7 +109,7 @@ fn parse(path: &Path) -> Option<Mesh> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let mut faces = match ext.as_str() {
         "glb" | "gltf" => gltf(&read(path)?, path)?,
-        "3mf" => three_mf(path)?,
+        "3mf" => three_mf::load(path)?,
         _ => {
             let (data, name) = match ext.as_str() {
                 "step" | "stp" | "iges" | "igs" | "brep" => (cad(path, &ext)?, "mesh.stl".into()),
