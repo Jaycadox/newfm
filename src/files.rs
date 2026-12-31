@@ -138,6 +138,7 @@ fn read_pin_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PinMode, D::E
 pub struct Settings {
     pub ui_scale: u16,
     pub ui_theme: String,
+    pub fonts: crate::typefaces::Fonts,
     pub syntax_theme: String,
     pub terminal_side: crate::layout::Side,
     pub preview_side: crate::layout::Side,
@@ -684,6 +685,7 @@ impl Settings {
     // Only preferences exposed in the settings panel belong to a preset.
     pub fn apply_preset(&mut self, preset: Preset) {
         *self = Self {
+            fonts: self.fonts.clone(),
             setup_dismissed: self.setup_dismissed,
             fast_reopen: self.fast_reopen,
             views: std::mem::take(&mut self.views),
@@ -765,6 +767,7 @@ impl Default for Settings {
         Self {
             ui_scale: 100,
             ui_theme: "Graphite".into(),
+            fonts: Default::default(),
             syntax_theme: crate::text::Scheme::GruvboxDark.as_name().into(),
             terminal_side: crate::layout::Side::Bottom,
             preview_side: crate::layout::Side::Right,
@@ -1029,6 +1032,24 @@ fn toolbar_and_folder_layout_are_independent() {
                 (folder_layout, combine_toolbar)
             );
         }
+    }
+}
+
+#[test]
+fn font_choices_survive_presets_and_relaunch() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(settings.fonts.interface.is_empty());
+    settings.fonts.interface = "UI".into();
+    settings.fonts.text = "Serif".into();
+    settings.fonts.code = "Code".into();
+    settings.fonts.console = "Shell".into();
+    for preset in [Preset::Advanced, Preset::Default] {
+        settings.apply_preset(preset);
+        settings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(settings.fonts.interface, "UI");
+        assert_eq!(settings.fonts.text, "Serif");
+        assert_eq!(settings.fonts.code, "Code");
+        assert_eq!(settings.fonts.console, "Shell");
     }
 }
 

@@ -593,7 +593,7 @@ impl Browser {
         let body = Editor::new(&d.input)
             .appearance(false)
             .bordered(false)
-            .font_family(mono(w))
+            .font_family(self.settings.fonts.mono(w))
             .text_size(dp(13.))
             .h(relative(1.))
             .when_some(scheme, |x, colors| {
@@ -629,7 +629,7 @@ impl Browser {
             bar = bar.child(
                 small(v.status())
                     .text_color(rgb(p.text))
-                    .font_family(mono(w)),
+                    .font_family(self.settings.fonts.mono(w)),
             );
         }
         bar = bar.child(

@@ -31,6 +31,7 @@ pub struct Dock {
     pub height: Option<f32>,
     pub sizing_height: bool,
     pub font: Option<f32>,
+    pub family: SharedString,
     pub panes: Vec<usize>,
     pub sessions: std::collections::BTreeMap<usize, Shell>,
     pub prompt: Option<Prompt>,
@@ -130,6 +131,19 @@ fn duplicate(master: &dyn MasterPty) -> anyhow::Result<std::os::fd::OwnedFd> {
     Ok(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?)
 }
 impl Dock {
+    pub fn new(family: SharedString) -> Self {
+        Self {
+            family,
+            ..Default::default()
+        }
+    }
+    pub fn font_family(&self, w: &Window) -> SharedString {
+        if self.family.is_empty() {
+            mono(w).into()
+        } else {
+            self.family.clone()
+        }
+    }
     pub fn font_size(&self) -> f32 {
         self.font.unwrap_or(12.)
     }
@@ -162,7 +176,7 @@ impl Dock {
         let fonts = w.text_system();
         let advance = fonts
             .advance(
-                fonts.resolve_font(&font(mono(w))),
+                fonts.resolve_font(&font(self.font_family(w))),
                 px(units(self.font_size())),
                 '0',
             )

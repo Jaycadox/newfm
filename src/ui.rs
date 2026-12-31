@@ -1340,8 +1340,10 @@ impl Browser {
             div()
                 .truncate()
                 .when(executable, |d| {
-                    d.font_family(executable_font(w))
-                        .font_weight(FontWeight::BOLD)
+                    d.when(self.settings.fonts.interface.is_empty(), |d| {
+                        d.font_family(executable_font(w))
+                    })
+                    .font_weight(FontWeight::BOLD)
                 })
                 .child(filename)
         };
@@ -2381,7 +2383,7 @@ impl Render for Browser {
             .overflow_hidden()
             .bg(rgb(palette().bg))
             .text_color(rgb(palette().text))
-            .font_family("Inter")
+            .font_family(self.settings.fonts.ui())
             .text_size(dp(12.5))
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
@@ -2553,7 +2555,7 @@ impl Render for Browser {
             .size_full()
             .relative()
             .text_color(rgb(palette().text))
-            .font_family("Inter")
+            .font_family(self.settings.fonts.ui())
             .text_size(dp(12.5))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 if s.dock.sizing_height {
@@ -2791,6 +2793,70 @@ impl Browser {
         let body = body.when(presets, |d| d.child(self.preset_row(cx)));
         let (mut body, mut found) = self.appearance(body, &query, w, cx);
         found |= presets;
+        for (action, keywords) in [
+            (
+                InterfaceFont,
+                "interface font ui font file names typography",
+            ),
+            (TextFont, "text preview font plain text markdown typography"),
+            (
+                CodeFont,
+                "monospace font code editor preview font typography",
+            ),
+            (
+                ConsoleFont,
+                "console font terminal font monospace typography",
+            ),
+        ] {
+            if !keywords.contains(&query) && query != "fonts" {
+                continue;
+            }
+            found = true;
+            let current = self.current_font(action);
+            let name = if current.is_empty() {
+                "Default"
+            } else {
+                current
+            };
+            let sample = match action {
+                InterfaceFont => s.fonts.ui(),
+                ConsoleFont => self.dock.font_family(w),
+                TextFont if !current.is_empty() => current.to_owned().into(),
+                _ => s.fonts.mono(w),
+            };
+            body = body.child(
+                row()
+                    .id(action.name())
+                    .h(dp(40.))
+                    .px_2()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(rgb(palette().line))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(palette().hover)))
+                    .child(icon(action.icon(), 16., palette().soft))
+                    .child(div().flex_1().truncate().child(marked(
+                        action.name(),
+                        &self.query,
+                        false,
+                    )))
+                    .child(
+                        small(name.to_owned())
+                            .max_w(relative(0.44))
+                            .text_color(rgb(palette().text))
+                            .font_family(sample),
+                    )
+                    .child(icon("chevron-right", 15., palette().soft))
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(action.details().1).build(w, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| s.run(action, w, cx)),
+                    ),
+            );
+        }
         let filter_by_name = !"syntax theme highlighting code colors text preview".contains(&query);
         if !filter_by_name || !text::matches(&query).is_empty() {
             found = true;
@@ -3207,7 +3273,7 @@ impl Browser {
                         }),
                 );
         }
-        if matches!(a, Palette | Location | Settings | Doctor | SyntaxTheme) {
+        if a.is_font() || matches!(a, Palette | Location | Settings | Doctor | SyntaxTheme) {
             return self.picker(a, w, cx);
         }
         let n = self.tab().selection.len();
@@ -3430,8 +3496,23 @@ impl Browser {
             vec![]
         };
         let current = text::scheme(&self.settings.syntax_theme).0;
-        let family = mono(w);
-        let actions = if location || themes {
+        let family = self.settings.fonts.mono(w);
+        let fonts = if a.is_font() {
+            self.font_options(a)
+        } else {
+            vec![]
+        };
+        let selected = if a.is_font() {
+            self.current_font(a).to_string()
+        } else {
+            String::new()
+        };
+        let automatic: SharedString = match a {
+            InterfaceFont => "Inter".into(),
+            TextFont => family.clone(),
+            _ => mono(w).into(),
+        };
+        let actions = if location || themes || a.is_font() {
             vec![]
         } else {
             self.matches()
@@ -3442,7 +3523,9 @@ impl Browser {
         let dirs = self.suggestions.clone();
         let places = self.places.clone();
         let mounts = self.mounts.clone();
-        let n = if themes {
+        let n = if a.is_font() {
+            fonts.len()
+        } else if themes {
             options.len()
         } else if location {
             dirs.len()
@@ -3473,6 +3556,44 @@ impl Browser {
                             })
                             .id(("match", i))
                             .when(!on, |d| d.hover(|d| d.bg(tint).rounded(dp(3.))));
+                        if a.is_font() {
+                            let name = fonts[i].clone();
+                            let sample = if name.is_empty() {
+                                automatic.clone()
+                            } else {
+                                name.clone()
+                            };
+                            let title = if name.is_empty() {
+                                format!("Default · {sample}")
+                            } else {
+                                name.to_string()
+                            };
+                            return line
+                                .h(dp(39.))
+                                .child(div().w(dp(17.)).when(
+                                    name.as_ref() == selected.as_str(),
+                                    |d| {
+                                        d.child(icon(
+                                            "check",
+                                            15.,
+                                            if on { 0xffffff } else { palette().text },
+                                        ))
+                                    },
+                                ))
+                                .child(div().w(relative(0.38)).truncate().child(title))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(dp(14.))
+                                        .font_family(sample)
+                                        .child(a.font_sample()),
+                                )
+                                .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                                    let _ = view
+                                        .update(cx, |s, cx| s.choose_font(a, name.clone(), w, cx));
+                                });
+                        }
                         if themes {
                             let index = options[i];
                             let (id, name) = text::SCHEMES[index];
@@ -3506,7 +3627,7 @@ impl Browser {
                                         .px_2()
                                         .bg(rgb(sample.palette.bg))
                                         .text_color(rgb(sample.palette.fg))
-                                        .font_family(family)
+                                        .font_family(family.clone())
                                         .text_size(dp(12.))
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -3589,7 +3710,13 @@ impl Browser {
                     }),
             );
         } else {
-            panel = panel.child(div().p_4().child(small(if themes {
+            panel = panel.child(div().p_4().child(small(if a.is_font() {
+                if self.families.is_none() {
+                    "Loading fonts…"
+                } else {
+                    "No matching fonts"
+                }
+            } else if themes {
                 "No matching themes"
             } else {
                 "No matching commands"
@@ -3605,7 +3732,7 @@ impl Browser {
             ("↑ ↓", "Navigate"),
             (
                 "Enter",
-                if themes {
+                if themes || a.is_font() {
                     "Apply"
                 } else if location {
                     "Open"
@@ -3751,6 +3878,9 @@ impl Browser {
                     .w_full();
                     let content = div()
                         .id("markdown-content")
+                        .when(!self.settings.fonts.text.is_empty(), |d| {
+                            d.font_family(self.settings.fonts.text.clone())
+                        })
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(scroll)
@@ -3765,6 +3895,7 @@ impl Browser {
                             .child(Scrollbar::vertical(scroll).id("md-scroll")),
                     );
                 }
+                let preview_font = self.settings.fonts.preview(&doc, w);
                 let palette = doc.palette;
                 let widest = doc.widest;
                 let selection = self.text.selection;
@@ -3843,7 +3974,7 @@ impl Browser {
                         .min_h_0()
                         .overflow_hidden()
                         .relative()
-                        .font_family(mono(w))
+                        .font_family(preview_font)
                         .cursor(CursorStyle::IBeam)
                         .id("code-area")
                         .bg(rgb(palette.bg))
@@ -4957,20 +5088,13 @@ impl Browser {
         let h = self.text.scroll.0.borrow().base_handle.clone();
         let origin = h.bounds().origin + h.offset();
         let i = ((f32::from(at.y - origin.y) / units(18.)) as usize).min(doc.lines.len() - 1);
-        let fonts = w.text_system();
-        let width = fonts
-            .advance(fonts.resolve_font(&font(mono(w))), dp(12.), '0')
-            .map(|s| f32::from(s.width))
-            .unwrap_or(7.);
-        let col = ((f32::from(at.x - origin.x) - units(42.)) / width).round() as usize;
         let content = &doc.lines[i].content;
-        (
-            i,
-            content
-                .char_indices()
-                .nth(col)
-                .map_or(content.len(), |p| p.0),
-        )
+        let mut run = w.text_style().to_run(content.len());
+        run.font = font(self.settings.fonts.preview(&doc, w));
+        let line = w
+            .text_system()
+            .shape_line(content.clone().into(), dp(12.), &[run], None);
+        (i, line.closest_index_for_x(at.x - origin.x - dp(42.)))
     }
 }
 impl Browser {
@@ -5121,7 +5245,7 @@ impl Browser {
                                 })
                                 .child(
                                     small(hash.clone())
-                                        .font_family(mono(w))
+                                        .font_family(self.settings.fonts.mono(w))
                                         .text_color(rgb(0x87c5ef))
                                         .w(dp(82.)),
                                 )
@@ -5571,7 +5695,7 @@ impl Browser {
         col()
             .size_full()
             .bg(rgb(palette().bg))
-            .font_family("Inter")
+            .font_family(self.settings.fonts.ui())
             .text_size(dp(12.5))
             .text_color(rgb(palette().text))
             .track_focus(&self.focus)

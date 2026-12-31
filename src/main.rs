@@ -27,6 +27,7 @@ mod terminal;
 mod text;
 mod thumbs;
 mod transfer;
+mod typefaces;
 mod ui;
 mod video;
 mod xdnd;
@@ -235,6 +236,7 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = usize::MAX;
 struct Browser {
+    families: Option<Vec<typefaces::Family>>,
     doctor: Vec<doctor::Check>,
     doctor_task: Option<Task<()>>,
     prewarm: service::Panel,
@@ -564,6 +566,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            families: None,
             doctor: vec![],
             doctor_task: None,
             prewarm: Default::default(),
@@ -591,7 +594,7 @@ impl Browser {
             grid_lock: None,
             search_moved: false,
             scrolls: Default::default(),
-            dock: Default::default(),
+            dock: terminal::Dock::new(settings.fonts.console.clone().into()),
             term_focus: cx.focus_handle(),
             places: standard_places(&home()),
             panes,

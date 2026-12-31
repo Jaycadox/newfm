@@ -76,32 +76,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     opt.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
     let svg = std::str::from_utf8(bytes).ok()?;
     if svg.contains("<text") {
-        // resvg does not discover fonts implicitly. Initialize once off-thread,
-        // only for artwork that actually contains text.
-        static FONTS: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> =
-            std::sync::OnceLock::new();
-        opt.fontdb = FONTS
-            .get_or_init(|| {
-                let mut db = resvg::usvg::fontdb::Database::new();
-                db.load_system_fonts();
-                if let Ok(exe) = std::env::current_exe()
-                    && std::env::var_os("APPDIR").is_some()
-                    && let Some(usr) = exe.parent().and_then(Path::parent)
-                {
-                    db.load_fonts_dir(usr.join("share/fonts"));
-                }
-                for family in ["Inter", "Noto Sans", "DejaVu Sans", "Liberation Sans"] {
-                    if db
-                        .faces()
-                        .any(|face| face.families.iter().any(|(name, _)| name == family))
-                    {
-                        db.set_sans_serif_family(family);
-                        break;
-                    }
-                }
-                Arc::new(db)
-            })
-            .clone();
+        opt.fontdb = crate::typefaces::database();
         opt.font_family = opt
             .fontdb
             .family_name(&resvg::usvg::fontdb::Family::SansSerif)

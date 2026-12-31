@@ -38,6 +38,10 @@ commands! {
  Hidden,"Toggle hidden files","eye","ctrl-h";
  Doctor,"Doctor","pulse","";
  Settings,"Settings","settings","ctrl-,";
+ InterfaceFont,"Interface font","format-text","";
+ TextFont,"Text preview font","file-text","";
+ CodeFont,"Monospace font","code-json","";
+ ConsoleFont,"Console font","terminal","";
  SyntaxTheme,"Syntax theme","code-json","";
  Properties,"Properties","file-cog","alt-enter";
  Rename,"Rename","pencil","f2";
@@ -301,31 +305,40 @@ impl Browser {
         if matches!(a, File | Folder) {
             self.update_creation(cx);
         }
+        if a.is_font() {
+            self.prepare_fonts(cx);
+        }
         if a == SyntaxTheme {
             text::prepare_samples(cx)
         }
         if a == Location {
             self.suggest(cx)
         }
-        if matches!(
-            a,
-            Storage
-                | Settings
-                | Doctor
-                | SyntaxTheme
-                | Palette
-                | Location
-                | Filter
-                | Rename
-                | File
-                | Folder
-        ) {
+        if a.is_font()
+            || matches!(
+                a,
+                Storage
+                    | Settings
+                    | Doctor
+                    | SyntaxTheme
+                    | Palette
+                    | Location
+                    | Filter
+                    | Rename
+                    | File
+                    | Folder
+            )
+        {
             self.input.update(cx, |s, cx| {
                 s.set_placeholder(
                     match a {
                         Storage => "Search drives, mounts and shares…",
                         Settings => "Search settings…",
                         Doctor => "Doctor · Search features and helpers…",
+                        InterfaceFont => "Interface font…",
+                        TextFont => "Text preview font…",
+                        CodeFont => "Monospace font…",
+                        ConsoleFont => "Console font…",
                         SyntaxTheme => "Search syntax themes…",
                         Palette if self.context_menu.is_some() => "Search actions…",
                         Palette => "Command palette…",
@@ -451,6 +464,12 @@ impl Browser {
                 && self.available(act)
             {
                 self.run(act, w, cx)
+            }
+            return;
+        }
+        if a.is_font() {
+            if let Some(name) = self.font_options(a).get(self.highlight) {
+                self.choose_font(a, name.clone(), w, cx);
             }
             return;
         }
@@ -1288,10 +1307,12 @@ impl Browser {
                 w.prevent_default();
                 return;
             }
-            if matches!(a, Palette | Location | Storage | SyntaxTheme)
+            if (a.is_font() || matches!(a, Palette | Location | Storage | SyntaxTheme))
                 && matches!(key, "up" | "down")
             {
-                let n = if a == SyntaxTheme {
+                let n = if a.is_font() {
+                    self.font_options(a).len()
+                } else if a == SyntaxTheme {
                     text::matches(&self.query).len()
                 } else if a == Storage {
                     self.storage_matches().len()
@@ -1420,6 +1441,19 @@ impl Cmd {
             Grid => ("View", "Browse files as a grid of previews."),
             List => ("View", "Show a sortable table with type, date and size."),
             Hidden => ("View", "Show or hide files beginning with a dot."),
+            InterfaceFont => (
+                "Appearance",
+                "Choose the font for file names, menus and controls.",
+            ),
+            TextFont => (
+                "Appearance",
+                "Choose the font for plain text and Markdown previews.",
+            ),
+            CodeFont => (
+                "Appearance",
+                "Choose a fixed-width font for code previews and editing.",
+            ),
+            ConsoleFont => ("Appearance", "Choose a fixed-width terminal font."),
             SyntaxTheme => (
                 "View",
                 "Change syntax highlighting colors for code and text previews.",

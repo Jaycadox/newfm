@@ -53,6 +53,8 @@ A fresh process still pays for driver and display initialization. Directory scan
 
 Open Settings with Ctrl+, and select **Interface theme** to browse 20 palettes. Type a name such as “OLED Black” into the settings search to narrow the gallery. Graphite is the default. The first **Accent** swatch follows the theme. The other swatches keep your choice when you switch themes. Code previews have a separate **Syntax theme**.
 
+Search Settings for **fonts** to choose independent families for the interface, plain text and Markdown previews, code and editing, and the console. Each row in the picker renders a sample in that font. Code and console pickers show fixed-width families. Click a sample or press Enter to apply it, or choose **Default** to clear just that override.
+
 Drag **UI scale** for live adjustments from 75% to 175%. The minus and plus buttons change it by five percentage points. Click the percentage or double-click the track to restore 100%. This applies to all panels in the current session and persists across restarts. Folder zoom and terminal font zoom remain independent.
 
 On Wayland, each window follows its output’s scale, including fractional values on compositors supporting the fractional scale protocol. Keep UI scale at 100% to use the desktop’s sizing. X11 uses the display scale reported by GPUI, which can be shared across monitors.
@@ -97,7 +99,7 @@ Start typing, press **/** or click the folder and file counts in the toolbar to 
 
 Entering a directory with one visible item selects it automatically. Press Enter to open it or Space to preview it.
 
-Choose **Default** or **Advanced** at the top of **Settings** (Ctrl+,). Default uses Graphite, double-click navigation and one list. Advanced uses OLED Black, compact rows, single-click folders, combined tabs and toolbar, sticky pins and a vertical folder/file split. Advanced also disables automatic terminals and detaches running programs when you close their tabs. Both presets reset the visible preferences, including UI scale, accent, syntax theme and Vim mode. They preserve bookmarks, sidebar ordering, columns, sorting and saved folder views. **Custom** appears when your preferences differ from both presets.
+Choose **Default** or **Advanced** at the top of **Settings** (Ctrl+,). Default uses Graphite, double-click navigation and one list. Advanced uses OLED Black, compact rows, single-click folders, combined tabs and toolbar, sticky pins and a vertical folder/file split. Advanced also disables automatic terminals and detaches running programs when you close their tabs. Both presets reset the visible preferences, including UI scale, accent, syntax theme and Vim mode. They preserve fonts, bookmarks, sidebar ordering, columns, sorting and saved folder views. **Custom** appears when your preferences differ from both presets.
 
 In Settings, **Single-click to open folders** and **Single-click to open files** work independently in Details and Grid. Both are off on a fresh install. If you previously enabled single-click opening, it carries over to folders only. Double-click or press Enter to open a file.
 
@@ -105,7 +107,9 @@ Click the path bar to append to the current path. Ctrl+A selects the entire path
 
 **Settings → Pinned folders** defaults to **Scroll with list**, which puts pins first and lets them scroll out of view. **Always on top** keeps pins visible and lets long pin lists scroll independently within half the pane. **Icon only** keeps the pin beside each folder and uses the normal sort order. Mounted folders, including network shares, keep their own sorting preference. Turn off **Settings → Show mounted folders first** to sort them alongside ordinary folders. Search results keep their relevance ranking.
 
-In Details, **Folders and files** defaults to **None** for one scrolling list. **Split vertically** puts folders on the left and files on the right. **Split horizontally** puts folders above files. Each side scrolls independently and stays visible even when empty. Drag the gray divider to resize it for the current tab. Double-click to restore 40/60 for columns or 50/50 for rows. Small panes fall back to one list. Searches always use a single ranked list. Existing side-by-side settings carry over to **Split vertically**.
+In Details, **Folders and files** defaults to **None** for one scrolling list. **Split vertically** puts folders on the left and files on the right. Left and Right move between lists at the closest visible row. **Split horizontally** puts folders above files. Each side scrolls independently and stays visible even when empty. Drag the gray divider to resize it for the current tab. Double-click to restore 40/60 for columns or 50/50 for rows. Small panes fall back to one list. Searches always use a single ranked list. Existing side-by-side settings carry over to **Split vertically**.
+
+Press F5 or click Refresh to reread the folder. The refreshed pane briefly brightens in dark themes or dims in light themes.
 
 Click the current sort in the path bar. Select a field again to reverse its order. In the same menu drag column handles, click the eye to toggle a field, or use minus and plus to adjust widths. Name uses the remaining space. Narrow windows temporarily omit fields without altering your saved arrangement.
 

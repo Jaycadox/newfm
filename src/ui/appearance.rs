@@ -97,6 +97,7 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
     }
     Theme::update(cx, |theme| {
         theme.font_size = dp(16.);
+        theme.font_family = settings.fonts.ui();
         let c = &mut theme.colors;
         c.background = rgb(p.bg).into();
         c.foreground = rgb(p.text).into();

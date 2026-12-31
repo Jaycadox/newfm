@@ -27,6 +27,19 @@ for mode in Vertical Horizontal; do
     sleep .18
     move_cursor 75 300
     grim "scrollbar-$mode-after.png"
+    if [[ $mode == Vertical ]]; then
+        # Move across a split where only the files have scrolled. The selection
+        # must land on the same visible row without moving the file viewport.
+        click_at 315 192
+        wtype -k Shift_L -s 80 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+        folder=$(wl-paste -n)
+        [[ $folder == "$HOME/Sections/Folder "* ]]
+        wtype -k Shift_L -s 80 -k Right -s 180 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+        [[ $(wl-paste -n) == "$HOME/Sections/File "* ]]
+        grim scrollbar-cross.png
+        wtype -k Shift_L -s 80 -k Left -s 180 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+        test "$(wl-paste -n)" = "$folder"
+    fi
     kill "$pid"; wait "$pid" || true
     pid=
 done
@@ -34,6 +47,10 @@ python - <<'PY'
 from PIL import Image, ImageChops
 for mode, files in [('Vertical', (680,120,860,425)), ('Horizontal', (215,510,405,805))]:
     a,b = [Image.open(f'scrollbar-{mode}-{when}.png').convert('RGB') for when in ('before','after')]
+    if mode == "Vertical":
+        crossed = Image.open("scrollbar-cross.png").convert("RGB")
+        assert crossed.getpixel((874,192)) == (0,122,163)
+        assert not ImageChops.difference(b,crossed).crop((680,246,870,415)).getbbox()
     diff = ImageChops.difference(a,b)
     assert not diff.crop((215,120,405,425)).getbbox(), f'{mode} drag moved folders'
     assert diff.crop(files).getbbox(), f'{mode} drag did not move files'
