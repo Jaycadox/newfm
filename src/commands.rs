@@ -58,12 +58,18 @@ impl Browser {
             .iter()
             .filter(|&&a| a != Palette)
             .filter_map(|&a| {
-                let text = format!("{} {}", a.name(), a.key());
+                let text = format!(
+                    "{} {} {} {}",
+                    a.name(),
+                    a.key(),
+                    a.details().0,
+                    a.details().1
+                );
                 pat.score(nucleo_matcher::Utf32Str::new(&text, &mut buf), &mut matcher)
                     .map(|score| (score, a))
             })
             .collect();
-        matches.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
+        matches.sort_by_key(|&(score, a)| (!self.available(a), std::cmp::Reverse(score)));
         matches.into_iter().map(|(_, a)| a).collect()
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -76,11 +82,14 @@ impl Browser {
         self.highlight = 0;
         self.menu_scroll = UniformListScrollHandle::new();
         self.query = value.clone();
+        if a == Location {
+            self.suggest(cx)
+        }
         if matches!(a, Palette | Location | Filter | Rename | File | Folder) {
             self.input.update(cx, |s, cx| {
                 s.set_placeholder(
                     match a {
-                        Palette => "Search commands or shortcuts…",
+                        Palette => "Command palette…",
                         Filter => "Part of a file name…",
                         Location => "Folder or file path",
                         _ => "Name",
@@ -101,7 +110,9 @@ impl Browser {
         let Some(a) = self.dialog else { return };
         let text = self.query.clone();
         if a == Palette {
-            if let Some(&act) = self.matches().get(self.highlight) {
+            if let Some(&act) = self.matches().get(self.highlight)
+                && self.available(act)
+            {
                 self.run(act, w, cx)
             }
             return;
@@ -346,7 +357,7 @@ impl Browser {
                 let value = match a {
                     Rename => label(&self.selected()[0]),
                     Filter => self.tab().filter.clone(),
-                    Location => dir.display().to_string(),
+                    Location => format!("{}/", dir.to_string_lossy().trim_end_matches('/')),
                     _ => String::new(),
                 };
                 self.popup(a, value, w, cx)
@@ -372,8 +383,26 @@ impl Browser {
             return;
         }
         if let Some(a) = self.dialog {
-            if a == Palette && matches!(key, "up" | "down") {
-                let n = self.matches().len().max(1);
+            if a == Location
+                && matches!(key, "tab" | "enter")
+                && let Some(p) = self.suggestions.get(self.highlight).cloned()
+            {
+                if key == "tab" {
+                    self.set_location(p, w, cx)
+                } else {
+                    self.choose_dir(p, m.control, w, cx)
+                }
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+            if matches!(a, Palette | Location) && matches!(key, "up" | "down") {
+                let n = if a == Location {
+                    self.suggestions.len()
+                } else {
+                    self.matches().len()
+                }
+                .max(1);
                 self.highlight = (self.highlight + if key == "down" { 1 } else { n - 1 }) % n;
                 self.menu_scroll
                     .scroll_to_item(self.highlight, ScrollStrategy::Nearest);
@@ -424,5 +453,138 @@ impl Browser {
         }
         cx.stop_propagation();
         w.prevent_default()
+    }
+}
+impl Cmd {
+    pub fn details(self) -> (&'static str, &'static str) {
+        match self {
+            Open => ("File", "Open the selected file or folder."),
+            NewTab => ("Tabs", "Open a new tab in the current folder."),
+            Split => (
+                "View",
+                "Show two folders side by side or keep the active pane.",
+            ),
+            Filter => ("Folder", "Show only names containing the filter text."),
+            Location => ("Folder", "Open a path or browse matching folders."),
+            Folder => ("Folder", "Create a directory here."),
+            File => ("File", "Create an empty file in this folder."),
+            Pin => ("Places", "Add or remove the current folder from bookmarks."),
+            Grid => ("View", "Browse files as a grid of previews."),
+            List => ("View", "Show a sortable table with type, date and size."),
+            Hidden => ("View", "Show or hide files beginning with a dot."),
+            Settings => ("Tools", "Open appearance and behavior preferences."),
+            Rename => ("File", "Change the name of the selected item."),
+            Copy => ("Edit", "Copy selected items to the NewFM clipboard."),
+            Cut => ("Edit", "Move selected items on the next paste."),
+            Paste => ("Edit", "Transfer clipboard items into this folder."),
+            CopyPath => ("Edit", "Copy absolute paths to the system clipboard."),
+            Trash => ("File", "Send selected items to the desktop trash."),
+            Info => ("File", "Show the preview, location and metadata."),
+            Select => ("Edit", "Select every visible entry."),
+            Other => ("Folder", "Open the selected folder in the opposite pane."),
+            Terminal => ("Tools", "Open a terminal in this folder."),
+            Sidebar => ("View", "Show or hide the navigation sidebar."),
+            Refresh => ("Folder", "Read this directory again from disk."),
+            Up => ("Folder", "Go up one directory."),
+            Back => ("History", "Return to the previous location."),
+            Forward => ("History", "Go forward in this tab’s history."),
+            Home => ("Places", "Open your home directory."),
+            Switch => ("View", "Move keyboard focus to the other pane."),
+            Next => ("Tabs", "Switch to the next tab in this pane."),
+            Close => ("Tabs", "Close the active tab, pane or window."),
+            Palette => ("Tools", "Search all commands and keyboard shortcuts."),
+        }
+    }
+}
+impl Browser {
+    pub fn available(&self, a: Cmd) -> bool {
+        let t = self.tab();
+        let n = t.selection.len();
+        match a {
+            Open | Rename | Info => n == 1,
+            Other => {
+                n == 1
+                    && t.data
+                        .iter()
+                        .any(|e| e.dir && t.selection.contains(&e.path))
+            }
+            Cut | Copy | CopyPath | Trash => n > 0,
+            Paste => self.clipboard.is_some(),
+            Back => !t.back.is_empty(),
+            Forward => !t.forward.is_empty(),
+            Switch => self.panes.len() > 1,
+            Next => self.panes[self.active].tabs.len() > 1,
+            Up => t.path.parent().is_some(),
+            _ => true,
+        }
+    }
+    pub fn suggest(&mut self, cx: &mut Context<Self>) {
+        self.suggestions = Arc::default();
+        self.highlight = 0;
+        self.menu_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        let query = self.query.clone();
+        let dir = self.tab().path.clone();
+        let hidden = self.settings.hidden;
+        let task = cx.background_executor().spawn(async move {
+            let base = if query == "~" {
+                home()
+            } else if let Some(p) = query.strip_prefix("~/") {
+                home().join(p)
+            } else {
+                dir.join(&query)
+            };
+            let (folder, prefix) = if query.ends_with('/') || query.is_empty() || query == "~" {
+                (base, String::new())
+            } else {
+                (
+                    base.parent().unwrap_or(&base).to_path_buf(),
+                    label(&base).to_lowercase(),
+                )
+            };
+            let mut paths = Vec::new();
+            if let Ok(entries) = fs::read_dir(folder) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().to_lowercase();
+                    if (hidden || prefix.starts_with('.') || !name.starts_with('.'))
+                        && name.starts_with(&prefix)
+                        && e.file_type()
+                            .is_ok_and(|f| f.is_dir() || f.is_symlink() && e.path().is_dir())
+                    {
+                        paths.push((name, e.path()))
+                    }
+                }
+            }
+            paths.sort_unstable();
+            (query, paths.into_iter().map(|(_, p)| p).collect::<Vec<_>>())
+        });
+        cx.spawn(async move |this, cx| {
+            let (q, paths) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.dialog == Some(Location) && s.query == q {
+                    s.suggestions = Arc::new(paths);
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
+    pub fn set_location(&mut self, p: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        self.query = format!("{}/", p.to_string_lossy().trim_end_matches('/'));
+        self.input.update(cx, |input, cx| {
+            input.set_value(self.query.clone(), w, cx);
+            input.focus(w, cx)
+        });
+        self.suggest(cx);
+        cx.notify()
+    }
+    pub fn choose_dir(&mut self, p: PathBuf, other: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(w, cx);
+        if other {
+            if self.panes.len() == 1 {
+                self.panes.push(Pane::new(p.clone(), self.tab().grid))
+            }
+            self.active = 1 - self.active
+        }
+        self.go(p, true, cx)
     }
 }

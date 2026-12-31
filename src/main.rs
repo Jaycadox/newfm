@@ -109,6 +109,7 @@ struct Browser {
     input: Entity<InputState>,
     dialog: Option<Cmd>,
     query: String,
+    suggestions: Arc<Vec<PathBuf>>,
     highlight: usize,
     menu_scroll: UniformListScrollHandle,
     clipboard: Option<(Vec<PathBuf>, bool)>,
@@ -167,6 +168,9 @@ impl Browser {
         cx.subscribe_in(&input, w, |this, input, event, w, cx| match event {
             EditEvent::Change => {
                 this.query = input.read(cx).value().to_string();
+                if this.dialog == Some(Cmd::Location) {
+                    this.suggest(cx)
+                }
                 this.highlight = 0;
                 this.menu_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify()
@@ -244,6 +248,7 @@ impl Browser {
             input,
             dialog: None,
             query: String::new(),
+            suggestions: Arc::default(),
             highlight: 0,
             menu_scroll: UniformListScrollHandle::new(),
             clipboard: None,

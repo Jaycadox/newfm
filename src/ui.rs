@@ -1,14 +1,14 @@
 use super::*;
 use Cmd::*;
-const BG: u32 = 0x17191d;
-const SIDE: u32 = 0x1d2025;
-const BAR: u32 = 0x22252b;
-const LINE: u32 = 0x31353d;
-const SOFT: u32 = 0x9ba3af;
-const TEXT: u32 = 0xe2e6ed;
-const HOVER: u32 = 0x2c3139;
-const GOLD: u32 = 0xffca68;
-const ACCENTS: [u32; 4] = [0x54caff, 0x59dfba, 0xb09aff, 0xffad74];
+const BG: u32 = 0x151718;
+const SIDE: u32 = 0x1d2021;
+const BAR: u32 = 0x222526;
+const LINE: u32 = 0x343738;
+const SOFT: u32 = 0x989da0;
+const TEXT: u32 = 0xe0e2e3;
+const HOVER: u32 = 0x292d2e;
+const GOLD: u32 = 0xffda80;
+const ACCENTS: [u32; 4] = [0x007aa3, 0x147665, 0x6055a1, 0x9d5534];
 fn row() -> Div {
     div().flex().items_center().min_w_0()
 }
@@ -32,8 +32,8 @@ fn small(text: impl Into<SharedString>) -> Div {
 fn button() -> Div {
     row()
         .justify_center()
-        .size(px(29.))
-        .rounded(px(6.))
+        .size(px(27.))
+        .rounded(px(4.))
         .cursor_pointer()
         .flex_shrink_0()
         .hover(|s| s.bg(rgb(HOVER)))
@@ -107,7 +107,7 @@ impl Browser {
         ACCENTS[self.settings.accent % 4]
     }
     fn tint(&self) -> Rgba {
-        rgba((self.accent() << 8) | 0x29)
+        rgba((self.accent() << 8) | 0x58)
     }
     fn side_width(&self, w: &Window) -> f32 {
         if self.settings.no_sidebar
@@ -115,7 +115,7 @@ impl Browser {
         {
             0.
         } else {
-            206.
+            196.
         }
     }
     fn pane_width(&self, w: &Window) -> f32 {
@@ -127,7 +127,7 @@ impl Browser {
         }
         ((self.pane_width(w) / if self.settings.large { 210. } else { 154. }) as usize).max(1)
     }
-    fn tool(&self, a: Cmd, i: usize, cx: &Context<Self>) -> Div {
+    fn tool(&self, a: Cmd, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.panes[i].tab();
         let on = match a {
             List => !t.grid,
@@ -144,13 +144,14 @@ impl Browser {
             _ => false,
         };
         button()
+            .id((a.key(), i))
+            .tooltip(move |w, cx| {
+                gpui::component::tooltip::Tooltip::new(format!("{}    {}", a.name(), key_label(a)))
+                    .build(w, cx)
+            })
             .when(on, |d| d.bg(self.tint()))
             .when(off, |d| d.opacity(0.35))
-            .child(icon(
-                a.icon(),
-                16.,
-                if on { self.accent() } else { 0xc2c9d3 },
-            ))
+            .child(icon(a.icon(), 16., if on { TEXT } else { 0xaaadaf }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, w, cx| {
@@ -160,8 +161,9 @@ impl Browser {
                 }),
             )
     }
-    fn sidebar(&self, w: &Window, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let mut side = col()
+            .id("sidebar")
             .w(px(self.side_width(w)))
             .h_full()
             .bg(rgb(SIDE))
@@ -170,35 +172,24 @@ impl Browser {
             .flex_shrink_0()
             .child(
                 row()
-                    .h(px(44.))
-                    .px(px(15.))
-                    .gap_2()
-                    .child(icon("layers", 20., self.accent()))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
-                            .child("NewFM"),
-                    )
+                    .h(px(35.))
+                    .bg(rgb(BAR))
+                    .px_2()
+                    .child(icon("panels-top-left", 16., SOFT))
                     .child(div().flex_1())
                     .child(self.tool(Sidebar, self.active, cx)),
             )
             .child(
                 row()
-                    .mx(px(11.))
-                    .px_2()
-                    .gap_2()
-                    .h(px(32.))
-                    .rounded_md()
-                    .border_1()
+                    .h(px(30.))
+                    .border_y_1()
                     .border_color(rgb(LINE))
-                    .bg(rgb(BG))
+                    .px_3()
+                    .gap_2()
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER)))
-                    .child(icon("command", 14., SOFT))
-                    .child(small("Commands"))
-                    .child(div().flex_1())
-                    .child(small("Ctrl P"))
+                    .child(icon("search", 14., SOFT))
+                    .child(small("Command palette…"))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|s, _, w, cx| s.run(Palette, w, cx)),
@@ -208,8 +199,8 @@ impl Browser {
             .id("places")
             .overflow_y_scroll()
             .flex_1()
-            .px_2()
-            .pt_3();
+            .px_1()
+            .pt_1();
         let list = self.places.clone();
         for (section, items) in [
             ("Places", list),
@@ -228,11 +219,22 @@ impl Browser {
         ] {
             places = places.child(
                 row()
-                    .mt_2()
-                    .mb_1()
+                    .mt_1()
                     .px_2()
                     .h(px(25.))
-                    .child(small(section).font_weight(FontWeight::SEMIBOLD))
+                    .gap_2()
+                    .child(icon(
+                        if section == "Places" {
+                            "folder"
+                        } else if section == "Bookmarks" {
+                            "bookmark"
+                        } else {
+                            "hard-drive"
+                        },
+                        15.,
+                        SOFT,
+                    ))
+                    .child(small(section))
                     .child(div().flex_1())
                     .when(section == "Bookmarks", |r| {
                         r.child(self.tool(Pin, self.active, cx))
@@ -242,20 +244,15 @@ impl Browser {
                 let current = path == self.tab().path;
                 places = places.child(
                     row()
-                        .h(px(33.))
-                        .rounded_md()
-                        .px_2()
-                        .gap_3()
+                        .h(px(30.))
+                        .rounded(px(3.))
+                        .pl(px(31.))
+                        .pr_2()
+                        .gap_2()
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(HOVER)))
-                        .when(current, |r| {
-                            r.bg(self.tint()).text_color(rgb(self.accent()))
-                        })
-                        .child(icon(
-                            glyph,
-                            16.,
-                            if current { self.accent() } else { 0xabb4c0 },
-                        ))
+                        .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
+                        .child(icon(glyph, 16., if current { TEXT } else { 0xb4b7b9 }))
                         .child(div().truncate().child(name))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -267,7 +264,7 @@ impl Browser {
         side = side.child(places);
         side.child(
             row()
-                .h(px(42.))
+                .h(px(30.))
                 .px_4()
                 .gap_3()
                 .border_t_1()
@@ -277,7 +274,6 @@ impl Browser {
                 .child(icon("settings", 16., SOFT))
                 .child("Settings")
                 .child(div().flex_1())
-                .child(small("Ctrl ,"))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|s, _, w, cx| s.run(Settings, w, cx)),
@@ -288,9 +284,10 @@ impl Browser {
         let pane = &self.panes[i];
         let active = i == self.active;
         let mut strip = row()
-            .h(px(41.))
+            .h(px(35.))
             .bg(rgb(BAR))
             .px_1()
+            .pt(px(4.))
             .gap_1()
             .flex_shrink_0()
             .border_b_1()
@@ -321,21 +318,21 @@ impl Browser {
                     .min_w_0()
                     .max_w(px(186.))
                     .flex_1()
-                    .h(px(32.))
+                    .h(px(29.))
                     .gap_2()
                     .pl_3()
                     .pr_1()
                     .cursor_pointer()
-                    .rounded_md()
+                    .rounded_t_md()
                     .hover(|s| s.bg(rgb(HOVER)))
                     .when(on, |r| {
-                        r.bg(rgb(BG)).border_1().border_color(rgb(if active {
-                            0x414852
-                        } else {
-                            LINE
-                        }))
+                        r.bg(rgb(BG))
+                            .border_l_1()
+                            .border_t_1()
+                            .border_r_1()
+                            .border_color(rgb(if active { 0x393c3d } else { LINE }))
                     })
-                    .child(folder(16.))
+                    .child(folder(14.))
                     .child(div().flex_1().truncate().child(label(&t.path)))
                     .child(
                         button()
@@ -360,6 +357,20 @@ impl Browser {
                         }),
                     ),
             );
+        }
+        if start + max < pane.tabs.len() {
+            strip = strip.child(
+                button()
+                    .child(icon("chevron-right", 14., SOFT))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            s.active = i;
+                            s.panes[i].current = start + max;
+                            s.load(i, true, cx)
+                        }),
+                    ),
+            )
         }
         strip = strip.child(self.tool(NewTab, i, cx)).child(div().flex_1());
         if i == self.panes.len() - 1 {
@@ -410,11 +421,11 @@ impl Browser {
                     ),
             );
             if j > 0 {
-                crumbs = crumbs.child(icon("chevron-right", 13., 0x626b79))
+                crumbs = crumbs.child(icon("chevron-right", 13., 0x666a6b))
             }
         }
         row()
-            .h(px(42.))
+            .h(px(30.))
             .flex_shrink_0()
             .px_2()
             .gap_1()
@@ -435,14 +446,13 @@ impl Browser {
                 d.child(self.tool(Pin, i, cx))
                     .child(self.tool(Folder, i, cx))
             })
-            .child(self.tool(Filter, i, cx))
             .child(self.tool(List, i, cx))
             .child(self.tool(Grid, i, cx))
     }
     fn header(&self, w: &Window, cx: &Context<Self>) -> Div {
         let width = self.pane_width(w);
         let mut header = row()
-            .h(px(32.))
+            .h(px(29.))
             .px(px(17.))
             .flex_shrink_0()
             .border_b_1()
@@ -501,13 +511,18 @@ impl Browser {
             .min_w_0()
             .flex_1()
             .h_full()
-            .rounded(px(5.))
+            .rounded(px(3.))
             .border_1()
             .border_color(transparent_black())
+            .when(!t.grid, |d| d.border_b_1().border_color(rgb(0x1d2021)))
             .when(!selected, |d| d.hover(|d| d.bg(rgb(HOVER))))
             .when(selected, |d| {
-                d.bg(self.tint())
-                    .border_color(rgba((self.accent() << 8) | 0x80))
+                d.bg(if t.cursor == Some(j) {
+                    rgb(self.accent()).into()
+                } else {
+                    self.tint()
+                })
+                .border_color(rgba((self.accent() << 8) | 0xb0))
             });
         let right = entity.clone();
         cell = cell
@@ -577,7 +592,7 @@ impl Browser {
                     .size(px(20.))
                     .object_fit(ObjectFit::Contain)
                     .into_any_element(),
-                None => file_icon(e, 18.),
+                None => file_icon(e, 15.),
             };
             cell.flex()
                 .items_center()
@@ -596,10 +611,27 @@ impl Browser {
                         )
                         .child(div().truncate().child(e.name.clone())),
                 )
-                .when(width >= 560., |d| d.child(small(e.kind()).w(px(95.))))
-                .when(width >= 455., |d| d.child(small(e.date()).w(px(162.))))
+                .when(width >= 560., |d| {
+                    d.child(
+                        small(e.kind())
+                            .when(selected, |d| d.text_color(rgb(TEXT)))
+                            .w(px(95.)),
+                    )
+                })
+                .when(width >= 455., |d| {
+                    d.child(
+                        small(e.date())
+                            .when(selected, |d| d.text_color(rgb(TEXT)))
+                            .w(px(162.)),
+                    )
+                })
                 .when(width >= 320., |d| {
-                    d.child(small(e.bytes()).w(px(81.)).text_right())
+                    d.child(
+                        small(e.bytes())
+                            .when(selected, |d| d.text_color(rgb(TEXT)))
+                            .w(px(81.))
+                            .text_right(),
+                    )
                 })
         }
     }
@@ -678,9 +710,9 @@ impl Browser {
             let height = if t.grid {
                 if self.settings.large { 202. } else { 158. }
             } else if self.settings.compact {
-                26.
+                23.
             } else {
-                34.
+                28.
             };
             let list = uniform_list(("files", i), n.div_ceil(cols), move |range, _, cx| {
                 let Some(view) = entity.upgrade() else {
@@ -692,7 +724,7 @@ impl Browser {
                         let mut cells = row()
                             .w(px(width - 1.))
                             .h(px(height))
-                            .px(px(6.))
+                            .px(px(4.))
                             .when(cols > 1, |d| d.gap_1().py_1());
                         for j in r * cols..(r + 1) * cols {
                             cells = cells.child(if j < n {
@@ -727,27 +759,41 @@ impl Browser {
         } else {
             String::new()
         };
+        let dirs = t.ids.partition_point(|&id| t.data[id].dir);
         d.child(
             row()
-                .h(px(32.))
-                .px_3()
-                .gap_3()
+                .h(px(29.))
+                .px_2()
+                .gap_2()
                 .flex_shrink_0()
                 .border_t_1()
                 .border_color(rgb(LINE))
                 .bg(rgb(SIDE))
                 .child(
-                    div()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(rgb(if i == self.active {
-                            self.accent()
-                        } else {
-                            SOFT
-                        })),
+                    row()
+                        .id(("filter", i))
+                        .tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new("Filter folder    Ctrl+F")
+                                .build(w, cx)
+                        })
+                        .gap_2()
+                        .cursor_pointer()
+                        .child(icon("search", 14., SOFT))
+                        .child(small("Filter…"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.active = i;
+                                s.run(Filter, w, cx)
+                            }),
+                        ),
                 )
-                .child(small(format!("{n} item{}", if n == 1 { "" } else { "s" })))
-                .child(small(status).flex_1().text_color(rgb(self.accent())))
+                .child(small(status).flex_1().text_color(rgb(TEXT)))
+                .child(icon("folder", 14., SOFT))
+                .child(small(dirs.to_string()))
+                .child(icon("file", 14., SOFT))
+                .child(small((n - dirs).to_string()))
                 .child(self.tool(Refresh, i, cx)),
         )
     }
@@ -761,7 +807,7 @@ impl Render for Browser {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .font_family("Inter")
-            .text_size(px(13.))
+            .text_size(px(12.5))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key));
         if self.side_width(w) > 0. {
@@ -776,88 +822,51 @@ impl Render for Browser {
         root
     }
 }
-fn shortcut(a: Cmd) -> Div {
-    small(
-        a.key()
-            .split('-')
-            .map(|p| match p {
-                "ctrl" => "Ctrl".into(),
-                "alt" => "Alt".into(),
-                "shift" => "Shift".into(),
-                _ => p.to_uppercase(),
-            })
-            .collect::<Vec<String>>()
-            .join(" + "),
-    )
-    .text_size(px(11.))
-    .px_1()
-    .rounded_sm()
-    .bg(rgb(LINE))
+fn key_label(a: Cmd) -> String {
+    a.key()
+        .split('-')
+        .map(|p| match p {
+            "ctrl" => "Ctrl".into(),
+            "alt" => "Alt".into(),
+            "shift" => "Shift".into(),
+            "enter" => "Enter".into(),
+            "space" => "Space".into(),
+            "delete" => "Del".into(),
+            "tab" => "Tab".into(),
+            _ => p.to_uppercase(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+fn cap(text: impl Into<SharedString>) -> Div {
+    small(text)
+        .px(px(5.))
+        .py(px(1.))
+        .text_size(px(11.))
+        .bg(rgb(0x2c2f30))
+        .border_1()
+        .border_color(rgb(0x404344))
+        .rounded(px(5.))
+        .text_color(rgb(0xc7cbcc))
+}
+fn marked(text: &'static str, query: &str, on: bool) -> StyledText {
+    let style = HighlightStyle {
+        color: Some(rgb(if on { 0xffffff } else { 0x25bbea }).into()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let q = query.trim().to_ascii_lowercase();
+    let ranges = if q.is_empty() {
+        vec![]
+    } else {
+        text.to_ascii_lowercase()
+            .match_indices(&q)
+            .map(|(i, v)| (i..i + v.len(), style))
+            .collect()
+    };
+    StyledText::new(text).with_highlights(ranges)
 }
 impl Browser {
-    fn palette(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let actions = self.matches();
-        let n = actions.len();
-        let entity = cx.weak_entity();
-        let active = self.highlight;
-        let mut body = col().gap_2().child(
-            Input::new(&self.input)
-                .prefix(icon("search", 16., SOFT))
-                .cleanable(true),
-        );
-        if n == 0 {
-            return body.child(div().p_4().child(small("No matching commands")));
-        }
-        let list = uniform_list("palette", n, move |range, _, _| {
-            range
-                .map(|i| {
-                    let act = actions[i];
-                    let view = entity.clone();
-                    row()
-                        .w_full()
-                        .h(px(36.))
-                        .px_3()
-                        .gap_3()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(i == active, |d| d.bg(rgb(0x16557b)))
-                        .when(i != active, |d| d.hover(|d| d.bg(rgb(LINE))))
-                        .child(icon(
-                            act.icon(),
-                            16.,
-                            if act == Trash { 0xff897a } else { TEXT },
-                        ))
-                        .child(div().flex_1().child(act.name()))
-                        .child(shortcut(act))
-                        .on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                            let _ = view.update(cx, |s, cx| s.run(act, w, cx));
-                        })
-                })
-                .collect()
-        })
-        .track_scroll(&self.menu_scroll)
-        .size_full();
-        body = body.child(
-            div()
-                .relative()
-                .h(px((36. * n as f32)
-                    .min(360.)
-                    .min(f32::from(w.viewport_size().height) - 204.)))
-                .child(list)
-                .child(Scrollbar::vertical(&self.menu_scroll)),
-        );
-        body.child(
-            row()
-                .pt_2()
-                .gap_3()
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .child(small("↑ ↓  Navigate"))
-                .child(small("Enter  Run"))
-                .child(div().flex_1())
-                .child(small(format!("{n} commands"))),
-        )
-    }
     fn preferences(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
         let s = &self.settings;
         let mut body = col()
@@ -885,7 +894,7 @@ impl Browser {
             );
         }
         body = body.child(colors);
-        for (i, (title, detail, on)) in [
+        for (i, (title, _detail, on)) in [
             ("Compact rows", "Fit more files in details view", s.compact),
             (
                 "Show thumbnails",
@@ -914,20 +923,20 @@ impl Browser {
         {
             body = body.child(
                 row()
-                    .h(px(60.))
+                    .h(px(37.))
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER)))
-                    .child(col().flex_1().gap_1().child(title).child(small(detail)))
+                    .child(div().flex_1().child(title))
                     .child(
                         row()
                             .w(px(35.))
                             .h(px(20.))
                             .px(px(3.))
                             .rounded_full()
-                            .bg(rgb(if on { self.accent() } else { 0x49515e }))
+                            .bg(rgb(if on { TEXT } else { 0x45494a }))
                             .when(on, |d| d.justify_end())
                             .child(div().rounded_full().size(px(14.)).bg(rgb(if on {
                                 BG
@@ -955,18 +964,20 @@ impl Browser {
                     ),
             );
         }
-        body.child(small("Changes are saved automatically.").mt_3())
-            .into_any_element()
+        body.into_any_element()
     }
     fn overlay(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
+        if matches!(a, Palette | Location) {
+            return self.picker(a, w, cx);
+        }
         let mut panel = col()
-            .w(px(if a == Palette { 484. } else { 438. }))
+            .w(px(408.))
             .p_4()
             .gap_3()
             .bg(rgb(BAR))
             .border_1()
-            .border_color(rgb(0x424853))
-            .rounded_xl()
+            .border_color(rgb(0x383b3c))
+            .rounded_lg()
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
@@ -987,7 +998,7 @@ impl Browser {
             );
         match a {
             Settings => panel = panel.child(self.preferences(w, cx)),
-            Palette => panel = panel.child(self.palette(w, cx)),
+
             Info => {
                 if let Some(e) = self
                     .tab()
@@ -1063,10 +1074,189 @@ impl Browser {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x05070b88))
+            .bg(rgba(0x05070738))
             .flex()
             .items_center()
             .justify_center()
             .child(panel)
+    }
+}
+impl Browser {
+    fn picker(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
+        let location = a == Location;
+        let width = (f32::from(w.viewport_size().width) * 0.85).min(760.);
+        let height = (f32::from(w.viewport_size().height) * 0.76).min(554.);
+        let mut top = row()
+            .h(px(40.))
+            .px_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(0x1b1d1e));
+        top = if location {
+            top.child(folder(15.))
+        } else {
+            top.child(icon("search", 16., SOFT))
+        };
+        top = top.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&self.input).appearance(false)),
+        );
+        if location {
+            top = top.child(button().child(icon("arrow-up", 16., SOFT)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, w, cx| {
+                    let p = PathBuf::from(&s.query);
+                    if let Some(p) = p.parent() {
+                        s.set_location(p.to_owned(), w, cx)
+                    }
+                }),
+            ));
+        }
+        top = top.child(div().w(px(1.)).h(px(17.)).bg(rgb(LINE))).child(
+            button().child(icon("x", 15., SOFT)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
+            ),
+        );
+        let mut panel = col()
+            .w(px(width))
+            .rounded(px(10.))
+            .overflow_hidden()
+            .bg(rgb(0x191b1c))
+            .border_1()
+            .border_color(rgb(0x383b3c))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
+            .child(top);
+        let actions = if location {
+            vec![]
+        } else {
+            self.matches()
+                .into_iter()
+                .map(|a| (a, self.available(a)))
+                .collect::<Vec<_>>()
+        };
+        let dirs = self.suggestions.clone();
+        let n = if location { dirs.len() } else { actions.len() };
+        let active = self.highlight;
+        let entity = cx.weak_entity();
+        let query = self.query.clone();
+        let accent = self.accent();
+        let tint = self.tint();
+        if n > 0 {
+            let list = uniform_list("picker", n, move |range, _, _| {
+                range
+                    .map(|i| {
+                        let view = entity.clone();
+                        let on = active == i;
+                        let mut line = row()
+                            .w(px(width - 20.))
+                            .px_2()
+                            .gap_2()
+                            .h(px(if location { 28. } else { 45. }))
+                            .border_b_1()
+                            .border_color(rgb(0x212324))
+                            .cursor_pointer()
+                            .when(on, |d| {
+                                d.bg(rgb(accent)).rounded(px(3.)).text_color(rgb(0xffffff))
+                            })
+                            .when(!on, |d| d.hover(|d| d.bg(tint).rounded(px(3.))));
+                        if location {
+                            let p = dirs[i].clone();
+                            return line
+                                .child(folder(14.))
+                                .child(div().flex_1().truncate().child(label(&p)))
+                                .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
+                                    let _ = view.update(cx, |s, cx| {
+                                        s.choose_dir(p.clone(), ev.modifiers.control, w, cx)
+                                    });
+                                });
+                        }
+                        let (act, enabled) = actions[i];
+                        let (group, detail) = act.details();
+                        let fg = if on { 0xe3f6ff } else { 0xa1a6a7 };
+                        line = line
+                            .when(!enabled, |d| d.opacity(0.43).cursor_default())
+                            .child(
+                                row()
+                                    .w(px(104.))
+                                    .gap_2()
+                                    .child(icon(act.icon(), 15., fg))
+                                    .child(small(group).text_color(rgb(fg)).flex_1())
+                                    .child(icon("chevron-right", 13., fg)),
+                            )
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .gap(px(2.))
+                                    .child(div().truncate().child(marked(act.name(), &query, on)))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(fg))
+                                            .child(marked(detail, &query, on)),
+                                    ),
+                            )
+                            .child(cap(key_label(act)));
+                        if enabled {
+                            line = line.on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                                let _ = view.update(cx, |s, cx| s.run(act, w, cx));
+                            })
+                        }
+                        line
+                    })
+                    .collect()
+            })
+            .track_scroll(&self.menu_scroll)
+            .size_full();
+            panel = panel.child(
+                div()
+                    .relative()
+                    .pl(px(5.))
+                    .py(px(5.))
+                    .h(px(height - 73.))
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.menu_scroll)),
+            );
+        } else {
+            panel = panel.child(div().p_4().child(small(if location {
+                "No matching folders"
+            } else {
+                "No matching commands"
+            })))
+        }
+        let mut bottom = row()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .h(px(32.))
+            .justify_center()
+            .gap_1();
+        for (key, desc) in [
+            ("↑ ↓", "Navigate"),
+            ("Enter", if location { "Open" } else { "Run" }),
+            ("Tab", "Expand"),
+            ("Ctrl+Enter", "Other pane"),
+            ("Esc", "Dismiss"),
+        ] {
+            if (!location || width < 535.) && matches!(key, "Tab" | "Ctrl+Enter") {
+                continue;
+            }
+            bottom = bottom
+                .child(cap(key))
+                .child(small(desc).text_size(px(11.)).mr_2());
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x00000021))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel.child(bottom))
     }
 }

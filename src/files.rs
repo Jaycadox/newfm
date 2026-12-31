@@ -17,7 +17,7 @@ pub enum Sort {
     Modified,
     Kind,
 }
-#[derive(Default, Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
     pub hidden: bool,
@@ -314,5 +314,22 @@ mod tests {
         copy_new(&d.join(".link"), &d.join("link"))?;
         assert!(d.join("link").is_symlink());
         Ok(())
+    }
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            hidden: true,
+            grid: false,
+            compact: false,
+            single: false,
+            no_previews: false,
+            no_sidebar: false,
+            large: false,
+            bookmarks: vec![],
+            accent: 0,
+            sort: Sort::Name,
+            reverse: false,
+        }
     }
 }
