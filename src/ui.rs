@@ -560,10 +560,55 @@ impl Browser {
         }
         header
     }
+    fn name_editor(&self, view: WeakEntity<Self>) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .bg(rgb(0x101213))
+            .border_1()
+            .border_color(rgb(self.accent()))
+            .rounded(px(3.))
+            .on_mouse_down_out(move |_, w, cx| {
+                let _ = view.update(cx, |s, cx| {
+                    if matches!(s.dialog, Some(File | Folder | Rename)) {
+                        s.dismiss(w, cx)
+                    }
+                });
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(Input::new(&self.input).appearance(false))
+    }
     fn item(&self, i: usize, j: usize, width: f32, entity: WeakEntity<Self>) -> Div {
         let t = self.panes[i].tab();
         let e = t.entry(j);
         let selected = t.selection.contains(&e.path);
+        let edit = if self.active == i {
+            self.rename_indices.get(&e.path).copied()
+        } else {
+            None
+        };
+        if edit.is_some() && self.rename_items.len() == 1 {
+            let mut editor = row().flex_1().h_full().px_2().gap_2().bg(self.tint());
+            if t.grid {
+                editor = editor
+                    .flex_col()
+                    .justify_center()
+                    .child(self.file_icon(e, 48.))
+                    .child(div().w_full().child(self.name_editor(entity)))
+            } else {
+                editor = editor
+                    .child(self.file_icon(e, 18.))
+                    .child(self.name_editor(entity))
+            }
+            return editor;
+        }
+        let filename = if let Some(index) = edit {
+            batch_target(&e.path, e.dir, index, &self.query)
+                .map(|dst| format!("{}   →   {}", e.name, label(&dst)))
+                .unwrap_or_else(|err| err.to_string())
+        } else {
+            e.name.clone()
+        };
         let mut cell = div()
             .min_w_0()
             .flex_1()
@@ -665,13 +710,7 @@ impl Browser {
                         .justify_center()
                         .child(visual),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_center()
-                        .child(e.name.clone()),
-                )
+                .child(div().w_full().truncate().text_center().child(filename))
                 .child(small(if e.dir { "Folder".into() } else { e.bytes() }))
         } else {
             let visual = match thumb {
@@ -696,7 +735,7 @@ impl Browser {
                                 .flex_shrink_0()
                                 .child(visual),
                         )
-                        .child(div().truncate().child(e.name.clone())),
+                        .child(div().truncate().child(filename)),
                 )
                 .when(width >= 560., |d| {
                     d.child(
@@ -793,6 +832,29 @@ impl Browser {
             );
         if !t.grid {
             d = d.child(self.header(i, w, cx))
+        }
+        if self.active == i
+            && (matches!(self.dialog, Some(File | Folder)) || self.rename_items.len() > 1)
+        {
+            let action = self.dialog.unwrap();
+            d = d.child(
+                row()
+                    .h(px(34.))
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_2()
+                    .bg(self.tint())
+                    .child(if action == Folder {
+                        folder(18.).into_any_element()
+                    } else {
+                        icon(if action == Rename { "pencil" } else { "file" }, 17., SOFT)
+                            .into_any_element()
+                    })
+                    .child(self.name_editor(cx.weak_entity()))
+                    .when(action == Rename && width > 440., |d| {
+                        d.child(small("{n} number   {name} stem"))
+                    }),
+            );
         }
         if n == 0 {
             let msg = t.error.clone().unwrap_or_else(|| {
@@ -1053,7 +1115,9 @@ impl Render for Browser {
                     ),
             );
         }
-        if let Some(a) = self.dialog {
+        if let Some(a) = self.dialog
+            && !matches!(a, Rename | File | Folder)
+        {
             root = root.child(self.overlay(a, w, cx))
         }
         root
@@ -1108,11 +1172,14 @@ impl Browser {
         let s = &self.settings;
         let mut body = col()
             .id("settings")
+            .p_2()
             .overflow_y_scroll()
             .max_h(px(f32::from(w.viewport_size().height) - 130.));
         let mut colors = row()
             .gap_2()
-            .h(px(45.))
+            .h(px(40.))
+            .px_2()
+            .child(icon("settings", 16., SOFT))
             .child(div().flex_1().child("Accent color"));
         for (i, c) in ACCENTS.into_iter().enumerate() {
             colors = colors.child(
@@ -1131,11 +1198,6 @@ impl Browser {
             );
         }
         let query = self.query.to_lowercase();
-        body = body.child(
-            Input::new(&self.input)
-                .cleanable(true)
-                .prefix(icon("search", 15., SOFT)),
-        );
         if "accent color".contains(&query) {
             body = body.child(colors)
         }
@@ -1171,27 +1233,38 @@ impl Browser {
             }
             body = body.child(
                 row()
-                    .h(px(37.))
+                    .h(px(40.))
+                    .px_2()
+                    .gap_2()
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .cursor_pointer()
                     .id(("preference", i))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .child(div().flex_1().child(title))
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .child(icon(
+                        [
+                            "list",
+                            "file-image",
+                            "grid-2x2",
+                            "eye",
+                            "corner-down-right",
+                            "panel-left",
+                        ][i],
+                        16.,
+                        SOFT,
+                    ))
+                    .child(div().flex_1().child(marked(title, &self.query, false)))
                     .child(
                         row()
-                            .w(px(35.))
-                            .h(px(20.))
-                            .px(px(3.))
-                            .rounded_full()
-                            .bg(rgb(if on { TEXT } else { 0x45494a }))
-                            .when(on, |d| d.justify_end())
-                            .child(div().rounded_full().size(px(14.)).bg(rgb(if on {
-                                BG
-                            } else {
-                                TEXT
-                            }))),
+                            .size(px(16.))
+                            .justify_center()
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(rgb(if on { self.accent() } else { 0x55595a }))
+                            .when(on, |d| {
+                                d.bg(rgb(self.accent())).child(icon("check", 14., TEXT))
+                            }),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1241,108 +1314,62 @@ impl Browser {
                     ),
             );
         }
-        if matches!(a, Palette | Location) {
+        if matches!(a, Palette | Location | Settings) {
             return self.picker(a, w, cx);
         }
-        let mut panel = col()
-            .w(px(408.))
-            .p_4()
-            .gap_3()
-            .bg(rgb(BAR))
+        let n = self.tab().selection.len();
+        let title = if n == 1 {
+            format!("Move “{}” to trash?", label(&self.selected()[0]))
+        } else {
+            format!("Move {n} items to trash?")
+        };
+        let panel = col()
+            .w(px(430.))
+            .overflow_hidden()
+            .rounded(px(9.))
+            .bg(rgb(0x191b1c))
             .border_1()
             .border_color(rgb(0x383b3c))
-            .rounded_lg()
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
                 row()
+                    .h(px(42.))
+                    .px_3()
                     .gap_2()
-                    .child(icon(a.icon(), 18., self.accent()))
+                    .child(icon("trash-2", 16., 0xff897a))
+                    .child(div().truncate().child(title)),
+            )
+            .child(
+                row()
+                    .h(px(36.))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .px_2()
+                    .gap_2()
+                    .justify_end()
                     .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
-                            .child(a.name()),
-                    )
-                    .child(
-                        button("dismiss-dialog")
-                            .child(icon("x", 16., SOFT))
+                        button("cancel")
+                            .w_auto()
+                            .px_2()
+                            .child("Cancel")
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
                             ),
+                    )
+                    .child(
+                        button("trash")
+                            .w_auto()
+                            .px_2()
+                            .text_color(rgb(0xff897a))
+                            .child("Move to trash")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, w, cx| s.submit(w, cx)),
+                            ),
                     ),
             );
-        match a {
-            Settings => panel = panel.child(self.preferences(w, cx)),
-
-            _ => {
-                let submit_label = match a {
-                    Trash => "Move to trash",
-                    Location => "Go",
-                    Filter => "Apply",
-                    Rename => "Rename",
-                    _ => "Create",
-                };
-                if a == Trash {
-                    panel = panel.child(div().child(format!(
-                        "Move {} selected item(s) to the trash?",
-                        self.tab().selection.len()
-                    )))
-                } else {
-                    panel = panel.child(Input::new(&self.input).cleanable(true))
-                }
-                if a == Rename && self.rename_items.len() > 1 {
-                    panel = panel.child(small(format!(
-                        "{} items    ·    {{n}}  number    ·    {{name}}  original stem",
-                        self.rename_items.len()
-                    )));
-                    for (i, (src, dir)) in self.rename_items.iter().take(5).enumerate() {
-                        let target = batch_target(src, *dir, i, &self.query)
-                            .map(|p| label(&p))
-                            .unwrap_or_else(|e| e.to_string());
-                        panel = panel.child(
-                            row()
-                                .gap_2()
-                                .child(small(label(src)).flex_1())
-                                .child(icon("arrow-right", 14., SOFT))
-                                .child(div().flex_1().truncate().child(target)),
-                        );
-                    }
-                }
-                panel = panel.child(
-                    row()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            button("cancel")
-                                .w_auto()
-                                .px_3()
-                                .child("Cancel")
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                                ),
-                        )
-                        .child(
-                            row()
-                                .h(px(31.))
-                                .px_3()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .text_color(rgb(BG))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .bg(rgb(if a == Trash { 0xff897a } else { self.accent() }))
-                                .child(submit_label)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, w, cx| s.submit(w, cx)),
-                                ),
-                        ),
-                );
-            }
-        }
         div()
             .absolute()
             .inset_0()
@@ -1410,6 +1437,17 @@ impl Browser {
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(top);
+        if a == Settings {
+            return div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x00000021))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(panel.w(px(width.min(560.))).child(self.preferences(w, cx)));
+        }
         let actions = if location {
             vec![]
         } else {

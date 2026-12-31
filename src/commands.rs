@@ -97,6 +97,7 @@ impl Browser {
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
+        self.rename_indices.clear();
         self.rename_items.clear();
         self.context_at = None;
         self.focus.focus(w, cx);
@@ -122,6 +123,8 @@ impl Browser {
                         Palette => "Command palette…",
                         Filter => "Search this folder…",
                         Location => "Folder or file path",
+                        File => "New file",
+                        Folder => "New folder",
                         _ => "Name",
                     },
                     w,
@@ -430,7 +433,24 @@ impl Browser {
                             .filter(|e| t.selection.contains(&e.path))
                             .map(|e| (e.path.clone(), e.dir))
                             .collect();
+                        self.rename_indices = self
+                            .rename_items
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (p, _))| (p.clone(), i))
+                            .collect();
                         if self.rename_items.len() == 1 {
+                            let t = self.tab();
+                            if let Some(j) = t
+                                .ids
+                                .iter()
+                                .position(|&i| t.data[i].path == self.rename_items[0].0)
+                            {
+                                t.scroll.scroll_to_item(
+                                    j / self.columns(w, self.active),
+                                    ScrollStrategy::Nearest,
+                                );
+                            }
                             label(&self.rename_items[0].0)
                         } else {
                             "{n} - {name}".into()
