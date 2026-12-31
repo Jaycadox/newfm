@@ -1,0 +1,57 @@
+# Keep a real subdirectory alongside a virtual path and verify that the
+# projection never leaks to disk, including after navigating back out.
+export XDG_CONFIG_HOME="$tmp/create-config"
+project="$HOME/Create"
+mkdir -p "$project/src" "$XDG_CONFIG_HOME/newfm"
+touch "$project"/{app.js,notes.txt} "$project/src/real.rs"
+printf '{"folder_layout":"Vertical","compact":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+"$app" "$project" >"$tmp/create-log" 2>&1 &
+pid=$!
+sleep .9
+create_keys() { wtype -k Shift_L -s 100 "$@" -s 320; }
+create_keys -M ctrl -k n -m ctrl -s 160 -d 15 "src/"
+grim create-src.png
+create_keys -d 15 "new.rs"
+grim create-nested.png
+printf 'untouched' > "$project/src/new.rs"
+sleep .5
+create_keys -k Return
+grim create-conflict.png
+test "$(cat "$project/src/new.rs")" = untouched
+rm "$project/src/new.rs"
+sleep .5
+grim create-resolved.png
+create_keys -M ctrl -k a -m ctrl -d 15 "a/b/c/x.txt"
+grim create-virtual.png
+test ! -e "$project/a"
+create_keys -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace
+grim create-back.png
+create_keys -k Escape
+test ! -e "$project/a"
+create_keys -M ctrl -k n -m ctrl -s 120 -d 10 "src/lib/test.rs" -k Return -s 400
+grim create-done.png
+test -f "$project/src/lib/test.rs"
+create_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$project/src/lib/test.rs"
+create_keys -M ctrl -k n -m ctrl -s 160 -d 10 "folder/" -k Return
+test -d "$project/src/lib/folder"
+create_keys -M ctrl -k 2 -m ctrl -s 220 -M ctrl -k n -m ctrl -s 140 -d 20 "second.py"
+grim create-grid.png
+create_keys -k Return
+test -f "$project/src/lib/second.py"
+kill "$pid"; wait "$pid" || true
+pid=
+python - <<'PY'
+from PIL import Image
+def shot(name):
+    return Image.open("create-"+name+".png").convert("RGB")
+def rows(name, x):
+    im = shot(name)
+    return [y for y in range(65, 200) if im.getpixel((x,y)) == (14,57,72)]
+# Sample the padding inside the draft. It must occupy just one compact row.
+for name, x in [('src',208),('nested',800),('virtual',800),('back',208)]:
+    assert 20 <= len(rows(name,x)) <= 23, name
+def red(name):
+    return sum(r>210 and r>g+60 and r>b+60 for r,g,b in shot(name).crop((870,65,1355,96)).getdata())
+assert red('conflict') > red('resolved') + 10
+PY
