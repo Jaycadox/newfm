@@ -50,6 +50,13 @@ commands! {
 }
 use Cmd::*;
 impl Browser {
+    pub fn new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let grid = self.tab().grid;
+        let pane = &mut self.panes[self.active];
+        pane.tabs.push(Tab::new(path, grid));
+        pane.current = pane.tabs.len() - 1;
+        self.load(self.active, true, cx)
+    }
     pub fn matches(&self) -> Vec<Cmd> {
         let mut matcher = Matcher::new(Config::DEFAULT);
         let pat = Pattern::parse(&self.query, CaseMatching::Ignore, Normalization::Smart);
@@ -258,12 +265,7 @@ impl Browser {
                     self.active = 1 - idx
                 }
             }
-            NewTab => {
-                let pane = &mut self.panes[idx];
-                pane.tabs.push(Tab::new(dir, grid));
-                pane.current = pane.tabs.len() - 1;
-                self.load(idx, true, cx)
-            }
+            NewTab => self.new_tab(dir, cx),
             Close => {
                 let pane = &mut self.panes[idx];
                 if pane.tabs.len() > 1 {

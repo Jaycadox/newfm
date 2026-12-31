@@ -5,6 +5,7 @@ tmp=$(mktemp -d)
 cleanup() {
   if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi
   if [[ -n ${compositor:-} ]]; then kill "$compositor" 2>/dev/null || true; fi
+  if [[ -n ${pointer:-} ]]; then kill "$pointer" 2>/dev/null || true; fi
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -16,6 +17,15 @@ compositor=$!
 for _ in {1..100}; do [[ -S $tmp/wayland-1 ]] && break; sleep .05; done
 export WAYLAND_DISPLAY=wayland-1
 [[ -S $tmp/wayland-1 ]] || { cat "$tmp/sway.log"; exit 1; }
+proto=(~/.cargo/registry/src/*/wayland-protocols-wlr-*/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml)
+wayland-scanner client-header "${proto[0]}" "$tmp/pointer.h"
+wayland-scanner private-code "${proto[0]}" "$tmp/wlr.c"
+cc -I"$tmp" scripts/pointer.c "$tmp/wlr.c" -lwayland-client -o "$tmp/pointer"
+mkfifo "$tmp/mouse"
+exec 3<>"$tmp/mouse"
+"$tmp/pointer" <"$tmp/mouse" &
+pointer=$!
+sleep .2
 export HOME=$tmp/Home
 mkdir -p "$HOME"/{Documents,Downloads,Pictures,Music,Desktop,Videos,Projects,Public}
 for file in .hidden Notes.txt Report.pdf Cargo.toml map.json Sample.mp4 Album.flac Archive.zip; do touch "$HOME/$file"; done
@@ -47,6 +57,20 @@ wait "$keys"
 grim transfer.png
 cat "$tmp/log"
 [[ -f $HOME/Documents/transfer.txt && -f $HOME/Pictures/transfer.txt ]] || { echo "Path picker or split-pane copy failed" >&2; exit 1; }
+# Copy an image from the first grid tile to the empty area of the details pane.
+move_cursor() { echo "$1 $2 -1" >&3; sleep .13; }
+move_cursor 868 120
+echo "868 120 1" >&3
+sleep .15
+move_cursor 845 130
+move_cursor 750 180
+move_cursor 480 255
+grim drag.png
+echo "480 255 0" >&3
+sleep .6
+grim drop.png
+cat "$tmp/log"
+cmp "$HOME/Pictures/orange.png" "$HOME/Documents/orange.png"
 kill "$pid"; wait "$pid" || true
 NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
 pid=$!

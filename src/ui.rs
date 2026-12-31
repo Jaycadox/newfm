@@ -524,8 +524,16 @@ impl Browser {
                 })
                 .border_color(rgba((self.accent() << 8) | 0xb0))
             });
+        let middle = entity.clone();
+        let target = entity.clone();
+        let dest = if e.dir { Some(e.path.clone()) } else { None };
+        let payload = Dragged(e.path.clone(), e.dir);
         let right = entity.clone();
-        cell = cell
+        let wrapper = div()
+            .flex()
+            .min_w_0()
+            .h_full()
+            .flex_1()
             .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
                 cx.stop_propagation();
                 let _ = entity.update(cx, |s, cx| {
@@ -550,12 +558,35 @@ impl Browser {
                     s.run(Palette, w, cx)
                 });
             });
+        if let Some(path) = dest {
+            let open = path.clone();
+            let tint = self.tint();
+            cell = cell
+                .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = middle.update(cx, |s, cx| {
+                        s.active = i;
+                        s.new_tab(open.clone(), cx)
+                    });
+                })
+                .drag_over::<Dragged>(move |d, _, _, _| d.bg(tint))
+                .on_drop(move |drag: &Dragged, _, cx| {
+                    cx.stop_propagation();
+                    let _ = target.update(cx, |s, cx| {
+                        s.active = i;
+                        s.operate(
+                            Operation::Paste(vec![drag.0.clone()], path.clone(), false),
+                            cx,
+                        )
+                    });
+                });
+        }
         let thumb = if !self.settings.no_previews {
             self.thumbs.get(e)
         } else {
             None
         };
-        if t.grid {
+        let content = if t.grid {
             let visual = match thumb {
                 Some(imgdata) => img(imgdata)
                     .size_full()
@@ -633,7 +664,18 @@ impl Browser {
                             .text_right(),
                     )
                 })
-        }
+        };
+        wrapper.child(
+            content
+                .id((if i == 0 { "left-entry" } else { "right-entry" }, j))
+                .on_drag(payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                .external_drag_payload(|drag: &Dragged, _, _| {
+                    Some(ExternalDragPayload::Files(FileDragPaths::new([(
+                        drag.0.clone(),
+                        drag.1,
+                    )])))
+                }),
+        )
     }
     fn pane(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let t = self.panes[i].tab();
@@ -646,6 +688,34 @@ impl Browser {
             .overflow_hidden()
             .border_l_1()
             .border_color(rgb(if i == 1 { LINE } else { BG }))
+            .on_drop(cx.listener(move |s, drag: &Dragged, _, cx| {
+                s.active = i;
+                s.operate(
+                    Operation::Paste(vec![drag.0.clone()], s.tab().path.clone(), false),
+                    cx,
+                )
+            }))
+            .on_drop(cx.listener(move |s, drag: &ExternalPaths, _, cx| {
+                s.active = i;
+                s.operate(
+                    Operation::Paste(drag.paths().to_vec(), s.tab().path.clone(), false),
+                    cx,
+                )
+            }))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(move |s, _, w, cx| {
+                    s.active = i;
+                    s.run(Back, w, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(move |s, _, w, cx| {
+                    s.active = i;
+                    s.run(Forward, w, cx)
+                }),
+            )
             .child(self.tabs(i, w, cx))
             .child(self.toolbar(i, w, cx))
             .on_mouse_down(
@@ -1257,5 +1327,22 @@ impl Browser {
             .items_center()
             .justify_center()
             .child(panel.child(bottom))
+    }
+}
+
+#[derive(Clone)]
+struct Dragged(PathBuf, bool);
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .bg(rgb(BAR))
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded_md()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .child(icon("copy", 14., TEXT))
+            .child(small(label(&self.0)).max_w(px(250.)))
     }
 }
