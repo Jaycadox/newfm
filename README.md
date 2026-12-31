@@ -114,7 +114,9 @@ Preview data, including converted PDFs, lives under `$XDG_CACHE_HOME/newfm/thumb
 
 ### Arranging panels
 
-Drag a folder, terminal or preview tab to an edge to split a pane, to the middle to group tabs, or onto a tab strip to reorder them. Drag the icon at the top left of Places to move the sidebar. The highlighted area shows the drop target. Drag a divider to resize the panels or double-click it for equal sizes.
+Drag a Places, folder, terminal or preview tab to an edge to split a pane, to the middle to group tabs, or onto a tab strip to reorder them. The highlighted area shows the drop target. Places starts as a compact tab on the left and uses the same compact width when docked on the right. Drag a divider to resize the panels or double-click to reset it.
+
+Use the chevron in a side panel to collapse its entire tab group. Click the chevron again to restore its width and active tab, or click an icon on the collapsed strip to open that tab. **Ctrl+B** toggles the Places group or brings back a closed Places tab.
 
 Tabs and the path bar use separate rows by default. Enable **Combine tabs and toolbar** in Settings to move the path and navigation controls into the tab row in wide panes. This works independently of **Folders and files**, including in custom layouts. Click an ancestor to navigate there, or click the current folder to edit the path. Drag the folder icon to move the tab. Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs in the current group.
 

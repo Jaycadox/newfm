@@ -339,15 +339,7 @@ impl Browser {
     }
     fn side_width(&self, w: &Window) -> f32 {
         if self.workspace.custom() {
-            return if self.workspace.owner(Item::Places).is_none()
-                && !self.settings.no_sidebar
-                && self.workspace.main == w.window_handle().window_id()
-                && content_bounds(w).size.width >= dp(740.)
-            {
-                units(196.)
-            } else {
-                0.
-            };
+            return 0.;
         }
         if self.settings.no_sidebar
             || content_bounds(w).size.width - px(self.inspect_width(w))
@@ -355,7 +347,7 @@ impl Browser {
         {
             0.
         } else {
-            units(196.)
+            self.workspace.places_width()
         }
     }
     fn available_width(&self, w: &Window) -> f32 {
@@ -616,6 +608,14 @@ impl Browser {
             ));
         if merged {
             strip = self.toolbar_end(strip, i, room - 440., cx)
+        }
+        if self.panes.len() == 2 && room > 320. && !(merged && self.searching(i)) {
+            let side = if i == 0 {
+                layout::Side::Left
+            } else {
+                layout::Side::Right
+            };
+            strip = strip.child(self.fold_button(Item::Files(i), i + 1, side, true, cx));
         }
         if last && !(merged && self.searching(i)) {
             strip = strip
@@ -2000,7 +2000,7 @@ impl Render for Browser {
                 }),
             );
         if (!self.full || tiled) && self.side_width(w) > 0. {
-            root = root.child(self.sidebar(w, cx))
+            root = root.child(self.places_dock(w, cx))
         }
         for i in 0..if self.full || tiled {
             0
@@ -2977,6 +2977,15 @@ impl Browser {
                     )
                     .when(!self.full, |d| {
                         d.child(self.layout_button(Item::Preview, PREVIEW, cx))
+                            .when(!compact, |d| {
+                                d.child(self.fold_button(
+                                    Item::Preview,
+                                    PREVIEW,
+                                    layout::Side::Right,
+                                    true,
+                                    cx,
+                                ))
+                            })
                     })
                     .child(
                         small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))

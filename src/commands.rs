@@ -742,10 +742,7 @@ impl Browser {
                 self.persist(cx);
                 self.reproject(cx)
             }
-            Sidebar => {
-                self.settings.no_sidebar = !self.settings.no_sidebar;
-                self.persist(cx)
-            }
+            Sidebar => self.toggle_places(w, cx),
             Select => {
                 let t = self.tab_mut();
                 t.selection = t.ids.iter().map(|&i| t.data[i].path.clone()).collect();

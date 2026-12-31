@@ -17,6 +17,39 @@ start_layout() {
     pid=$!
     sleep 1
 }
+# Places uses the same tab header from launch through docking. Both rails
+# preserve the live group, including a resized mixed tab strip.
+start_layout
+grim dock-default.png
+click_at 151 18
+grim dock-left-rail.png
+click_at 16 18
+drag_panel 50 18 1320 330
+grim dock-right.png
+drag_panel 1164 320 1030 320
+wtype -k Shift_L -s 120 -M ctrl -k t -m ctrl -s 300
+drag_panel 160 18 1190 410
+grim dock-group.png
+click_at 1314 18
+grim dock-group-rail.png
+click_at 1344 18
+grim dock-group-back.png
+wtype -k Shift_L -s 120 -M ctrl -k b -m ctrl -s 250
+click_at 1344 48
+grim dock-places-back.png
+python - <<'PY'
+from PIL import Image
+def frame(name):
+    return Image.open('dock-'+name+'.png').convert('RGB')
+for name,x in [('default',195),('left-rail',31),('right',1164),('group',1030),
+               ('group-rail',1328),('group-back',1030),('places-back',1030)]:
+    im=frame(name)
+    assert all(im.getpixel((x,y))==(52,55,56) for y in (90,300,650)), name
+assert frame('group').crop((1040,40,1290,128)).tobytes()==frame('group-back').crop((1040,40,1290,128)).tobytes()
+assert frame('places-back').crop((1040,40,1290,128)).tobytes()!=frame('group').crop((1040,40,1290,128)).tobytes()
+PY
+kill "$pid"; wait "$pid" || true
+
 start_layout
 click_at 304 78
 wtype -k Shift_L -s 120 -k space -s 350
@@ -37,7 +70,7 @@ click_at 1200 204
 sleep .75
 grim layout-float.png
 swaymsg -t get_tree | grep 'NewFM — Preview' >/dev/null
-click_at 426 106
+click_at 530 106
 sleep .45
 grim layout-linked.png
 swaymsg -q '[title="NewFM — Preview"] kill'

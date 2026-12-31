@@ -285,49 +285,8 @@ impl Browser {
                 s.reorder_sidebar(&drag.key, &key, cx)
             }))
     }
-    pub(super) fn sidebar(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let tile = self.workspace.rect(w, Item::Places);
-        let side = col()
-            .id("sidebar")
-            .w(px(tile.map_or_else(|| self.side_width(w), |r| r.w)))
-            .h_full()
-            .bg(rgb(palette().side))
-            .border_r_1()
-            .border_color(rgb(palette().line))
-            .flex_shrink_0()
-            .when(tile.is_none(), |d| {
-                d.child(
-                    strip()
-                        .px_2()
-                        .pl(px(units(8.) + chrome::space(w, cx, true)))
-                        .child(
-                            button("drag-places")
-                                .child(icon("panels-top-left", 16., palette().soft))
-                                .cursor(CursorStyle::OpenHand)
-                                .tooltip(|w, cx| {
-                                    gpui::component::tooltip::Tooltip::new(
-                                        "Drag Places to dock · right-click for layout",
-                                    )
-                                    .build(w, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, e: &MouseDownEvent, _, _| {
-                                        s.workspace.begin(Item::Places, e.position)
-                                    }),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                                        s.workspace.popup(Item::Places, e.position, w);
-                                        cx.notify()
-                                    }),
-                                ),
-                        )
-                        .child(chrome::drag_area(div().flex_1(), w, cx))
-                        .child(self.tool(Sidebar, self.active, cx)),
-                )
-            });
+    pub(super) fn sidebar(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let side = col().id("sidebar").size_full().bg(rgb(palette().side));
         let mut places = col()
             .id("places")
             .on_drag_move(cx.listener(|s, e: &DragMoveEvent<SidebarDrag>, w, cx| {

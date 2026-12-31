@@ -2,7 +2,7 @@ use super::*;
 use crate::layout::{
     Divider, Group,
     Item::{self, *},
-    Node, Rect, Side,
+    Node, PLACES_WIDTH, RAIL_WIDTH, Rect, Side,
 };
 use std::collections::HashMap;
 
@@ -18,6 +18,8 @@ pub struct Workspace {
     pub input_window: Option<WindowId>,
     pub follow: Option<usize>,
     last_shell: Option<usize>,
+    places_strip: ScrollHandle,
+    places_folded: bool,
 }
 impl Workspace {
     pub fn new(w: &Window) -> Self {
@@ -33,7 +35,17 @@ impl Workspace {
             input_window: None,
             follow: None,
             last_shell: None,
+            places_strip: ScrollHandle::new(),
+            places_folded: false,
         }
+    }
+    pub(super) fn places_width(&self) -> f32 {
+        units(if self.places_folded {
+            RAIL_WIDTH
+        } else {
+            PLACES_WIDTH
+        })
+        .round()
     }
     pub fn custom(&self) -> bool {
         !self.roots.is_empty()
@@ -42,7 +54,7 @@ impl Workspace {
         self.groups
             .get(&w.window_handle().window_id())?
             .iter()
-            .find(|g| g.active == item)
+            .find(|g| !g.collapsed && g.active == item)
             .map(|g| g.rect)
     }
     pub fn visible(&self, w: &Window, i: usize) -> bool {
@@ -85,7 +97,7 @@ impl Workspace {
     }
     fn neighbor(&self, w: &Window, item: Item) -> Option<Item> {
         let groups = self.groups.get(&w.window_handle().window_id())?;
-        let group = groups.iter().find(|g| g.active == item)?;
+        let group = groups.iter().find(|g| !g.collapsed && g.active == item)?;
         let pos = group.tabs.iter().position(|&t| t == item)?;
         group
             .tabs
@@ -127,6 +139,7 @@ fn close_surface(id: WindowId, cx: &mut Context<Browser>) {
 }
 #[derive(Clone, Copy)]
 enum Action {
+    ShowPlaces,
     AddFile(Side),
     AddShell(Side),
     Inspector,
@@ -155,7 +168,7 @@ impl Browser {
                 self.panes.push(Pane::with_tabs(vec![tab], 0));
             }
             items.insert(cur, Files(i));
-            nodes.push(Node::Tabs(items, Files(i)));
+            nodes.push(Node::Tabs(items, Files(i), false));
         }
         let mut root = nodes.remove(0);
         for n in nodes {
@@ -176,7 +189,7 @@ impl Browser {
                 .filter(|(id, s)| s.revealed && (!self.dock.panes.contains(id) || **id == first))
                 .map(|(&id, _)| Shell(id))
                 .collect();
-            let mut term = Node::Tabs(tabs, Shell(first));
+            let mut term = Node::Tabs(tabs, Shell(first), false);
             if let Some(&second) = self.dock.panes.get(1) {
                 term.split(
                     Node::one(Shell(second)),
@@ -191,17 +204,15 @@ impl Browser {
             );
             self.workspace.last_shell = Some(self.dock.active);
         }
+        if !self.settings.no_sidebar {
+            root.split(Node::one(Places), Side::Left, 0.5);
+            root.fold(
+                Places,
+                self.workspace.places_folded || self.side_width(w) == 0.,
+            );
+        }
         self.workspace.roots.insert(self.workspace.main, root);
         self.watch_visible();
-    }
-    fn enable_tab(&mut self, item: Item, w: &Window) {
-        self.customize(w);
-        if item == Places && self.workspace.owner(Places).is_none() {
-            let share = units(196.) / f32::from(content_bounds(w).size.width).max(1.);
-            if let Some(root) = self.workspace.roots.get_mut(&self.workspace.main) {
-                root.split(Node::one(Places), Side::Left, share);
-            }
-        }
     }
     pub fn layout_sync(&mut self, w: &Window, cx: &mut Context<Self>) {
         if !self.workspace.custom() {
@@ -245,6 +256,12 @@ impl Browser {
             self.load(i, true, cx);
         }
         let ws = &mut self.workspace;
+        if !self.settings.no_sidebar && ws.owner(Places).is_none() {
+            ws.roots
+                .get_mut(&ws.main)
+                .unwrap()
+                .split(Node::one(Places), Side::Left, 0.5);
+        }
         if self.inspector_dir.is_some() && ws.owner(Preview).is_none() {
             ws.add(Files(self.active), Preview, self.settings.preview_side);
         }
@@ -299,7 +316,7 @@ impl Browser {
         let Some(root) = self.workspace.roots.get_mut(&w.window_handle().window_id()) else {
             return;
         };
-        if let Some(Node::Tabs(t, a)) = root.group(from) {
+        if let Some(Node::Tabs(t, a, _)) = root.group(from) {
             let i = t.iter().position(|x| x == a).unwrap_or(0);
             let next = t[(i + if back { t.len() - 1 } else { 1 }) % t.len()];
             self.layout_select(next, w, cx)
@@ -310,7 +327,11 @@ impl Browser {
         match item {
             Shell(id) => self.close_terminal(id, w, cx),
             Preview => self.close_preview(w, cx),
-            Places => self.run(Sidebar, w, cx),
+            Places => {
+                self.settings.no_sidebar = true;
+                self.workspace.places_folded = false;
+                self.persist(cx);
+            }
             Files(i) if self.panes.len() > 1 => {
                 self.workspace.discard(|v| v != item, cx);
                 for root in self.workspace.roots.values_mut() {
@@ -454,7 +475,9 @@ impl Browser {
             if self.workspace.active_here(w, Shell(self.dock.active)) {
                 return;
             }
-            groups.iter().find(|g| matches!(g.active, Shell(_)))
+            groups
+                .iter()
+                .find(|g| !g.collapsed && matches!(g.active, Shell(_)))
         } else if self.preview_focus.is_focused(w) {
             if self.workspace.active_here(w, Preview) {
                 return;
@@ -464,9 +487,11 @@ impl Browser {
             if self.workspace.active_here(w, Files(self.active)) {
                 return;
             }
-            groups.iter().find(|g| matches!(g.active, Files(_)))
+            groups
+                .iter()
+                .find(|g| !g.collapsed && matches!(g.active, Files(_)))
         };
-        if let Some(g) = target.or_else(|| groups.first()) {
+        if let Some(g) = target.or_else(|| groups.iter().find(|g| !g.collapsed)) {
             let item = g.active;
             self.layout_select(item, w, cx)
         }
@@ -547,7 +572,6 @@ impl Browser {
     pub(super) fn arrange(&mut self, w: &Window) -> Vec<Divider> {
         let id = w.window_handle().window_id();
         let b = content_bounds(w);
-        let x = self.side_width(w);
         let mut groups = vec![];
         let mut divs = vec![];
         if let Some(root) = self.workspace.roots.get(&id) {
@@ -565,9 +589,9 @@ impl Browser {
             };
             root.arrange(
                 Rect {
-                    x,
+                    x: 0.,
                     y: 0.,
-                    w: (f32::from(b.size.width) - x).max(1.),
+                    w: f32::from(b.size.width).max(1.),
                     h: f32::from(b.size.height).max(1.),
                 },
                 &mut vec![],
@@ -667,7 +691,12 @@ impl Browser {
         } else {
             0.
         };
-        let space = (g.rect.w - right - left) / units(1.);
+        let space = (g.rect.w - right - left) / units(1.) - if g.side.is_some() { 27. } else { 0. };
+        let strip_handle = if self.workspace.custom() {
+            &self.workspace.strips[&w.window_handle().window_id()][k]
+        } else {
+            &self.workspace.places_strip
+        };
         let controls = match item {
             Files(_) if space > 380. => 108.,
             Files(_) if space > 305. => 81.,
@@ -679,7 +708,7 @@ impl Browser {
         let room = (space - controls - 54. - if merged { 450. } else { 0. }).max(74.);
         let mut tabs = row()
             .id(("tile-tabs", k))
-            .track_scroll(&self.workspace.strips[&w.window_handle().window_id()][k])
+            .track_scroll(strip_handle)
             .h_full()
             .flex_1()
             .overflow_x_scroll()
@@ -820,12 +849,7 @@ impl Browser {
                 .child(self.tool(Up, i, cx));
         }
         bar = bar
-            .child(self.viewport(
-                Surface::Tabs(k),
-                Some(&self.workspace.strips[&w.window_handle().window_id()][k]),
-                tabs,
-                cx,
-            ))
+            .child(self.viewport(Surface::Tabs(k), Some(strip_handle), tabs, cx))
             .child(chrome::drag_area(div().w(dp(16.)).flex_shrink_0(), w, cx));
         match item {
             Files(i) => {
@@ -899,7 +923,211 @@ impl Browser {
                 }
             }
         }
+        if let Some(side) = g.side {
+            bar = bar.child(self.fold_button(g.active, k, side, !g.collapsed, cx));
+        }
         bar.child(self.layout_button(item, k, cx))
+    }
+    pub fn toggle_places(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.no_sidebar {
+            self.settings.no_sidebar = false;
+            self.workspace.places_folded = false;
+            self.persist(cx);
+        } else if !self.workspace.custom() {
+            self.workspace.places_folded = !self.workspace.places_folded;
+        } else if let Some(id) = self.workspace.owner(Places) {
+            if id != w.window_handle().window_id() {
+                self.focus_in_window(id, Places, cx);
+            } else if let Some(g) = self
+                .workspace
+                .groups
+                .get(&id)
+                .and_then(|v| v.iter().find(|g| g.tabs.contains(&Places)))
+            {
+                if g.side.is_some() {
+                    self.set_folded(g.active, !g.collapsed, w, cx);
+                } else if g.active != Places {
+                    self.layout_select(Places, w, cx);
+                } else {
+                    self.layout_close(Places, w, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+    fn set_folded(&mut self, item: Item, fold: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if item != Places && !self.workspace.custom() {
+            self.customize(w);
+        }
+        if let Some(root) = self.workspace.roots.get_mut(&w.window_handle().window_id()) {
+            root.fold(item, fold);
+        } else {
+            self.workspace.places_folded = fold;
+        }
+        if fold {
+            let next = self
+                .workspace
+                .groups
+                .get(&w.window_handle().window_id())
+                .and_then(|groups| {
+                    groups
+                        .iter()
+                        .find(|g| !g.collapsed && g.active != item && matches!(g.active, Files(_)))
+                })
+                .map(|g| g.active);
+            if let Some(next) = next {
+                self.layout_select(next, w, cx);
+            } else {
+                self.focus.focus(w, cx);
+            }
+        } else {
+            self.layout_select(item, w, cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn fold_button(
+        &self,
+        item: Item,
+        k: usize,
+        side: Side,
+        fold: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let glyph = if (side == Side::Left) == fold {
+            "chevron-left"
+        } else {
+            "chevron-right"
+        };
+        button(("fold-panel", k))
+            .child(icon(glyph, 18., palette().soft))
+            .tooltip(move |w, cx| {
+                gpui::component::tooltip::Tooltip::new(if fold {
+                    "Collapse tab group"
+                } else {
+                    "Expand tab group"
+                })
+                .build(w, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.set_folded(item, fold, w, cx);
+                }),
+            )
+    }
+    fn rail(&self, g: &Group, k: usize, w: &Window, cx: &Context<Self>) -> Div {
+        let side = g.side.unwrap();
+        let mut rail = col()
+            .items_center()
+            .bg(rgb(palette().bar))
+            .overflow_hidden()
+            .when(side == Side::Left, |d| d.border_r_1())
+            .when(side == Side::Right, |d| d.border_l_1())
+            .border_color(rgb(palette().line));
+        if g.rect.y == 0.
+            && (g.rect.x == 0. && chrome::space(w, cx, true) > 0.
+                || g.rect.x + g.rect.w >= f32::from(content_bounds(w).size.width) - 1.
+                    && chrome::space(w, cx, false) > 0.)
+        {
+            rail = rail.pt(dp(35.));
+        }
+        rail = rail.child(strip().w_full().justify_center().child(self.fold_button(
+            g.active,
+            k,
+            side,
+            !g.collapsed,
+            cx,
+        )));
+        for (j, &tab) in g.tabs.iter().enumerate() {
+            let label = self.tile_name(tab);
+            let glyph = match tab {
+                Places => "panels-top-left",
+                Files(_) => "folder",
+                Shell(_) => "terminal",
+                Preview => "eye",
+            };
+            rail = rail.child(
+                button(("rail-tab", k * 100000 + j))
+                    .child(icon(
+                        glyph,
+                        15.,
+                        if tab == g.active {
+                            palette().text
+                        } else {
+                            palette().soft
+                        },
+                    ))
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.workspace.places_folded = false;
+                            s.layout_select(tab, w, cx)
+                        }),
+                    ),
+            );
+        }
+        rail
+    }
+    pub(super) fn places_dock(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let width = self.side_width(w);
+        let group = Group {
+            rect: Rect {
+                w: width,
+                ..Default::default()
+            },
+            active: Places,
+            tabs: vec![Places],
+            side: Some(Side::Left),
+            collapsed: self.workspace.places_folded,
+        };
+        if group.collapsed {
+            return self
+                .rail(&group, 0, w, cx)
+                .w(px(width))
+                .h_full()
+                .flex_shrink_0();
+        }
+        col()
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(rgb(palette().line))
+            .child(self.tile_tabs(&group, 0, w, cx))
+            .child(div().flex_1().min_h_0().child(self.sidebar(cx)))
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .w(dp(4.))
+                    .h_full()
+                    .occlude()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.customize(w);
+                            s.workspace.sizing = Some(Divider {
+                                path: vec![],
+                                horizontal: true,
+                                at: s.workspace.places_width(),
+                                bounds: Rect {
+                                    w: f32::from(content_bounds(w).size.width),
+                                    ..Default::default()
+                                },
+                            });
+                            cx.notify();
+                        }),
+                    ),
+            )
     }
     pub(super) fn layout_button(&self, item: Item, k: usize, cx: &Context<Self>) -> Stateful<Div> {
         button(("panel-layout", k))
@@ -919,6 +1147,7 @@ impl Browser {
     }
     fn drag_target(
         &self,
+        item: Item,
         w: &Window,
         point: Point<Pixels>,
     ) -> Option<(Item, Side, Option<Item>, Rect)> {
@@ -933,6 +1162,9 @@ impl Browser {
             .enumerate()
             .find(|(_, g)| g.rect.contains(x, y))?;
         let r = g.rect;
+        if g.collapsed {
+            return Some((g.active, Side::Tab, None, r));
+        }
         let side = r.zone(x, y);
         if y - r.y < units(35.) {
             let strip = &self.workspace.strips[&id][k];
@@ -960,7 +1192,7 @@ impl Browser {
                 },
             ));
         }
-        Some((g.active, side, None, r.half(side)))
+        Some((g.active, side, None, r.drop_rect(side, item)))
     }
     pub(super) fn tiles(
         &self,
@@ -974,13 +1206,24 @@ impl Browser {
         };
         for (k, g) in groups.iter().enumerate() {
             let r = g.rect;
+            if g.collapsed {
+                root = root.child(
+                    self.rail(g, k, w, cx)
+                        .absolute()
+                        .left(px(r.x))
+                        .top(px(r.y))
+                        .w(px(r.w))
+                        .h(px(r.h)),
+                );
+                continue;
+            }
             let body = match g.active {
                 Files(i) => self.pane(i, w, cx),
                 Shell(id) => self
                     .terminal_body(id, r.w, r.h - units(35.), false, w, cx)
                     .size_full()
                     .track_focus(&self.term_focus),
-                Places => div().size_full().child(self.sidebar(w, cx)),
+                Places => div().size_full().child(self.sidebar(cx)),
                 Preview => self.inspect(w, cx),
             };
             root = root.child(
@@ -1029,7 +1272,7 @@ impl Browser {
                                 if let Some(root) =
                                     s.workspace.roots.get_mut(&w.window_handle().window_id())
                                 {
-                                    root.resize(&d.path, 0.5)
+                                    root.reset_size(&d.path)
                                 }
                             } else {
                                 s.workspace.sizing = Some(d.clone())
@@ -1039,8 +1282,8 @@ impl Browser {
                     ),
             );
         }
-        if let Some((_, _, true)) = self.workspace.moving
-            && let Some((_, _, _, r)) = self.drag_target(w, w.mouse_position())
+        if let Some((item, _, true)) = self.workspace.moving
+            && let Some((_, _, _, r)) = self.drag_target(item, w, w.mouse_position())
         {
             root = root.child(
                 div()
@@ -1082,7 +1325,7 @@ impl Browser {
                 if dragging
                     || (e.position.x - start.x).abs() + (e.position.y - start.y).abs() > dp(6.)
                 {
-                    s.enable_tab(item, w);
+                    s.customize(w);
                     s.workspace.moving = Some((item, start, true));
                     cx.notify();
                 }
@@ -1098,7 +1341,7 @@ impl Browser {
                         cx.notify();
                         return;
                     }
-                    if let Some((target, side, before, _)) = s.drag_target(w, e.position) {
+                    if let Some((target, side, before, _)) = s.drag_target(item, w, e.position) {
                         if let Some(root) = s.workspace.roots.get_mut(&id) {
                             root.relocate(item, target, side, before);
                             s.layout_select(item, w, cx)
@@ -1183,6 +1426,9 @@ impl Browser {
         for dest in others {
             actions.push(("arrow-left-right", "Move tab to", Action::Send(dest)));
         }
+        if self.settings.no_sidebar {
+            actions.push(("panel-left", "Show Places", Action::ShowPlaces));
+        }
         if self.workspace.custom() {
             actions.push(("layers", "Reset layout", Action::Reset))
         }
@@ -1255,8 +1501,9 @@ impl Browser {
                                 }
                                 return;
                             }
-                            s.enable_tab(item, w);
+                            s.customize(w);
                             match action {
+                                Action::ShowPlaces => s.toggle_places(w, cx),
                                 Action::AddFile(side) => {
                                     s.layout_file(item, s.tab().path.clone(), side, cx);
                                     s.focus.focus(w, cx)
