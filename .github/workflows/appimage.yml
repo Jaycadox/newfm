@@ -23,7 +23,7 @@ jobs:
             git coreutils util-linux mount udisks2 imagemagick libheif-plugin-libde265 \
             ffmpegthumbnailer ffmpeg poppler-utils libmpv2
       - run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       - run: cargo build --locked --release

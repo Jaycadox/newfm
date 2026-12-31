@@ -34,6 +34,8 @@ for pkg in git coreutils libglib2.0-bin xdg-utils fontconfig ffmpeg ffmpegthumbn
   cp "/usr/share/doc/$pkg/copyright" "$share/licenses/$pkg"
 done
 python3 packaging/libraries.py "$app"
+# Noble sets a private RUNPATH that would bypass the bundled libpulsecommon.
+patchelf --remove-rpath "$lib/libpulse.so.0"
 
 # Static Type 2 runtime, followed by a single Zstandard-compressed SquashFS.
 curl -fLsS --retry 3 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o "$work/runtime"
