@@ -1,0 +1,116 @@
+//! Disk usage queries keep one flat, virtualizable row order. The optional
+//! map summarizes direct children only, never counts expanded rows twice.
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub id: Option<u32>,
+    pub bytes: u64,
+}
+const AREAS: usize = 24;
+impl Catalog {
+    fn areas(&self, q: &Query, ids: &[u32]) -> Vec<Area> {
+        let mut top = std::collections::BinaryHeap::new();
+        let mut other = 0u64;
+        for &id in ids {
+            let bytes = self.bytes(id as usize, q.disk);
+            if bytes == 0 {
+                continue;
+            }
+            let key = (bytes, id);
+            if top.len() < AREAS {
+                top.push(std::cmp::Reverse(key));
+            } else if top.peek().is_some_and(|item| key > item.0) {
+                let mut lowest = top.peek_mut().unwrap();
+                other = other.saturating_add(lowest.0.0);
+                *lowest = std::cmp::Reverse(key);
+            } else {
+                other = other.saturating_add(bytes)
+            }
+        }
+        let mut areas: Vec<_> = top
+            .into_sorted_vec()
+            .into_iter()
+            .map(|std::cmp::Reverse((bytes, id))| Area {
+                id: Some(id),
+                bytes,
+            })
+            .collect();
+        if other != 0 {
+            areas.push(Area {
+                id: None,
+                bytes: other,
+            })
+        }
+        areas
+    }
+    pub fn usage(
+        &self,
+        q: &Query,
+        expanded: &HashSet<PathBuf>,
+        live: impl Fn() -> bool + Sync,
+    ) -> (Results, Vec<Area>) {
+        let mut data = self.query(q, &live);
+        if !live() {
+            return (Results::default(), vec![]);
+        }
+        let areas = self.areas(q, &data.ids);
+        if q.files_only || expanded.is_empty() || !q.text.trim().is_empty() {
+            return (data, areas);
+        }
+        let open: HashSet<_> = expanded.iter().filter_map(|p| self.locate(p)).collect();
+        let mut output = Vec::with_capacity(data.ids.len());
+        let mut stack = vec![data.ids.into_iter()];
+        while let Some(level) = stack.last_mut() {
+            let Some(id) = level.next() else {
+                stack.pop();
+                continue;
+            };
+            output.push(id);
+            if self.rows[id as usize].dir() && open.contains(&(id as usize)) {
+                if !live() {
+                    return (Results::default(), vec![]);
+                }
+                let nested = Query {
+                    parent: id as usize,
+                    ..q.clone()
+                };
+                stack.push(self.query(&nested, &live).ids.into_iter());
+            }
+        }
+        data.ids = output;
+        (data, areas)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn map_and_tree_charge_each_visible_subtree_once() {
+        let mut c = Catalog {
+            root: "/a".into(),
+            ..Default::default()
+        };
+        c.push(0, b"", 475, 0, true);
+        c.push(0, b"media", 40, 0, true);
+        c.push(1, b"image", 10, 0, false);
+        c.push(1, b"clip", 30, 0, false);
+        c.rows[1].end = 4;
+        for i in 0..30 {
+            c.push(0, i.to_string().as_bytes(), i, 0, false);
+        }
+        c.rows[0].end = c.rows.len() as u32;
+        let q = Query {
+            sort: Sort::Largest,
+            ..Default::default()
+        };
+        let (tree, areas) = c.usage(&q, &HashSet::from(["/a/media".into()]), || true);
+        assert_eq!(&tree.ids[..4], &[1, 3, 2, 33]);
+        assert_eq!(tree.total, 31);
+        assert_eq!(areas.len(), AREAS + 1);
+        assert_eq!(areas.iter().map(|a| a.bytes).sum::<u64>(), 475);
+        assert_eq!(areas[0].id, Some(1));
+        assert_eq!(areas.last().unwrap().id, None);
+    }
+}

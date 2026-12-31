@@ -381,9 +381,8 @@ impl Browser {
             return div();
         }
         let width = width / units(1.);
-        let _ = w;
         let view = match k {
-            Search | Usage => self.index_panel(k, width, cx),
+            Search | Usage => self.index_panel(k, width, w, cx),
             Windows => self.windows_panel(width, cx),
             Tasks => self.tasks_panel(width, cx),
             Services => self.units_panel(width, cx),

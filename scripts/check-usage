@@ -1,0 +1,42 @@
+# Verify expansion, double-entry-free percentages and treemap drill-down.
+(
+export HOME="$tmp/usage-home" XDG_CONFIG_HOME="$tmp/usage-config"
+mkdir -p "$HOME"/{Videos/Edits,Projects,Downloads,Music,Pictures,Documents,Public} "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+level=0
+for item in "Videos/Edits/Test.mov" "Projects/Build.zip" "Downloads/Linux.iso" "Music/Recording.flac" "Pictures/Image.png" "Documents/Book.pdf" "Public/Widget.AppImage"; do
+    blocks=$((256>>level))
+    dd if=/dev/zero of="$HOME/$item" bs=4096 count="$blocks" status=none
+    level=$((level+1))
+done
+"$app" "$HOME" >"$tmp/usage-log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep .9
+usage_keys(){ wtype -k Shift_L -s 100 "$@" -s 350; }
+usage_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
+if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 121; sleep .3; fi
+grim usage-folders.png
+usage_keys -k Right -s 180 -k Right -s 180 -k Right -s 180 -k Right
+grim usage-tree.png
+usage_copy(){ usage_keys -M ctrl -M shift -k c -m shift -m ctrl; test "$(wl-paste -n)" = "$HOME/$1"; }
+usage_copy "Videos/Edits/Test.mov"
+usage_keys -k Left -s 180 -k Left
+usage_copy "Videos/Edits"
+click_at 350 698
+sleep .4
+grim usage-drill.png
+usage_copy "Videos/Edits"
+usage_keys -k BackSpace
+usage_copy "Videos"
+click_at 275 121
+grim usage-no-map.png
+python - <<'PY'
+from PIL import Image, ImageChops
+def area(screen):
+    return Image.open("usage-"+screen+".png").convert("RGB").crop((230,628,1330,788))
+assert not ImageChops.difference(area("tree"),area("folders")).getbbox()
+assert len(area("no-map").getcolors(1<<20))==1
+assert len(area("folders").getcolors(1<<20))>12
+PY
+)

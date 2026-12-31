@@ -1,4 +1,5 @@
 use super::*;
+mod space_map;
 use crate::catalog::{self, Catalog, Query, Results, Sort as Order};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,6 +11,10 @@ pub(super) struct Report {
     watch: Option<Arc<catalog::live::Subscription>>,
     coverage: Option<(usize, usize)>,
     data: Results,
+    areas: Vec<catalog::Area>,
+    expanded: std::collections::HashSet<PathBuf>,
+    keep_selection: bool,
+    hide_map: bool,
     q: Query,
     ticket: Arc<()>,
     query: Arc<()>,
@@ -256,7 +261,9 @@ impl Browser {
             return;
         };
         let r = &mut p.report;
-        let preserve = r.next.is_some() && r.index.is_some() && r.q.text == p.text;
+        let preserve = std::mem::take(&mut r.keep_selection)
+            || r.next.is_some() && r.index.is_some() && r.q.text == p.text;
+        let expanded = r.expanded.clone();
         r.q.text = p.text.clone();
         r.query = Arc::new(());
         let Some(index) = r.next.clone().or_else(|| r.index.clone()) else {
@@ -291,7 +298,7 @@ impl Browser {
                 return;
             }
             let live = ticket.clone();
-            let (data, index, parent, selection, time) = cx
+            let (data, areas, index, parent, selection, time) = cx
                 .background_executor()
                 .spawn(async move {
                     if let Some(path) = parent {
@@ -301,11 +308,16 @@ impl Browser {
                             .unwrap_or(0)
                     }
                     let start = Instant::now();
-                    let data = index.query(&q, || live.strong_count() > 0);
+                    let active = || live.strong_count() > 0;
+                    let (data, areas) = if k == Usage {
+                        index.usage(&q, &expanded, active)
+                    } else {
+                        (index.query(&q, active), vec![])
+                    };
                     let selected = selected
                         .and_then(|path| index.locate(&path))
                         .and_then(|id| data.ids.iter().position(|&i| i as usize == id));
-                    (data, index, q.parent, selected, start.elapsed())
+                    (data, areas, index, q.parent, selected, start.elapsed())
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -318,6 +330,7 @@ impl Browser {
                 r.next = None;
                 r.q.parent = parent;
                 r.data = data;
+                r.areas = areas;
                 r.pending = false;
                 r.elapsed = time;
                 if preserve {
@@ -353,6 +366,7 @@ impl Browser {
         let dir = index.rows[id].dir();
         if k == Usage && dir && !reveal {
             r.q.parent = id;
+            r.areas.clear();
             r.data = Default::default();
             p.input.update(cx, |i, cx| i.set_value("", w, cx));
             p.text.clear();
@@ -362,6 +376,14 @@ impl Browser {
             let path = index.path(id);
             self.reveal_path(path, dir && !reveal, w, cx);
         }
+    }
+    fn toggle_branch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let r = &mut self.tools.pages.get_mut(&Usage).unwrap().report;
+        if !r.expanded.remove(&path) {
+            r.expanded.insert(path);
+        }
+        r.keep_selection = true;
+        self.query_index(Usage, cx);
     }
     pub(super) fn index_key(
         &mut self,
@@ -384,6 +406,38 @@ impl Browser {
                 };
                 p.scroll.scroll_to_item(p.selected, ScrollStrategy::Nearest);
                 cx.notify()
+            }
+            "left" | "right"
+                if k == Usage && !r.q.files_only && p.text.is_empty() && !r.pending && n > 0 =>
+            {
+                let index = r.index.as_ref().unwrap();
+                let id = r.data.ids[p.selected.min(n - 1)] as usize;
+                let path = index.path(id);
+                let right = key == "right";
+                if index.rows[id].dir()
+                    && index.rows[id].count(id) > 0
+                    && r.expanded.contains(&path) != right
+                {
+                    self.toggle_branch(path, cx);
+                } else if !right && index.parent(id) != r.q.parent {
+                    if let Some(i) = r.data.ids[..p.selected]
+                        .iter()
+                        .rposition(|&n| n as usize == index.parent(id))
+                    {
+                        p.selected = i;
+                        p.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+                        cx.notify();
+                    }
+                } else if right
+                    && r.data
+                        .ids
+                        .get(p.selected + 1)
+                        .is_some_and(|&i| index.parent(i as usize) == id)
+                {
+                    p.selected += 1;
+                    p.scroll.scroll_to_item(p.selected, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
             }
             "enter" if !r.pending && n > 0 => {
                 let id = r.data.ids[p.selected.min(n - 1)] as usize;
@@ -426,7 +480,7 @@ impl Browser {
             self.scan_index(key, home(), false, true, cx)
         }
     }
-    pub(super) fn index_panel(&self, k: Kind, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn index_panel(&self, k: Kind, width: f32, w: &Window, cx: &Context<Self>) -> Div {
         let page = &self.tools.pages[&k];
         let r = &page.report;
         let palette = palette();
@@ -571,6 +625,21 @@ impl Browser {
                     s.query_index(k, cx)
                 }),
             ));
+            let height = self
+                .workspace
+                .rect(w, Item::Tool(k))
+                .map_or(0., |r| r.h / units(1.));
+            let room = height >= 410. && width >= 375.;
+            if k == Usage && room {
+                titles = titles.child(action("usage-map", "Map", !r.hide_map).on_click(
+                    cx.listener(|s, _, w, cx| {
+                        let r = &mut s.tools.pages.get_mut(&Usage).unwrap().report;
+                        r.hide_map = !r.hide_map;
+                        s.tools.focus(Usage, w, cx);
+                        cx.notify()
+                    }),
+                ));
+            }
             if k == Search {
                 titles = titles.child(
                     action("rank", "Best match", sort == Order::Relevance).on_click(cx.listener(
@@ -620,6 +689,8 @@ impl Browser {
             if c.truncated {
                 status.push_str(" · Partial index (memory limit)")
             }
+            let map = (k == Usage && room && !r.hide_map && !r.areas.is_empty())
+                .then(|| self.usage_map(width, (height * 0.25).clamp(98., 235.), c, r, cx));
             let c = c.clone();
             let disk = r.q.disk;
             let list = self.tool_list(k, r.data.ids.len(), cx, move |s, i, _, cx| {
@@ -636,6 +707,9 @@ impl Browser {
                 let path = c.path(id);
                 let fraction = (size as f64 / total.max(1) as f64) as f32;
                 let copy = path.clone();
+                let tree = k == Usage && !p.report.q.files_only && p.text.is_empty();
+                let name = c.name(id).to_string_lossy();
+                let entry = Entry::draft(path.parent().unwrap_or(&path), &name, dir);
                 let mut d = row()
                     .id(("index-hit", i))
                     .w(dp(width))
@@ -646,17 +720,54 @@ impl Browser {
                     .cursor_pointer()
                     .when(i == p.selected, |d| d.bg(s.tint()))
                     .hover(|d| d.bg(rgb(palette.hover)))
-                    .child(icon(
-                        if dir { "folder" } else { "file" },
-                        16.,
-                        if dir { 0xe2b357 } else { palette.soft },
-                    ))
-                    .child(
-                        div()
-                            .truncate()
-                            .flex_1()
-                            .child(c.name(id).to_string_lossy().into_owned()),
-                    );
+                    .when(tree, |d| {
+                        let mut depth = 0;
+                        let mut parent = c.parent(id);
+                        while parent != p.report.q.parent && parent != 0 && depth < 10 {
+                            depth += 1;
+                            parent = c.parent(parent)
+                        }
+                        let d = d.pl(dp(6. + (depth as f32 * 15.).min(width * 0.2)));
+                        if dir && rec.count(id) > 0 {
+                            let target = path.clone();
+                            let open = p.report.expanded.contains(&target);
+                            d.child(
+                                button(("expand-tree", i))
+                                    .size(dp(17.))
+                                    .child(icon(
+                                        if open {
+                                            "chevron-down"
+                                        } else {
+                                            "chevron-right"
+                                        },
+                                        14.,
+                                        palette.soft,
+                                    ))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, _, w, cx| {
+                                            cx.stop_propagation();
+                                            s.tools.pages.get_mut(&Usage).unwrap().selected = i;
+                                            s.tools.focus(Usage, w, cx);
+                                            s.toggle_branch(target.clone(), cx)
+                                        }),
+                                    ),
+                            )
+                        } else {
+                            d.child(div().w(dp(17.)).flex_shrink_0())
+                        }
+                    })
+                    .when(dir, |d| {
+                        let target = path.clone();
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                s.context(e.position, Some(target.clone()), w, cx)
+                            }),
+                        )
+                    })
+                    .child(s.file_icon(&entry, 16.))
+                    .child(div().truncate().flex_1().child(name.into_owned()));
                 if width > 515. {
                     if k == Usage && !p.report.q.files_only {
                         d = d.child(
@@ -725,7 +836,7 @@ impl Browser {
             if r.data.ids.is_empty() && !r.pending {
                 main = main.child(small("No matching items").m_3())
             }
-            main = main.child(list);
+            main = main.child(list).when_some(map, |d, v| d.child(v));
         } else {
             main = main.child(div().flex_1())
         }

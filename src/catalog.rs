@@ -297,7 +297,9 @@ impl Scan<'_> {
     }
 }
 mod query;
+mod tree;
 pub use query::{Query, Results, Sort};
+pub use tree::Area;
 
 mod cache;
 use cache::enabled;
