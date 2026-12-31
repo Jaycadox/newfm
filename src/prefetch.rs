@@ -222,7 +222,7 @@ impl Browser {
         };
         let folder_options = if file.is_none() {
             let s = &self.settings;
-            let pins = Arc::new(DirectoryPins::for_path(&path, &home(), &s.bookmarks, ""));
+            let pins = Arc::new(DirectoryPins::for_view(&path, "", s, &self.mounts));
             let options = (s.hidden, s.sort, s.reverse, String::new(), pins);
             if self
                 .cache

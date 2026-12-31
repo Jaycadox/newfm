@@ -373,9 +373,17 @@ impl Sidebar {
             while let Ok(update) = self.events.recv().await {
                 if view
                     .update(cx, |s, cx| {
+                        let previous = s.mounts.clone();
                         s.apply_sidebar(update);
                         while let Ok(next) = self.events.try_recv() {
                             s.apply_sidebar(next);
+                        }
+                        if s.settings.mounts_first
+                            && !Arc::ptr_eq(&previous, &s.mounts)
+                            && (previous.len() != s.mounts.len()
+                                || previous.keys().any(|p| !s.mounts.contains_key(p)))
+                        {
+                            s.refresh_mount_order(cx);
                         }
                         cx.notify()
                     })
@@ -639,6 +647,18 @@ fn change(v: &Volume) -> Result<String> {
     ))
 }
 impl Browser {
+    pub fn refresh_mount_order(&mut self, cx: &mut Context<Self>) {
+        for target in (0..self.panes.len())
+            .map(Some)
+            .chain(self.folder_preview.is_some().then_some(None))
+        {
+            let t = self.view_tab(target.unwrap_or(PREVIEW));
+            if *t.pins != DirectoryPins::for_view(&t.path, &t.filter, &self.settings, &self.mounts)
+            {
+                self.load_target(target, false, cx);
+            }
+        }
+    }
     fn apply_sidebar(&mut self, update: Update) {
         match update {
             Update::Places(list) => self.places = list,

@@ -139,6 +139,7 @@ pub struct Settings {
     pub no_previews: bool,
     pub no_sidebar: bool,
     pub large: bool,
+    pub mounts_first: bool,
     pub common_sense: bool,
     pub sidebar: crate::ui::sidebar::Order,
     pub bookmarks: Vec<PathBuf>,
@@ -299,9 +300,31 @@ pub fn label(path: &Path) -> String {
         .into_owned()
 }
 // Built-in favorites are view hints, never persisted in the user's bookmarks.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Priority {
+    System(usize),
+    Pinned,
+    Mount,
+}
 #[derive(Default, PartialEq, Eq)]
-pub struct DirectoryPins(std::collections::HashMap<PathBuf, usize>);
+pub struct DirectoryPins(std::collections::HashMap<PathBuf, Priority>);
 impl DirectoryPins {
+    // Include only immediate mount points in the cached projection key.
+    // A pinned mount retains its pin and never appears twice.
+    pub fn for_view(
+        parent: &Path,
+        query: &str,
+        settings: &Settings,
+        mounts: &crate::storage::Mounts,
+    ) -> Self {
+        let mut pins = Self::for_path(parent, &home(), &settings.bookmarks, query);
+        if settings.mounts_first && query.is_empty() {
+            for path in mounts.keys().filter(|p| p.parent() == Some(parent)) {
+                pins.0.entry(path.clone()).or_insert(Priority::Mount);
+            }
+        }
+        pins
+    }
     pub fn for_path(parent: &Path, personal: &Path, bookmarks: &[PathBuf], query: &str) -> Self {
         let mut pins = Self::default();
         if !query.is_empty() {
@@ -312,25 +335,25 @@ impl DirectoryPins {
                 .into_iter()
                 .enumerate()
             {
-                pins.0.insert(PathBuf::from(path), rank);
+                pins.0.insert(PathBuf::from(path), Priority::System(rank));
             }
         } else if parent == Path::new("/home") && personal.parent() == Some(parent) {
-            pins.0.insert(personal.to_owned(), 0);
+            pins.0.insert(personal.to_owned(), Priority::System(0));
         }
         if parent == personal {
             for (_, _, path) in crate::standard_places(personal).into_iter().skip(1) {
-                pins.0.insert(path, usize::MAX - 1);
+                pins.0.insert(path, Priority::Pinned);
             }
         }
         for p in bookmarks.iter().filter(|p| p.parent() == Some(parent)) {
-            pins.0.entry(p.clone()).or_insert(usize::MAX - 1);
+            pins.0.entry(p.clone()).or_insert(Priority::Pinned);
         }
         pins
     }
     pub fn contains(&self, p: &Path) -> bool {
-        self.0.contains_key(p)
+        self.0.get(p).is_some_and(|rank| *rank != Priority::Mount)
     }
-    // Compact ordinary directories in place. Only pins need scratch space.
+    // Compact ordinary directories in place. Only promoted rows need scratch space.
     pub fn arrange(&self, entries: &[Entry], ids: &mut [usize]) {
         if self.0.is_empty() {
             return;
@@ -348,7 +371,7 @@ impl DirectoryPins {
         if pinned.is_empty() {
             return;
         }
-        // Stable for user bookmarks and Home locations. System pins have an explicit rank.
+        // Preserve the active sort within the pinned and mounted groups.
         pinned.sort_by_key(|&(rank, _)| rank);
         ids.copy_within(..dirs - pinned.len(), pinned.len());
         for (slot, (_, id)) in ids.iter_mut().zip(pinned) {
@@ -599,6 +622,7 @@ impl Default for Settings {
             no_previews: false,
             no_sidebar: false,
             large: false,
+            mounts_first: true,
             common_sense: true,
             sidebar: Default::default(),
             bookmarks: vec![],
@@ -856,4 +880,60 @@ fn system_pins_follow_location_and_preserve_search_order() {
         !DirectoryPins::for_path(personal, personal, &bookmarks, "")
             .contains(&personal.join("etc"))
     );
+}
+
+#[test]
+fn mounts_follow_pins_in_every_folder_sort() {
+    let parent = Path::new("/test-mount-order");
+    let mut entries = [
+        "alpha",
+        "team",
+        "backup",
+        "favorite",
+        "notes",
+        "zebra",
+        "pinned-disk",
+    ]
+    .map(|name| Entry::draft(parent, name, name != "notes"));
+    for (i, e) in entries.iter_mut().enumerate() {
+        e.size = (i * 11 % 7) as u64;
+        e.modified = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i as u64));
+    }
+    let mounts: crate::storage::Mounts = Arc::new(
+        [1, 2, 4, 6]
+            .into_iter()
+            .map(|i| (entries[i].path.clone(), Default::default()))
+            .collect(),
+    );
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(settings.mounts_first);
+    settings.bookmarks = vec![entries[3].path.clone(), entries[6].path.clone()];
+    let order = DirectoryPins::for_view(parent, "", &settings, &mounts);
+    assert!(order.contains(&entries[6].path));
+    assert!(!order.contains(&entries[1].path));
+    assert!(
+        DirectoryPins::for_view(parent, "a", &settings, &mounts)
+            .0
+            .is_empty()
+    );
+    settings.mounts_first = false;
+    let disabled = DirectoryPins::for_view(parent, "", &settings, &mounts);
+    assert!(disabled != order);
+    assert!(disabled == DirectoryPins::for_view(parent, "", &settings, &Default::default()));
+    for sort in [Sort::Name, Sort::Kind, Sort::Size, Sort::Modified] {
+        for reverse in [false, true] {
+            let initial = project(&entries, true, "", sort, reverse);
+            for (pins, enabled) in [(&order, true), (&disabled, false)] {
+                let mut expected = initial.clone();
+                expected.sort_by_key(|&i| match i {
+                    3 | 6 => 0,
+                    1 | 2 if enabled => 1,
+                    _ => 2,
+                });
+                let mut ids = initial.clone();
+                pins.arrange(&entries, &mut ids);
+                assert_eq!(ids, expected);
+            }
+        }
+    }
 }

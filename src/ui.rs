@@ -2276,6 +2276,12 @@ impl Browser {
                 "Safety checks for risky moves, renames, trash and system folders",
                 s.common_sense,
             ),
+            (
+                "folder-network",
+                "Show mounted folders first",
+                "Sort network shares, mounts and drives below pinned folders",
+                s.mounts_first,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -2328,11 +2334,14 @@ impl Browser {
                                 6 => s.no_sidebar = on,
                                 7 => s.combine_toolbar = !on,
                                 8 => s.split_below = !on,
-                                _ => s.common_sense = !on,
+                                9 => s.common_sense = !on,
+                                _ => s.mounts_first = !on,
                             }
                             b.persist(cx);
                             if i == 3 {
                                 b.reproject(cx)
+                            } else if i == 10 {
+                                b.refresh_mount_order(cx)
                             }
                         }),
                     ),

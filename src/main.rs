@@ -643,12 +643,7 @@ impl Browser {
         let filter = t.filter.clone();
         let s = &self.settings;
         let (hidden, sort, reverse) = (s.hidden, s.sort, s.reverse);
-        let pins = Arc::new(DirectoryPins::for_path(
-            &path,
-            &home(),
-            &s.bookmarks,
-            &filter,
-        ));
+        let pins = Arc::new(DirectoryPins::for_view(&path, &filter, s, &self.mounts));
         let options = (hidden, sort, reverse, filter.clone(), pins.clone());
         t.pins = pins.clone();
         if rescan
