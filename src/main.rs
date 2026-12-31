@@ -5,6 +5,7 @@ mod files;
 mod git;
 mod icons;
 mod layout;
+mod media;
 mod motion;
 mod paths;
 mod prefetch;
@@ -213,6 +214,7 @@ struct Browser {
     strip_visible: bool,
     warm: prefetch::Warm,
     probes: executable::Probes,
+    media: media::Inspector,
     player: video::Player,
     text: text::Preview,
     motion: motion::Motion,
@@ -507,6 +509,7 @@ impl Browser {
             strip_visible: false,
             warm: Default::default(),
             probes: executable::Probes::new(cx),
+            media: Default::default(),
             player: Default::default(),
             text: Default::default(),
             motion: Default::default(),

@@ -245,7 +245,7 @@ impl Browser {
                     ("file-image", 0x73b9ff)
                 }
                 v if thumbs::video(v) => ("file-play", 0xc194f8),
-                "mp3" | "ogg" | "wav" | "flac" => ("file-music", 0xfb93b0),
+                v if media::audio(v) => ("file-music", 0xfb93b0),
                 "exe" | "dll" => {
                     let resource = match (e.ext.as_str(), n <= 24.) {
                         ("exe", true) => "windows/exe-32.png",
@@ -256,6 +256,11 @@ impl Browser {
                     return img(resource).size(px(n)).into_any_element();
                 }
                 "pdf" => ("file-text", 0xff826e),
+                "xls" | "xlsm" | "xlsx" | "ods" => ("file-delimited", 0x61cd94),
+                "ppt" | "pptx" | "odp" => ("layers", 0xff9065),
+                v if media::office(v) => ("file-document", 0x73aaff),
+                "psd" | "psb" | "kra" | "ora" | "xcf" => ("layers", 0x67c7ff),
+                "ttf" | "ttc" | "otf" => ("format-text", 0xf2c893),
                 "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => ("file-archive", 0xe6aa74),
                 "c" | "h" => ("language-c", 0x87bfff),
                 "cpp" | "cc" | "cxx" | "hpp" | "hxx" | "hh" => ("language-cpp", 0x72a9ff),
@@ -2177,6 +2182,7 @@ impl Render for Browser {
         if !tiled || video_width > 0. || entry.is_none() {
             self.player.sync(entry, video_width, cx);
         }
+        self.media.sync(entry, cx);
         self.text
             .request(entry, text::scheme(&self.settings.syntax_theme).0, cx);
         let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
@@ -3279,8 +3285,11 @@ impl Browser {
                             .child(small(e.bytes())),
                     );
             }
-            if thumbs::video(&e.ext) {
-                return self.video_panel(panel, e, cx);
+            if thumbs::video(&e.ext) || media::audio(&e.ext) {
+                return self.media_panel(panel, e, cx);
+            }
+            if media::paged(&e.ext) {
+                return self.page_panel(panel, e, cx);
             }
             let visual = if let Some(t) = self.preview.get(e).or_else(|| self.thumbs.get(e)) {
                 img(t)
@@ -3596,27 +3605,95 @@ impl Browser {
     }
 }
 impl Browser {
-    fn video_panel(&self, panel: Div, e: &Entry, cx: &Context<Self>) -> Div {
+    fn page_panel(&self, panel: Div, e: &Entry, cx: &Context<Self>) -> Div {
+        let page = self.media.page;
+        let total = self.media.pages;
+        let image = self
+            .preview
+            .page(e, page)
+            .or_else(|| (page == 1).then(|| self.thumbs.get(e)).flatten());
+        let nav = |next: bool| {
+            let enabled = if next { page < total } else { page > 1 };
+            let glyph = if next {
+                "chevron-right"
+            } else {
+                "chevron-left"
+            };
+            button(glyph)
+                .child(icon(glyph, 17., if enabled { TEXT } else { LINE }))
+                .when(enabled, |d| {
+                    d.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            s.media.turn(next);
+                            cx.notify()
+                        }),
+                    )
+                })
+        };
+        let content = match image {
+            Some(im) => img(im)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None if self.media.failed => small("Document preview unavailable").into_any_element(),
+            None => self.file_icon(e, 52.),
+        };
+        panel
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .justify_center()
+                    .overflow_hidden()
+                    .p_2()
+                    .child(content),
+            )
+            .child(
+                footer()
+                    .gap_1()
+                    .px_2()
+                    .child(small(e.ext.to_uppercase()).flex_1())
+                    .child(nav(false))
+                    .child(small(if total > 0 {
+                        format!("{page} / {total}")
+                    } else {
+                        String::new()
+                    }))
+                    .child(nav(true))
+                    .child(small(e.bytes()).flex_1().text_right()),
+            )
+    }
+    fn media_panel(&self, panel: Div, e: &Entry, cx: &Context<Self>) -> Div {
         use video::Control;
         let p = &self.player;
-        let path = e.path.clone();
+        let audio = media::audio(&e.ext);
+        let duration = if p.duration > 0. {
+            p.duration
+        } else {
+            self.media.duration
+        };
         let playing = p.path.is_some() && !p.paused;
         let frame = p
             .frame
             .clone()
-            .or_else(|| self.preview.get(e))
+            .or_else(|| if audio { None } else { self.preview.get(e) })
             .or_else(|| self.thumbs.get(e));
         let visual = frame
             .map(|f| {
                 img(f)
                     .size_full()
-                    .object_fit(ObjectFit::Contain)
+                    .object_fit(if audio {
+                        ObjectFit::Fill
+                    } else {
+                        ObjectFit::Contain
+                    })
                     .into_any_element()
             })
             .unwrap_or_else(|| self.file_icon(e, 72.));
         let time = |secs: f64| format!("{}:{:02}", secs as usize / 60, secs as usize % 60);
-        let progress = if p.duration > 0. {
-            (p.time / p.duration).clamp(0., 1.) as f32
+        let progress = if duration > 0. {
+            (p.time / duration).clamp(0., 1.) as f32
         } else {
             0.
         };
@@ -3624,33 +3701,93 @@ impl Browser {
             let path = e.path.clone();
             cx.listener(move |s, _: &MouseDownEvent, _, cx| s.player.control(path.clone(), cmd, cx))
         };
-        let video = row()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .justify_center()
-            .overflow_hidden()
-            .bg(rgb(0x0b0c0d))
-            .cursor_pointer()
-            .child(visual)
-            .when(!playing, |d| {
-                d.child(
-                    row()
-                        .absolute()
-                        .size(px(48.))
-                        .rounded_full()
-                        .bg(rgba(0x090a0cce))
-                        .justify_center()
-                        .child(icon("play", 30., TEXT)),
-                )
+        let measure = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let bounds_video = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let seek = |bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>| {
+            let path = e.path.clone();
+            cx.listener(move |s, ev: &MouseDownEvent, _, cx| {
+                let area = bounds.get();
+                if duration > 0. && area.size.width > px(0.) {
+                    let pos = (f32::from(ev.position.x - area.origin.x)
+                        / f32::from(area.size.width))
+                    .clamp(0., 1.);
+                    s.player
+                        .control(path.clone(), Control::Seek(pos as f64 * duration), cx);
+                }
             })
-            .on_mouse_down(MouseButton::Left, toggle(Control::Play));
+        };
+        let wave_seek = seek(measure.clone());
+        let bar_seek = seek(bounds_video.clone());
+        let video = if audio {
+            col()
+                .flex_1()
+                .min_h_0()
+                .justify_center()
+                .gap_3()
+                .px_3()
+                .child(small(e.name.clone()).truncate().text_color(rgb(TEXT)))
+                .child(small(self.media.detail.clone()).truncate())
+                .child(
+                    row()
+                        .relative()
+                        .h(px(148.))
+                        .w_full()
+                        .cursor_pointer()
+                        .child(
+                            canvas(move |area, _, _| measure.set(area), |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        )
+                        .child(visual)
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .h_full()
+                                .w(relative(progress))
+                                .bg(rgba(0x7bd9ff16))
+                                .border_r_1()
+                                .border_color(rgb(TEXT)),
+                        )
+                        .on_mouse_down(MouseButton::Left, wave_seek),
+                )
+        } else {
+            row()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .justify_center()
+                .overflow_hidden()
+                .bg(rgb(0x0b0c0d))
+                .cursor_pointer()
+                .child(visual)
+                .when(!playing, |d| {
+                    d.child(
+                        row()
+                            .absolute()
+                            .size(px(48.))
+                            .rounded_full()
+                            .bg(rgba(0x090a0cce))
+                            .justify_center()
+                            .child(icon("play", 30., TEXT)),
+                    )
+                })
+                .on_mouse_down(MouseButton::Left, toggle(Control::Play))
+        };
         panel
             .child(video)
             .when_some(p.error.clone(), |d, err| d.child(small(err).px_2().py_1()))
             .child(
                 row()
                     .id("video-seek")
+                    .relative()
+                    .map(|d| {
+                        d.child(
+                            canvas(move |area, _, _| bounds_video.set(area), |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        )
+                    })
                     .tooltip(|w, cx| {
                         gpui::component::tooltip::Tooltip::new("Back / forward 5s    J / L")
                             .build(w, cx)
@@ -3664,22 +3801,7 @@ impl Browser {
                             .bg(rgb(LINE))
                             .child(div().h_full().w(relative(progress)).bg(rgb(self.accent()))),
                     )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                            let pos = (1.
-                                - f32::from(content_bounds(w).right() - ev.position.x)
-                                    / s.inspect_width(w))
-                            .clamp(0., 1.);
-                            if s.player.duration > 0. {
-                                s.player.control(
-                                    path.clone(),
-                                    Control::Seek(pos as f64 * s.player.duration),
-                                    cx,
-                                )
-                            }
-                        }),
-                    ),
+                    .on_mouse_down(MouseButton::Left, bar_seek),
             )
             .child(
                 footer()
@@ -3695,10 +3817,10 @@ impl Browser {
                             .on_mouse_down(MouseButton::Left, toggle(Control::Play)),
                     )
                     .when_else(
-                        p.duration > 0.,
+                        duration > 0.,
                         |d| {
                             d.child(
-                                small(format!("{} / {}", time(p.time), time(p.duration))).flex_1(),
+                                small(format!("{} / {}", time(p.time), time(duration))).flex_1(),
                             )
                         },
                         |d| d.child(div().flex_1()),

@@ -1,0 +1,58 @@
+export XDG_CONFIG_HOME="$tmp/media-config"
+mkdir -p "$HOME/Media"/{Audio,PDF,Office,Art}
+ffmpeg -v error -f lavfi -i "sine=frequency=430:duration=8" -af "volume='0.4+0.35*sin(3*t)':eval=frame" -metadata title="Envelope" "$HOME/Media/Audio/Envelope.flac"
+python - "$HOME/Media/PDF/Colors.pdf" <<'PY'
+from PIL import Image
+import sys
+a,b=[Image.new("RGB",(400,520),c) for c in ("#ea5a41","#29ba87")]
+a.save(sys.argv[1],save_all=True,append_images=[b])
+PY
+magick -size 240x240 xc:'#368ede' "$HOME/Media/Art/Layer.psd"
+printf 'NewFM   /   Document preview\n\nFirst quarter results\n' > "$tmp/Report.txt"
+libreoffice -env:UserInstallation="file://$tmp/lo-test" --headless --convert-to docx --outdir "$HOME/Media/Office" "$tmp/Report.txt"
+preview_sample() {
+    "$app" "$HOME/Media/$1" >"$tmp/log-$1" 2>&1 &
+    pid=$!
+    sleep .8
+    wtype -k Shift_L -s 90 -k space -s 680
+    grim "media-$1.png"
+}
+finish_sample() {
+    kill "$pid"; wait "$pid" || true
+    pid=
+}
+preview_sample Audio
+click_at 785 836
+sleep .65
+grim media-playing.png
+click_at 1240 448
+sleep .3
+grim media-seek.png
+finish_sample
+preview_sample PDF
+click_at 1200 815
+wtype -k Shift_L -s 100 -k Page_Down -s 550
+grim media-second.png
+finish_sample
+preview_sample Office
+sleep 2
+grim media-docx.png
+cat "$tmp/log-Office"
+finish_sample
+preview_sample Art
+finish_sample
+python - <<'PY'
+from PIL import Image
+def shot(name):
+    return Image.open("media-"+name+".png").convert("RGB")
+def sample(name,color):
+    assert all(abs(a-b)<10 for a,b in zip(shot(name).getpixel((1070,452)),color)),name
+sample('PDF',(234,90,65))
+sample('second',(41,186,135))
+sample('docx',(255,255,255))
+sample('Art',(54,142,222))
+assert sum(b>150 and g>110 for r,g,b in shot('Audio').crop((900,380,1300,520)).getdata())>5000
+def played(name):
+    return sum(b>130 and b>r+70 for r,g,b in shot(name).crop((766,802,1350,820)).getdata())
+assert played("seek")>played("playing")>played("Audio")
+PY

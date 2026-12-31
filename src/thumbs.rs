@@ -1,5 +1,6 @@
 //! Fixed worker count, bounded backlog and decoded cache. Only visible rows ask for work.
 use crate::files::{Entry, xdg};
+use crate::media;
 use async_channel::{Receiver, Sender};
 use gpui::{App, RenderImage};
 use lru::LruCache;
@@ -19,12 +20,15 @@ struct Job {
     key: Key,
     path: PathBuf,
     format: &'static str,
+    stamp: i64,
+    page: u32,
 }
 pub struct Thumbs {
     edge: u32,
     ready: RefCell<LruCache<Key, Thumb>>,
     pending: RefCell<HashSet<Key>>,
     tx: Sender<Job>,
+    slow: Sender<Job>,
 }
 pub fn video(ext: &str) -> bool {
     matches!(
@@ -56,7 +60,22 @@ pub fn format(ext: &str) -> Option<&'static str> {
         "bmp" => "bmp",
         "tiff" | "tif" => "tiff",
         v if video(v) => "video",
-        "pdf" => "pdf",
+        v if media::audio(v) => "audio",
+        v if media::paged(v) => "document",
+        "kra" | "ora" | "fcstd" => "embedded",
+        "ttf" | "otf" | "ttc" => "font",
+        "psd" | "psb" => "psd",
+        "xcf" => "xcf",
+        "jxl" => "jxl",
+        "exr" => "exr",
+        "hdr" => "hdr",
+        "tga" => "tga",
+        "dds" => "dds",
+        "qoi" => "qoi",
+        "jp2" | "j2k" => "jp2",
+        "ppm" | "pgm" | "pnm" | "pbm" => "pnm",
+        "dng" | "nef" | "cr2" | "cr3" | "arw" | "orf" | "raf" | "rw2" => "dng",
+        "svg" | "svgz" => "svg",
         "exe" | "dll" => "pe",
         "ico" => "ico",
         _ => return None,
@@ -65,14 +84,21 @@ pub fn format(ext: &str) -> Option<&'static str> {
 impl Thumbs {
     pub fn new(edge: u32, capacity: usize, workers: usize) -> (Self, Receiver<ResultItem>) {
         let (tx, rx) = async_channel::bounded::<Job>(64);
+        let (slow, heavy) = async_channel::bounded::<Job>(if edge == 320 { 5 } else { 1 });
         let (done, results) = async_channel::bounded(16);
         let root = xdg("XDG_CACHE_HOME", ".cache").join("thumbs-v1");
         if edge == 320 {
             let path = root.clone();
             std::thread::spawn(move || prune(&path));
         }
-        for _ in 0..workers {
-            let (rx, done, root) = (rx.clone(), done.clone(), root.clone());
+        // Keep document conversion and audio decoding off the fast image queue.
+        for i in 0..=workers {
+            let rx = if i == workers {
+                heavy.clone()
+            } else {
+                rx.clone()
+            };
+            let (done, root) = (done.clone(), root.clone());
             std::thread::spawn(move || {
                 let _ = fs::DirBuilder::new()
                     .recursive(true)
@@ -92,17 +118,24 @@ impl Thumbs {
                 ready: RefCell::new(LruCache::new(capacity.try_into().unwrap())),
                 pending: Default::default(),
                 tx,
+                slow,
             },
             results,
         )
     }
     pub fn get(&self, e: &Entry) -> Thumb {
+        self.page(e, 1)
+    }
+    pub fn page(&self, e: &Entry, page: u32) -> Thumb {
         if !e.regular || e.size == 0 {
             return None;
         }
         let format = format(&e.ext)?;
         let mut h = blake3::Hasher::new();
         h.update(&self.edge.to_le_bytes());
+        if page > 1 {
+            h.update(&page.to_le_bytes());
+        }
         h.update(e.path.as_os_str().as_encoded_bytes());
         h.update(&e.stamp.to_le_bytes());
         h.update(&e.size.to_le_bytes());
@@ -111,13 +144,19 @@ impl Thumbs {
             return t.clone();
         }
         let mut pending = self.pending.borrow_mut();
+        let queue = if matches!(format, "audio" | "document" | "model") {
+            &self.slow
+        } else {
+            &self.tx
+        };
         if !pending.contains(&key)
-            && self
-                .tx
+            && queue
                 .try_send(Job {
                     key,
                     path: e.path.clone(),
                     format,
+                    stamp: e.stamp,
+                    page,
                 })
                 .is_ok()
         {
@@ -137,9 +176,23 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
     let dst = root.join(format!("{}.png", j.key));
     if !dst.exists() {
         let tmp = dst.with_extension(format!("{}.tmp.png", std::process::id()));
-        if j.format == "pe" {
-            let icon = windows_icon(&j.path)?;
-            icon.save(&tmp).ok()?;
+        let ext = j.path.extension()?.to_str()?.to_lowercase();
+        let custom = match j.format {
+            "audio" => Some(media::waveform(&j.path, &tmp)),
+            "font" => Some(media::specimen(&j.path, &tmp, edge)),
+            "pe" => Some(windows_icon(&j.path).and_then(|im| im.save(&tmp).ok())),
+            "embedded" => Some(media::embedded(&j.path, &ext, &tmp, edge)),
+            "document"
+                if edge == 320
+                    && media::office(&ext)
+                    && media::embedded(&j.path, &ext, &tmp, edge).is_some() =>
+            {
+                Some(Some(()))
+            }
+            _ => None,
+        };
+        if let Some(done) = custom {
+            done?;
             fs::rename(&tmp, &dst).ok()?;
         } else {
             let mut cmd = Command::new("timeout");
@@ -151,10 +204,24 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
                         .arg("-o")
                         .arg(&tmp);
                 }
-                "pdf" => {
-                    cmd.args(["pdftoppm", "-singlefile", "-scale-to", &size, "-png"])
-                        .arg(&j.path)
-                        .arg(tmp.with_extension(""));
+                "svg" => {
+                    cmd.args(["rsvg-convert", "-a", "-w", &size, "-h", &size, "-o"])
+                        .arg(&tmp)
+                        .stdin(fs::File::open(&j.path).ok()?);
+                }
+                "document" => {
+                    let pdf = media::document(&j.path, j.stamp, &ext)?;
+                    cmd.args([
+                        "pdftoppm",
+                        "-f",
+                        &j.page.to_string(),
+                        "-singlefile",
+                        "-scale-to",
+                        &size,
+                        "-png",
+                    ])
+                    .arg(pdf)
+                    .arg(tmp.with_extension(""));
                 }
                 fmt => {
                     cmd.args([
@@ -243,7 +310,9 @@ fn prune(root: &Path) {
         .filter_map(|e| {
             let m = e.metadata().ok()?;
             let path = e.path();
-            if path.file_stem()?.len() != 64 || path.extension()? != "png" {
+            if path.file_stem()?.len() != 64
+                || !matches!(path.extension()?.to_str()?, "png" | "pdf")
+            {
                 return None;
             }
             Some((m.modified().ok()?, m.len(), path))

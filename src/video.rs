@@ -34,6 +34,7 @@ pub struct Player {
 }
 enum Update {
     Frame(Arc<RenderImage>, f64, f64),
+    Position(f64, f64),
     End,
     Error(String),
 }
@@ -111,6 +112,10 @@ impl Player {
                                     p.time = pos;
                                     p.duration = len
                                 }
+                                Update::Position(pos, len) => {
+                                    p.time = pos;
+                                    p.duration = len;
+                                }
                                 Update::End => {
                                     p.tx = None;
                                     p.paused = true;
@@ -152,7 +157,7 @@ fn play(
     let lib = LIB
         .get_or_init(|| unsafe { Library::new("libmpv.so.2").ok() })
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Install mpv for inline video"))?;
+        .ok_or_else(|| anyhow::anyhow!("Install mpv for inline playback"))?;
     macro_rules! api {
         ($name:ident, $ty:ty) => {
             let $name = unsafe { *lib.get::<$ty>(stringify!($name).as_bytes())? };
@@ -239,8 +244,13 @@ fn play(
             mpv_get_property(ctx, key.as_ptr(), 5, (&mut value as *mut f64).cast());
             value
         };
+        let audio = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| media::audio(&s.to_lowercase()));
+        let mut previous_time = -1.;
         let file = CString::new(path.as_os_str().as_encoded_bytes())?;
-        ensure!(command(&[c"loadfile", &file]) >= 0, "Cannot open video");
+        ensure!(command(&[c"loadfile", &file]) >= 0, "Cannot open media");
         let mut decoded = false;
         let mut dirty = false;
         let mut previous = u32::MAX;
@@ -288,12 +298,23 @@ fn play(
                 match *mpv_wait_event(ctx, 0.) {
                     0 => break,
                     7 | 1 => {
-                        ensure!(decoded, "Video could not be decoded");
+                        ensure!(decoded, "Media could not be decoded");
                         let _ = out.send_blocking(Update::End);
                         return Ok(());
                     }
                     _ => {}
                 }
+            }
+            if audio {
+                let pos = number(c"time-pos");
+                let len = number(c"duration");
+                if len > 0. && pos != previous_time {
+                    decoded = true;
+                    previous_time = pos;
+                    let _ = out.try_send(Update::Position(pos, len));
+                }
+                thread::park_timeout(Duration::from_millis(40));
+                continue;
             }
             if mpv_render_context_update(render) & 1 != 0 || dirty {
                 let aspect = number(c"video-params/aspect");

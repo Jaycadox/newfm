@@ -285,7 +285,7 @@ impl Browser {
                         if let Some(doc) = text {
                             s.text.store(&e, doc)
                         }
-                        if e.size < 64 << 20 {
+                        if e.size < 64 << 20 && !media::audio(&e.ext) && !media::office(&e.ext) {
                             s.preview.get(&e);
                         }
                     }

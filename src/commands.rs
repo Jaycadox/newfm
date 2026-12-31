@@ -911,6 +911,17 @@ impl Browser {
             w.prevent_default();
             return;
         }
+        if self.dialog.is_none()
+            && self.media.pages > 1
+            && (fullscreen || self.preview_focus.is_focused(w))
+            && matches!(key, "pageup" | "pagedown")
+        {
+            self.media.turn(key == "pagedown");
+            cx.notify();
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.dialog.is_none() && !self.term_focus.is_focused(w) {
             if key == "escape"
                 && !fullscreen
@@ -952,7 +963,7 @@ impl Browser {
                             .pinned
                             .as_ref()
                             .or_else(|| self.source_tab().inspected())
-                            && thumbs::video(&e.ext)
+                            && (thumbs::video(&e.ext) || media::audio(&e.ext))
                         {
                             self.player
                                 .control(e.path.clone(), video::Control::Play, cx)
@@ -1027,7 +1038,7 @@ impl Browser {
                 .pinned
                 .as_ref()
                 .or_else(|| self.source_tab().inspected())
-            && thumbs::video(&entry.ext)
+            && (thumbs::video(&entry.ext) || media::audio(&entry.ext))
         {
             use video::Control;
             let cmd = match key {
