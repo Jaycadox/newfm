@@ -329,6 +329,7 @@ impl Browser {
                 ("Music".into(), "music", home.join("Music")),
                 ("Videos".into(), "film", home.join("Videos")),
                 ("Desktop".into(), "monitor", home.join("Desktop")),
+                ("Projects".into(), "folder-code", home.join("Projects")),
             ];
             list.retain(|(_, _, p)| p == &home || p.is_dir());
             list

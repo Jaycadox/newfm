@@ -83,24 +83,38 @@ fn folder(n: f32) -> Div {
                 .bg(rgb(GOLD)),
         )
 }
-fn file_icon(e: &Entry, n: f32) -> AnyElement {
-    if e.dir && !e.link {
-        return folder(n).into_any_element();
-    }
-    let (name, color) = if e.link {
-        ("file-symlink", 0x6acbdf)
+type Place = (String, &'static str, PathBuf);
+fn folder_for(places: &[Place], path: &std::path::Path, n: f32) -> AnyElement {
+    if let Some((_, glyph, _)) = places.iter().find(|(_, _, p)| p == path) {
+        place_icon(glyph, n)
     } else {
-        match e.ext.as_str() {
-            "png" | "jpg" | "jpeg" | "svg" | "webp" | "avif" | "gif" => ("file-image", 0x73b9ff),
-            "mp4" | "mov" | "mkv" | "webm" => ("file-play", 0xc194f8),
-            "mp3" | "ogg" | "wav" | "flac" => ("file-music", 0xfb93b0),
-            "pdf" => ("file-text", 0xff826e),
-            "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => ("file-archive", 0xe6aa74),
-            "rs" | "js" | "py" | "sh" | "json" | "toml" | "html" | "tsx" => ("file-code", 0x66d6af),
-            _ => ("file-text", 0xb1bdce),
+        folder(n).into_any_element()
+    }
+}
+impl Browser {
+    fn file_icon(&self, e: &Entry, n: f32) -> AnyElement {
+        if e.dir {
+            return folder_for(&self.places, &e.path, n);
         }
-    };
-    icon(name, n, color).into_any_element()
+        let (name, color) = if e.link {
+            ("file-symlink", 0x6acbdf)
+        } else {
+            match e.ext.as_str() {
+                "png" | "jpg" | "jpeg" | "svg" | "webp" | "avif" | "gif" => {
+                    ("file-image", 0x73b9ff)
+                }
+                "mp4" | "mov" | "mkv" | "webm" => ("file-play", 0xc194f8),
+                "mp3" | "ogg" | "wav" | "flac" => ("file-music", 0xfb93b0),
+                "pdf" => ("file-text", 0xff826e),
+                "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => ("file-archive", 0xe6aa74),
+                "rs" | "js" | "py" | "sh" | "json" | "toml" | "html" | "tsx" => {
+                    ("file-code", 0x66d6af)
+                }
+                _ => ("file-text", 0xb1bdce),
+            }
+        };
+        icon(name, n, color).into_any_element()
+    }
 }
 impl Browser {
     fn accent(&self) -> u32 {
@@ -270,7 +284,7 @@ impl Browser {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(HOVER)))
                         .when(current, |r| r.bg(self.tint()).text_color(rgb(TEXT)))
-                        .child(place_icon(glyph))
+                        .child(place_icon(glyph, 19.))
                         .child(div().truncate().child(name))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -350,7 +364,7 @@ impl Browser {
                             .border_r_1()
                             .border_color(rgb(if active { 0x393c3d } else { LINE }))
                     })
-                    .child(folder(14.))
+                    .child(folder_for(&self.places, &t.path, 16.))
                     .child(div().flex_1().truncate().child(label(&t.path)))
                     .child(
                         button()
@@ -531,9 +545,8 @@ impl Browser {
             .flex_1()
             .h_full()
             .rounded(px(3.))
-            .border_1()
-            .border_color(transparent_black())
-            .when(!t.grid, |d| d.border_b_1().border_color(rgb(0x1d2021)))
+            .when(t.grid, |d| d.border_1().border_color(transparent_black()))
+            .when(!t.grid, |d| d.border_b_1().border_color(rgb(0x1e2021)))
             .when(!selected, |d| d.hover(|d| d.bg(rgb(HOVER))))
             .when(selected, |d| {
                 d.bg(if t.cursor == Some(j) {
@@ -612,7 +625,7 @@ impl Browser {
                     .object_fit(ObjectFit::Contain)
                     .rounded_md()
                     .into_any_element(),
-                None => file_icon(e, if self.settings.large { 86. } else { 64. }),
+                None => self.file_icon(e, if self.settings.large { 86. } else { 64. }),
             };
             cell.flex()
                 .flex_col()
@@ -642,7 +655,7 @@ impl Browser {
                     .size(px(20.))
                     .object_fit(ObjectFit::Contain)
                     .into_any_element(),
-                None => file_icon(e, 15.),
+                None => self.file_icon(e, 18.),
             };
             cell.flex()
                 .items_center()
@@ -1226,7 +1239,7 @@ impl Browser {
             .border_color(rgb(LINE))
             .bg(rgb(0x1b1d1e));
         top = if location {
-            top.child(folder(15.))
+            top.child(folder_for(&self.places, &self.tab().path, 16.))
         } else {
             top.child(icon("search", 16., SOFT))
         };
@@ -1272,6 +1285,7 @@ impl Browser {
                 .collect::<Vec<_>>()
         };
         let dirs = self.suggestions.clone();
+        let places = self.places.clone();
         let n = if location { dirs.len() } else { actions.len() };
         let active = self.highlight;
         let entity = cx.weak_entity();
@@ -1299,7 +1313,7 @@ impl Browser {
                         if location {
                             let p = dirs[i].clone();
                             return line
-                                .child(folder(14.))
+                                .child(folder_for(&places, &p, 16.))
                                 .child(div().flex_1().truncate().child(label(&p)))
                                 .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
                                     let _ = view.update(cx, |s, cx| {
@@ -1451,7 +1465,7 @@ impl Browser {
                     .object_fit(ObjectFit::Contain)
                     .into_any_element()
             } else {
-                file_icon(e, 74.).into_any_element()
+                self.file_icon(e, 74.)
             };
             panel = panel.child(
                 row()
@@ -1550,7 +1564,8 @@ impl Browser {
 }
 
 // A colored tab and front face stay legible independently of the row selection.
-fn place_icon(glyph: &'static str) -> AnyElement {
+fn place_icon(glyph: &'static str, n: f32) -> AnyElement {
+    let px = |v: f32| gpui::px((v * n / 19.).round().max(1.));
     let (back, front, ink) = match glyph {
         "house" => (0xc28a39, 0xf6ca77, 0x66400d),
         "download" => (0x279782, 0x54d7b5, 0x064b44),
@@ -1559,6 +1574,7 @@ fn place_icon(glyph: &'static str) -> AnyElement {
         "music" => (0xc8586a, 0xff909d, 0x721c39),
         "film" => (0x865ac9, 0xbe9afa, 0x442080),
         "monitor" => (0x527ac7, 0x86a9ff, 0x143477),
+        "folder-code" => (0xbb793d, 0xf4a864, 0x602f0c),
         "bookmark" => (0xc59241, 0xf7d380, 0x70511a),
         _ => return icon(glyph, 18., 0xacb9bf).into_any_element(),
     };
@@ -1605,7 +1621,7 @@ fn place_icon(glyph: &'static str) -> AnyElement {
                 .bg(rgb(front))
                 .child(icon(
                     if glyph == "files" { "file-text" } else { glyph },
-                    12.,
+                    (n * 0.63).round(),
                     ink,
                 )),
         )
