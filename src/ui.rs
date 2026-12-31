@@ -1041,10 +1041,14 @@ impl Browser {
                         .gap_1()
                         .child(icon("arrow-up", 15., palette().soft))
                         .child("Restore")
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.active = i;
-                            s.run(RestoreTrash, w, cx);
-                        })),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.active = i;
+                                s.run(RestoreTrash, w, cx);
+                            }),
+                        ),
                 )
             })
             .when(trash, |d| {
@@ -1062,10 +1066,14 @@ impl Browser {
                         .tooltip(|w, cx| {
                             gpui::component::tooltip::Tooltip::new("Clear Trash").build(w, cx)
                         })
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.active = i;
-                            s.run(ClearTrash, w, cx);
-                        })),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.active = i;
+                                s.run(ClearTrash, w, cx);
+                            }),
+                        ),
                 )
             })
             .when(t.access == admin::Access::Listing, |d| {

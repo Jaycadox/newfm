@@ -23,15 +23,22 @@ test -f "$HOME/Recycle/Keep me.txt"
 trash_keys -k Delete -s 200 -k Return
 test ! -e "$HOME/Recycle/Keep me.txt"
 test -f "$tmp/trash-data/Trash/files/Keep me.txt"
-trash_keys -M ctrl -k p -m ctrl -s 200 -d 14 'open trash' -s 150 -k Return
+click_at 74 323
+sleep .45
 grim trash-list.png
-trash_keys -M ctrl -k p -m ctrl -s 200 -d 14 'clear trash' -s 150 -k Return
+click_at 988 48
+sleep .4
 grim trash-clear.png
 trash_keys -k Escape
 test -f "$tmp/trash-data/Trash/files/Keep me.txt"
 trash_keys -d 12 "Keep me.txt" -s 200 -k Escape -s 150 -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$tmp/trash-data/Trash/files/Keep me.txt"
-trash_menu inside 'restore'
+trash_menu inside 'delete immediately'
+grim trash-item-confirm.png
+trash_keys -k Escape
+test -f "$tmp/trash-data/Trash/files/Keep me.txt"
+click_at 893 48
+sleep .5
 grep -q 'recover me' "$HOME/Recycle/Keep me.txt"
 test ! -e "$tmp/trash-data/Trash/info/Keep me.txt.trashinfo"
 trash_keys -M alt -k Left -m alt

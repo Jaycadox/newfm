@@ -357,6 +357,16 @@ mod tests {
             home.clone(),
             base.into(),
         ] {
+            assert!(
+                policy
+                    .check(&Remove(crate::recycle::Removal::new(
+                        vec![p.clone()],
+                        false,
+                        false
+                    )))
+                    .unwrap()
+                    .blocked
+            );
             assert!(policy.check(&Trash(vec![p])).unwrap().blocked)
         }
         assert!(

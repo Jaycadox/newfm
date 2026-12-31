@@ -137,6 +137,12 @@ Drag over highlighted text and press Ctrl+C to copy. In fullscreen preview, move
 
 Click the video image to play or pause and click the timeline to seek. Playback loads libmpv.so.2 on demand and stops when you close or replace the preview. Software rendering is limited to 1280 × 1080. EXE and DLL thumbnails read embedded icons from the first 64 MiB without launching the file. Files without a usable icon show the Windows 11 application window for EXEs or the document with gears for DLLs.
 
+### Trash
+
+Choose **Trash** in Places to browse the freedesktop Trash for your account and mounted local drives. Select an item and choose **Restore** to move it back. If the original path is occupied or its parent is missing, the item stays in Trash.
+
+**Delete** moves items to Trash. **Shift+Delete** requests permanent deletion. In Trash, both shortcuts request permanent deletion. **Clear Trash** includes hidden and filtered items on all listed drives. Confirm with the button or **Ctrl+Enter**, or cancel with **Esc**. These confirmations stay enabled even if you turn off general safety checks.
+
 ### Archives
 
 **Settings → Treat archives as** defaults to **Folders**. ZIP, 7z, RAR, TAR and other general-purpose archives appear with directories and follow the folder click preference. Choose **Files** to use the normal file opener. JARs, ISOs, application packages, EPUBs and comic books always keep their file behavior. Right-click **Open as archive** to browse these containers in NewFM.
