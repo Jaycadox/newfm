@@ -24,6 +24,7 @@ lru="0.16"
 fast_image_resize = "6.2"
 flate2 = "1"
 zstd = { version="0.13", default-features=false }
+rusqlite = {version="0.38", features=["bundled","limits","hooks"]}
 tar = { version = "0.4", default-features = false }
 hayro = "0.10"
 hayro-jpeg2000 = "0.6"

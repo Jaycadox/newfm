@@ -4,6 +4,7 @@ use appearance::{dp, palette, text_dp, units};
 pub(crate) mod archive_panel;
 mod chrome;
 pub(crate) mod code;
+pub(crate) mod database_view;
 mod dock;
 pub(crate) mod drag;
 pub(crate) mod property_panel;
@@ -540,7 +541,9 @@ impl Browser {
                 "json" | "json5" | "jsonc" | "jsonl" => ("code-json", 0xe4cb7a),
                 "toml" | "ini" | "cfg" | "conf" | "env" | "properties" => ("file-cog", 0xb8a0f1),
                 "yml" | "yaml" => ("script-text", 0xf38d95),
-                "sql" | "sqlite" | "db" => ("database", 0x80bee8),
+                "sql" | "sqlite" | "sqlite3" | "db3" | "db" | "gpkg" | "mbtiles" => {
+                    ("database", 0x80bee8)
+                }
                 "xml" | "xaml" | "csproj" => ("xml", 0xf8af70),
                 "patch" | "diff" => ("git", 0xf68268),
                 "gql" | "graphql" => ("graphql", 0xfa8dd0),
@@ -2811,10 +2814,19 @@ impl Render for Browser {
         if !tiled || video_width > 0. || entry.is_none() {
             self.player.sync(entry, video_width, cx);
         }
+        let db = entry.filter(|e| {
+            e.regular
+                && !e.link
+                && (matches!(
+                    e.ext.as_str(),
+                    "sqlite" | "sqlite3" | "db" | "db3" | "gpkg" | "mbtiles" | "s3db"
+                ) || e.ext.is_empty() && self.probes.kind(e) == "SQLite")
+        });
+        self.database.sync(db, cx);
         self.media.sync(entry, cx);
         self.model.sync(entry, cx);
         self.text.request(
-            entry,
+            entry.filter(|_| db.is_none()),
             text::scheme(&self.settings.syntax_theme).0,
             self.media.failed,
             cx,
@@ -4555,6 +4567,9 @@ impl Browser {
                 bar = bar.child(self.preview_meta(e, self.inspect_width(w) / units(1.) - 110.));
             }
             panel = panel.child(bar);
+        }
+        if self.database.active() {
+            return self.database_panel(panel, w, cx);
         }
         if let Some(folder) = &self.folder_preview {
             return self.folder_panel(panel, folder, w, cx);

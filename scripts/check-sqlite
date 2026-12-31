@@ -1,0 +1,30 @@
+export XDG_CONFIG_HOME="$tmp/db-config"
+mkdir -p "$HOME/Test"
+python - "$HOME/Test/library.sqlite3" <<'PY'
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as c:
+ c.execute("create table authors(name,books,revenue,notes)")
+ c.executemany("insert into authors values (?, ?, ?, ?)",[(f"Writer {n}",n,1.2*n,None) for n in range(252)])
+ c.execute("create table books(title,year)")
+ c.execute("insert into books values ('Hello',1994)")
+PY
+"$app" "$HOME/Test" >"$tmp/sqlite.log" 2>&1 &
+pid=$!
+sleep 1
+wtype -k Shift_L -s 150 -k space -s 500
+grim sql.png
+click_at 816 135
+test "$(wl-paste -n)" = 'Writer 0'
+click_at 937 112
+click_at 937 112
+click_at 815 135
+test "$(wl-paste -n)" = 'Writer 251'
+click_at 1345 835
+click_at 815 135
+test "$(wl-paste -n)" = 'Writer 155'
+click_at 820 80
+click_at 821 140
+grim sql-books.png
+click_at 820 135
+test "$(wl-paste -n)" = 'Hello'
+finish_sample

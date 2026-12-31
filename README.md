@@ -51,6 +51,10 @@ Both tools share a scan for the same root. Scans skip nested mounts, avoid follo
 
 **Keep Home index** is off by default. Turning it on allows NewFM to store a compressed, user-private snapshot of names and sizes in the XDG cache on a local SSD. The background service refreshes it every six hours if enabled. Without the service, refreshes happen on demand. Turning it off removes the saved index.
 
+### SQLite preview
+
+Select a SQLite file and press Space. Click the table name to switch tables, click a column to toggle sort order, and click a cell to copy its displayed value. The arrows at the bottom page through columns and rows. Large text is shortened and binary values show their size. The viewer reads ordinary tables with a read-only connection and a query deadline. It does not evaluate views or load extensions.
+
 ## Quick setup
 
 At the bottom of Places, switch presets, choose a theme, pick an accent, or enable the background service. Dismiss the tile with **×** and bring it back from **Settings → Quick setup → Show**.

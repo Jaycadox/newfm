@@ -6,6 +6,7 @@ mod checks;
 mod code_io;
 mod commands;
 mod create;
+mod database;
 mod doctor;
 mod editor;
 mod executable;
@@ -241,6 +242,7 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 const PREVIEW: usize = usize::MAX;
 struct Browser {
     tools: ui::tools::Tools,
+    database: ui::database_view::Database,
     picker_history: Vec<PickerPage>,
     font_preview: Option<typefaces::Fonts>,
     font_scroll: bool,
@@ -600,6 +602,7 @@ impl Browser {
             .collect();
         let mut b = Self {
             tools: Default::default(),
+            database: Default::default(),
             picker_history: Vec::new(),
             font_preview: None,
             font_scroll: false,

@@ -13,6 +13,7 @@ pub struct Scrolls {
 pub enum Surface {
     Files(usize, &'static str),
     Code,
+    Database,
     Places,
     Tools(crate::ui::tools::Kind),
     Settings,

@@ -138,6 +138,10 @@ fn features(has: impl Fn(&str) -> bool) -> Vec<Check> {
             "Layered artwork",
             "PSD and PSB composites, Krita and OpenRaster previews",
         ),
+        Check::built_in(
+            "SQLite databases",
+            "Read-only tables, column sorting and paged data",
+        ),
         Check::built_in("PDF previews", "Hayro renders pages locally").with_fallback(
             "Poppler",
             has("libpoppler-glib.so.8") || (has("pdfinfo") && has("pdftoppm")),
