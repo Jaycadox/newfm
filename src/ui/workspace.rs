@@ -332,7 +332,12 @@ impl Browser {
             Shell(id) => self.close_terminal(id, w, cx),
             Preview => self.close_preview(w, cx),
             Tool(k) => {
-                self.tools.close(k);
+                if self.tools.running(k) {
+                    self.message = "Cancel the active job before closing this tab".into();
+                    cx.notify();
+                    return;
+                }
+                self.tools.close(k, cx);
                 self.workspace.discard(|t| t != item, cx);
                 self.focus.focus(w, cx);
                 cx.notify()
@@ -394,6 +399,11 @@ impl Browser {
         self.layout_select(item, w, cx);
     }
     pub fn reset_layout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.busy() {
+            self.message = "Wait for active jobs before resetting the layout".into();
+            cx.notify();
+            return;
+        }
         let main = self.workspace.main;
         for &id in self.workspace.roots.keys() {
             if id != main {
@@ -403,6 +413,7 @@ impl Browser {
         if !self.workspace.custom() {
             self.customize(w);
         }
+        self.tools.close(tools::Kind::Convert, cx);
         self.tools = Default::default();
         self.workspace = Workspace {
             main,
@@ -747,6 +758,10 @@ impl Browser {
                         && !media::archive(&e.ext)
                         && !media::office(&e.ext))
             });
+        let convert = space > if edit { 300. } else { 265. }
+            && self.code.is_none()
+            && preview
+                .is_some_and(|e| convert::supported(e) && self.archives.member(&e.path).is_none());
         let controls = match item {
             Files(_) if space > 380. => 108.,
             Files(_) if space > 305. => 81.,
@@ -755,7 +770,7 @@ impl Browser {
             Preview if edit => 81.,
             Preview if space > 230. => 54.,
             _ => 0.,
-        };
+        } + if convert { 27. } else { 0. };
         let meta_room = if self.settings.combine_toolbar && preview.is_some() && self.code.is_none()
         {
             (space - controls - 54. - 196.).clamp(0., 270.)
@@ -971,6 +986,24 @@ impl Browser {
                 if let Some(e) = preview {
                     if meta_room > 0. {
                         bar = bar.child(self.preview_meta(e, meta_room));
+                    }
+                    if convert {
+                        let path = e.path.clone();
+                        bar = bar.child(
+                            button("preview-convert")
+                                .child(icon("arrow-left-right", 16., palette().text))
+                                .tooltip(|w, cx| {
+                                    gpui::component::tooltip::Tooltip::new("Convert file…")
+                                        .build(w, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        s.convert_files(vec![path.clone()], w, cx)
+                                    }),
+                                ),
+                        );
                     }
                     if edit {
                         bar = bar.child(if editor::supported(e) {

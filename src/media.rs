@@ -75,6 +75,9 @@ pub fn paged(ext: &str) -> bool {
 // Rectify before resampling so high frequencies still contribute to the
 // envelope. Store hundreds of values per second rather than full-rate PCM.
 pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
+    waveform_image(path)?.save(dst).ok()
+}
+pub fn waveform_image(path: &Path) -> Option<image::RgbaImage> {
     let bars = audio::levels(path).or_else(|| fallback_levels(path))?;
     let mut im = image::RgbaImage::new(960, 288);
     for (i, level) in bars.into_iter().enumerate() {
@@ -92,7 +95,7 @@ pub fn waveform(path: &Path, dst: &Path) -> Option<()> {
             }
         }
     }
-    im.save(dst).ok()
+    Some(im)
 }
 
 fn fallback_levels(path: &Path) -> Option<[f32; 240]> {

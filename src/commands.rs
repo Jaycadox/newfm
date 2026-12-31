@@ -54,6 +54,7 @@ commands! {
 
  Home,"Home folder","house","alt-home";
  Pin,"Toggle bookmark","bookmark","ctrl-d";
+ ConvertFiles,"Convert files…","arrow-left-right","";
  WindowsApps,"Proton & Wine","application","";
  WindowsOptions,"Windows launch options…","application","";
  SystemSearch,"System search","search","ctrl-shift-f";
@@ -166,6 +167,7 @@ impl Browser {
                 Open,
                 RestoreTrash,
                 WindowsOptions,
+                ConvertFiles,
                 OpenArchive,
                 OpenTab,
                 OpenPane,
@@ -359,10 +361,22 @@ impl Browser {
             self.watch_visible();
         }
         self.context_menu = None;
-        self.focus.focus(w, cx);
+        if let Some(k) = self
+            .tools
+            .return_to
+            .take()
+            .filter(|k| self.workspace.active_here(w, Item::Tool(*k)))
+        {
+            self.tools.focus(k, w, cx);
+        } else {
+            self.focus.focus(w, cx)
+        }
         cx.notify()
     }
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_none() {
+            self.tools.return_to = self.tools.focused(w, cx)
+        }
         if a == SyntaxTheme
             && let Some(parent) = self.picker_page()
         {
@@ -773,6 +787,15 @@ impl Browser {
             return;
         }
         match a {
+            ConvertFiles => self.convert_files(
+                if self.available(a) {
+                    self.selected()
+                } else {
+                    vec![]
+                },
+                w,
+                cx,
+            ),
             WindowsApps | WindowsOptions => {
                 let path = self
                     .tab()
@@ -1640,6 +1663,10 @@ impl Browser {
 impl Cmd {
     pub fn details(self) -> (&'static str, &'static str) {
         match self {
+            ConvertFiles => (
+                "Tools",
+                "Convert and compress files, crop or trim video and extract audio.",
+            ),
             WindowsApps | WindowsOptions => (
                 "Tools",
                 "Select runners, prefixes and game compatibility options.",
@@ -1765,6 +1792,18 @@ impl Browser {
                 if t.path == recycle::place() =>
             {
                 false
+            }
+            ConvertFiles => {
+                n > 0
+                    && !inside
+                    && t.path != recycle::place()
+                    && if n == 1 {
+                        t.inspected().is_some_and(convert::supported)
+                    } else {
+                        t.selection
+                            .iter()
+                            .all(|p| convert::source(&convert::extension(p)).is_some())
+                    }
             }
             WindowsOptions => n == 1 && !inside && t.inspected().is_some_and(runner::windows),
             OpenArchive => archive,

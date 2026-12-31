@@ -1,0 +1,56 @@
+# Convert a real video in an isolated workspace and verify the resulting stream.
+(
+export HOME="$tmp/convert-home" XDG_CONFIG_HOME="$tmp/convert-config"
+mkdir -p "$HOME/Clips" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+ffmpeg -v error -f lavfi -i testsrc2=s=320x180:r=24:d=2 -f lavfi -i sine=d=2 -c:v libx264 -threads 1 -c:a aac "$HOME/Clips/test clip.mp4"
+"$app" "$HOME/Clips" >convert.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+export_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
+export_keys -M ctrl -k p -m ctrl -s 200 -d 15 'convert files' -s 200 -k Return
+grim export-panel.png
+move_cursor 890 105
+echo '890 105 1' >&3
+sleep .15
+move_cursor 1150 285
+echo '1150 285 0' >&3
+sleep .2
+click_at 973 385
+click_at 1250 414
+grim export-edited.png
+export_keys -M ctrl -k Return -m ctrl
+sleep .8
+grim export-done.png
+cat convert.log
+out="$HOME/Clips/test clip (converted).mp4"
+test -s "$out"
+ffprobe -loglevel error -show_entries stream=width,height:format=duration -of json "$out" | python -c '
+import sys, json
+info=json.load(sys.stdin)
+video=info["streams"][0]
+assert 155<video["width"]<174 and 105<video["height"]<120, info
+assert 1.43<float(info["format"]["duration"])<1.63, info
+'
+before=$(stat -c '%i %s %Y' "$out")
+export_keys -M ctrl -k Return -m ctrl
+test "$before" = "$(stat -c '%i %s %Y' "$out")"
+export_keys -M ctrl -k w -m ctrl
+mkdir "$HOME/Images"
+magick -size 300x192 gradient:green-black "$HOME/Images/one.png"
+magick -size 370x195 gradient:red-blue "$HOME/Images/two.png"
+touch -d @1999922899 "$HOME/Images/one.png"
+export_keys -M ctrl -k l -m ctrl -s 200 -M ctrl -k a -m ctrl -d 5 "$HOME/Images" -s 200 -k Return
+export_keys -k Down -s 100 -M shift -k space -m shift
+grim export-pinned.png
+export_keys -k Down
+grim export-selection.png
+click_at 1207 17
+sleep .35
+grim export-pinned-source.png
+export_keys -M ctrl -k Return -m ctrl
+sleep .2
+test -s "$HOME/Images/one (converted).png"
+test ! -e "$HOME/Images/two (converted).png"
+)

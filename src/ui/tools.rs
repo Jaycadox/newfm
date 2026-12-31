@@ -2,6 +2,7 @@
 use super::*;
 use crate::layout::Side;
 use std::collections::HashMap;
+mod export;
 mod search;
 mod windows;
 
@@ -10,15 +11,17 @@ pub enum Kind {
     Search,
     Usage,
     Windows,
+    Convert,
 }
 use Kind::*;
 impl Kind {
-    pub const ALL: &'static [Self] = &[Search, Usage, Windows];
+    pub const ALL: &'static [Self] = &[Search, Usage, Windows, Convert];
     pub fn command(self) -> Cmd {
         match self {
             Search => SystemSearch,
             Usage => DiskUsage,
             Windows => WindowsApps,
+            Convert => ConvertFiles,
         }
     }
     pub fn title(self) -> &'static str {
@@ -31,6 +34,7 @@ impl Kind {
         match self {
             Search => "Search names · ext:pdf  size:>1m  path:work",
             Usage => "Filter items…",
+            Convert => "Source file path…",
             Windows => "Executable path or search Steam games…",
         }
     }
@@ -38,7 +42,9 @@ impl Kind {
 #[derive(Default)]
 pub struct Tools {
     pages: HashMap<Kind, Page>,
+    pub return_to: Option<Kind>,
     wine: windows::Manager,
+    export: export::Export,
 }
 struct Page {
     input: Entity<InputState>,
@@ -50,7 +56,19 @@ struct Page {
     body: ScrollHandle,
 }
 impl Tools {
-    pub fn close(&mut self, k: Kind) {
+    pub fn running(&self, k: Kind) -> bool {
+        k == Convert && self.export.running.is_some()
+    }
+    pub fn busy(&self) -> bool {
+        Kind::ALL.iter().any(|&k| self.running(k))
+    }
+    pub fn close(&mut self, k: Kind, cx: &mut App) {
+        if k == Convert {
+            if let Some(im) = self.export.visual.frame.take() {
+                cx.drop_image(im, None)
+            }
+            self.export = Default::default()
+        }
         self.pages.remove(&k);
         if k == Windows {
             self.wine = Default::default();
@@ -159,7 +177,7 @@ impl Browser {
                 p.selected = 0;
                 match k {
                     Search | Usage => s.query_index(k, cx),
-                    Windows => {}
+                    Windows | Convert => {}
                 }
                 cx.notify();
             })
@@ -187,6 +205,17 @@ impl Browser {
             self.layout_select(item, w, cx);
         }
         match k {
+            Convert if new || path.is_some() => {
+                let mut files = if let Some(path) = path {
+                    vec![path]
+                } else if self.available(ConvertFiles) {
+                    self.selected()
+                } else {
+                    vec![]
+                };
+                files.sort();
+                self.export_load(files, w, cx)
+            }
             Windows if new || path.is_some() => self.windows_load(path, w, cx),
             Search | Usage if new || path.is_some() => {
                 let root = path.unwrap_or_else(|| {
@@ -224,6 +253,9 @@ impl Browser {
         let key = e.keystroke.key.as_str();
         match key {
             "escape" if editing => self.tools.focus(k, w, cx),
+            "enter" if k == Convert && m.control => {
+                self.export_key(key, true, w, cx);
+            }
             _ if editing => return true,
             "w" if m.control => self.layout_close(Item::Tool(k), w, cx),
             "tab" if m.control => self.layout_cycle(Item::Tool(k), m.shift, w, cx),
@@ -248,6 +280,7 @@ impl Browser {
                 let used = match k {
                     Search | Usage => self.index_key(k, key, m, w, cx),
                     Windows => self.windows_key(key, w, cx),
+                    Convert => self.export_key(key, m.control, w, cx),
                 };
                 if !used {
                     return true;
@@ -295,11 +328,19 @@ impl Browser {
         let view = match k {
             Search | Usage => self.index_panel(k, width, cx),
             Windows => self.windows_panel(width, cx),
+            Convert => self.export_panel(width, cx),
         };
         div()
             .size_full()
             .overflow_hidden()
-            .capture_any_mouse_down(cx.listener(move |s, _, w, cx| s.tools.focus(k, w, cx)))
+            .on_any_mouse_down(cx.listener(move |s, _, w, cx| {
+                // Allow child inputs to take focus first. A plain button should
+                // keep tool shortcuts active instead of focusing the file list.
+                if !w.default_prevented() {
+                    s.tools.focus(k, w, cx);
+                    w.prevent_default();
+                }
+            }))
             .child(view.size_full().overflow_hidden())
     }
     pub fn reveal_path(

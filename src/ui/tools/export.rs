@@ -1,0 +1,636 @@
+use super::*;
+mod visual;
+use crate::{
+    convert::{self, Options, Quality, Source},
+    job::Progress,
+};
+use anyhow::{Context as _, Result, ensure};
+#[derive(Default)]
+pub(super) struct Export {
+    paths: Vec<PathBuf>,
+    kind: Option<Source>,
+    format: String,
+    quality: Quality,
+    muted: bool,
+    mono: bool,
+    metadata: String,
+    note: String,
+    done: Vec<PathBuf>,
+    ticket: Arc<()>,
+    pub(super) running: Option<Progress>,
+    current: usize,
+    pub(super) visual: visual::Visual,
+}
+fn target_for(paths: &[PathBuf], ext: &str) -> PathBuf {
+    let Some(p) = paths.first() else {
+        return PathBuf::new();
+    };
+    if paths.len() > 1 {
+        p.parent().unwrap_or(p).to_owned()
+    } else {
+        convert::destination(p, ext)
+    }
+}
+impl Browser {
+    pub fn convert_files(
+        &mut self,
+        mut paths: Vec<PathBuf>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        paths.sort();
+        let single = (paths.len() == 1).then(|| paths[0].clone());
+        self.open_tool(Convert, Side::Tab, single, w, cx);
+        if paths.len() > 1
+            && self.tools.export.running.is_none()
+            && self.tools.export.paths != paths
+        {
+            self.export_load(paths, w, cx);
+        }
+    }
+    pub(super) fn export_load(
+        &mut self,
+        paths: Vec<PathBuf>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tools.export.running.is_some() {
+            return;
+        }
+        let mut state = Export {
+            paths,
+            ..Default::default()
+        };
+        state.kind = state
+            .paths
+            .first()
+            .and_then(|p| convert::source(&convert::extension(p)));
+        if let Some(k) = state.kind {
+            if state
+                .paths
+                .iter()
+                .any(|p| convert::source(&convert::extension(p)) != Some(k))
+            {
+                state.kind = None;
+                state.note = "Select files from a single media or document family".into();
+            } else {
+                state.format = k.formats()[0].to_string();
+                let paths = state.paths.clone();
+                let ticket = Arc::downgrade(&state.ticket);
+                let info = cx.background_executor().spawn(async move {
+                    let mut n = 0u64;
+                    for path in &paths {
+                        if ticket.strong_count() == 0 {
+                            return None;
+                        }
+                        let meta = path.symlink_metadata().ok()?;
+                        if !path.is_absolute() || !meta.is_file() {
+                            return None;
+                        }
+                        n = n.saturating_add(meta.len())
+                    }
+                    let mut result = bytes(n);
+                    let mut dims = ((0, 0), 0.);
+                    if paths.len() == 1
+                        && matches!(k, Source::Video | Source::Audio)
+                        && let Ok(p) = convert::probe(&paths[0])
+                    {
+                        dims = ((p.w, p.h), p.duration);
+                        if p.w > 0 {
+                            result.push_str(&format!("  ·  {} × {}", p.w, p.h))
+                        }
+                        result.push_str(&format!("  ·  {:.2} s  ·  {}", p.duration, p.codec))
+                    }
+                    Some((ticket, result, dims))
+                });
+                cx.spawn(async move |view, cx| {
+                    if let Some((ticket, result, dims)) = info.await
+                        && ticket.strong_count() > 0
+                    {
+                        let _ = view.update(cx, |s, cx| {
+                            s.tools.export.metadata = result;
+                            s.tools.export.visual.metadata(dims.0, dims.1);
+                            s.export_frame(cx);
+                            cx.notify()
+                        });
+                    }
+                })
+                .detach()
+            }
+        } else if !state.paths.is_empty() {
+            state.note =
+                "Unsupported input. Choose media, an image, a document or structured data.".into()
+        }
+        let title = if state.paths.len() > 1 {
+            format!("{} files selected", state.paths.len())
+        } else {
+            state
+                .paths
+                .first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        };
+        self.set_tool_input(Convert, title, w, cx);
+        let path = target_for(&state.paths, &state.format);
+        self.form_fields(
+            Convert,
+            &[
+                ("Destination", &path.display().to_string()),
+                ("Optional · 8 MB", ""),
+                ("Original width", ""),
+                ("x, y, width, height", ""),
+                ("0:00", ""),
+                ("End of file", ""),
+                ("Original FPS", ""),
+                ("Page", "1"),
+            ],
+            w,
+            cx,
+        );
+        if let Some(old) = self.tools.export.visual.frame.take() {
+            cx.drop_image(old, None)
+        }
+        self.tools.export = state;
+        for f in &self.tools.pages[&Convert].fields[3..=5] {
+            cx.subscribe(f, |_, _, ev, cx| {
+                if matches!(ev, EditEvent::Change) {
+                    cx.notify()
+                }
+            })
+            .detach();
+        }
+
+        cx.notify()
+    }
+    fn export_format(&mut self, fmt: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        let state = &mut self.tools.export;
+        if state.running.is_some() {
+            return;
+        }
+        let old = target_for(&state.paths, &state.format);
+        state.format = fmt.into();
+        if state.paths.len() == 1 {
+            let dest = target_for(&state.paths, fmt);
+            let input = &self.tools.pages[&Convert].fields[0];
+            input.update(cx, |i, cx| {
+                let path = PathBuf::from(i.value().to_string());
+                let path = if path == old || path == state.paths[0] {
+                    dest
+                } else {
+                    path.with_extension(fmt)
+                };
+                i.set_value(path.display().to_string(), w, cx)
+            });
+        }
+        state.note.clear();
+        cx.notify()
+    }
+    fn export_settings(&self, cx: &App) -> Result<(Vec<(PathBuf, PathBuf)>, Options)> {
+        let state = &self.tools.export;
+        let k = state.kind.context("Select a file")?;
+        let fmt = &state.format;
+        let text = |i| self.form_value(Convert, i, cx);
+        let path = PathBuf::from(text(0));
+        let batch = state.paths.len() > 1;
+        let files = state
+            .paths
+            .iter()
+            .map(|p| {
+                let dest = if batch {
+                    path.join(convert::destination(p, fmt).file_name().unwrap())
+                } else {
+                    path.clone()
+                };
+                (p.clone(), dest)
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            path.is_absolute() && (batch || path.file_name().is_some()),
+            "Enter an absolute output path"
+        );
+        if !batch {
+            ensure!(
+                &convert::extension(&path) == fmt,
+                "Use a .{fmt} extension for this format"
+            );
+            ensure!(
+                files[0].0 == PathBuf::from(&self.tools.pages[&Convert].text),
+                "Press Enter to load the new input path"
+            )
+        }
+        let mut opts = Options {
+            format: fmt.clone(),
+            quality: state.quality,
+            ..Default::default()
+        };
+        if target_available(k, fmt) {
+            opts.limit = convert::limit(&text(1))?
+        }
+        if matches!(k, Source::Video | Source::Audio) {
+            opts.mute = state.muted;
+            opts.mono = state.mono;
+            opts.start = convert::seconds(&text(4))?;
+            if !text(5).trim().is_empty() {
+                opts.end = Some(convert::seconds(&text(5))?)
+            }
+        }
+        if visual(k, fmt) {
+            if !text(2).is_empty() {
+                opts.width = Some(text(2).parse().context("Invalid width")?)
+            }
+            opts.crop = convert::crop(&text(3))?;
+            if k == Source::Video && !text(6).is_empty() {
+                opts.fps = Some(text(6).parse().context("Invalid FPS")?)
+            }
+            if k == Source::Pdf {
+                opts.page = text(7).parse().context("Choose a page starting at 1")?;
+                ensure!(opts.page > 0, "Pages start at 1");
+            }
+        }
+        Ok((files, opts))
+    }
+    fn export_start(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.tools.export.running.is_some() {
+            return;
+        }
+        let (files, opts) = match self.export_settings(cx) {
+            Ok(v) => v,
+            Err(e) => {
+                self.tools.export.note = format!("{e:#}");
+                cx.notify();
+                return;
+            }
+        };
+        let s = &mut self.tools.export;
+        s.note.clear();
+        s.done.clear();
+        s.current = 0;
+        let progress = Progress::default();
+        s.running = Some(progress.clone());
+        self.busy = true;
+        cx.spawn(async move |view, cx| {
+            for (i, (input, output)) in files.into_iter().enumerate() {
+                if progress.cancelled() {
+                    break;
+                }
+                let o = opts.clone();
+                let report = progress.clone();
+                let job = cx.background_executor().spawn(async move {
+                    let result = convert::run(&input, &output, &o, &report);
+                    (output, result)
+                });
+                let (path, result) = job.await;
+                let success = result.is_ok();
+                if view
+                    .update(cx, |s, cx| {
+                        let state = &mut s.tools.export;
+                        state.current = i + 1;
+                        match result {
+                            Ok(n) => {
+                                state.note = format!("Saved {}  ·  {}", label(&path), bytes(n));
+                                state.done.push(path)
+                            }
+                            Err(e) => state.note = format!("{e:#}"),
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                    || !success
+                {
+                    break;
+                }
+            }
+            let _ = view.update(cx, |s, cx| {
+                let state = &mut s.tools.export;
+                if progress.cancelled() {
+                    state.note = "Cancelled".into()
+                }
+                if state.paths.len() > 1 {
+                    state.note = format!(
+                        "{} of {} exported  ·  {}",
+                        state.done.len(),
+                        state.paths.len(),
+                        state.note
+                    )
+                }
+                state.running = None;
+                s.busy = false;
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(130))
+                    .await;
+                if !view
+                    .update(cx, |s, cx| {
+                        if s.tools.export.running.is_some() {
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify()
+    }
+    pub(super) fn export_key(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match key {
+            "enter" if ctrl => self.export_start(cx),
+            "enter" => {
+                let text = &self.tools.pages[&Convert].text;
+                if *text == format!("{} files selected", self.tools.export.paths.len()) {
+                    return true;
+                }
+                let p = text
+                    .strip_prefix("~/")
+                    .map(|tail| home().join(tail))
+                    .unwrap_or_else(|| PathBuf::from(text));
+                self.export_load(vec![p], w, cx)
+            }
+            "escape" => self.layout_close(Item::Tool(Convert), w, cx),
+            _ => return false,
+        }
+        true
+    }
+    pub(super) fn export_panel(&self, width: f32, cx: &Context<Self>) -> Div {
+        let state = &self.tools.export;
+        let page = &self.tools.pages[&Convert];
+        let busy = state.running.is_some();
+        let mut top = bar().child(panel_input(&page.input)).child(
+            glyph("load-input", "folder-open", "Load input path    Enter").on_click(cx.listener(
+                |s, _, w, cx| {
+                    s.export_key("enter", false, w, cx);
+                },
+            )),
+        );
+        if busy {
+            top = top.child(
+                action("stop-export", "Cancel", false)
+                    .text_color(rgb(0xef7878))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(job) = &s.tools.export.running {
+                            job.cancel();
+                            cx.notify()
+                        }
+                    })),
+            )
+        } else if state.kind.is_some() {
+            top = top.child(
+                action("convert", "Convert", true)
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new(
+                            "Export without overwriting    Ctrl+Enter",
+                        )
+                        .build(w, cx)
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.export_start(cx))),
+            )
+        }
+        let mut view = col().child(top);
+        if let Some(progress) = &state.running {
+            let (status, f) = progress.status();
+            view = view
+                .child(bar().child(small(status).flex_1()).child(small(format!(
+                    "{} / {}  ·  {:.0}%",
+                    state.current + 1,
+                    state.paths.len(),
+                    100. * f
+                ))))
+                .child(meter(
+                    (state.current as f32 + f) / state.paths.len().max(1) as f32,
+                    self.accent(),
+                    3.,
+                ));
+        }
+        if !state.note.is_empty() {
+            view = view.child(
+                bar()
+                    .child(div().flex_1().min_w_0().child(state.note.clone()))
+                    .when_some(state.done.last().cloned(), |d, path| {
+                        d.child(action("show-export", "Show in folder", false).on_click(
+                            cx.listener(move |s, _, w, cx| {
+                                s.reveal_path(path.clone(), false, w, cx)
+                            }),
+                        ))
+                    }),
+            )
+        }
+        if busy {
+            return view.child(
+                section(format!(
+                    "{}  →  {}",
+                    label(&state.paths[state.current.min(state.paths.len() - 1)]),
+                    state.format.to_uppercase()
+                ))
+                .px_3(),
+            );
+        }
+        let Some(k) = state.kind else {
+            return view.child(
+                small("Select files in a folder and choose Convert files, or enter a path above.")
+                    .p_3(),
+            );
+        };
+        let fmt = state.format.as_str();
+        let mut body = col().gap_2().px_3().py_2();
+        body = body.child(section(format!(
+            "{}  ·  {}",
+            if state.paths.len() > 1 {
+                format!("{} files", state.paths.len())
+            } else {
+                label(&state.paths[0])
+            },
+            state.metadata
+        )));
+        let groups = if k == Source::Video {
+            vec!["Video", "Extract audio", "Still frame"]
+        } else {
+            vec!["Format"]
+        };
+        for (j, title) in groups.into_iter().enumerate() {
+            let mut choices = row().gap_1().flex_1().flex_wrap();
+            for (index, &option) in k.formats().iter().enumerate() {
+                if k == Source::Video
+                    && j != if media::audio(option) {
+                        1
+                    } else if matches!(option, "jpg" | "png") {
+                        2
+                    } else {
+                        0
+                    }
+                {
+                    continue;
+                }
+                choices = choices.child(
+                    action(
+                        ("export-type", index),
+                        option.to_ascii_uppercase(),
+                        fmt == option,
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.export_format(option, w, cx))),
+                );
+            }
+            body = body.child(
+                row()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(small(title).w(dp(83.)))
+                    .child(choices),
+            );
+        }
+        body = body.child(row().flex_shrink_0().child(self.form_field(
+            Convert,
+            0,
+            if state.paths.len() > 1 {
+                "Save folder"
+            } else {
+                "Save as"
+            },
+        )));
+        if target_available(k, fmt) {
+            let mut d = row()
+                .flex_shrink_0()
+                .gap_2()
+                .child(small("Quality").w(dp(83.)));
+            let mut presets = row().flex_1().flex_wrap().gap_1();
+            use Quality::*;
+            for (i, (quality, name)) in [
+                (Small, "Small"),
+                (Balanced, "Balanced"),
+                (High, "High"),
+                (Maximum, "Maximum"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                presets = presets.child(
+                    action(("quality", i), name, state.quality == quality).on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            s.tools.export.quality = quality;
+                            cx.notify()
+                        },
+                    )),
+                );
+            }
+            if k != Source::Image || fmt == "jpg" {
+                d = d.child(presets);
+                body = body.child(d)
+            }
+            body = body.child(row().flex_shrink_0().child(self.form_field(
+                Convert,
+                1,
+                "Target size",
+            )));
+            if k == Source::Image {
+                body = body.child(small("A size target may reduce dimensions to fit.").ml(dp(91.)))
+            }
+        }
+        if visual(k, fmt) {
+            body = body
+                .child(
+                    row()
+                        .gap_2()
+                        .flex_shrink_0()
+                        .child(self.form_field(Convert, 2, "Width"))
+                        .when(k == Source::Video && width > 430., |d| {
+                            d.child(self.form_field(Convert, 6, "FPS"))
+                        })
+                        .when(k == Source::Pdf, |d| {
+                            d.child(self.form_field(Convert, 7, "Page"))
+                        }),
+                )
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .child(self.form_field(Convert, 3, "Crop")),
+                );
+            if k == Source::Video && width <= 430. {
+                body = body.child(
+                    row()
+                        .flex_shrink_0()
+                        .child(self.form_field(Convert, 6, "FPS")),
+                )
+            }
+        }
+        if matches!(k, Source::Video | Source::Audio) {
+            body = body.child(
+                row()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(self.form_field(Convert, 4, "Start"))
+                    .child(self.form_field(Convert, 5, "End")),
+            );
+            if !matches!(fmt, "png" | "jpg" | "gif") {
+                let audio = media::audio(fmt);
+                let on = if audio { state.mono } else { state.muted };
+                body = body.child(
+                    form_toggle(
+                        "export-audio",
+                        if audio { "Mix to mono" } else { "Remove audio" },
+                        on,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if audio {
+                            s.tools.export.mono = !on
+                        } else {
+                            s.tools.export.muted = !on
+                        };
+                        cx.notify()
+                    })),
+                )
+            }
+        }
+        if state.paths.len() > 1 {
+            for path in state.paths.iter().take(64) {
+                body = body.child(
+                    row()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(small(label(path)))
+                        .child(icon("arrow-right", 14., palette().soft))
+                        .child(small(label(&convert::destination(path, fmt)))),
+                )
+            }
+        }
+        let room = if width > 860. {
+            (width * 0.43).min(700.)
+        } else {
+            (width - 32.).max(100.)
+        };
+        if let Some(visual) = self.export_visual(room, cx) {
+            if width > 860. {
+                body = row()
+                    .items_start()
+                    .gap_3()
+                    .child(body.flex_1().min_w_0())
+                    .child(visual.mt_3().mr_3())
+            } else {
+                body = body.child(visual.mt_3())
+            }
+        }
+        view.child(self.tool_scroll(Convert, body, cx))
+    }
+}
+fn visual(k: Source, fmt: &str) -> bool {
+    matches!(k, Source::Image | Source::Video | Source::Pdf) && !media::audio(fmt) && fmt != "txt"
+}
+fn target_available(k: Source, fmt: &str) -> bool {
+    k == Source::Image
+        || matches!(k, Source::Video | Source::Audio)
+            && !matches!(fmt, "wav" | "flac" | "aiff" | "gif" | "png" | "jpg")
+}

@@ -59,6 +59,14 @@ Open an EXE or MSI normally, or choose **Windows launch options** to pick a runn
 
 **Proton & Wine** lists saved profiles, known prefixes, Steam titles and detected runners. Wine and UMU installation commands are shown for review on supported distributions and run in the embedded terminal. UMU may fetch the Steam runtime and Proton on first use. Applications inherit your user permissions. A separate Wine prefix separates settings and installed components and provides no security sandbox.
 
+### Convert files
+
+Select a file or several files of the same kind and choose **Convert files**. The preview toolbar also converts the specific file on display. Drag on an image or video to crop it. Scrub the timeline and mark the start and end, or type exact times. Select an audio format to extract a soundtrack, or PNG or JPEG for a still at the start time. **Ctrl+Enter** starts the export.
+
+Size targets apply per file. JPEG adjusts quality first, then dimensions if needed. Other image formats can reduce dimensions. Video size targets use a bitrate budget and, where supported, two passes. A result that exceeds the target is discarded. Files are staged next to their destination and published individually without overwriting anything. Cancelling a batch keeps completed files.
+
+Common still images and JSON, JSON Lines, TOML, CSV and TSV conversions run in-process. Animated image inputs export their first frame. Video and audio exports require a full host FFmpeg installation with the relevant encoders. Some camera formats need ImageMagick. Office exports use LibreOffice in bubblewrap. PDF page rendering is built in, and text extraction uses pdftotext.
+
 ### SQLite preview
 
 Select a SQLite file and press Space. Click the table name to switch tables, click a column to toggle sort order, and click a cell to copy its displayed value. The arrows at the bottom page through columns and rows. Large text is shortened and binary values show their size. The viewer reads ordinary tables with a read-only connection and a query deadline. It does not evaluate views or load extensions.

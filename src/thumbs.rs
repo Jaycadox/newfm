@@ -654,3 +654,6 @@ fn web_preview_timing_and_grid_still() {
     let preview = web_image(&webp, "webp", 1280).unwrap();
     assert_eq!(&preview.as_bytes(0).unwrap()[..4], &[64, 32, 16, 128]);
 }
+pub(crate) fn convert_source(path: &Path, fmt: &str, edge: u32) -> Option<image::RgbaImage> {
+    native::decode(path, fmt, edge)
+}
