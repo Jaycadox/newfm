@@ -1,3 +1,4 @@
+mod chrome;
 use super::*;
 use Cmd::*;
 const BG: u32 = 0x151718;
@@ -9,6 +10,31 @@ const TEXT: u32 = 0xe0e2e3;
 const HOVER: u32 = 0x292d2e;
 const GOLD: u32 = 0xffda80;
 const ACCENTS: [u32; 4] = [0x007aa3, 0x147665, 0x6055a1, 0x9d5534];
+// GPUI Root owns the shadow, 1px frame and resize handles on untiled edges.
+// Pane sizes and pointer coordinates must use the inside of that frame.
+pub(crate) fn content_bounds(w: &Window) -> Bounds<Pixels> {
+    let mut p = gpui::component::window_paddings(w);
+    if let Decorations::Client { tiling } = w.window_decorations() {
+        if !tiling.left {
+            p.left += px(1.);
+        }
+        if !tiling.right {
+            p.right += px(1.);
+        }
+        if !tiling.top {
+            p.top += px(1.);
+        }
+        if !tiling.bottom {
+            p.bottom += px(1.);
+        }
+    }
+    let size = w.viewport_size();
+    Bounds::from_corners(
+        point(p.left, p.top),
+        point(size.width - p.right, size.height - p.bottom),
+    )
+}
+
 fn row() -> Div {
     div().flex().items_center().min_w_0()
 }
@@ -241,12 +267,12 @@ impl Browser {
     }
     fn inspect_width(&self, w: &Window) -> f32 {
         if self.full {
-            return f32::from(w.viewport_size().width);
+            return f32::from(content_bounds(w).size.width);
         }
         if !self.inspector {
             return 0.;
         }
-        let width = f32::from(w.viewport_size().width);
+        let width = f32::from(content_bounds(w).size.width);
         let max = (width - 300. * self.panes.len() as f32).max(width * 0.32);
         self.inspector_width
             .unwrap_or_else(|| (width * if self.panes.len() == 1 { 0.44 } else { 0.30 }).min(670.))
@@ -255,7 +281,7 @@ impl Browser {
     }
     fn side_width(&self, w: &Window) -> f32 {
         if self.settings.no_sidebar
-            || w.viewport_size().width - px(self.inspect_width(w))
+            || content_bounds(w).size.width - px(self.inspect_width(w))
                 < px(if self.panes.len() == 2 { 880. } else { 670. })
         {
             0.
@@ -264,7 +290,7 @@ impl Browser {
         }
     }
     fn available_width(&self, w: &Window) -> f32 {
-        f32::from(w.viewport_size().width) - self.side_width(w) - self.inspect_width(w)
+        f32::from(content_bounds(w).size.width) - self.side_width(w) - self.inspect_width(w)
     }
     pub fn pane_width(&self, w: &Window, i: usize) -> f32 {
         if i == PREVIEW {
@@ -339,8 +365,9 @@ impl Browser {
             .child(
                 strip()
                     .px_2()
+                    .pl(px(8. + chrome::space(w, cx, true)))
                     .child(icon("panels-top-left", 16., SOFT))
-                    .child(div().flex_1())
+                    .child(chrome::drag_area(div().flex_1(), w, cx))
                     .child(self.tool(Sidebar, self.active, cx)),
             )
             .child(
@@ -502,7 +529,23 @@ impl Browser {
     fn tabs(&self, i: usize, w: &Window, cx: &Context<Self>) -> Div {
         let pane = &self.panes[i];
         let active = i == self.active;
-        let mut strip = strip().px_1().pt(px(4.)).gap_1();
+        let last = i == self.panes.len() - 1;
+        let left = if i == 0 && self.side_width(w) == 0. {
+            chrome::space(w, cx, true)
+        } else {
+            0.
+        };
+        let right = if last && !self.inspector {
+            chrome::space(w, cx, false)
+        } else {
+            0.
+        };
+        let room = self.pane_width(w, i) - left - right;
+        let mut strip = strip()
+            .pl(px(4. + left))
+            .pr(px(4. + right))
+            .pt(px(4.))
+            .gap_1();
         if i == 0 && self.side_width(w) == 0. {
             strip = strip.child(self.tool(Sidebar, i, cx))
         }
@@ -513,8 +556,7 @@ impl Browser {
                 .child(self.tool(Forward, i, cx))
                 .child(self.tool(Up, i, cx))
         }
-        let max =
-            (((self.pane_width(w, i) - if merged { 570. } else { 126. }) / 130.) as usize).max(1);
+        let max = (((room - if merged { 570. } else { 126. }) / 130.) as usize).max(1);
         let start = (pane.current + 1).saturating_sub(max);
         if start > 0 {
             strip = strip.child(
@@ -557,7 +599,7 @@ impl Browser {
                         self.breadcrumb(
                             i,
                             if max == 1 || pane.tabs.len() == 1 {
-                                self.pane_width(w, i) - 500.
+                                room - 500.
                             } else {
                                 225.
                             },
@@ -604,16 +646,18 @@ impl Browser {
                     ),
             )
         }
-        strip = strip.child(self.tool(NewTab, i, cx)).child(div().flex_1());
+        strip = strip
+            .child(self.tool(NewTab, i, cx))
+            .child(chrome::drag_area(div().flex_1().min_w(px(18.)), w, cx));
         if merged {
             strip = self.toolbar_end(strip, i, true, cx)
         }
-        if i == self.panes.len() - 1 {
+        if last {
             strip = strip
-                .child(self.tool(Palette, i, cx))
-                .child(self.tool(Split, i, cx))
-                .child(self.tool(Info, i, cx))
-                .child(self.tool(Settings, i, cx))
+                .when(room > 300., |d| d.child(self.tool(Palette, i, cx)))
+                .when(room > 240., |d| d.child(self.tool(Split, i, cx)))
+                .when(room > 210., |d| d.child(self.tool(Info, i, cx)))
+                .when(room > 270., |d| d.child(self.tool(Settings, i, cx)))
         }
         strip
     }
@@ -747,7 +791,7 @@ impl Browser {
             .rounded(px(5.))
             .shadow_lg()
             .p_1()
-            .max_h(px(f32::from(w.viewport_size().height) - 70.))
+            .max_h(px(f32::from(content_bounds(w).size.height) - 70.))
             .id("sort-list")
             .overflow_y_scroll()
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.dismiss(w, cx)));
@@ -1595,7 +1639,7 @@ impl Tab {
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.editor.is_some() {
-            return self.edit_surface(w, cx);
+            return chrome::decorate(self.edit_surface(w, cx), w, cx);
         }
         let selected = self.tab().inspected().map(|e| (e.path.clone(), e.stamp));
         if selected != self.warm.selected {
@@ -1624,7 +1668,8 @@ impl Render for Browser {
                 if s.resizing_preview {
                     s.resizing_preview = e.pressed_button == Some(MouseButton::Left);
                     if s.resizing_preview {
-                        s.inspector_width = Some(f32::from(w.viewport_size().width - e.position.x));
+                        s.inspector_width =
+                            Some(f32::from(content_bounds(w).right() - e.position.x));
                         cx.notify()
                     }
                 }
@@ -1633,8 +1678,10 @@ impl Render for Browser {
                         s.resizing = false;
                         return;
                     }
-                    s.split = ((f32::from(e.position.x) - s.side_width(w)) / s.available_width(w))
-                        .clamp(0.12, 0.88);
+                    s.split = ((f32::from(e.position.x - content_bounds(w).origin.x)
+                        - s.side_width(w))
+                        / s.available_width(w))
+                    .clamp(0.12, 0.88);
                     cx.notify()
                 }
             }))
@@ -1709,7 +1756,8 @@ impl Render for Browser {
             root = root.child(self.inspect(w, cx)).on_mouse_move(cx.listener(
                 |s, e: &MouseMoveEvent, w, cx| {
                     let show = e.position.y
-                        > w.viewport_size().height - px(if s.strip_visible { 154. } else { 76. });
+                        > content_bounds(w).size.height
+                            - px(if s.strip_visible { 154. } else { 76. });
                     if show != s.strip_visible {
                         s.strip_visible = show;
                         cx.notify()
@@ -1833,7 +1881,7 @@ impl Render for Browser {
         {
             root = root.child(self.overlay(a, w, cx))
         }
-        root
+        chrome::decorate(root, w, cx)
     }
 }
 fn key_label(a: Cmd) -> String {
@@ -1887,7 +1935,7 @@ impl Browser {
             .id("settings")
             .p_2()
             .overflow_y_scroll()
-            .max_h(px(f32::from(w.viewport_size().height) - 130.));
+            .max_h(px(f32::from(content_bounds(w).size.height) - 130.));
         let mut colors = row()
             .gap_2()
             .h(px(40.))
@@ -2027,7 +2075,7 @@ impl Browser {
             return self.git_panel(w, cx);
         }
         if let Some(pos) = self.context_at {
-            return self.context_menu(pos, w, cx);
+            return self.context_menu(pos - content_bounds(w).origin, w, cx);
         }
         if a == Filter {
             return div().absolute().inset_0().occlude().child(
@@ -2121,8 +2169,8 @@ impl Browser {
 impl Browser {
     fn picker(&self, a: Cmd, w: &Window, cx: &Context<Self>) -> Div {
         let location = a == Location;
-        let width = (f32::from(w.viewport_size().width) * 0.85).min(760.);
-        let height = (f32::from(w.viewport_size().height) * 0.76).min(554.);
+        let width = (f32::from(content_bounds(w).size.width) * 0.85).min(760.);
+        let height = (f32::from(content_bounds(w).size.height) * 0.76).min(554.);
         let mut top = row()
             .h(px(40.))
             .px_2()
@@ -2412,10 +2460,13 @@ impl Browser {
             .bg(rgb(BG));
         let t = self.tab();
         let entry = self.pinned.as_ref().or_else(|| t.inspected());
+        let controls = chrome::space(w, cx, false);
+        let compact = self.inspect_width(w) - controls < 185.;
         panel = panel.child(
             strip()
-                .px_2()
-                .gap_2()
+                .pl(px(if compact { 2. } else { 8. }))
+                .pr(px(controls + if compact { 2. } else { 8. }))
+                .gap(px(if compact { 0. } else { 8. }))
                 .child(
                     button("close-inspector")
                         .child(icon("x", 14., SOFT))
@@ -2424,11 +2475,14 @@ impl Browser {
                             cx.listener(|s, _, w, cx| s.close_preview(w, cx)),
                         ),
                 )
-                .child(
+                .child(chrome::drag_area(
                     small(entry.map(|e| e.name.clone()).unwrap_or("Inspector".into()))
                         .text_color(rgb(TEXT))
+                        .min_w_0()
                         .flex_1(),
-                )
+                    w,
+                    cx,
+                ))
                 .when(entry.is_some_and(editor::supported), |d| {
                     d.child(
                         button("edit-photo")
@@ -2672,12 +2726,12 @@ impl Browser {
         let active = self.highlight;
         let entity = cx.weak_entity();
         let color = self.accent();
-        let height = (n.max(1) as f32 * 28.).min(f32::from(w.viewport_size().height) - 65.);
+        let height = (n.max(1) as f32 * 28.).min(f32::from(content_bounds(w).size.height) - 65.);
         let x = f32::from(pos.x)
-            .min(f32::from(w.viewport_size().width) - 299.)
+            .min(f32::from(content_bounds(w).size.width) - 299.)
             .max(0.);
         let y = f32::from(pos.y)
-            .min(f32::from(w.viewport_size().height) - height - 52.)
+            .min(f32::from(content_bounds(w).size.height) - height - 52.)
             .max(0.);
         let mut body = col()
             .absolute()
@@ -3003,7 +3057,7 @@ impl Browser {
                         MouseButton::Left,
                         cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
                             let pos = (1.
-                                - f32::from(w.viewport_size().width - ev.position.x)
+                                - f32::from(content_bounds(w).right() - ev.position.x)
                                     / s.inspect_width(w))
                             .clamp(0., 1.);
                             if s.player.duration > 0. {
@@ -3069,7 +3123,7 @@ impl Browser {
         let mut sections = Vec::with_capacity(3);
         let height = self.row_height(i);
         let terminal = if !self.full && self.dock.visible.is_some() {
-            (f32::from(w.viewport_size().height) * 0.32 / 17.)
+            (f32::from(content_bounds(w).size.height) * 0.32 / 17.)
                 .clamp(4., 28.)
                 .floor()
                 * 17.
@@ -3077,7 +3131,7 @@ impl Browser {
         } else {
             0.
         };
-        let mut available = f32::from(w.viewport_size().height) - terminal - 94.;
+        let mut available = f32::from(content_bounds(w).size.height) - terminal - 94.;
         let dirs = if t.filter.is_empty() {
             t.ids.partition_point(|&id| t.data[id].dir)
         } else {
@@ -3221,7 +3275,7 @@ impl Browser {
     fn carousel(&self, w: &Window, cx: &Context<Self>) -> Div {
         let n = self.tab().ids.len();
         let current = self.preview_index();
-        let count = ((f32::from(w.viewport_size().width) - 100.) / 72.) as usize;
+        let count = ((f32::from(content_bounds(w).size.width) - 100.) / 72.) as usize;
         let start = current
             .saturating_sub(count / 2)
             .min(n.saturating_sub(count));
@@ -3315,8 +3369,10 @@ impl Browser {
         let t = self.tab();
         let repo = t.git.as_ref();
         let mut panel = col()
-            .w(px((f32::from(w.viewport_size().width) - 40.).min(810.)))
-            .h(px((f32::from(w.viewport_size().height) - 54.).min(565.)))
+            .w(px((f32::from(content_bounds(w).size.width) - 40.).min(810.)))
+            .h(px(
+                (f32::from(content_bounds(w).size.height) - 54.).min(565.)
+            ))
             .bg(rgb(0x191b1c))
             .border_1()
             .border_color(rgb(LINE))
@@ -3565,7 +3621,8 @@ impl Browser {
         use editor::{Edit, Tool};
         let ed = self.editor.as_ref().unwrap();
         let mut header = strip()
-            .px_2()
+            .pl(px(8. + chrome::space(w, cx, true)))
+            .pr(px(8. + chrome::space(w, cx, false)))
             .gap_2()
             .child(
                 button("edit-close")
@@ -3575,7 +3632,11 @@ impl Browser {
                         cx.listener(|s, _, w, cx| s.end_edit(w, cx)),
                     ),
             )
-            .child(small(ed.entry.name.clone()).flex_1());
+            .child(chrome::drag_area(
+                small(ed.entry.name.clone()).flex_1(),
+                w,
+                cx,
+            ));
         if ed.discard {
             header = header
                 .child(small("Discard unsaved edits?"))
@@ -3739,13 +3800,15 @@ impl Browser {
             }),
         );
         let (a, b) = ed.size;
-        let width = f32::from(w.viewport_size().width);
-        let height = f32::from(w.viewport_size().height) - 117.;
+        let width = f32::from(content_bounds(w).size.width);
+        let height = f32::from(content_bounds(w).size.height) - 117.;
         let scale = ((width - 44.) / a as f32).min((height - 38.) / b as f32);
         let (iw, ih) = (a as f32 * scale, b as f32 * scale);
         let left = (width - iw) * 0.5;
         let top = (height - ih) * 0.5;
+        let origin = content_bounds(w).origin;
         let position = move |at: Point<Pixels>| {
+            let at = at - origin;
             (
                 ((f32::from(at.x) - left) / iw).clamp(0., 1.),
                 ((f32::from(at.y) - 77. - top) / ih).clamp(0., 1.),
@@ -4089,7 +4152,7 @@ impl Browser {
             .absolute()
             .right(px(12.))
             .bottom(px(36.))
-            .w(px((f32::from(w.viewport_size().width) - 24.).min(390.)))
+            .w(px((f32::from(content_bounds(w).size.width) - 24.).min(390.)))
             .bg(rgb(0x1d2021))
             .rounded(px(6.))
             .shadow_lg()

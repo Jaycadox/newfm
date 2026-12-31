@@ -56,8 +56,8 @@ fn dimensions(w: &Window) -> PtySize {
         .max(1.);
 
     PtySize {
-        rows: (f32::from(w.viewport_size().height) * 0.32 / 17.).clamp(4., 28.) as u16,
-        cols: ((f32::from(w.viewport_size().width) - 24.) / width).clamp(10., 500.) as u16,
+        rows: (f32::from(ui::content_bounds(w).size.height) * 0.32 / 17.).clamp(4., 28.) as u16,
+        cols: ((f32::from(ui::content_bounds(w).size.width) - 24.) / width).clamp(10., 500.) as u16,
         ..Default::default()
     }
 }

@@ -163,6 +163,7 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = 2;
 struct Browser {
+    window_drag: Option<Point<Pixels>>,
     editor: Option<editor::Editor>,
     scrub: video::Scrub,
     git_page: usize,
@@ -259,6 +260,22 @@ fn watch_dirs() -> (
     (tx, out)
 }
 impl Browser {
+    fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            self.message = "Waiting for file operation to finish".into();
+            cx.notify();
+            false
+        } else if let Some(ed) = &mut self.editor
+            && !ed.edits.is_empty()
+        {
+            ed.saving_as = false;
+            ed.discard = true;
+            cx.notify();
+            false
+        } else {
+            true
+        }
+    }
     fn new(paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings: Settings = fs::read(config())
             .ok()
@@ -266,23 +283,7 @@ impl Browser {
             .unwrap_or_default();
         let view = cx.weak_entity();
         w.on_window_should_close(cx, move |_, cx| {
-            view.update(cx, |s, cx| {
-                if s.busy {
-                    s.message = "Waiting for file operation to finish".into();
-                    cx.notify();
-                    false
-                } else if let Some(ed) = &mut s.editor
-                    && !ed.edits.is_empty()
-                {
-                    ed.saving_as = false;
-                    ed.discard = true;
-                    cx.notify();
-                    false
-                } else {
-                    true
-                }
-            })
-            .unwrap_or(true)
+            view.update(cx, |s, cx| s.can_close(cx)).unwrap_or(true)
         });
         let keys = cx.weak_entity();
         cx.intercept_keystrokes(move |e, w, cx| {
@@ -419,6 +420,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            window_drag: None,
             editor: None,
             scrub: Default::default(),
             git_page: 0,
@@ -841,6 +843,7 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(1220.), px(790.)), cx);
             gpui::open_window(
                 WindowOptions {
+                    window_decorations: Some(WindowDecorations::Client),
                     app_id: Some("newfm".into()),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(520.), px(380.))),
