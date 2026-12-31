@@ -84,6 +84,8 @@ impl AssetSource for Icons {
             "icons/house.svg" => include_bytes!("../assets/mdi/home.svg"),
             "icons/files.svg" => include_bytes!("../assets/mdi/file-multiple.svg"),
             "icons/file-text.svg" => include_bytes!("../assets/mdi/file-document.svg"),
+            "icons/jar-cup.svg" => include_bytes!("../assets/jar-cup.svg"),
+            "icons/jar-steam.svg" => include_bytes!("../assets/jar-steam.svg"),
             "icons/file-archive.svg" => include_bytes!("../assets/mdi/zip-box.svg"),
             "icons/file-symlink.svg" => include_bytes!("../assets/mdi/file-link.svg"),
             "icons/x.svg" => include_bytes!("../assets/mdi/close.svg"),

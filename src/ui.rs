@@ -435,9 +435,9 @@ impl Browser {
             .map_or_else(|| label(path), |v| v.name.clone())
     }
     fn file_icon(&self, e: &Entry, n: f32) -> AnyElement {
-        self.scaled_file_icon(e, n, 1.)
+        self.scaled_file_icon(e, n, 1., false)
     }
-    fn scaled_file_icon(&self, e: &Entry, base: f32, factor: f32) -> AnyElement {
+    fn scaled_file_icon(&self, e: &Entry, base: f32, factor: f32, selected: bool) -> AnyElement {
         let n = base * factor;
         if e.dir {
             return folder_for(&self.places, &self.mounts, &e.path, n);
@@ -491,6 +491,20 @@ impl Browser {
                 "go" => ("language-go", 0x57cce6),
                 "hs" | "lhs" => ("language-haskell", 0xbe98ff),
                 "html" | "htm" | "xhtml" => ("language-html5", 0xff8969),
+                "jar" => {
+                    let (cup, steam) = if selected {
+                        (0xdaf3ff, 0xffbb77)
+                    } else {
+                        (0x479fda, 0xff7041)
+                    };
+                    return div()
+                        .relative()
+                        .size(dp(n))
+                        .flex_shrink_0()
+                        .child(icon("jar-cup", n, cup))
+                        .child(icon("jar-steam", n, steam).absolute().top_0().left_0())
+                        .into_any_element();
+                }
                 "java" => ("language-java", 0xf48967),
                 "js" | "mjs" | "cjs" => ("language-javascript", 0xf2d963),
                 "kt" | "kts" => ("language-kotlin", 0xcd91ff),
@@ -1726,7 +1740,7 @@ impl Browser {
                 .object_fit(ObjectFit::Contain)
                 .when(t.grid, |d| d.rounded_md())
                 .into_any_element(),
-            None => self.scaled_file_icon(e, icon_size, factor),
+            None => self.scaled_file_icon(e, icon_size, factor, selected),
         };
         let show_icon = |slot: Div| {
             let slot = slot.child(visual(1.));
