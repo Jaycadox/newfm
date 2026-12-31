@@ -24,24 +24,17 @@ impl Volume {
         if self.path.as_deref() == Some(Path::new("/")) {
             return 0;
         }
-        if self.removable {
+        if self.path.as_deref() == Some(Path::new("/boot")) {
             return 1;
         }
-        if self.network {
+        if self.removable {
             return 2;
         }
-        if let Some(p) = &self.path {
-            return if [
-                "/boot", "/efi", "/var", "/usr", "/opt", "/run", "/root", "/snap",
-            ]
-            .iter()
-            .any(|d| p.starts_with(d))
-                && !p.starts_with("/run/media")
-            {
-                6
-            } else {
-                3
-            };
+        if self.network {
+            return 3;
+        }
+        if self.path.is_some() {
+            return 4;
         }
         if self.total < 4 * 1024 * 1024 * 1024
             || matches!(
@@ -49,15 +42,15 @@ impl Volume {
                 "restore" | "recovery" | "system" | "efi" | "myasus"
             )
         {
-            6
+            7
         } else if self.mountable() {
-            4
-        } else {
             5
+        } else {
+            6
         }
     }
     pub fn secondary(&self) -> bool {
-        self.rank() >= 4
+        self.rank() >= 5
     }
     pub fn group(&self) -> usize {
         if self.network {
@@ -523,18 +516,19 @@ impl Browser {
 mod tests {
     use super::volumes;
     #[test]
-    fn hide_internal_partitions_but_keep_usb_and_shares() {
+    fn promote_mounted_boot_and_keep_offline_partitions_collapsed() {
         let json = serde_json::json!({"blockdevices":[{"name":"/dev/nvme0n1p5","label":"ISO_USB","fstype":"vfat"},{"name":"/dev/sdb","tran":"usb","fstype":"exfat"}]});
         let v = volumes(
             "1 0 1:2 / / rw - ext4 /dev/root rw\n2 0 0:1 / /mnt/store rw - nfs4 server:/dir rw\n3 0 8:1 / /boot rw - vfat /dev/boot rw",
             &json,
         );
+        assert!(!v[1].detachable());
         assert_eq!(
             v.iter()
                 .filter(|v| !v.secondary())
                 .map(|v| v.name.as_str())
                 .collect::<Vec<_>>(),
-            ["File system", "sdb", "store"]
+            ["File system", "boot", "sdb", "store"]
         );
     }
     #[test]
