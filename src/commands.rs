@@ -612,6 +612,7 @@ impl Browser {
                     }
                     self.go(p.path, false, cx);
                     self.tab_mut().scroll = p.scroll;
+                    self.tab_mut().pin_scroll = p.pin_scroll;
                     self.tab_mut().file_scroll = p.file_scroll;
                 }
             }
@@ -730,6 +731,7 @@ impl Browser {
                     if tab.path == dir && tab.grid != (a == Grid) {
                         tab.grid = a == Grid;
                         tab.scroll = UniformListScrollHandle::new();
+                        tab.pin_scroll = UniformListScrollHandle::new();
                         tab.file_scroll = UniformListScrollHandle::new();
                     }
                 }
@@ -1220,6 +1222,11 @@ impl Browser {
             self.run(Up, w, cx)
         } else if matches!(key, "down" | "up" | "right" | "left" | "home" | "end") {
             let cols = self.columns(w, self.active);
+            let pins = if cols > 1 {
+                self.sticky_count(self.active)
+            } else {
+                0
+            };
             let t = self.tab_mut();
             let n = t.ids.len();
             if n == 0 {
@@ -1230,6 +1237,11 @@ impl Browser {
                 "home" => 0,
                 "end" => n - 1,
                 _ if t.cursor.is_none() => 0,
+                // A partial final pin row leaves empty cells before the grid restarts.
+                "up" if pins > 0 && (pins..pins + cols).contains(&current) => {
+                    ((pins - 1) / cols * cols + current - pins).min(pins - 1)
+                }
+                "down" if current < pins && current + cols >= pins => pins + current % cols,
                 "up" => current.saturating_sub(cols),
                 "down" => current + cols,
                 "left" => current.saturating_sub(1),

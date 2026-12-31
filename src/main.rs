@@ -42,6 +42,7 @@ use std::{
 struct Visit {
     path: PathBuf,
     scroll: UniformListScrollHandle,
+    pin_scroll: UniformListScrollHandle,
     file_scroll: UniformListScrollHandle,
 }
 const DEFAULT_FOLDER_SHARE: f32 = 0.4;
@@ -73,6 +74,7 @@ struct Tab {
     last_click: Option<PathBuf>,
     entering: bool,
     scroll: UniformListScrollHandle,
+    pin_scroll: UniformListScrollHandle,
     file_scroll: UniformListScrollHandle,
     filter: String,
     request: u64,
@@ -102,6 +104,7 @@ impl Tab {
             last_click: None,
             entering: true,
             scroll: UniformListScrollHandle::new(),
+            pin_scroll: UniformListScrollHandle::new(),
             file_scroll: UniformListScrollHandle::new(),
             filter: String::new(),
             request: 0,
@@ -118,6 +121,7 @@ impl Tab {
         Visit {
             path: self.path.clone(),
             scroll: self.scroll.clone(),
+            pin_scroll: self.pin_scroll.clone(),
             file_scroll: self.file_scroll.clone(),
         }
     }

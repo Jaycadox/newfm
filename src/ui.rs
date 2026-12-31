@@ -1623,7 +1623,16 @@ impl Browser {
                 )
                 .track_scroll(handle)
                 .size_full();
-                let region = div().relative().min_h_0().overflow_hidden().flex_1();
+                let region = div().relative().min_h_0().overflow_hidden();
+                // Long pin lists scroll independently without crowding out regular rows.
+                let region = if section.key == "pins" {
+                    region
+                        .flex_shrink_0()
+                        .h(px(height * count.div_ceil(cols) as f32))
+                        .max_h(relative(0.5))
+                } else {
+                    region.flex_1()
+                };
                 let region = region.when(count > 0, |region| {
                     region
                         .child(self.list_view(
@@ -1637,6 +1646,16 @@ impl Browser {
                             cx,
                         ))
                         .child(Scrollbar::vertical(handle))
+                        .when(section.key == "pins", |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .w_full()
+                                    .h(px(1.))
+                                    .bg(rgb(palette().line)),
+                            )
+                        })
                 });
                 if documents {
                     files = files.child(region);
@@ -2282,6 +2301,12 @@ impl Browser {
                 "Sort network shares, mounts and drives below pinned folders",
                 s.mounts_first,
             ),
+            (
+                "pin",
+                "Keep pinned folders visible",
+                "Keep pins at the top while scrolling",
+                s.sticky_pins,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -2335,7 +2360,8 @@ impl Browser {
                                 7 => s.combine_toolbar = !on,
                                 8 => s.split_below = !on,
                                 9 => s.common_sense = !on,
-                                _ => s.mounts_first = !on,
+                                10 => s.mounts_first = !on,
+                                _ => s.sticky_pins = !on,
                             }
                             b.persist(cx);
                             if i == 3 {
@@ -3844,10 +3870,18 @@ pub struct Section<'a> {
     pub handle: &'a UniformListScrollHandle,
 }
 impl Browser {
+    pub fn sticky_count(&self, i: usize) -> usize {
+        let t = self.view_tab(i);
+        if !self.settings.sticky_pins || !t.filter.is_empty() {
+            return 0;
+        }
+        t.ids
+            .partition_point(|&id| t.data[id].dir && t.pins.contains(&t.data[id].path))
+    }
     pub fn sections(&self, i: usize, w: &Window) -> (Vec<Section<'_>>, FolderLayout, f32) {
         let t = self.view_tab(i);
         let n = t.ids.len();
-        let mut sections = Vec::with_capacity(2);
+        let mut sections = Vec::with_capacity(3);
         let terminal = if !self.workspace.custom() && !self.full && self.dock.visible {
             self.dock.height(w)
         } else {
@@ -3885,10 +3919,28 @@ impl Browser {
             FolderLayout::Horizontal if available >= units(120.) => FolderLayout::Horizontal,
             _ => FolderLayout::None,
         };
+        let pins = self.sticky_count(i);
+        // A pane containing only pins can use the entire scroll area.
+        let first_end = if layout == FolderLayout::None {
+            n
+        } else {
+            dirs
+        };
+        let start = if pins > 0 && pins < first_end {
+            sections.push(Section {
+                key: "pins",
+                start: 0,
+                end: pins,
+                handle: &t.pin_scroll,
+            });
+            pins
+        } else {
+            0
+        };
         if layout != FolderLayout::None {
             sections.push(Section {
                 key: "directories",
-                start: 0,
+                start,
                 end: dirs,
                 handle: &t.scroll,
             });
@@ -3901,7 +3953,7 @@ impl Browser {
         } else if n > 0 {
             sections.push(Section {
                 key: "files",
-                start: 0,
+                start,
                 end: n,
                 handle: &t.scroll,
             });

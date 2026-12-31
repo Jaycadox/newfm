@@ -140,6 +140,7 @@ pub struct Settings {
     pub no_sidebar: bool,
     pub large: bool,
     pub mounts_first: bool,
+    pub sticky_pins: bool,
     pub common_sense: bool,
     pub sidebar: crate::ui::sidebar::Order,
     pub bookmarks: Vec<PathBuf>,
@@ -623,6 +624,7 @@ impl Default for Settings {
             no_sidebar: false,
             large: false,
             mounts_first: true,
+            sticky_pins: true,
             common_sense: true,
             sidebar: Default::default(),
             bookmarks: vec![],
@@ -802,6 +804,19 @@ fn single_click_migrates_to_folders_only() {
             assert_eq!(restored.single_click(false), files);
         }
     }
+}
+
+#[test]
+fn sticky_pins_default_on_and_remember_opt_out() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(settings.sticky_pins);
+    settings.sticky_pins = false;
+    let saved = serde_json::to_string(&settings).unwrap();
+    assert!(
+        !serde_json::from_str::<Settings>(&saved)
+            .unwrap()
+            .sticky_pins
+    );
 }
 
 #[test]
