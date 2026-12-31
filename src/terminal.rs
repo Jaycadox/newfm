@@ -31,6 +31,7 @@ pub struct Dock {
     pub height: Option<f32>,
     pub sizing_height: bool,
     pub font: Option<f32>,
+    pub base_size: Option<f32>,
     pub family: SharedString,
     pub panes: Vec<usize>,
     pub sessions: std::collections::BTreeMap<usize, Shell>,
@@ -131,9 +132,10 @@ fn duplicate(master: &dyn MasterPty) -> anyhow::Result<std::os::fd::OwnedFd> {
     Ok(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?)
 }
 impl Dock {
-    pub fn new(family: SharedString) -> Self {
+    pub fn new(fonts: &typefaces::Fonts) -> Self {
         Self {
-            family,
+            family: fonts.monospace.clone().into(),
+            base_size: Some(fonts.monospace_size),
             ..Default::default()
         }
     }
@@ -145,7 +147,7 @@ impl Dock {
         }
     }
     pub fn font_size(&self) -> f32 {
-        self.font.unwrap_or(12.)
+        self.font.or(self.base_size).unwrap_or(typefaces::MONO_SIZE)
     }
     pub fn line(&self) -> f32 {
         units(self.font_size() * 1.4).round()
@@ -795,6 +797,17 @@ fn color(c: vt100::Color, default: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{CloseAction, Replies, Settings};
+    #[test]
+    fn terminal_zoom_resets_to_configured_size() {
+        let mut dock = super::Dock::new(&super::typefaces::Fonts {
+            monospace_size: 15.5,
+            ..Default::default()
+        });
+        dock.zoom("+");
+        assert_eq!(dock.font_size(), 16.5);
+        dock.zoom("0");
+        assert_eq!(dock.font_size(), 15.5);
+    }
     #[test]
     fn program_terminal_migrates_and_round_trips() {
         use super::ProgramTerminal::*;

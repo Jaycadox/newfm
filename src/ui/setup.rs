@@ -79,7 +79,7 @@ impl Browser {
             .border_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.bar))
-            .text_size(dp(12.))
+            .text_size(text_dp(12.))
             .child(
                 row()
                     .pl_1()

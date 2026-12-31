@@ -1039,11 +1039,17 @@ fn toolbar_and_folder_layout_are_independent() {
 fn font_choices_survive_presets_and_relaunch() {
     let mut settings: Settings = serde_json::from_str("{}").unwrap();
     assert!(settings.fonts.interface.is_empty());
+    assert_eq!(settings.fonts.interface_size, 12.5);
+    assert_eq!(settings.fonts.monospace_size, 12.);
+    settings.fonts.interface_size = 14.;
+    settings.fonts.monospace_size = 16.5;
     settings.fonts.interface = "UI".into();
     settings.fonts.monospace = "Code".into();
     for preset in [Preset::Advanced, Preset::Default] {
         settings.apply_preset(preset);
         settings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(settings.fonts.interface_size, 14.);
+        assert_eq!(settings.fonts.monospace_size, 16.5);
         assert_eq!(settings.fonts.interface, "UI");
         assert_eq!(settings.fonts.monospace, "Code");
     }

@@ -29,15 +29,41 @@ pub fn database() -> Arc<resvg::usvg::fontdb::Database> {
         .clone()
 }
 
-#[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Fonts {
     pub interface: String,
     #[serde(alias = "code")]
     pub monospace: String,
+    pub interface_size: f32,
+    pub monospace_size: f32,
+}
+
+pub const UI_SIZE: f32 = 12.5;
+pub const MONO_SIZE: f32 = 12.;
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Self {
+            interface: String::new(),
+            monospace: String::new(),
+            interface_size: UI_SIZE,
+            monospace_size: MONO_SIZE,
+        }
+    }
 }
 
 impl Fonts {
+    pub fn clamp_sizes(&mut self) {
+        self.interface_size = self.interface_size.clamp(9., 18.);
+        self.monospace_size = self.monospace_size.clamp(8., 28.);
+    }
+
+    pub fn preview_metrics(&self) -> (f32, f32, f32) {
+        let size = self.monospace_size;
+        (size, size * 1.5, size * 3.5)
+    }
+
     pub fn ui(&self) -> SharedString {
         if self.interface.is_empty() {
             "Inter".into()

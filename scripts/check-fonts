@@ -32,5 +32,22 @@ assert crop('ui',sidebar) == crop('back',sidebar), 'font preview leaked through 
 for before,after,area in [('settings','back',(424,410,570,479)),('root','parent',(360,200,830,327))]:
     assert crop(before,area) == crop(after,area), 'picker did not restore '+before
 PY
+font_keys -k Escape
+font_keys -M ctrl -k comma -m ctrl -s 250 -d 15 'font size'
+check_sizes() {
+    python - "$XDG_CONFIG_HOME/newfm/settings.json" "$1" "$2" <<'PYTHON'
+import json, sys
+fonts = json.load(open(sys.argv[1]))['fonts']
+assert (fonts['interface_size'], fonts['monospace_size']) == tuple(map(float, sys.argv[2:])), fonts
+PYTHON
+}
+click_at 936 425
+check_sizes 13 12
+click_at 858 465
+check_sizes 13 11.5
+click_at 898 425
+check_sizes 12.5 11.5
+click_at 898 465
+check_sizes 12.5 12
 kill "$pid"; wait "$pid" || true
 pid=

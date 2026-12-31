@@ -430,7 +430,14 @@ impl Browser {
         } else {
             28.
         };
-        ui::appearance::units(base * t.scale()).round()
+        // Reserve a full line for inline rename even with compact rows.
+        let line = self.file_font_size(i) * 1.5;
+        ui::appearance::units((base * t.scale()).max(line)).round()
+    }
+    pub fn file_font_size(&self, i: usize) -> f32 {
+        let zoom = self.display_tab(i).scale();
+        let base = typefaces::UI_SIZE;
+        (base * zoom).clamp(11., 19.) * (self.fonts().interface_size / base)
     }
     pub fn pinch_event(&mut self, i: usize, e: &PinchEvent, w: &Window, cx: &mut Context<Self>) {
         match e.phase {

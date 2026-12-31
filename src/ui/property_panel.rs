@@ -74,7 +74,11 @@ fn line() -> Div {
     row().h(dp(34.)).flex_shrink_0().gap_2().px_2()
 }
 fn command(id: impl Into<ElementId>, text: &'static str) -> Stateful<Div> {
-    button(id).w_auto().px_2().text_size(dp(12.)).child(text)
+    button(id)
+        .w_auto()
+        .px_2()
+        .text_size(text_dp(12.))
+        .child(text)
 }
 
 impl Browser {
@@ -562,7 +566,7 @@ impl Browser {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(dp(12.))
+                                            .text_size(text_dp(12.))
                                             .line_height(dp(18.))
                                             .child(description.clone()),
                                     )

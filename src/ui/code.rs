@@ -50,7 +50,7 @@ fn action(id: &'static str, title: impl Into<SharedString>) -> Stateful<Div> {
     button(id)
         .w_auto()
         .px_2()
-        .text_size(dp(12.))
+        .text_size(text_dp(12.))
         .child(title.into())
 }
 impl Browser {
@@ -594,7 +594,7 @@ impl Browser {
             .appearance(false)
             .bordered(false)
             .font_family(self.fonts().mono(w))
-            .text_size(dp(13.))
+            .text_size(dp(self.fonts().monospace_size))
             .h(relative(1.))
             .when_some(scheme, |x, colors| {
                 x.text_color(rgb(colors.fg)).bg(rgb(colors.bg))
@@ -609,7 +609,7 @@ impl Browser {
                     .id("code-note")
                     .px_2()
                     .py_1()
-                    .text_size(dp(12.))
+                    .text_size(text_dp(12.))
                     .max_h(dp(90.))
                     .overflow_y_scroll()
                     .text_color(rgb(if d.error {
@@ -700,7 +700,13 @@ impl Browser {
             )
             .child(small(d.path.display().to_string()).px_3().my_2());
         if prompt != Prompt::Discard && d.error {
-            panel = panel.child(div().px_3().pb_2().text_size(dp(12.)).child(d.note.clone()));
+            panel = panel.child(
+                div()
+                    .px_3()
+                    .pb_2()
+                    .text_size(text_dp(12.))
+                    .child(d.note.clone()),
+            );
         }
         if let Some(input) = &d.field {
             panel = panel.child(div().px_2().pb_2().child(Input::new(input)));

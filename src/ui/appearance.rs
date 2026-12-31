@@ -68,12 +68,17 @@ const ACCENTS: [u32; 12] = [
     0x447329, 0x505965,
 ];
 thread_local! {
+    static TEXT_SCALE: Cell<f32> = const { Cell::new(1.) };
     static SCALE: Cell<f32> = const { Cell::new(1.) };
     static CURRENT: Cell<PaletteColors> = const { Cell::new(THEMES[0]) };
 }
 
 pub(super) fn palette() -> PaletteColors {
     CURRENT.get()
+}
+
+pub(super) fn text_dp(size: f32) -> Pixels {
+    dp(size * TEXT_SCALE.get())
 }
 
 pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
@@ -86,6 +91,7 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
         p.accent = color;
     }
     CURRENT.set(p);
+    TEXT_SCALE.set(settings.fonts.interface_size / typefaces::UI_SIZE);
     SCALE.set(settings.ui_scale as f32 / 100.);
     let mode = if p.light {
         ThemeMode::Light
@@ -96,7 +102,7 @@ pub(crate) fn apply(settings: &crate::files::Settings, cx: &mut App) {
         Theme::change(mode, None, cx);
     }
     Theme::update(cx, |theme| {
-        theme.font_size = dp(16.);
+        theme.font_size = text_dp(16.);
         theme.font_family = settings.fonts.ui();
         let c = &mut theme.colors;
         c.background = rgb(p.bg).into();
@@ -302,7 +308,7 @@ impl Browser {
         }
         self.settings.ui_scale = value;
         SCALE.set(value as f32 / 100.);
-        Theme::update(cx, |theme| theme.font_size = dp(16.));
+        Theme::update(cx, |theme| theme.font_size = text_dp(16.));
         cx.notify();
     }
     pub(crate) fn finish_scale(&mut self, cx: &mut Context<Self>) {

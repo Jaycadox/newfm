@@ -395,6 +395,7 @@ impl Browser {
             watch,
             events,
         } = launch;
+        settings.fonts.clamp_sizes();
         settings.ui_scale = settings.ui_scale.clamp(75, 175);
         ui::appearance::apply(&settings, cx);
         cx.observe_window_activation(w, |s, w, cx| {
@@ -615,7 +616,7 @@ impl Browser {
             grid_lock: None,
             search_moved: false,
             scrolls: Default::default(),
-            dock: terminal::Dock::new(settings.fonts.monospace.clone().into()),
+            dock: terminal::Dock::new(&settings.fonts),
             term_focus: cx.focus_handle(),
             places: standard_places(&home()),
             panes,
