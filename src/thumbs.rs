@@ -45,7 +45,7 @@ pub fn video(ext: &str) -> bool {
             | "3gp"
     )
 }
-fn format(ext: &str) -> Option<&'static str> {
+pub fn format(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "jpg" | "jpeg" | "jpe" => "jpeg",
         "png" => "png",

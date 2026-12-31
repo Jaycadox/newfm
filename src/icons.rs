@@ -63,6 +63,45 @@ impl AssetSource for Icons {
             }
             "icons/folder-code.svg" => include_bytes!("../assets/mdi/code-tags.svg"),
 
+            "icons/language-c.svg" => include_bytes!("../assets/mdi/language-c.svg"),
+            "icons/language-cpp.svg" => include_bytes!("../assets/mdi/language-cpp.svg"),
+            "icons/language-csharp.svg" => include_bytes!("../assets/mdi/language-csharp.svg"),
+            "icons/language-css3.svg" => include_bytes!("../assets/mdi/language-css3.svg"),
+            "icons/language-fortran.svg" => include_bytes!("../assets/mdi/language-fortran.svg"),
+            "icons/language-go.svg" => include_bytes!("../assets/mdi/language-go.svg"),
+            "icons/language-haskell.svg" => include_bytes!("../assets/mdi/language-haskell.svg"),
+            "icons/language-html5.svg" => include_bytes!("../assets/mdi/language-html5.svg"),
+            "icons/language-java.svg" => include_bytes!("../assets/mdi/language-java.svg"),
+            "icons/language-javascript.svg" => {
+                include_bytes!("../assets/mdi/language-javascript.svg")
+            }
+            "icons/language-kotlin.svg" => include_bytes!("../assets/mdi/language-kotlin.svg"),
+            "icons/language-lua.svg" => include_bytes!("../assets/mdi/language-lua.svg"),
+            "icons/language-markdown.svg" => include_bytes!("../assets/mdi/language-markdown.svg"),
+            "icons/language-php.svg" => include_bytes!("../assets/mdi/language-php.svg"),
+            "icons/language-python.svg" => include_bytes!("../assets/mdi/language-python.svg"),
+            "icons/language-r.svg" => include_bytes!("../assets/mdi/language-r.svg"),
+            "icons/language-ruby.svg" => include_bytes!("../assets/mdi/language-ruby.svg"),
+            "icons/language-rust.svg" => include_bytes!("../assets/mdi/language-rust.svg"),
+            "icons/language-swift.svg" => include_bytes!("../assets/mdi/language-swift.svg"),
+            "icons/language-typescript.svg" => {
+                include_bytes!("../assets/mdi/language-typescript.svg")
+            }
+            "icons/react.svg" => include_bytes!("../assets/mdi/react.svg"),
+            "icons/vuejs.svg" => include_bytes!("../assets/mdi/vuejs.svg"),
+            "icons/sass.svg" => include_bytes!("../assets/mdi/sass.svg"),
+            "icons/bash.svg" => include_bytes!("../assets/mdi/bash.svg"),
+            "icons/code-json.svg" => include_bytes!("../assets/mdi/code-json.svg"),
+            "icons/file-cog.svg" => include_bytes!("../assets/mdi/file-cog.svg"),
+            "icons/script-text.svg" => include_bytes!("../assets/mdi/script-text.svg"),
+            "icons/database.svg" => include_bytes!("../assets/mdi/database.svg"),
+            "icons/xml.svg" => include_bytes!("../assets/mdi/xml.svg"),
+            "icons/git.svg" => include_bytes!("../assets/mdi/git.svg"),
+            "icons/graphql.svg" => include_bytes!("../assets/mdi/graphql.svg"),
+            "icons/file-delimited.svg" => include_bytes!("../assets/mdi/file-delimited.svg"),
+            "icons/docker.svg" => include_bytes!("../assets/mdi/docker.svg"),
+            "icons/file-document.svg" => include_bytes!("../assets/mdi/file-document.svg"),
+            "icons/console.svg" => include_bytes!("../assets/mdi/console.svg"),
             _ => return gpui::assets::Assets.load(path),
         };
         Ok(Some(Cow::Borrowed(bytes)))

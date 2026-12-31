@@ -3,6 +3,7 @@ mod files;
 mod icons;
 mod motion;
 mod terminal;
+mod text;
 mod thumbs;
 mod ui;
 use commands::*;
@@ -127,6 +128,7 @@ struct CachedDirectory {
     options: (bool, Sort, bool, String),
 }
 struct Browser {
+    text: text::Preview,
     motion: motion::Motion,
     dock: terminal::Dock,
     term_focus: FocusHandle,
@@ -308,6 +310,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            text: Default::default(),
             motion: Default::default(),
             dock: Default::default(),
             term_focus: cx.focus_handle(),
@@ -568,6 +571,13 @@ impl Browser {
     }
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--syntax-licenses")
+    {
+        print!("{}", two_face::acknowledgement::listing().to_md());
+        return;
+    }
     let start = Instant::now();
     let mut paths: Vec<_> = std::env::args_os()
         .skip(1)

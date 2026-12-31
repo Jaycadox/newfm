@@ -144,8 +144,52 @@ impl Browser {
                 "mp3" | "ogg" | "wav" | "flac" => ("file-music", 0xfb93b0),
                 "pdf" => ("file-text", 0xff826e),
                 "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => ("file-archive", 0xe6aa74),
-                "rs" | "js" | "py" | "sh" | "json" | "toml" | "html" | "tsx" => {
-                    ("file-code", 0x66d6af)
+                "c" | "h" => ("language-c", 0x87bfff),
+                "cpp" | "cc" | "cxx" | "hpp" | "hxx" | "hh" => ("language-cpp", 0x72a9ff),
+                "cs" | "csx" => ("language-csharp", 0xb391fa),
+                "css" => ("language-css3", 0x69b1ff),
+                "f90" | "f95" | "f03" | "f" => ("language-fortran", 0xbd94fc),
+                "go" => ("language-go", 0x57cce6),
+                "hs" | "lhs" => ("language-haskell", 0xbe98ff),
+                "html" | "htm" | "xhtml" => ("language-html5", 0xff8969),
+                "java" => ("language-java", 0xf48967),
+                "js" | "mjs" | "cjs" => ("language-javascript", 0xf2d963),
+                "kt" | "kts" => ("language-kotlin", 0xcd91ff),
+                "lua" => ("language-lua", 0x91aafa),
+                "md" | "mdx" | "markdown" => ("language-markdown", 0xa3b8dc),
+                "php" | "phtml" => ("language-php", 0xa8aaee),
+                "py" | "pyw" | "pyi" | "ipynb" => ("language-python", 0xf3ce67),
+                "r" | "rmd" => ("language-r", 0x75aff5),
+                "rb" | "erb" | "gemspec" => ("language-ruby", 0xff7474),
+                "rs" => ("language-rust", 0xf4ab80),
+                "swift" => ("language-swift", 0xff8763),
+                "ts" | "mts" | "cts" => ("language-typescript", 0x65aafb),
+                "tsx" | "jsx" => ("react", 0x65d4ff),
+                "vue" => ("vuejs", 0x65d69e),
+                "sass" | "scss" => ("sass", 0xe293bc),
+                "sh" | "bash" | "zsh" | "fish" | "ksh" => ("bash", 0x94d8ac),
+                "json" | "json5" | "jsonc" | "jsonl" => ("code-json", 0xe4cb7a),
+                "toml" | "ini" | "cfg" | "conf" | "env" | "properties" => ("file-cog", 0xb8a0f1),
+                "yml" | "yaml" => ("script-text", 0xf38d95),
+                "sql" | "sqlite" | "db" => ("database", 0x80bee8),
+                "xml" | "xaml" | "csproj" => ("xml", 0xf8af70),
+                "patch" | "diff" => ("git", 0xf68268),
+                "gql" | "graphql" => ("graphql", 0xfa8dd0),
+                "csv" | "tsv" => ("file-delimited", 0x7bd09c),
+                "dockerfile" => ("docker", 0x5bb6f9),
+                "txt" | "log" | "rst" => ("file-document", 0xb7c5d7),
+                "ps1" | "bat" | "cmd" => ("console", 0x80affe),
+                _ if e.lower.starts_with("dockerfile") => ("docker", 0x5bb6f9),
+                _ if e.lower.starts_with(".git") => ("git", 0xf68268),
+                _ if matches!(e.lower.as_str(), ".bashrc" | ".zshrc" | ".profile") => {
+                    ("bash", 0x94d8ac)
+                }
+                _ if matches!(
+                    e.lower.as_str(),
+                    "makefile" | "cmakelists.txt" | "justfile" | ".env"
+                ) =>
+                {
+                    ("file-cog", 0xb8a0f1)
                 }
                 _ => ("file-text", 0xb1bdce),
             }
@@ -977,6 +1021,20 @@ impl Browser {
         )
     }
 }
+impl Tab {
+    fn inspected(&self) -> Option<&Entry> {
+        let t = self;
+        t.cursor
+            .filter(|&j| j < t.ids.len() && t.selection.contains(&t.entry(j).path))
+            .map(|j| t.entry(j))
+            .or_else(|| {
+                t.selection
+                    .iter()
+                    .next()
+                    .and_then(|path| t.data.iter().find(|e| &e.path == path))
+            })
+    }
+}
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = row()
@@ -1040,6 +1098,11 @@ impl Render for Browser {
                     ),
             );
         }
+        let entry = self
+            .inspector
+            .then(|| self.panes[self.active].tab().inspected())
+            .flatten();
+        self.text.request(entry, cx);
         if self.inspector {
             root = root.child(self.inspect(w, cx))
         }
@@ -1613,16 +1676,7 @@ impl Browser {
             .border_color(rgb(LINE))
             .bg(rgb(BG));
         let t = self.tab();
-        let entry = t
-            .cursor
-            .filter(|&j| j < t.ids.len() && t.selection.contains(&t.entry(j).path))
-            .map(|j| t.entry(j))
-            .or_else(|| {
-                t.selection
-                    .iter()
-                    .next()
-                    .and_then(|path| t.data.iter().find(|e| &e.path == path))
-            });
+        let entry = t.inspected();
         panel = panel.child(
             strip()
                 .px_2()
@@ -1646,6 +1700,68 @@ impl Browser {
                 .child(small(t.path.display().to_string())),
         );
         if let Some(e) = entry {
+            if let Some(doc) = self.text.document() {
+                let name = format!(
+                    "{}{}",
+                    doc.language,
+                    if doc.partial { " · partial" } else { "" }
+                );
+                let widest = doc.widest;
+                let list = uniform_list("code", doc.lines.len(), move |range, _, _| {
+                    range
+                        .map(|i| {
+                            let line = &doc.lines[i];
+                            let text = StyledText::new(line.content.clone()).with_highlights(
+                                line.colors.iter().map(|(r, c)| {
+                                    (
+                                        r.clone(),
+                                        HighlightStyle {
+                                            color: Some(rgb(*c).into()),
+                                            ..Default::default()
+                                        },
+                                    )
+                                }),
+                            );
+                            row()
+                                .h(px(18.))
+                                .whitespace_nowrap()
+                                .child(
+                                    div()
+                                        .w(px(42.))
+                                        .flex_shrink_0()
+                                        .pr_2()
+                                        .text_right()
+                                        .text_color(rgb(0x777f86))
+                                        .child((i + 1).to_string()),
+                                )
+                                .child(text)
+                        })
+                        .collect()
+                })
+                .with_width_from_item(widest)
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .track_scroll(&self.text.scroll)
+                .size_full();
+                return panel
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .relative()
+                            .font_family("monospace")
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .child(list)
+                            .child(Scrollbar::vertical(&self.text.scroll)),
+                    )
+                    .child(
+                        footer()
+                            .px_3()
+                            .child(small(name).flex_1())
+                            .child(small(e.bytes())),
+                    );
+            }
             let visual = if let Some(t) = self.preview.get(e).or_else(|| self.thumbs.get(e)) {
                 img(t)
                     .size_full()

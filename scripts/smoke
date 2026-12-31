@@ -68,7 +68,7 @@ sleep .08
 echo "555 50 1" >&3
 sleep .05
 echo "555 50 0" >&3
-wtype -k Shift_L -s 100 -d 20 "D" -s 200 -k Down -s 200 -k Up -s 100 "ocu" -s 200 -k Return -s 500 -M ctrl -k n -m ctrl -s 200 "transfer.txt" -s 150 -k Return -s 600 -k Down -s 200 -M ctrl -k c -m ctrl -s 150 -k Tab -s 150 -M ctrl -k v -m ctrl -s 600 &
+wtype -k Shift_L -s 100 -d 20 "/D" -s 200 -k Down -s 200 -k Up -s 100 "ocu" -s 200 -k Return -s 500 -M ctrl -k n -m ctrl -s 200 "transfer.txt" -s 150 -k Return -s 600 -k Down -s 200 -M ctrl -k c -m ctrl -s 150 -k Tab -s 150 -M ctrl -k v -m ctrl -s 600 &
 keys=$!
 sleep .55
 grim path.png
@@ -156,4 +156,15 @@ def content(name):
 assert content("motion-before")!=content("motion-release"), "no scroll"
 assert content("motion-after")!=content("motion-release"), "no momentum"
 assert content("grid-before")!=content("grid-after"), "no grid zoom"
+PY
+cp src/main.rs "$HOME/Documents/demo.rs"
+sleep .6
+wtype -k Shift_L -s 100 -M ctrl -k 1 -m ctrl -s 250 -k Home -s 160 -k space -s 650
+grim syntax.png
+cat "$tmp/log2"
+python - <<'PY'
+from PIL import Image
+img = Image.open("syntax.png").convert("RGB").crop((630,80,1095,610))
+colors = img.getcolors(1<<20)
+assert sum(n for n,c in colors if c[2]-c[0]>30 and c[1]>100)>60, "missing syntax colors"
 PY
