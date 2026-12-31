@@ -25,7 +25,6 @@ pub struct Dock {
     pub visible: bool,
     pub tabs: ScrollHandle,
     pub active: usize,
-    pub focused: bool,
     pub ratio: Option<f32>,
     pub resizing: bool,
     pub panes: Vec<usize>,
@@ -252,6 +251,9 @@ impl Dock {
         }
         self.active = id;
         self.visible = true;
+        self.show_tab(id);
+    }
+    fn show_tab(&self, id: usize) {
         self.tabs.scroll_to_item(
             self.sessions
                 .range(..id)
@@ -376,7 +378,9 @@ impl Dock {
                         if !sh.revealed {
                             sh.revealed = true;
                             // Delayed output must never redirect a user's keystrokes.
-                            if !dock.visible || !dock.focused {
+                            if dock.visible {
+                                dock.show_tab(id);
+                            } else {
                                 dock.select(id);
                             }
                             cx.notify();
@@ -448,13 +452,27 @@ impl Dock {
     }
 }
 
+pub enum LaunchMode {
+    Auto(PtySize),
+    Show(PtySize),
+    Off,
+}
+
 enum Launch {
+    Independent,
     Program(Started),
     Desktop(PathBuf),
 }
 
 impl Browser {
-    pub fn launch_file(&mut self, path: PathBuf, size: PtySize, cx: &mut Context<Self>) {
+    pub fn program_mode(&self, w: &Window) -> LaunchMode {
+        if self.settings.no_program_terminal {
+            LaunchMode::Off
+        } else {
+            LaunchMode::Auto(dimensions(w, self.dock.share(self.dock.active)))
+        }
+    }
+    pub fn launch_file(&mut self, path: PathBuf, mode: LaunchMode, cx: &mut Context<Self>) {
         let task = cx.background_executor().spawn(async move {
             use std::os::unix::fs::PermissionsExt;
             let meta = fs::metadata(&path)?;
@@ -464,15 +482,37 @@ impl Browser {
                     && (magic == *b"\x7fELF" || magic.starts_with(b"#!"))
                 {
                     let dir = path.parent().unwrap().to_path_buf();
-                    return start(dir, Some(path), size).map(Launch::Program);
+                    let size = match mode {
+                        LaunchMode::Off => {
+                            use std::{os::unix::process::CommandExt, process::Stdio};
+                            let mut cmd = Command::new(&path);
+                            Self::host_environment(&mut cmd);
+                            let mut child = cmd
+                                .current_dir(dir)
+                                .process_group(0)
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()?;
+                            thread::spawn(move || {
+                                let _ = child.wait();
+                            });
+                            return Ok(Launch::Independent);
+                        }
+                        LaunchMode::Show(size) | LaunchMode::Auto(size) => size,
+                    };
+                    let mut job = start(dir, Some(path), size)?;
+                    job.shell.revealed = matches!(mode, LaunchMode::Show(_));
+                    return Ok(Launch::Program(job));
                 }
             }
             Ok(Launch::Desktop(path))
         });
         cx.spawn(async move |view, cx| {
-            let result = task.await;
+            let result: anyhow::Result<Launch> = task.await;
             let _ = view.update(cx, |s, cx| {
                 match result {
+                    Ok(Launch::Independent) => {}
                     Ok(Launch::Program(job)) => s.dock.attach(job, false, cx),
                     Ok(Launch::Desktop(path)) => s.external("xdg-open", path, cx),
                     Err(e) => s.message = format!("Could not launch: {e}"),

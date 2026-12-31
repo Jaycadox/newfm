@@ -434,11 +434,6 @@ impl Browser {
             .into_iter()
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
-        let term_focus = cx.focus_handle();
-        cx.on_focus(&term_focus, w, |s, _, _| s.dock.focused = true)
-            .detach();
-        cx.on_blur(&term_focus, w, |s, _, _| s.dock.focused = false)
-            .detach();
         let mut b = Self {
             xdnd: None,
             window_drag: None,
@@ -460,7 +455,7 @@ impl Browser {
             search_moved: false,
             search_pixels: 0.,
             dock: Default::default(),
-            term_focus,
+            term_focus: cx.focus_handle(),
             places: vec![],
             panes,
             active: 0,
@@ -734,13 +729,19 @@ impl Browser {
         if e.dir {
             self.go(p, true, cx)
         } else if e.mode & 0o111 != 0 && (e.regular || e.link) {
-            self.launch_file(
-                p,
-                terminal::dimensions(w, self.dock.share(self.dock.active)),
-                cx,
-            )
+            self.launch_file(p, self.program_mode(w), cx)
         } else {
             self.external("xdg-open", p, cx)
+        }
+    }
+    fn host_environment(cmd: &mut Command) {
+        if let Some(path) = std::env::var_os("NEWFM_HOST_PATH") {
+            cmd.env("PATH", path).env_remove("FONTCONFIG_FILE");
+            cmd.env_remove("NEWFM_HOST_PATH")
+                .env_remove("NEWFM_HOST_FONTS");
+            if let Some(fonts) = std::env::var_os("NEWFM_HOST_FONTS") {
+                cmd.env("FONTCONFIG_FILE", fonts);
+            }
         }
     }
     fn external(&mut self, bin: &'static str, path: PathBuf, cx: &mut Context<Self>) {
@@ -749,14 +750,7 @@ impl Browser {
             if bin == "xdg-open" && std::env::var_os("NEWFM_HOST_PATH").is_some() {
                 cmd = Command::new(std::env::current_exe()?.with_file_name(bin));
             }
-            if let Some(path) = std::env::var_os("NEWFM_HOST_PATH") {
-                cmd.env("PATH", path).env_remove("FONTCONFIG_FILE");
-                cmd.env_remove("NEWFM_HOST_PATH")
-                    .env_remove("NEWFM_HOST_FONTS");
-                if let Some(fonts) = std::env::var_os("NEWFM_HOST_FONTS") {
-                    cmd.env("FONTCONFIG_FILE", fonts);
-                }
-            }
+            Self::host_environment(&mut cmd);
             if bin == "xdg-open" {
                 cmd.arg(path);
             } else {

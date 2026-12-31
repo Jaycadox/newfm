@@ -82,6 +82,8 @@ On local SSDs, NewFM checks the first four bytes of visible extensionless files 
 
 Open an executable to run it in its containing folder. The terminal appears on the first output to stdout or stderr. A command that finishes quickly leaves its output and exit code in the tab. If a program is silently waiting for input, open the dock with Ctrl+grave to reveal its tab.
 
+Turn off **Settings → Open terminal on program output** to start programs independently, with no terminal, input or output capture. Right-click an executable for the opposite launch mode just once. **Open with terminal** shows its tab immediately, even for a silent program. Both choices are also in the command palette when an executable is selected.
+
 The terminal icon in a pane footer opens a shell in that folder. Hiding the dock keeps sessions running. With a terminal focused, Ctrl+Shift+T creates a tab, Ctrl+Tab cycles tabs, Ctrl+Shift+D toggles a side-by-side split, Ctrl+Shift+V pastes and Ctrl+Shift+W closes the active tab. Drag the divider to resize the panes or double-click it to restore equal widths.
 
 When you close a running program’s tab or quit NewFM, **Detach** keeps it running and discards further output. **Terminate** stops it. Select **Remember my choice** to skip future prompts. Change this under **Settings → Closing a program tab**. This choice applies to programs launched from the file list. Commands typed into a shell share that shell’s session.

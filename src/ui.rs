@@ -2092,6 +2092,12 @@ impl Browser {
                 "Use two lists in wide details panes",
                 s.side_by_side,
             ),
+            (
+                "terminal",
+                "Open terminal on program output",
+                "When off, programs run without a terminal",
+                !s.no_program_terminal,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -2135,7 +2141,8 @@ impl Browser {
                                 3 => s.hidden = !on,
                                 4 => s.single = !on,
                                 5 => s.no_sidebar = on,
-                                _ => s.side_by_side = !on,
+                                6 => s.side_by_side = !on,
+                                _ => s.no_program_terminal = on,
                             }
                             b.persist(cx);
                             if i == 3 {
@@ -2456,7 +2463,7 @@ impl Browser {
                                             .child(marked(detail, &query, on)),
                                     ),
                             )
-                            .child(cap(key_label(act)));
+                            .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))));
                         if enabled {
                             line = line.on_mouse_down(MouseButton::Left, move |_, w, cx| {
                                 let _ = view.update(cx, |s, cx| s.run(act, w, cx));
@@ -2857,7 +2864,7 @@ impl Browser {
                             .hover(|d| d.bg(rgb(color)))
                             .child(icon(act.icon(), 14., if j == active { TEXT } else { SOFT }))
                             .child(div().flex_1().truncate().child(act.name()))
-                            .child(cap(key_label(act)))
+                            .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))))
                             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                                 let _ = view.update(cx, |s, cx| s.run(act, w, cx));
                             })

@@ -16,6 +16,8 @@ macro_rules! commands{
  }}
 commands! {
  Open,"Open","folder-open","enter";
+ WithTerminal,"Open with terminal","terminal","";
+ WithoutTerminal,"Open without terminal","play-circle","";
  NewTab,"New tab","plus","ctrl-t";
  Split,"Toggle split view","columns-2","f3";
  Filter,"Search this folder","search","ctrl-f";
@@ -69,7 +71,15 @@ impl Browser {
         let mut buf = vec![];
         let mut matches: Vec<_> = ALL
             .iter()
-            .filter(|&&a| a != Palette)
+            .filter(|&&a| match a {
+                Palette => false,
+                WithTerminal | WithoutTerminal => {
+                    self.available(a)
+                        && (self.context_at.is_none()
+                            || (a == WithTerminal) == self.settings.no_program_terminal)
+                }
+                _ => true,
+            })
             .filter_map(|&a| {
                 let text = format!(
                     "{} {} {} {}",
@@ -84,8 +94,24 @@ impl Browser {
             .collect();
         if self.context_at.is_some() {
             let order = [
-                Open, Other, Info, Terminal, Pin, Folder, File, Cut, Copy, Paste, CopyPath, Rename,
-                Trash, Select, Hidden, Refresh,
+                Open,
+                WithTerminal,
+                WithoutTerminal,
+                Other,
+                Info,
+                Terminal,
+                Pin,
+                Folder,
+                File,
+                Cut,
+                Copy,
+                Paste,
+                CopyPath,
+                Rename,
+                Trash,
+                Select,
+                Hidden,
+                Refresh,
             ];
             matches.retain(|(_, a)| order.contains(a) && self.available(*a));
             matches.sort_by_key(|&(score, a)| {
@@ -291,7 +317,7 @@ impl Browser {
                 } else {
                     dir.join(text)
                 };
-                let size = terminal::dimensions(w, self.dock.share(self.dock.active));
+                let mode = self.program_mode(w);
                 let task = cx.background_executor().spawn(async move {
                     p.canonicalize().map(|p| {
                         let dir = p.is_dir();
@@ -302,7 +328,7 @@ impl Browser {
                     let res = task.await;
                     let _ = this.update(cx, |s, cx| match res {
                         Ok((p, true)) => s.go(p, true, cx),
-                        Ok((p, false)) => s.launch_file(p, size, cx),
+                        Ok((p, false)) => s.launch_file(p, mode, cx),
                         Err(e) => {
                             s.message = e.to_string();
                             cx.notify()
@@ -393,6 +419,19 @@ impl Browser {
                 self.inspector_dir =
                     (self.inspector_dir.is_none() || changed).then(|| self.tab().path.clone());
                 self.pinned = None;
+            }
+            WithTerminal | WithoutTerminal => {
+                if self.available(a) {
+                    let mode = if a == WithTerminal {
+                        terminal::LaunchMode::Show(terminal::dimensions(
+                            w,
+                            self.dock.share(self.dock.active),
+                        ))
+                    } else {
+                        terminal::LaunchMode::Off
+                    };
+                    self.launch_file(self.selected().remove(0), mode, cx);
+                }
             }
             Open | Other => {
                 let p = self.selected().remove(0);
@@ -905,6 +944,8 @@ impl Browser {
 impl Cmd {
     pub fn details(self) -> (&'static str, &'static str) {
         match self {
+            WithTerminal => ("File", "Run once in a visible terminal tab."),
+            WithoutTerminal => ("File", "Run once without a terminal or output capture."),
             Open => ("File", "Open the selected file or folder."),
             NewTab => ("Tabs", "Open a new tab in the current folder."),
             Split => (
@@ -960,6 +1001,11 @@ impl Browser {
                 .or_else(|| t.inspected())
                 .is_some_and(editor::supported),
             Open => n == 1,
+            WithTerminal | WithoutTerminal => {
+                n == 1
+                    && t.inspected()
+                        .is_some_and(|e| !e.dir && (e.regular || e.link) && e.mode & 0o111 != 0)
+            }
             Other => {
                 n == 1
                     && t.data
