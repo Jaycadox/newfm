@@ -67,6 +67,44 @@ pub(crate) fn content_bounds(w: &Window) -> Bounds<Pixels> {
     )
 }
 
+// Keep the sweep behind the item's contents and clip it independently of
+// the expanding icon. On an accent-filled selection, lift the existing hue.
+fn launch_wave(progress: f32, accent: u32, selected: bool) -> Div {
+    let (color, strength) = if selected {
+        (0xffffff, 0.15)
+    } else {
+        (accent, 0.26)
+    };
+    let alpha = strength * (1. - progress.powi(3));
+    let tail = linear_color_stop(rgba(color << 8), 0.);
+    let crest = linear_color_stop(rgb(color).opacity(alpha), 1.);
+    let x = -0.54 + 1.62 * progress;
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .rounded(dp(3.))
+        .child(
+            row()
+                .absolute()
+                .left(relative(x))
+                .w(relative(0.62))
+                .h_full()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(0.62))
+                        .bg(linear_gradient(90., tail, crest)),
+                )
+                .child(
+                    div()
+                        .h_full()
+                        .flex_1()
+                        .bg(linear_gradient(270., tail, crest)),
+                ),
+        )
+}
+
 fn row() -> Div {
     div().flex().items_center().min_w_0()
 }
@@ -1182,6 +1220,17 @@ impl Browser {
             e.name.clone()
         };
         let executable = e.regular && e.mode & 0o111 != 0;
+        let opening = t.opening.as_ref().and_then(|(path, started)| {
+            if path != &e.path {
+                return None;
+            }
+            let elapsed = started.elapsed().as_secs_f32();
+            if elapsed >= if executable { 0.30 } else { 0.24 } {
+                return None;
+            }
+            w.request_animation_frame();
+            Some(elapsed)
+        });
         let filename = div()
             .truncate()
             .when(executable, |d| {
@@ -1221,6 +1270,12 @@ impl Browser {
                     })
                     .border_color(rgba((self.accent() << 8) | 0xb0))
             });
+        if executable && let Some(elapsed) = opening {
+            let solid_selection = selected && t.cursor == Some(j);
+            cell =
+                cell.relative()
+                    .child(launch_wave(elapsed / 0.30, self.accent(), solid_selection));
+        }
         let scrub_view = entity.clone();
         let hover = entity.clone();
         let hover_path = e.path.clone();
@@ -1420,17 +1475,10 @@ impl Browser {
         };
         let show_icon = |slot: Div| {
             let slot = slot.child(visual(1.));
-            let Some((path, started)) = &t.opening else {
+            let Some(elapsed) = opening.filter(|&time| time < 0.24) else {
                 return slot;
             };
-            if path != &e.path {
-                return slot;
-            }
-            let progress = started.elapsed().as_secs_f32() / 0.24;
-            if progress >= 1. {
-                return slot;
-            }
-            w.request_animation_frame();
+            let progress = elapsed / 0.24;
             // The duplicate paints above neighbouring rows without resizing
             // the original or changing the file's hit target.
             let growth = if t.grid { 0.32 } else { 0.72 } * (1. - (1. - progress).powi(3));
