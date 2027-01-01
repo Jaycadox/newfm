@@ -62,6 +62,7 @@ impl Runtime {
 }
 
 pub(super) struct Environment {
+    key: String,
     name: String,
     prefix: PathBuf,
     game: Option<PathBuf>,
@@ -79,6 +80,9 @@ impl Manager {
         self.install = None;
         self.submitting = false;
         self.screen = LaunchPage::Launch;
+        self.env_read = Arc::new(());
+        self.env_loading = false;
+        self.env_order.clear();
         self.environments.clear();
         self.env_pos = 0;
         self.runner_pos = 0;
@@ -92,58 +96,98 @@ impl Browser {
         let state = &mut self.tools.wine;
         state.start(None);
         state.loading = false;
-        state.detected.program = None;
+        Arc::make_mut(&mut state.detected).program = None;
         if let Some(p) = self.tools.pages.get_mut(&Windows) {
             p.fields.clear();
         }
     }
     pub(crate) fn update_windows_list(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = self.tools.pages.get(&Windows) else {
-            return;
-        };
-        if self.tools.wine.target.is_none() {
+        if self.workspace.owner(Item::Tool(Windows)).is_some() {
+            self.rebuild_library(cx)
+        }
+        self.match_prefix(cx);
+        let v = &mut self.tools.wine;
+        v.env_read = Arc::new(());
+        v.env_loading = false;
+        v.environments.clear();
+        v.env_order.clear();
+        if v.screen == LaunchPage::Prefixes {
+            self.load_environments(cx)
+        }
+    }
+    pub(super) fn match_prefix(&mut self, cx: &App) {
+        if self.tools.wine.target.is_none() || !self.tools.pages.contains_key(&Windows) {
             return;
         }
-        let Some(input) = p.fields.get(6) else { return };
-        let query = input.read(cx).value().trim().to_lowercase();
         let prefix = self.form_value(Windows, 0, cx);
-        let v = &mut self.tools.wine;
-        v.prefix_name = self.steam.compat(Path::new(&prefix)).and_then(|pair| {
+        self.tools.wine.prefix_name = self.steam.compat(Path::new(&prefix)).and_then(|pair| {
             self.steam
                 .games
                 .values()
                 .find(|g| (g.library, g.id) == pair)
                 .map(|g| g.name.clone())
         });
-        let entries = &mut v.environments;
-        entries.clear();
-        for prefix in &v.detected.prefixes {
-            if query.is_empty() || prefix.to_string_lossy().to_lowercase().contains(&query) {
+    }
+    fn load_environments(&mut self, cx: &mut Context<Self>) {
+        let v = &mut self.tools.wine;
+        if v.env_loading || !v.environments.is_empty() {
+            return;
+        }
+        v.env_loading = true;
+        let runs = v.detected.clone();
+        let steam = self.steam.clone();
+        let ticket = Arc::downgrade(&v.env_read);
+        let job = cx.background_executor().spawn(async move {
+            let mut entries = Vec::with_capacity(steam.games.len() + runs.prefixes.len());
+            for prefix in &runs.prefixes {
                 entries.push(Environment {
                     name: label(prefix),
                     prefix: prefix.clone(),
                     game: None,
+                    key: prefix.to_string_lossy().to_lowercase(),
                 });
             }
-        }
-        for g in self.steam.games.values() {
-            if query.is_empty()
-                || g.name.to_lowercase().contains(&query)
-                || g.id.to_string().contains(&query)
-            {
+            for g in steam.games.values() {
                 entries.push(Environment {
                     name: g.name.clone(),
-                    prefix: self.steam.prefix(g),
+                    prefix: steam.prefix(g),
                     game: Some(g.directory.clone()),
+                    key: format!("{} {}", g.name.to_lowercase(), g.id),
                 });
             }
-        }
-        entries.sort_by_cached_key(|e| {
-            (
-                e.game.is_some() && !v.detected.steam_prefixes.contains_key(&e.prefix),
-                e.name.to_lowercase(),
-            )
+            entries.sort_by_cached_key(|e| {
+                (
+                    e.game.is_some() && !runs.steam_prefixes.contains_key(&e.prefix),
+                    e.name.to_lowercase(),
+                )
+            });
+            entries
         });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let state = &mut s.tools.wine;
+                state.env_loading = false;
+                state.environments = result;
+                s.filter_environments(cx);
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    pub(super) fn filter_environments(&mut self, cx: &App) {
+        let query = self.form_value(Windows, 6, cx).trim().to_lowercase();
+        let v = &mut self.tools.wine;
+        v.env_order.clear();
+        v.env_order.extend(
+            v.environments
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| (query.is_empty() || e.key.contains(&query)).then_some(i)),
+        );
         v.env_pos = 0;
         v.env_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
@@ -167,6 +211,7 @@ impl Browser {
                 .unwrap_or(0);
         }
         if screen == LaunchPage::Prefixes {
+            self.load_environments(cx);
             self.tools.pages[&Windows].fields[6].update(cx, |i, cx| {
                 i.focus(w, cx);
                 i.select_all(w, cx);
@@ -293,7 +338,7 @@ impl Browser {
                 state.env_pos = if key == "up" {
                     state.env_pos.saturating_sub(1)
                 } else {
-                    (state.env_pos + 1).min(state.environments.len().saturating_sub(1))
+                    (state.env_pos + 1).min(state.env_order.len().saturating_sub(1))
                 };
                 state
                     .env_scroll
@@ -301,7 +346,11 @@ impl Browser {
                 cx.notify()
             }
             "enter" if state.screen == LaunchPage::Prefixes => {
-                if let Some(e) = state.environments.get(state.env_pos) {
+                if let Some(e) = state
+                    .env_order
+                    .get(state.env_pos)
+                    .and_then(|&i| state.environments.get(i))
+                {
                     let prefix = e.prefix.clone();
                     if e.game.is_some() && !state.detected.steam_prefixes.contains_key(&prefix) {
                         self.check_steam_prefix(prefix, cx)
@@ -750,24 +799,23 @@ impl Browser {
                 .on_click(cx.listener(|s, _, w, cx| s.pick_field(Pick::Folder(Windows, 0), w, cx))),
         );
         let mut view = col().min_h_0().flex_1().child(header);
-        if v.environments.is_empty() {
+        if v.env_loading {
+            return view;
+        }
+        if v.env_order.is_empty() {
             return view.child(empty_note("No matching prefixes or games"));
         }
         let handle = &v.env_scroll;
         let browser = cx.weak_entity();
-        let list = uniform_list(
-            "win-prefix-list",
-            v.environments.len(),
-            move |range, _, cx| {
-                browser
-                    .update(cx, |s, cx| {
-                        range
-                            .filter_map(|i| s.prefix_row(i, width, cx))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            },
-        )
+        let list = uniform_list("win-prefix-list", v.env_order.len(), move |range, _, cx| {
+            browser
+                .update(cx, |s, cx| {
+                    range
+                        .filter_map(|i| s.prefix_row(i, width, cx))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
         .track_scroll(handle)
         .size_full();
         view = view.child(
@@ -783,7 +831,7 @@ impl Browser {
     }
     fn prefix_row(&self, i: usize, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
         let state = &self.tools.wine;
-        let env = state.environments.get(i)?;
+        let env = state.environments.get(*state.env_order.get(i)?)?;
         let prefix = env.prefix.clone();
         let game = env
             .game

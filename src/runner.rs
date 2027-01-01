@@ -255,7 +255,7 @@ pub struct Runtimes {
     pub steam: Option<PathBuf>,
     pub flatpak: Option<PathBuf>,
     pub proton: Vec<PathBuf>,
-    pub saved: Vec<PathBuf>,
+    pub saved: HashMap<PathBuf, Engine>,
     pub prefixes: Vec<PathBuf>,
     pub steam_prefixes: HashMap<PathBuf, Option<PathBuf>>,
     pub gamemode: Option<PathBuf>,
@@ -342,11 +342,12 @@ impl Runtimes {
                 && file.metadata().is_ok_and(|m| m.len() <= 1 << 20)
                 && let Ok(data) = fs::read(file.path())
                 && let Ok(saved) = serde_json::from_slice::<Saved>(&data)
+                && saved.path.is_absolute()
+                && file.path() == profile_path(&saved.path)
             {
-                runs.saved.push(saved.path)
+                runs.saved.insert(saved.path, saved.profile.engine);
             }
         }
-        runs.saved.sort();
         let policy = crate::prefetch::Metadata::snapshot();
         if policy.directory(&home().join(".wine/drive_c")) {
             runs.prefixes.push(home().join(".wine"))
@@ -754,6 +755,7 @@ mod tests {
                 name: "Test".into(),
                 id: 42,
                 library: 0,
+                stats: Default::default(),
                 directory: directory.clone(),
             },
         );

@@ -178,6 +178,7 @@ pub struct Settings {
     pub program_terminal: crate::terminal::ProgramTerminal,
     pub close_program: crate::terminal::CloseAction,
     pub columns: [Column; 7],
+    pub library: crate::steam::table::Table,
     #[serde(alias = "side_by_side", deserialize_with = "read_layout")]
     pub folder_layout: FolderLayout,
     pub split_on_overflow: bool,
@@ -803,6 +804,7 @@ impl Settings {
             bookmarks: std::mem::take(&mut self.bookmarks),
             sidebar: std::mem::take(&mut self.sidebar),
             columns: self.columns,
+            library: self.library,
             sort: self.sort,
             reverse: self.reverse,
             ..preset.settings()
@@ -887,6 +889,7 @@ impl Default for Settings {
             program_terminal: Default::default(),
             close_program: Default::default(),
             columns: default_columns(),
+            library: Default::default(),
             folder_layout: Default::default(),
             split_on_overflow: false,
             combine_toolbar: false,

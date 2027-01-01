@@ -153,6 +153,7 @@ mod tests {
                     id,
                     directory,
                     library: 0,
+                    stats: Default::default(),
                 },
             );
         }

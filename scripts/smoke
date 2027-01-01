@@ -638,6 +638,7 @@ source scripts/check-duplicates
 source scripts/check-sqlite
 source scripts/check-windows
 source scripts/check-steam-prefix
+source scripts/check-steam-table
 source scripts/check-runner-install
 source scripts/check-transfers
 source scripts/check-runtime

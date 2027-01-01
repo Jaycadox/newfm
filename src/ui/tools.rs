@@ -293,7 +293,7 @@ impl Browser {
                 p.selected = 0;
                 match k {
                     Search | Usage => s.query_index(k, cx),
-                    Windows => s.tools.wine.games_page = 0,
+                    Windows => s.filter_library(cx),
                     Convert => p.scroll.scroll_to_item(0, ScrollStrategy::Top),
                     Media => s.media_edited(),
                     Tasks => s.task_filter(cx),
@@ -418,6 +418,7 @@ impl Browser {
             "escape" if k == Software && self.manifest_back(w, cx) => {}
             "escape" if k == Software && self.software_escape(cx) => {}
             "escape" if k == Services && self.clear_unit_review(w, cx) => {}
+            "escape" if k == Windows && self.library_back(cx) => {}
             "escape" if k == Tasks && self.clear_task_review(w, cx) => {}
             "escape" if !self.tools.pages[&k].text.is_empty() => {
                 self.set_tool_input(k, String::new(), w, cx);
@@ -426,6 +427,7 @@ impl Browser {
                     Tasks => self.task_filter(cx),
                     Services => self.units_filter(cx),
                     Software => self.filter_packages(cx),
+                    Windows => self.filter_library(cx),
                     Media => self.media_edited(),
                     _ => {}
                 }

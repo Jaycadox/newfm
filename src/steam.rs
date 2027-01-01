@@ -1,5 +1,6 @@
 //! Read only Steam's library registry, manifests and cached artwork. Never
 //! walk an entire collection of game files, wake a sleeping disk or run a shortcut.
+pub mod table;
 use crate::{
     Arc, Browser, Context, Duration, PathBuf, RenderImage, fs, home, label, prefetch, thumbs,
 };
@@ -22,6 +23,18 @@ pub struct Game {
     pub id: u32,
     pub directory: PathBuf,
     pub library: usize,
+    pub stats: GameStats,
+}
+/// Steam's recorded figures. Zero timestamps are unknown. No recursive
+/// sizing or compatibility directory probes are needed to render a row.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameStats {
+    pub bytes: Option<u64>,
+    pub played: i64,
+    pub updated: i64,
+    pub build: u64,
+    pub flags: u32,
+    pub remaining: u64,
 }
 #[derive(Default)]
 pub struct Steam {
@@ -87,6 +100,10 @@ fn file(path: &Path, limit: u64, policy: Option<&prefetch::Metadata>) -> Option<
 // Steam writes paired quoted strings. Blocks and comments reset a pending
 // key so neither numeric library IDs nor app-size maps become paths.
 fn pairs(data: &[u8]) -> Vec<(String, String)> {
+    fields(data, usize::MAX)
+}
+fn fields(data: &[u8], depth_limit: usize) -> Vec<(String, String)> {
+    let mut depth = 0usize;
     let text = String::from_utf8_lossy(data);
     let mut input = text.chars().peekable();
     let mut pairs = vec![];
@@ -100,7 +117,14 @@ fn pairs(data: &[u8]) -> Vec<(String, String)> {
                     }
                 }
             }
-            '{' | '}' => key = None,
+            '{' => {
+                key = None;
+                depth += 1
+            }
+            '}' => {
+                key = None;
+                depth = depth.saturating_sub(1)
+            }
             '"' => {
                 let mut token = String::new();
                 while let Some(c) = input.next() {
@@ -112,6 +136,9 @@ fn pairs(data: &[u8]) -> Vec<(String, String)> {
                     } else {
                         token.push(c)
                     }
+                }
+                if depth > depth_limit {
+                    continue;
                 }
                 if let Some(k) = key.take() {
                     pairs.push((k, token));
@@ -266,8 +293,10 @@ fn manifests(state: &mut Steam, i: usize, policy: Option<&prefetch::Metadata>) {
     }
 }
 fn parse_game(data: &[u8], id: u32, library: usize, lib: &Library) -> Option<Game> {
-    let map = pairs(data);
+    let map = fields(data, 1);
     let value = |key: &str| map.iter().find_map(|(k, v)| (k == key).then_some(v));
+    let number = |key: &str| value(key).and_then(|v| v.parse::<u64>().ok());
+    let time = |key: &str| number(key).filter(|&t| t <= 253_402_300_799).unwrap_or(0) as i64;
     let folder = value("installdir")?;
     if !matches!(
         Path::new(folder).components().next(),
@@ -279,7 +308,25 @@ fn parse_game(data: &[u8], id: u32, library: usize, lib: &Library) -> Option<Gam
         return None;
     }
     Some(Game {
-        name: value("name").unwrap_or(folder).to_owned(),
+        name: value("name")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(folder)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .collect(),
+        stats: GameStats {
+            bytes: number("sizeondisk"),
+            played: time("lastplayed"),
+            updated: time("lastupdated"),
+            build: number("buildid").unwrap_or(0),
+            flags: number("stateflags")
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0),
+            remaining: number("bytestodownload")
+                .unwrap_or(0)
+                .saturating_sub(number("bytesdownloaded").unwrap_or(0)),
+        },
         id,
         directory: lib.common.join(folder),
         library,
@@ -388,6 +435,32 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_stats_ignore_depot_keys_and_invalid_time() {
+        let lib = Library {
+            common: "/test/steamapps/common".into(),
+            client: "/test".into(),
+            label: "Steam".into(),
+            flatpak: false,
+        };
+        let data=br#""AppState"{"appid" "66" "name" "Demo" "installdir" "Game"
+            "InstalledDepots" {"SizeOnDisk" "1" "name" "Wrong" "BuildId" "200"}
+            "SizeOnDisk" "120000000000" "LastPlayed" "1777263019" "LastUpdated" "18446744073709551615"
+            "buildid" "7158" "StateFlags" "6" "BytesToDownload" "800" "BytesDownloaded" "370"}"#;
+        let game = parse_game(data, 66, 0, &lib).unwrap();
+        assert_eq!(
+            game.stats,
+            GameStats {
+                bytes: Some(120000000000),
+                played: 1777263019,
+                updated: 0,
+                build: 7158,
+                flags: 6,
+                remaining: 430
+            }
+        );
+        assert!(parse_game(data, 65, 0, &lib).is_none());
+    }
     #[test]
     fn native_flatpak_and_other_libraries() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
