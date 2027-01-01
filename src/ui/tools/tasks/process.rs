@@ -9,6 +9,7 @@ fn columns(width: f32, graphics: (bool, bool), sort: Order) -> Vec<(Order, f32)>
         (Cpu, 70., 0),
         (Memory, 94., 1),
         (Gpu, 66., 3),
+        (Power, 89., 3),
         (Vram, 86., 5),
         (Read, 85., 6),
         (Write, 85., 8),
@@ -172,7 +173,7 @@ impl Browser {
         if let Some(p) = visible {
             let size = inspector.min(room);
             let aside = self
-                .process_inspector(p, size, cx)
+                .process_inspector(p, size, height, cx)
                 .w(dp(size))
                 .flex_shrink_0()
                 .bg(rgb(palette().side))
@@ -238,6 +239,8 @@ impl Browser {
                             self.accent(),
                         ))
                     })
+                    .when(key==Order::Power, |d|d.tooltip(|w,cx|
+                        gpui::component::tooltip::Tooltip::new("Estimated active CPU and GPU power. Relative activity when watts are unavailable.").build(w,cx)))
                     .child(small(key.name()).when(sorted, |d| d.text_color(rgb(palette().text))))
                     .when(key == Order::Name && w > 159., |d| {
                         let counts = if !self.tools.pages[&Tasks].text.is_empty() {
@@ -410,6 +413,12 @@ impl Browser {
                                     })
                                 }),
                             Cpu => heat(w, r.cpu / 100., 0x519ee4, format!("{:.1}%", r.cpu)),
+                            Power => heat(
+                                w,
+                                r.energy.watts.map_or(r.energy.activity / 100., |w| w / 15.),
+                                0xf4b351,
+                                r.energy.display(),
+                            ),
                             Gpu => heat(
                                 w,
                                 r.graphics.busy.unwrap_or_default() / 100.,

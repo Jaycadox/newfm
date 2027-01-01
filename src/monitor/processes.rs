@@ -30,6 +30,7 @@ pub struct Process {
     pub nice: i32,
     pub cpu: f32,
     pub graphics: GpuUse,
+    pub energy: Energy,
     pub service: Option<Service>,
     service_due: Option<Instant>,
     pub mem: u64,
@@ -222,6 +223,7 @@ pub enum ProcessOrder {
     Threads,
     Nice,
     State,
+    Power,
 }
 impl ProcessOrder {
     pub fn name(self) -> &'static str {
@@ -240,6 +242,7 @@ impl ProcessOrder {
             Threads => "Threads",
             Nice => "Nice",
             State => "State",
+            Power => "Energy",
         }
     }
 }
@@ -253,6 +256,7 @@ pub struct Row {
     pub title: Option<std::sync::Arc<str>>,
     pub cpu: f32,
     pub graphics: GpuUse,
+    pub energy: Energy,
     pub memory: u64,
     pub read: u64,
     pub write: u64,
@@ -267,6 +271,7 @@ impl Row {
         self.count += child.count;
         self.cpu += child.cpu;
         self.graphics.merge(child.graphics);
+        self.energy.merge(child.energy);
         self.read = self.read.saturating_add(child.read);
         self.write = self.write.saturating_add(child.write);
         self.memory = self.memory.saturating_add(child.memory);
@@ -284,6 +289,7 @@ impl Row {
             title: None,
             cpu: p.cpu,
             graphics: p.graphics,
+            energy: p.energy,
             memory: p.mem,
             read: io.rx,
             write: io.tx,
@@ -392,6 +398,12 @@ pub fn arrange(
             Unit => p.service.cmp(&q.service),
             Cpu => a.cpu.total_cmp(&b.cpu),
             Memory => a.memory.cmp(&b.memory),
+            Power => a
+                .energy
+                .watts
+                .partial_cmp(&b.energy.watts)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.energy.activity.total_cmp(&b.energy.activity)),
             Gpu => a
                 .graphics
                 .busy

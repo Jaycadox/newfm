@@ -64,7 +64,7 @@ task_keys -k Escape
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = newfm-worker
 grim task-threads-back.png
-click_at 935 175
+click_at 1015 175
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "pid:$worker"
 grim task-connections.png

@@ -402,7 +402,7 @@ mod nvidia {
                 return;
             }
             if let Some(report) = tasks {
-                clients(lib, dev, report);
+                clients(lib, dev, gpu.card, report);
             }
             if let Ok(f) = lib.get::<unsafe extern "C" fn(Device, *mut c_char, u32) -> i32>(
                 b"nvmlDeviceGetName\0",
@@ -466,7 +466,12 @@ mod nvidia {
         encode: u32,
         decode: u32,
     }
-    unsafe fn clients(lib: &Library, dev: Device, report: &mut crate::monitor::gpu::Report) {
+    unsafe fn clients(
+        lib: &Library,
+        dev: Device,
+        card: u32,
+        report: &mut crate::monitor::gpu::Report,
+    ) {
         use std::{
             collections::HashMap,
             time::{SystemTime, UNIX_EPOCH},
@@ -537,7 +542,7 @@ mod nvidia {
             }
         }
         for (pid, mem) in owners {
-            report.add(pid, mem, busy.get(&pid).map(|&(_, n)| n as f32));
+            report.add(Some(card), pid, mem, busy.get(&pid).map(|&(_, n)| n as f32));
         }
     }
 }

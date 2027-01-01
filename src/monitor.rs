@@ -15,7 +15,9 @@ pub use processes::{
     Branches, Categories, Control, Detail, Group, Grouping, Identity, Process, ProcessOrder, Row,
     Service, ServiceGroup, Threads, arrange, control, detail, service_process,
 };
+mod energy;
 mod gpu;
+pub use energy::{Battery, Energy};
 mod hardware;
 pub mod power;
 pub use gpu::GpuUse;
@@ -208,6 +210,7 @@ pub struct Snapshot {
     pub pressure: [Option<Pressure>; 3],
     pub gpus: Vec<Gpu>,
     pub power: power::Power,
+    pub battery: Battery,
     graphics: Option<gpu::Report>,
     pub sensors: Vec<(String, String)>,
     sensors_at: Option<Instant>,

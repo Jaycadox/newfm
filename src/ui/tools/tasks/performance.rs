@@ -320,6 +320,7 @@ struct ProcessPoint {
     at: Instant,
     cpu: f32,
     rss: u64,
+    watts: Option<f32>,
     io: Option<Traffic>,
     graphics: monitor::GpuUse,
 }
@@ -351,61 +352,102 @@ impl Activity {
             at: s.at.unwrap_or_else(Instant::now),
             cpu: p.cpu,
             rss: p.mem,
+            watts: p.energy.watts,
             io: p.io,
             graphics: p.graphics,
         });
     }
-    pub(super) fn graphs(&self, width: f32, height: f32, id: Identity) -> Div {
+    pub(super) fn graphs(&self, width: f32, room: f32, id: Identity) -> Div {
         let Some(last) = self.points.back().filter(|_| self.id == Some(id)) else {
             return div();
         };
-        let mut tiles = row().gap_2().flex_shrink_0();
-        tiles = tiles.child(plot::series(
-            "CPU".into(),
-            format!("{:.1}%", last.cpu),
-            CPU,
-            height,
-            Metric::Process,
-            self.points.iter().map(|v| (v.at, (v.cpu, 0.))).collect(),
-        ));
-        tiles = tiles.child(plot::series(
-            "Resident".into(),
-            bytes(last.rss),
-            MEM,
-            height,
-            Metric::Bytes,
-            self.points
-                .iter()
-                .map(|v| (v.at, (v.rss as f32, 0.)))
-                .collect(),
-        ));
-        let mut stack = col().gap(dp(4.)).flex_shrink_0().child(tiles);
-        if let Some(io) = last.io {
-            let detail = if width > 267. {
-                format!("↓ {}  ↑ {}/s", bytes(io.rx), bytes(io.tx))
-            } else {
-                format!("{}/s", bytes(io.rx.saturating_add(io.tx)))
-            };
-            stack = stack.child(
-                row().flex_shrink_0().child(plot::series(
-                    "Disk".into(),
-                    detail,
-                    IO,
+        let gpu = last.graphics.busy.is_some() || last.graphics.vram.is_some();
+        let has_power = last.watts.is_some();
+        let short = width < 344.;
+        let rows = 1 + usize::from(last.io.is_some() || has_power) + usize::from(gpu);
+        let height = ((room - 18.) / rows as f32 - 28.).clamp(62., 135.);
+        let panel = || row().gap(dp(5.)).flex_shrink_0();
+        let tiles = panel()
+            .child(plot::series(
+                "CPU".into(),
+                format!("{:.1}%", last.cpu),
+                CPU,
+                height,
+                Metric::Process,
+                self.points.iter().map(|v| (v.at, (v.cpu, 0.))).collect(),
+            ))
+            .child(plot::series(
+                (if short { "RAM" } else { "Memory" }).into(),
+                bytes(last.rss),
+                MEM,
+                height,
+                Metric::Bytes,
+                self.points
+                    .iter()
+                    .map(|v| (v.at, (v.rss as f32, 0.)))
+                    .collect(),
+            ));
+        let mut stack = col().gap(dp(5.)).flex_shrink_0().child(tiles);
+        if last.io.is_some() || has_power {
+            let mut lower = panel();
+            if let Some(io) = last.io {
+                if has_power {
+                    lower = lower.child(plot::series(
+                        "Disk".into(),
+                        format!("{}/s", bytes(io.rx.saturating_add(io.tx))),
+                        IO,
+                        height,
+                        Metric::Throughput,
+                        self.points
+                            .iter()
+                            .map(|v| {
+                                (
+                                    v.at,
+                                    v.io.map(|t| (t.rx as f32, t.tx as f32)).unwrap_or_default(),
+                                )
+                            })
+                            .collect(),
+                    ));
+                } else {
+                    for (name, rate, color, read) in
+                        [("Read", io.rx, IO, true), ("Write", io.tx, 0xf1887d, false)]
+                    {
+                        lower = lower.child(plot::series(
+                            name.into(),
+                            format!("{}/s", bytes(rate)),
+                            color,
+                            height,
+                            Metric::Throughput,
+                            self.points
+                                .iter()
+                                .map(|v| {
+                                    let t = v.io.unwrap_or_default();
+                                    (v.at, ((if read { t.rx } else { t.tx }) as f32, 0.))
+                                })
+                                .collect(),
+                        ));
+                    }
+                }
+            }
+            if let Some(power) = last.watts {
+                let readings = self
+                    .points
+                    .iter()
+                    .rev()
+                    .map_while(|v| Some((v.at, (v.watts?, 0.))))
+                    .collect::<Vec<_>>();
+                lower = lower.child(plot::series(
+                    (if short { "Est. W" } else { "Est. power" }).into(),
+                    format!("{power:.2} W"),
+                    plot::power_color(),
                     height,
-                    Metric::Throughput,
-                    self.points
-                        .iter()
-                        .map(|v| {
-                            (
-                                v.at,
-                                v.io.map(|t| (t.rx as f32, t.tx as f32)).unwrap_or_default(),
-                            )
-                        })
-                        .collect(),
-                )),
-            );
+                    Metric::Watts,
+                    readings.into_iter().rev().collect(),
+                ));
+            }
+            stack = stack.child(lower);
         }
-        if last.graphics.busy.is_some() || last.graphics.vram.is_some() {
+        if gpu {
             let mut graphs = row().gap_2().flex_shrink_0();
             if let Some(p) = last.graphics.busy {
                 graphs = graphs.child(plot::series(

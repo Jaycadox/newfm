@@ -60,7 +60,7 @@ Right-click a folder and choose **Disk usage** to start there. Expand the tree w
 
 | View | What to look for |
 | --- | --- |
-| **Processes** | Select a process for its controls, files, threads and connections. Right-click a process or group to pause, end or force quit. Controls ask for confirmation and work on your own processes. Click a service to manage it. |
+| **Processes** | Select a process for its controls, files, threads and connections. Right-click a process or group to pause, end or force quit. Confirm on the same button within five seconds. Controls apply to your own processes. Click a service to manage it. |
 | **Performance** | Click a graph for counters or the computer name for specifications, sensors and volumes. Hover for an earlier sample. Pause freezes the most recent 90 samples. Drag the divider beside the process graphs to resize them. |
 | **Connections** | Local kernel socket data with process information where permitted. No DNS lookups. |
 | **Startup** | Manage XDG desktop entries for your account. Disabling a system entry creates a per-user override. |
@@ -72,6 +72,7 @@ Settings can group applications, Wine prefixes, kernel threads and processes in 
 ### Reading the graphs
 
 - Process CPU uses 100% per logical CPU. Group memory can count shared pages more than once. Pressure is time stalled over the past ten seconds.
+- **Energy** estimates a task’s share of busy CPU package or discrete GPU watts from activity counters. The inspector integrates measured intervals in mWh and estimates the share of battery drain while discharging. Idle power and missing counters are excluded. With no meter, the rating reflects CPU and GPU activity.
 - GPU and VRAM depend on driver counters. NewFM uses NVML on active NVIDIA adapters and DRM client statistics where available. A dash means the counter is unavailable.
 - The orange line reads watts on its own scale. An integrated GPU’s power reading can include other parts of the package. **CPU power** can request temporary read-only access via GVfs.
 

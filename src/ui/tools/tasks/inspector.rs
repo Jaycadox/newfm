@@ -7,6 +7,7 @@ impl Browser {
         &self,
         p: &monitor::Process,
         width: f32,
+        height: f32,
         cx: &Context<Self>,
     ) -> Div {
         let v = &self.tools.tasks;
@@ -152,35 +153,164 @@ impl Browser {
                     })),
             )
         }
-        let mut links = bar().px_1().h(dp(34.)).gap_0().child(pill(
-            "process-threads",
-            format!("Threads · {}", p.threads),
-            cx,
-            move |s, w, cx| s.task_threads(id, w, cx),
-        ));
+        let link = |key, symbol, title: String| {
+            row()
+                .id(key)
+                .flex_1()
+                .min_w_0()
+                .h(dp(26.))
+                .rounded(dp(4.))
+                .cursor_pointer()
+                .gap_1()
+                .justify_center()
+                .hover(|d| d.bg(rgb(palette().hover)))
+                .when(width >= 314., |d| d.child(icon(symbol, 14., self.accent())))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text_dp(12.))
+                        .child(title),
+                )
+        };
+        let mut links = bar().px_1().h(dp(34.)).gap_0().child(
+            link(
+                "process-threads",
+                "layers",
+                format!("Threads · {}", p.threads),
+            )
+            .on_activate(cx.listener(move |s, _, w, cx| s.task_threads(id, w, cx))),
+        );
         if accessible {
             links = links
-                .child(pill(
-                    "process-open-files",
-                    "Open files",
-                    cx,
-                    move |s, w, cx| s.inspect_files(monitor::open_files::Scope::Process(id), w, cx),
-                ))
-                .child(pill(
-                    "process-sockets",
-                    "Connections",
-                    cx,
-                    move |s, w, cx| s.process_connections(id, w, cx),
-                ));
+                .child(
+                    link("process-open-files", "files", "Open files".into()).on_activate(
+                        cx.listener(move |s, _, w, cx| {
+                            s.inspect_files(monitor::open_files::Scope::Process(id), w, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    link("process-sockets", "link", "Connections".into()).on_activate(
+                        cx.listener(move |s, _, w, cx| s.process_connections(id, w, cx)),
+                    ),
+                );
         }
-        body = body.child(links).child(
-            v.activity
-                .graphs(width, 63., id)
-                .px_2()
-                .py_1()
-                .flex_shrink_0(),
-        );
+        let room =
+            height - 386. - if own { 34. } else { 0. } - if p.service.is_some() { 35. } else { 0. };
+        let e = p.energy;
+        let hint = if e.watts.is_some() {
+            format!(
+                "{} · Estimated from active time. Idle power is excluded. {:.2} mWh in {} of samples.",
+                e.source(),
+                e.mwh,
+                monitor::elapsed(e.seconds as u64)
+            )
+        } else {
+            "Relative impact from CPU time and available GPU activity. No power meter is available for this process.".into()
+        };
+        let mut energy = row()
+            .id("process-energy")
+            .gap_1()
+            .h(dp(27.))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(palette().line))
+            .mx_2()
+            .child(small(if e.watts.is_some() {
+                "Est. energy"
+            } else {
+                "Energy impact"
+            }))
+            .child(
+                div()
+                    .text_size(text_dp(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if palette().light { 0x93510b } else { 0xffbc67 }))
+                    .child(if e.seconds > 0. {
+                        if e.mwh > 1000. {
+                            format!("{:.2} Wh", e.mwh / 1000.)
+                        } else {
+                            format!("{:.2} mWh", e.mwh)
+                        }
+                    } else {
+                        e.rating().into()
+                    }),
+            )
+            .child(div().flex_1())
+            .tooltip(move |w, cx| {
+                gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+            });
+        if let Some((w, total)) = e.watts.zip(snap.battery.discharge).filter(|(w, d)| w <= d) {
+            energy = energy.child(small(format!("~{:.1}% of drain", 100. * w / total)));
+        } else if e.seconds > 0. {
+            energy = energy.child(small(monitor::elapsed(e.seconds as u64)));
+        }
+        body = body
+            .child(links)
+            .child(
+                v.activity
+                    .graphs(width, room, id)
+                    .px_2()
+                    .py_1()
+                    .flex_shrink_0(),
+            )
+            .child(energy);
         let mut details = col().px_2().py_1().flex_shrink_0();
+        if let Some(d) = detail {
+            let facts = [
+                (
+                    "uptime",
+                    "Uptime",
+                    monitor::elapsed(snap.uptime.saturating_sub(d.started)),
+                ),
+                ("cpu-time", "CPU time", monitor::elapsed(d.cpu_time)),
+                ("peak", "Peak RAM", bytes(d.peak)),
+                ("swap", "Swap", bytes(d.swap)),
+                (
+                    "handles",
+                    "Handles",
+                    d.fds.map_or_else(|| "—".into(), |n| n.to_string()),
+                ),
+                ("nice", "Nice", p.nice.to_string()),
+            ];
+            let wide = width > 475.;
+            for line in facts.chunks(if wide { 3 } else { 2 }) {
+                let mut cells = row().h(dp(25.)).gap_2().flex_shrink_0();
+                for (key, field, value) in line {
+                    let copy = value.clone();
+                    let hint = format!("{field} · {value} · Click to copy");
+                    cells = cells.child(
+                        row()
+                            .id(*key)
+                            .min_w_0()
+                            .flex_1()
+                            .h_full()
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .gap_1()
+                            .hover(|d| d.bg(rgb(palette().hover)))
+                            .child(small(*field).min_w_0().flex_1().truncate())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text_dp(12.))
+                                    .child(copy.clone()),
+                            )
+                            .tooltip(move |w, cx| {
+                                gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                            })
+                            .on_activate(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                            }),
+                    );
+                }
+                details = details.child(cells);
+            }
+        }
+        details = details.child(div().h(px(1.)).my_1().bg(rgb(palette().line)));
         if let Some(parent) = snap
             .processes
             .get(&p.parent)
@@ -189,7 +319,12 @@ impl Browser {
             let owner = parent.id;
             let label = format!("{}  ·  {}", parent.name, owner.pid);
             details = details.child(
-                info_pair("Parent", label)
+                row()
+                    .h(dp(26.))
+                    .gap_1()
+                    .child(icon("source-branch", 15., palette().soft))
+                    .child(small("Parent"))
+                    .child(div().flex_1().truncate().child(label))
                     .id("task-parent")
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(palette().hover)))
@@ -201,24 +336,6 @@ impl Browser {
             );
         }
         if let Some(d) = detail {
-            for (field, name, value) in [
-                (
-                    "uptime",
-                    "Running for",
-                    monitor::elapsed(snap.uptime.saturating_sub(d.started)),
-                ),
-                ("cpu-time", "CPU time", monitor::elapsed(d.cpu_time)),
-                ("nice", "Nice", p.nice.to_string()),
-                ("peak", "Peak memory", bytes(d.peak)),
-                ("swap", "Swap", bytes(d.swap)),
-                (
-                    "handles",
-                    "Handles",
-                    d.fds.map_or_else(|| "—".into(), |n| n.to_string()),
-                ),
-            ] {
-                details = details.child(copyable(field, name.into(), value, cx).h(dp(22.)))
-            }
             for (i, title, path, dir) in [
                 (
                     "win-program",
@@ -233,7 +350,7 @@ impl Browser {
                     true,
                 ),
                 ("executable", "Executable", d.exe.as_deref(), false),
-                ("working-dir", "Working folder", d.cwd.as_deref(), true),
+                ("working-dir", "Folder", d.cwd.as_deref(), true),
             ] {
                 let Some(path) = path else { continue };
                 let reveal = path.to_owned();
@@ -243,6 +360,11 @@ impl Browser {
                     .h(dp(30.))
                     .gap_1()
                     .flex_shrink_0()
+                    .child(icon(
+                        if dir { "folder" } else { "file-text" },
+                        15.,
+                        palette().soft,
+                    ))
                     .child(small(title).flex_shrink_0())
                     .child(
                         div()

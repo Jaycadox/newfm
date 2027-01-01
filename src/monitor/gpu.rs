@@ -31,6 +31,7 @@ pub(super) struct Report {
     nodes: HashMap<String, PathBuf>,
     engines: HashMap<Key, Vec<(String, u64)>>,
     usage: HashMap<u32, GpuUse>,
+    rates: HashMap<(u32, u32), f32>,
 }
 impl Report {
     pub(super) fn register(&mut self, path: &Path) {
@@ -44,7 +45,16 @@ impl Report {
             }
         }
     }
-    pub(super) fn add(&mut self, pid: u32, vram: Option<u64>, busy: Option<f32>) {
+    pub(super) fn add(
+        &mut self,
+        card: Option<u32>,
+        pid: u32,
+        vram: Option<u64>,
+        busy: Option<f32>,
+    ) {
+        if let (Some(card), Some(rate)) = (card, busy) {
+            *self.rates.entry((card, pid)).or_default() += rate;
+        }
         self.usage
             .entry(pid)
             .or_default()
@@ -117,7 +127,15 @@ impl Report {
             }
         }
         self.engines.insert(key, engines);
-        self.add(id.pid, resident.or(total), busy)
+        let card = self.nodes.get(device).and_then(|path| {
+            path.parent()?
+                .file_name()?
+                .to_str()?
+                .strip_prefix("card")?
+                .parse()
+                .ok()
+        });
+        self.add(card, id.pid, resident.or(total), busy)
     }
 }
 
@@ -163,6 +181,7 @@ impl Snapshot {
                 proc.graphics = *stats;
             }
         }
+        self.estimate_energy(last, &std::mem::take(&mut report.rates));
         self.graphics = Some(report)
     }
 }
