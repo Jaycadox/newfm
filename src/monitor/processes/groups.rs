@@ -10,11 +10,71 @@ pub enum Group {
     App(Identity),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SystemdGroup {
+    #[default]
+    Off,
+    Core,
+    All,
+}
+impl SystemdGroup {
+    pub fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Value {
+            Mode(SystemdGroup),
+            Legacy(bool),
+        }
+        Ok(match <Value as serde::Deserialize>::deserialize(d)? {
+            Value::Mode(m) => m,
+            Value::Legacy(true) => Self::All,
+            Value::Legacy(false) => Self::Off,
+        })
+    }
+    fn unit(self, service: &Service) -> bool {
+        if !service.systemd() {
+            return false;
+        }
+        match self {
+            Self::Off => false,
+            Self::All => true,
+            Self::Core => {
+                // Match project units and the system/user managers, never
+                // a substring of a process name or the whole system slice.
+                let label = service.label();
+                let base = label.split_once('@').map_or(label, |(stem, _)| stem);
+                base.starts_with("systemd-")
+                    || matches!(
+                        base,
+                        "systemd"
+                            | "user"
+                            | "user-runtime-dir"
+                            | "getty"
+                            | "serial-getty"
+                            | "container-getty"
+                            | "console-getty"
+                            | "debug-shell"
+                            | "emergency"
+                            | "rescue"
+                            | "kmod-static-nodes"
+                            | "initrd-cleanup"
+                            | "initrd-parse-etc"
+                            | "initrd-switch-root"
+                    )
+            }
+        }
+    }
+    pub(super) fn includes(self, p: &Process) -> bool {
+        self != Self::Off
+            && (p.id.pid == 1 && p.name == "systemd"
+                || p.service.as_ref().is_some_and(|s| self.unit(s)))
+    }
+}
 #[derive(Clone, Copy, Default)]
 pub struct Categories {
     pub kernel: bool,
     pub services: bool,
-    pub systemd: bool,
+    pub systemd: SystemdGroup,
 }
 
 #[derive(Default)]
@@ -62,7 +122,7 @@ impl Branches {
         if p.kernel && prefs.kernel {
             self.expanded.insert(Group::Kernel);
         }
-        if p.systemd() && prefs.systemd {
+        if prefs.systemd.includes(p) {
             self.expanded.insert(Group::Systemd);
         }
         if prefs.services
@@ -70,13 +130,6 @@ impl Branches {
         {
             self.expanded.insert(Group::Unit(unit.clone()));
         }
-    }
-}
-
-impl Process {
-    pub(super) fn systemd(&self) -> bool {
-        self.service.as_ref().is_some_and(Service::systemd)
-            || (self.id.pid == 1 && self.name == "systemd")
     }
 }
 
@@ -132,7 +185,7 @@ pub(super) fn display<'a>(
             }
             continue;
         }
-        let nested = prefs.systemd && p.systemd();
+        let nested = prefs.systemd.includes(p);
         if nested {
             Row::accumulate(&mut systemd, &row, Group::Systemd);
             if !show_systemd {
@@ -170,7 +223,7 @@ pub(super) fn display<'a>(
     };
     for (unit, members) in units {
         let row = combine(members, Some(unit));
-        if prefs.systemd && unit.systemd() {
+        if prefs.systemd.unit(unit) {
             supervised.push(row);
         } else if row.grouped() {
             roots.push(row);
@@ -297,13 +350,46 @@ mod tests {
         s
     }
     #[test]
+    fn core_includes_project_units_but_leaves_unrelated_daemons_visible() {
+        let mut s = fixture();
+        let unit = Service::new(System, "systemd-journald.service");
+        for pid in [2, 3] {
+            s.processes.get_mut(&pid).unwrap().service = Some(unit.clone());
+        }
+        let prefs = Categories {
+            kernel: true,
+            services: true,
+            systemd: SystemdGroup::Core,
+        };
+        let rows = arrange(
+            &s,
+            "",
+            Grouping::Flat,
+            ProcessOrder::Pid,
+            false,
+            &Branches::default(),
+            prefs,
+        );
+        assert_eq!(rows[0].group, Some(Group::Systemd));
+        assert_eq!(rows[0].count, 3);
+        assert_eq!(
+            rows[1].group,
+            Some(Group::Unit(Service::new(User, "example.service")))
+        );
+        assert_eq!(rows[1].count, 2);
+        assert!(SystemdGroup::Core.unit(&Service::new(System, "user@1000.service")));
+        assert!(SystemdGroup::Core.unit(&Service::new(User, "systemd-tmpfiles-clean.service")));
+        assert!(!SystemdGroup::Core.unit(&Service::new(OpenRc, "systemd-journald")));
+        assert!(!SystemdGroup::Core.unit(&Service::new(System, "my-systemd-observer.service")));
+    }
+    #[test]
     fn scoped_groups_are_independent_sorted_and_searchable() {
         let s = fixture();
         let user = Group::Unit(Service::new(User, "example.service"));
         let system = Group::Unit(Service::new(System, "example.service"));
         let openrc = Group::Unit(Service::new(OpenRc, "agent"));
         for mode in [Grouping::Apps, Grouping::Tree, Grouping::Flat] {
-            let list = |q: &str, services, systemd, expanded: &[Group]| {
+            let list = |q: &str, services, all, expanded: &[Group]| {
                 let b = Branches {
                     expanded: expanded.iter().cloned().collect(),
                     ..Default::default()
@@ -318,7 +404,11 @@ mod tests {
                     Categories {
                         kernel: true,
                         services,
-                        systemd,
+                        systemd: if all {
+                            SystemdGroup::All
+                        } else {
+                            SystemdGroup::Off
+                        },
                     },
                 )
             };
@@ -382,7 +472,7 @@ mod tests {
         let prefs = Categories {
             kernel: true,
             services: true,
-            systemd: true,
+            systemd: SystemdGroup::All,
         };
         b.reveal(&s.processes[&2], prefs);
         let mut p = s.processes.remove(&2).unwrap();

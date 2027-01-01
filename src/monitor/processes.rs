@@ -1,7 +1,7 @@
 use super::*;
 mod groups;
 mod services;
-pub use groups::{Branches, Categories, Group};
+pub use groups::{Branches, Categories, Group, SystemdGroup};
 mod threads;
 use rustix::process::{self, Pid, PidfdFlags, Signal};
 pub use services::Service;
@@ -316,7 +316,9 @@ pub fn arrange(
     // Targeted searches always reveal actual matching processes. Exact
     // group searches also expose the corresponding expand/collapse control.
     prefs.kernel &= matches!(q.trim(), "" | "kernel");
-    prefs.systemd &= matches!(q.trim(), "" | "systemd");
+    if !matches!(q.trim(), "" | "systemd") {
+        prefs.systemd = SystemdGroup::Off;
+    }
     prefs.services &= matches!(q.trim(), "" | "systemd");
     let processes = s.processes.values().filter(|p| {
         if pid.is_some_and(|n| p.id.pid != n) || parent.is_some_and(|n| p.parent != n) {
@@ -345,7 +347,7 @@ pub fn arrange(
             terms.iter().all(|q| {
                 text.contains(q)
                     || (p.kernel && "kernel".contains(q))
-                    || (*q == "systemd" && p.systemd())
+                    || (*q == "systemd" && prefs.systemd.includes(p))
             })
         }
     });

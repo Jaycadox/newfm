@@ -13,7 +13,7 @@ pub use activity::{Disk, Interface, Pressure, Traffic};
 mod processes;
 pub use processes::{
     Branches, Categories, Control, Detail, Group, Grouping, Identity, Process, ProcessOrder, Row,
-    Service, Threads, arrange, control, detail, service_process,
+    Service, SystemdGroup, Threads, arrange, control, detail, service_process,
 };
 mod gpu;
 mod hardware;

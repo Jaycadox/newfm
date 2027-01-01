@@ -22,10 +22,15 @@ grim groups-back.png
 group_keys -M ctrl -k comma -m ctrl -s 200 -d 10 'task manager'
 grim groups-settings.png
 group_keys -M ctrl -k a -m ctrl -d 10 'group systemd'
-click_at 632 443
+click_at 807 443
+grep -q '"group_systemd_services": "Core"' "$settings"
+group_keys -k Escape
+grim groups-core.png
+group_keys -M ctrl -k comma -m ctrl -s 200 -d 10 'group systemd'
+click_at 658 443
 group_keys -k Escape
 grim groups-units.png
-grep -q '"group_systemd_services": false' "$settings"
+grep -q '"group_systemd_services": "Off"' "$settings"
 group_keys -M ctrl -k comma -m ctrl -s 200 -d 10 'group processes'
 click_at 632 443
 group_keys -k Escape

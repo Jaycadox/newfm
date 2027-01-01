@@ -3369,12 +3369,6 @@ impl Browser {
                     "Task Manager processes · Group workers belonging to one service",
                     s.group_service_processes,
                 ),
-                (
-                    "server",
-                    "Group systemd services",
-                    "Task Manager processes · Nest system and user units under systemd",
-                    s.group_systemd_services,
-                ),
             ]
         };
         let toggles = toggle_rows(s);
@@ -3414,13 +3408,12 @@ impl Browser {
                     13 => return b.toggle_index(cx),
                     14 => s.group_kernel_threads = !on,
                     15 => s.group_service_processes = !on,
-                    16 => s.group_systemd_services = !on,
                     _ => {
                         s.fast_reopen = !on;
                         standby::rearm(s.fast_reopen);
                     }
                 }
-                if (14..=16).contains(&i) {
+                if (14..=15).contains(&i) {
                     return b.regroup_tasks(cx);
                 }
                 b.persist(cx);
@@ -3471,7 +3464,7 @@ impl Browser {
                 6..=8 => &mut layout,
                 10 => &mut sorting,
                 11 => &mut fonts,
-                14..=16 => &mut programs,
+                14..=15 => &mut programs,
                 _ => &mut startup,
             };
             section.add(
@@ -3496,11 +3489,10 @@ impl Browser {
                         })
                     })
                     .when(i == 13, |d|d.tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Share a private index of names and sizes on local SSDs. The background service keeps it up to date. Turn off to delete the saved index.").build(w,cx)))
-                    .when((14..=16).contains(&i), |d| d.tooltip(move |w,cx| {
+                    .when((14..=15).contains(&i), |d| d.tooltip(move |w,cx| {
                         let hint = match i {
                             14 => "Show Linux kernel threads as one expandable row in Task Manager. Search for a thread or PID to see it directly.",
-                            15 => "Combine processes owned by the same service in Task Manager. Expand a service to inspect individual workers.",
-                            _ => "Nest system and user services under systemd in Task Manager. Turn off to list the services separately.",
+                            _ => "Combine processes owned by the same service in Task Manager. Expand a service to inspect individual workers.",
                         };
                         gpui::component::tooltip::Tooltip::new(hint).build(w,cx)
                     }))
@@ -3526,6 +3518,30 @@ impl Browser {
                         }),
                     )),
             );
+        }
+        if "group systemd services task manager processes systemd core services all systemd services no grouping".contains(&query) {
+            use crate::monitor::SystemdGroup;
+            let select = |b: &mut Browser, level, cx: &mut Context<Browser>| {
+                if b.settings.group_systemd_services != level {
+                    b.settings.group_systemd_services = level;
+                    b.regroup_tasks(cx);
+                }
+            };
+            programs.add(groups.line(
+                Some("server"),
+                self.setting_label("Group systemd services", s.group_systemd_services != defaults.group_systemd_services, cx,
+                    move |b, _, cx| select(b, setting_defaults().group_systemd_services, cx)),
+                [
+                    (SystemdGroup::Off, "Off", "Keep services separate. Processes in one service can still be grouped."),
+                    (SystemdGroup::Core, "Core", "Only systemd itself and its own units, including journald, networkd and resolved."),
+                    (SystemdGroup::All, "All", "Nest every system and user unit under systemd in Task Manager."),
+                ].map(|(level, title, hint)| {
+                    segment(("systemd-group",level as usize),title)
+                        .when(s.group_systemd_services == level, |d|d.bg(self.tint()))
+                        .tooltip(move |w,cx|gpui::component::tooltip::Tooltip::new(hint).build(w,cx))
+                        .on_activate(cx.listener(move |b,_,_,cx| select(b,level,cx)))
+                }),
+            ));
         }
         if "click on mouse up mouse down button press release timing activate pointer"
             .contains(&query)

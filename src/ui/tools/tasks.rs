@@ -148,7 +148,7 @@ impl Browser {
         if !prefs.kernel {
             v.branches.expanded.remove(&Group::Kernel);
         }
-        if !prefs.systemd {
+        if prefs.systemd == monitor::SystemdGroup::Off {
             v.branches.expanded.remove(&Group::Systemd);
         }
         if !prefs.services {

@@ -191,7 +191,8 @@ pub struct Settings {
     pub task_graphs_hidden: bool,
     pub group_kernel_threads: bool,
     pub group_service_processes: bool,
-    pub group_systemd_services: bool,
+    #[serde(deserialize_with = "crate::monitor::SystemdGroup::read")]
+    pub group_systemd_services: crate::monitor::SystemdGroup,
     pub task_inspector_width: u16,
     #[serde(alias = "side_by_side", deserialize_with = "read_layout")]
     pub folder_layout: FolderLayout,
@@ -880,11 +881,21 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
     );
     for preset in [Preset::Default, Preset::Advanced] {
         let groups = preset.settings().task_groups();
-        assert!(groups.kernel && groups.services && groups.systemd);
+        assert!(
+            groups.kernel && groups.services && groups.systemd == crate::monitor::SystemdGroup::All
+        );
     }
     s.group_kernel_threads = false;
     s.group_service_processes = false;
-    s.group_systemd_services = false;
+    s.group_systemd_services = crate::monitor::SystemdGroup::Core;
+    for (old, expected) in [
+        (true, crate::monitor::SystemdGroup::All),
+        (false, crate::monitor::SystemdGroup::Off),
+    ] {
+        let from_legacy: Settings =
+            serde_json::from_value(serde_json::json!({"group_systemd_services":old})).unwrap();
+        assert_eq!(from_legacy.group_systemd_services, expected);
+    }
     s.task_graph_width = 318;
     s.sidebar = serde_json::from_str(r#"{"categories":["Storage","Places","Bookmarks"]}"#).unwrap();
     s.ui_theme = "OLED Black".into();
@@ -936,7 +947,7 @@ impl Default for Settings {
             task_graphs_hidden: false,
             group_kernel_threads: true,
             group_service_processes: true,
-            group_systemd_services: true,
+            group_systemd_services: crate::monitor::SystemdGroup::All,
             task_inspector_width: 342,
             folder_layout: Default::default(),
             split_on_overflow: false,
