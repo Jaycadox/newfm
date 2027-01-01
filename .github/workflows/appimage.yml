@@ -22,15 +22,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install native dependencies and pinned Rust in parallel
-        run: |
-          rustup show active-toolchain &
-          toolchain=$!
-          sudo apt-get -o Acquire::Languages=none update
-          sudo apt-get install -y --no-install-recommends pkg-config libglib2.0-dev \
-            libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libssl-dev \
-            libarchive-dev liblzma-dev zlib1g-dev zstd
-          wait "$toolchain"
+      - name: Start native dependencies and pinned Rust during cache restore
+        run: packaging/ci-native start
       - name: Fingerprint dependencies and vendored renderers
         id: keys
         run: |
@@ -58,6 +51,8 @@ jobs:
           path: target/dist/incremental
           key: app-v2-${{ steps.keys.outputs.deps }}-${{ hashFiles('src/**', 'assets/**', 'examples/update_delta/**', 'build.rs') }}
           restore-keys: app-v2-${{ steps.keys.outputs.deps }}-
+      - name: Finish native dependency setup
+        run: packaging/ci-native wait
       - name: Compile changed Rust crates
         env:
           MATCH: ${{ steps.crates.outputs.cache-matched-key }}
@@ -181,14 +176,26 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           notes="Built from $GITHUB_SHA. [Matching source](https://github.com/$GH_REPO/archive/$GITHUB_SHA.tar.gz). The preview tag is fixed. Download the AppImage, run chmod +x NewFM-x86_64.AppImage and launch it."
-          if body=$(gh release view preview --json body --jq .body); then
+          if info=$(gh api "repos/$GH_REPO/releases/tags/preview"); then
+            body=$(jq -r .body <<<"$info")
             # Keep publishing successful builds while newer ones are compiling.
             # The Actions token cannot always move tags across workflow changes.
             [[ $body =~ ^Built\ from\ ([0-9a-f]{40}) ]] || exit 1
             previous=${BASH_REMATCH[1]}
             status=$(gh api "repos/$GH_REPO/compare/$previous...$GITHUB_SHA" --jq .status)
             [[ $status == ahead || $status == identical ]] || exit 0
-            gh release upload preview dist/* --clobber
+            # Avoid replacing unchanged downloads, especially the large
+            # matching playback sources on application-only pushes.
+            files=()
+            for path in dist/*; do
+              digest="sha256:$(sha256sum "$path" | cut -d' ' -f1)"
+              if ! jq -e --arg name "${path##*/}" --arg digest "$digest" \
+                'any(.assets[]; .state == "uploaded" and .name == $name and .digest == $digest)' \
+                <<<"$info" > /dev/null; then
+                files+=("$path")
+              fi
+            done
+            if (( ${#files[@]} )); then gh release upload preview "${files[@]}" --clobber; fi
             gh release edit preview --notes "$notes" --prerelease
           else
             gh release create preview dist/* --target "$GITHUB_SHA" --prerelease --title "NewFM preview" --notes "$notes"
