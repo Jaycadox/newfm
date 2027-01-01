@@ -16,9 +16,9 @@ magick -size 48x48 xc:'#cc36f7' "$XDG_DATA_HOME/icons/hicolor/48x48/apps/newfm-f
 echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
 printf '[Desktop Entry]\nType=Application\nName=NewFM fixture\nExec=/bin/true\n' > "$XDG_CONFIG_DIRS/autostart/fixture.desktop"
 cp /usr/bin/sleep "$tmp/task-bin/newfm-worker"
-"$tmp/task-bin/newfm-worker" 90 &
+"$tmp/task-bin/newfm-worker" 120 &
 worker=$!
-"$tmp/task-bin/newfm-worker" 90 &
+"$tmp/task-bin/newfm-worker" 120 &
 other=$!
 export NEWFM_FIXTURE_PID="$worker"
 cat >"$tmp/task-bin/systemctl" <<'MOCK'
@@ -50,15 +50,13 @@ rgb=(204, 54, 247)
 assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,85,229,245)).getdata()) > 120, 'Missing installed app artwork'
 PY
 test ! -e ./launcher-must-not-run
-click_at 416 88
-sleep 1.3
-grim task-gpu.png
-click_at 416 88
-click_at 1238 830
-sleep 1.3
-grim task-activity.png
-click_at 1314 749
-sleep 1.3
+# review for selected process, then cancel
+click_at 1184 214
+grim task-end.png
+task_keys -k Escape
+kill -0 "$worker"
+click_at 1068 251
+sleep .4
 grim task-threads.png
 task_keys -k Down -s 140 -k Return
 test "$(wl-paste -n)" = "$worker"
@@ -66,36 +64,60 @@ task_keys -k Escape
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = newfm-worker
 grim task-threads-back.png
-click_at 1238 749
-# Follow one process to its sockets. The filter must be a PID, not a
-# substring that happens to match ports or numeric addresses.
-click_at 1074 799
+click_at 1217 251
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "pid:$worker"
-click_at 235 51
-task_keys -d 10 'newfm-worker'
-click_at 260 87
-task_keys -k Down -s 170 -k Right -s 170 -k Down
+grim task-connections.png
+task_keys -k Escape
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = newfm-worker
+click_at 1150 52
+task_keys -k Down -s 100 -k Right -s 150 -k Down
 grim tasks-group.png
-task_keys -k Left -s 170 -k Left
+task_keys -k Left -s 130 -k Left
 grim tasks-collapse.png
 python - <<'PY'
 from PIL import Image
 def selected(path, row):
-    r,g,b=Image.open(path).convert('RGB').getpixel((475,204+26*row))
+    r,g,b=Image.open(path).convert('RGB').getpixel((475,186+26*row))
     return b>r+30 and g>r+20
 assert selected("tasks-group.png",1)
 assert selected("tasks-collapse.png",0)
 assert not selected("tasks-collapse.png",1)
 PY
-click_at 326 52
-sleep 1.7
-# Inspect a previous CPU sample while paused. Crossing an empty margin
-# removes the readout without restarting or changing the sample.
-click_at 1288 51
+move_cursor 590 144
+echo '590 144 1' >&3
+sleep .16
+move_cursor 585 190
+move_cursor 585 235
+echo '585 235 0' >&3
+sleep .4
+grim task-scale.png
+python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
+import json,sys
+settings=json.load(open(sys.argv[1]))
+assert abs(settings["task_graph_height"]-137) <= 1, settings
+PY
+# Reopen the tab to confirm the new height also applies in a new session.
+kill "$pid"
+wait "$pid" || true
+PATH="$tmp/task-bin:$PATH" "$app" --tasks >>tasks.log 2>&1 &
+pid=$!
+sleep 1.2
+grim task-height-restored.png
+python - <<'PY'
+from PIL import Image
+def at(image,y):
+    return Image.open(image).convert("RGB").getpixel((275,y))
+assert at("task-height-restored.png",200)==at("task-scale.png",200)
+assert at("task-height-restored.png",200)!=at("tasks-collapse.png",200)
+PY
+click_at 350 52
+sleep 2.4
+click_at 1283 51
 sleep .35
 grim task-graphs.png
-move_cursor 724 188
+move_cursor 737 169
 sleep .25
 grim task-probe.png
 move_cursor 460 47
@@ -104,24 +126,29 @@ grim task-probe-left.png
 python - <<'PY'
 from PIL import Image, ImageChops
 def plot(name):
-    return Image.open(name + ".png").convert("RGB").crop((215,142,770,231))
+    return Image.open(name + ".png").convert("RGB").crop((215,129,763,197))
 a=plot("task-graphs")
 b=plot("task-probe")
 c=plot("task-probe-left")
 changed=ImageChops.difference(a,b).getbbox()
-assert changed and changed[2]-changed[0]>60 and changed[3]-changed[1]>65, changed
+assert changed and changed[2]-changed[0]>60 and changed[3]-changed[1]>29, changed
 assert ImageChops.difference(a,c).getbbox() is None
 PY
-click_at 1288 51
+# Open the hardware pane on the same page, then return to all graphs.
+click_at 257 87
+grim task-system.png
+task_keys -k Escape
+click_at 288 151
+grim task-cpu.png
+task_keys -k Escape
+click_at 1283 51
 task_keys -d 10 'pressure'
 grim task-pressure.png
-click_at 402 52
-sleep .35
+task_keys -M ctrl -k f -m ctrl -d 10 'disk'
 grim task-disks.png
-click_at 460 52
-sleep .35
+task_keys -M ctrl -k f -m ctrl -d 10 'network'
 grim task-network.png
-click_at 525 52
+click_at 556 52
 sleep .35
 grim task-startup.png
 click_at 1310 87
@@ -134,43 +161,46 @@ click_at 1310 87
 click_at 1320 88
 sleep .35
 test ! -e "$XDG_CONFIG_HOME/autostart/fixture.desktop"
-click_at 592 52
-sleep .35
-grim task-system.png
-task_keys -M ctrl -k p -m ctrl -s 150 -d 10 "service manager" -s 250 -k Return
-sleep .3
+click_at 1337 51
+sleep .5
 grim services.png
 grep -q 'show .*Id,MainPID' "$HOME/units.log"
-click_at 790 120
+click_at 251 84
 grim services-sorted.png
 python - <<'PY'
 from PIL import Image
 def running(path, y):
     r,g,b=Image.open(path).convert("RGB").getpixel((207,y))
     return g > r + 45
-assert running("services.png",172)
-assert running("services-sorted.png",145)
+assert running("services.png",137)
+assert running("services-sorted.png",110)
 PY
 task_keys -d 5 worker -s 250 -k Return
 sleep .4
 grim service-detail.png
-click_at 1027 322
+click_at 1010 287
 sleep .2
 grep -q 'show .* -- printer.service' "$HOME/units.log"
 task_keys -k Escape
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = worker
-click_at 941 236
-sleep .3
+click_at 889 200
 grim service-review.png
 task_keys -k Escape
 ! grep -E '(start|stop|restart) -- ' "$HOME/units.log"
-click_at 940 265
-sleep .5
+click_at 932 228
+sleep 1.4
 grim service-process.png
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "$worker"
+# The explicit service link survives the next sample. It targets the
+# same manager even if another supervisor uses the same unit name.
+click_at 1100 342
+sleep .45
+grim service-roundtrip.png
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "scope:user worker.service"
 cat tasks.log
-grep -q 'show .*worker.service' "$HOME/units.log"
+grep -q '^--user show .*worker.service' "$HOME/units.log"
 kill -0 "$worker"
 )

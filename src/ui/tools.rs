@@ -48,7 +48,7 @@ impl Kind {
         match self {
             Search => "Search names · ext:pdf  size:>1m  path:work",
             Usage => "Filter items…",
-            Tasks => "Filter processes, users or PIDs…",
+            Tasks => "Filter processes, users or services…",
             Services => "Filter services…",
             Software => "Search packages…",
             Convert => "Convert to…",
@@ -487,7 +487,13 @@ impl Browser {
         let view = match k {
             Search | Usage => self.index_panel(k, width, w, cx),
             Windows => self.windows_panel(width, cx),
-            Tasks => self.tasks_panel(width, cx),
+            Tasks => {
+                let height = self
+                    .workspace
+                    .rect(w, Item::Tool(Tasks))
+                    .map_or(500., |r| r.h / units(1.) - 35.);
+                self.tasks_panel(width, height, cx)
+            }
             Services => self.units_panel(width, cx),
             Software => self.software_panel(width, cx),
             Media => self.boot_panel(width, cx),

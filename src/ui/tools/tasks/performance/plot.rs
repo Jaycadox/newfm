@@ -8,17 +8,35 @@ pub(super) enum Metric {
     Cpu,
     Process,
     Bytes,
+    Capacity(u64),
+    Watts,
     Throughput,
     Pressure,
 }
 
 pub(super) type Sample = (Instant, (f32, f32));
 const SECONDARY: u32 = 0xea7c79;
+pub(super) fn power_color() -> u32 {
+    if palette().light { 0xac600c } else { 0xffb454 }
+}
+fn peak_watts(values: &[Option<f32>]) -> f32 {
+    let max = values.iter().flatten().copied().fold(1., f32::max);
+    let step = if max >= 100. {
+        50.
+    } else if max >= 20. {
+        10.
+    } else {
+        5.
+    };
+    (max * 1.08 / step).ceil() * step
+}
 
 impl Metric {
     fn scale(self, samples: &[Sample]) -> f32 {
         let minimum = match self {
             Self::Throughput | Self::Bytes => 1024.,
+            Self::Capacity(total) => return total.max(1) as f32,
+            Self::Watts => 1.,
             Self::Process => 100.,
             Self::Pressure => 1.,
             _ => return 100.,
@@ -38,7 +56,8 @@ impl Metric {
             Self::Cpu if !compact => format!("{a:.1}%  ·  Kernel {b:.1}%"),
             Self::Pressure if b > 0. && !compact => format!("{a:.2}%  ·  Full {b:.2}%"),
             Self::Pressure => format!("{a:.2}%"),
-            Self::Bytes => bytes(a as u64),
+            Self::Bytes | Self::Capacity(_) => bytes(a as u64),
+            Self::Watts => format!("{a:.1} W"),
             Self::Throughput if compact => format!("{}/s", bytes((a + b) as u64)),
             Self::Throughput => format!("↓ {}/s  ↑ {}/s", bytes(a as u64), bytes(b as u64)),
             _ => format!("{a:.1}%"),
@@ -63,6 +82,8 @@ fn probe(
     hit: Hitbox,
     samples: &[Sample],
     metric: Metric,
+    power: &[Option<f32>],
+    power_peak: f32,
     peak: f32,
     color: u32,
     w: &mut Window,
@@ -106,7 +127,11 @@ fn probe(
             Bounds::new(point(x, b.top()), size(px(1.), b.size.height)),
             rgb(p.text).opacity(0.65),
         ));
-        for (value, ink) in [(values.0, color), (values.1, SECONDARY)] {
+        let watts = power.get(i).copied().flatten();
+        for (value, ink) in [(values.0, color), (values.1, SECONDARY)]
+            .into_iter()
+            .chain(watts.map(|w| (w * peak / power_peak, power_color())))
+        {
             if ink == SECONDARY && value <= 0. {
                 continue;
             }
@@ -126,9 +151,16 @@ fn probe(
         } else {
             format!("−{elapsed:.1} s")
         };
-        let mut line = label(format!("{offset}  ·  {}", metric.label(values, false)), w);
+        let watt_label = watts.map_or_else(String::new, |v| format!("  ·  {v:.1} W"));
+        let mut line = label(
+            format!("{offset}  ·  {}{watt_label}", metric.label(values, false)),
+            w,
+        );
         if line.width() + dp(14.) > b.size.width {
-            line = label(format!("{offset}  ·  {}", metric.label(values, true)), w);
+            line = label(
+                format!("{offset}  ·  {}{watt_label}", metric.label(values, true)),
+                w,
+            );
         }
         if line.width() + dp(14.) > b.size.width {
             line = label(metric.label(values, true), w);
@@ -167,6 +199,20 @@ pub(super) fn series(
     metric: Metric,
     points: Vec<Sample>,
 ) -> Div {
+    series_power(caption, detail, color, height, metric, points, vec![])
+}
+pub(super) fn series_power(
+    caption: String,
+    detail: String,
+    color: u32,
+    height: f32,
+    metric: Metric,
+    points: Vec<Sample>,
+    power: Vec<Option<f32>>,
+) -> Div {
+    debug_assert!(power.is_empty() || power.len() == points.len());
+    let power_peak = peak_watts(&power);
+    let latest = power.last().copied().flatten();
     let peak = metric.scale(&points);
     let p = palette();
     let guide = rgb(p.line).opacity(if p.bar == 0 { 0.76 } else { 0.55 });
@@ -176,7 +222,7 @@ pub(super) fn series(
         move |b, hit, w, cx| {
             let wpx = f32::from(b.size.width);
             let hpx = f32::from(b.size.height);
-            if wpx < 2. || hpx < 2. {
+            if wpx < 2. || hpx < 2. || !b.intersects(&w.content_mask().bounds) {
                 return;
             }
             let point_at = |x: f32, y: f32| b.origin + point(px(x * wpx), px(y * (hpx - 2.) + 1.));
@@ -232,7 +278,34 @@ pub(super) fn series(
                     }
                 }
             }
-            probe(b, hit, &points, metric, peak, color, w, cx);
+            if !power.is_empty() {
+                let mut path = PathBuilder::stroke(px(1.55));
+                let mut join = false;
+                let mut visible = false;
+                for (i, watts) in power.iter().enumerate() {
+                    let Some(n) = watts else {
+                        join = false;
+                        continue;
+                    };
+                    let p = point_at(
+                        position(i, power.len()),
+                        1. - (n / power_peak).clamp(0., 1.),
+                    );
+                    if join {
+                        path.line_to(p);
+                        visible = true;
+                    } else {
+                        path.move_to(p);
+                    }
+                    join = true;
+                }
+                if visible && let Ok(shape) = path.build() {
+                    w.paint_path(shape, rgb(power_color()))
+                }
+            }
+            probe(
+                b, hit, &points, metric, &power, power_peak, peak, color, w, cx,
+            );
         },
     )
     .w_full()
@@ -246,13 +319,29 @@ pub(super) fn series(
                 .h(dp(24.))
                 .gap_1()
                 .child(div().flex_1().truncate().child(caption))
-                .child(small(detail).text_color(rgb(color))),
+                .child(small(detail).text_color(rgb(color)))
+                .when_some(latest, |d, watts| {
+                    d.child(
+                        small(format!("{watts:.1} W"))
+                            .flex_shrink_0()
+                            .text_color(rgb(power_color()))
+                            .id(("plot-power", color as usize))
+                            .tooltip(move |w, cx| {
+                                gpui::component::tooltip::Tooltip::new(format!(
+                                    "Power · separate scale 0–{power_peak:.0} W"
+                                ))
+                                .build(w, cx)
+                            }),
+                    )
+                }),
         )
         .child(plot)
 }
 
 #[::core::prelude::v1::test]
 fn coordinates_match_only_actual_measurements() {
+    assert_eq!(peak_watts(&[None, Some(15.), Some(44.)]), 50.);
+    assert_eq!(peak_watts(&[None]), 5.);
     assert_eq!(sample_at(0.5, 0), None);
     assert_eq!(sample_at(0., 12), None);
     for n in [1, 2, 23, 24, 25, 90] {

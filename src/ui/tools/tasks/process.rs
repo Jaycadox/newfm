@@ -1,46 +1,42 @@
+use super::controls::Axis;
 use super::*;
-fn columns(width: f32, graphics: bool) -> Vec<(Order, f32)> {
+fn columns(width: f32, graphics: (bool, bool), sort: Order) -> Vec<(Order, f32)> {
     use Order::*;
-    let mut fields = vec![(Name, 0.)];
-    let mut room = width - 118.;
-    let mut all = vec![
-        (Pid, 69., 2),
-        (User, 99., 5),
-        (Cpu, 73., 0),
-        (Memory, 96., 1),
-        (Read, 89., 3),
-        (Write, 89., 4),
-        (Threads, 73., 7),
-        (Nice, 57., 8),
-        (State, 94., 6),
+    let all = [
+        (Unit, 161., 4),
+        (Pid, 68., 2),
+        (User, 94., 7),
+        (Cpu, 70., 0),
+        (Memory, 94., 1),
+        (Gpu, 66., 3),
+        (Vram, 86., 5),
+        (Read, 85., 6),
+        (Write, 85., 8),
+        (Threads, 76., 10),
+        (Nice, 59., 11),
+        (State, 92., 9),
     ];
-    if graphics {
-        for entry in &mut all {
-            if entry.2 >= 2 {
-                entry.2 += 2;
-            }
-        }
-        all.insert(4, (Gpu, 68., 2));
-        all.insert(5, (Vram, 87., 3));
+    let mut slots = all
+        .into_iter()
+        .filter(|(o, _, _)| match o {
+            Gpu => graphics.0,
+            Vram => graphics.1,
+            _ => true,
+        })
+        .collect::<Vec<_>>();
+    let mut space = width - 3. - slots.iter().map(|v| v.1).sum::<f32>();
+    while space < 164. && slots.len() > 1 {
+        let i = slots
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, t)| if t.0 == sort { 0 } else { t.2 + 1 })
+            .unwrap()
+            .0;
+        space += slots.remove(i).1;
     }
-    let mut left = room;
-    let mut n = 0;
-    for rank in 0..all.len() {
-        let w = all.iter().find(|t| t.2 == rank).unwrap().1;
-        if left < w && n > 0 {
-            break;
-        }
-        left -= w;
-        n += 1
-    }
-    for (k, w, rank) in all {
-        if rank < n {
-            fields.push((k, w));
-            room -= w
-        }
-    }
-    fields[0].1 = (room + 115.).max(65.);
-    fields
+    std::iter::once((Name, space.max(52.)))
+        .chain(slots.into_iter().map(|(o, w, _)| (o, w)))
+        .collect()
 }
 fn speed(n: u64) -> String {
     if n == 0 { "·".into() } else { bytes(n) }
@@ -112,6 +108,7 @@ impl Browser {
     pub(super) fn select_process(&mut self, id: Identity, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
         if v.selected != Some(id) {
+            self.tools.pages[&Tasks].body.set_offset(Default::default());
             v.detail = None;
             v.message.clear()
         }
@@ -145,65 +142,63 @@ impl Browser {
         .detach();
         cx.notify()
     }
-    pub(super) fn task_processes(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn task_processes(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
+        let v = &self.tools.tasks;
+        let visible = v
+            .selected
+            .and_then(|id| v.sample.processes.get(&id.pid).filter(|p| p.id == id));
+        let inspector = Axis::Inspector.size(self, width);
+        let drawer = width < 570.;
+        let avail = if visible.is_some() && !drawer {
+            width - inspector - 6.
+        } else {
+            width
+        };
+        let graphs = !self.settings.task_graphs_hidden && width >= 310. && height >= 198.;
+        let mut root = col();
+        if graphs {
+            root = root
+                .child(self.task_overview(width, Axis::Graph.size(self, height), cx))
+                .child(self.task_handle(Axis::Graph, height, cx));
+        }
+        let mut content = row()
+            .relative()
+            .items_stretch()
+            .min_h_0()
+            .flex_1()
+            .child(self.process_table(avail, cx).flex_1().overflow_hidden());
+        if let Some(p) = visible {
+            let size = inspector.min(width);
+            let aside = self
+                .process_inspector(p, size, cx)
+                .w(dp(size))
+                .flex_shrink_0()
+                .bg(rgb(palette().side))
+                .overflow_hidden();
+            if drawer {
+                content = content.child(
+                    aside
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .occlude()
+                        .border_l_1()
+                        .border_color(rgb(palette().line)),
+                );
+            } else {
+                content = content
+                    .child(self.task_handle(Axis::Inspector, width, cx))
+                    .child(aside);
+            }
+        }
+        root.child(content)
+    }
+    fn process_table(&self, width: f32, cx: &Context<Self>) -> Div {
         let v = &self.tools.tasks;
         let snap = &v.sample;
-        let mut modes = bar().flex_wrap();
-        for (m, name) in [
-            (Grouping::Flat, "All"),
-            (Grouping::Apps, "Apps"),
-            (Grouping::Tree, "Tree"),
-        ] {
-            modes = modes.child(
-                action(("process-mode", m as usize), name, m == v.group).on_click(cx.listener(
-                    move |s, _, _, cx| {
-                        s.tools.tasks.group = m;
-                        s.task_filter(cx)
-                    },
-                )),
-            );
-        }
-        let show_graphs = v.graphs && width >= 330.;
-        if width >= 330. {
-            modes = modes.child(action("process-graphs", "Graphs", v.graphs).on_click(
-                cx.listener(|s, _, _, cx| {
-                    s.tools.tasks.graphs = !s.tools.tasks.graphs;
-                    cx.notify()
-                }),
-            ));
-        }
-        if width >= 405. {
-            modes = modes.child(action("process-gpu","GPU",v.graphics)
-                .tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Sample process GPU and VRAM counters on active cards. Availability depends on the driver.").build(w,cx))
-                .on_click(cx.listener(|s,_,_,cx|{
-                    let t=&mut s.tools.tasks;
-                    t.graphics=!t.graphics;
-                    if !t.graphics && matches!(t.sort,Order::Gpu|Order::Vram){
-                        t.sort=Order::Cpu;
-                        t.reverse=true;
-                    }
-                    t.request();
-                    cx.notify();
-                })));
-        }
-        modes = modes.child(div().flex_1());
-        if width >= 482. {
-            modes = modes.child(small(format!(
-                "{} processes  ·  {} threads",
-                snap.processes.len(),
-                snap.tasks
-            )))
-        }
-        if !show_graphs && width >= 619. {
-            let cpu = snap.cpus.first().copied().unwrap_or_default();
-            modes = modes.child(pill(
-                "tasks-stats",
-                format!("CPU {:.1}%   RAM {:.1}%", cpu.busy, snap.memory.percent()),
-                cx,
-                |s, w, cx| s.task_page(View::Performance, w, cx),
-            ));
-        }
-        let cols = columns(width, v.graphics);
+        let cols = columns(width, v.gpu_columns, v.sort);
+        let has_service = cols.iter().any(|&(o, _)| o == Order::Unit);
         let gpu_memory = snap.gpus.iter().map(|g| g.vram).sum::<u64>() as f32;
         let mut head = row()
             .bg(rgb(palette().bar))
@@ -222,7 +217,9 @@ impl Browser {
                     .px_2()
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(palette().hover)))
-                    .when(key != Order::Name, |d| d.justify_end())
+                    .when(!matches!(key, Order::Name | Order::Unit), |d| {
+                        d.justify_end()
+                    })
                     .when(sorted, |d| {
                         d.child(icon(
                             if v.reverse { "arrow-down" } else { "arrow-up" },
@@ -231,12 +228,29 @@ impl Browser {
                         ))
                     })
                     .child(small(key.name()).when(sorted, |d| d.text_color(rgb(palette().text))))
+                    .when(key == Order::Name && w > 159., |d| {
+                        let counts = if !self.tools.pages[&Tasks].text.is_empty() {
+                            format!("{} of {}", v.matches, snap.processes.len())
+                        } else if w > 247. {
+                            format!(
+                                "{} processes · {} threads",
+                                snap.processes.len(),
+                                snap.tasks
+                            )
+                        } else {
+                            format!("{} processes", snap.processes.len())
+                        };
+                        d.child(div().flex_1()).child(small(counts))
+                    })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         let v = &mut s.tools.tasks;
                         v.reverse = if v.sort == key {
                             !v.reverse
                         } else {
-                            !matches!(key, Order::Pid | Order::Name | Order::State | Order::User)
+                            !matches!(
+                                key,
+                                Order::Pid | Order::Name | Order::State | Order::User | Order::Unit
+                            )
                         };
                         v.sort = key;
                         v.filter(&s.tools.pages[&Tasks].text);
@@ -245,10 +259,7 @@ impl Browser {
                     })),
             );
         }
-        let mut root = col()
-            .child(modes)
-            .when(show_graphs, |d| d.child(self.task_overview(width, cx)))
-            .child(head);
+        let mut root = col().child(head);
         if v.rows.is_empty() {
             root = root.child(empty_note("No matching processes"))
         }
@@ -337,10 +348,32 @@ impl Browser {
                         } else {
                             icon("terminal", 14., color).into_any_element()
                         };
-                        name.child(symbol)
+                        name.pr_1()
+                            .overflow_hidden()
+                            .child(symbol)
                             .child(div().min_w_0().truncate().child(label))
+                            .when(!has_service && !grouped, |d| {
+                                d.when_some(p.service.as_ref(), |d, service| {
+                                    d.child(div().flex_1()).child(s.service_link(
+                                        id,
+                                        service,
+                                        if w > 256. { 113. } else { 24. },
+                                        cx,
+                                    ))
+                                })
+                            })
                             .when(r.count > 1, |d| d.child(small(format!("({})", r.count))))
                     }
+                    Unit => row()
+                        .w(dp(w))
+                        .h_full()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .when(!grouped, |d| {
+                            d.when_some(p.service.as_ref(), |d, service| {
+                                d.child(s.service_link(id, service, w, cx))
+                            })
+                        }),
                     Cpu => heat(w, r.cpu / 100., 0x519ee4, format!("{:.1}%", r.cpu)),
                     Gpu => heat(
                         w,
@@ -395,151 +428,70 @@ impl Browser {
                             .justify_end()
                             .pr_2()
                             .flex_shrink_0()
-                            .child(small(text))
+                            .child(small(text).min_w_0().truncate())
                     }
                 })
             }
             d.on_click(cx.listener(move |s, _, _, cx| s.click_process(id, grouped, grouped, cx)))
                 .into_any_element()
         }));
-        if let Some(id) = v.selected
-            && let Some(p) = snap.processes.get(&id.pid).filter(|p| p.id == id)
-        {
-            let mut actions = bar()
-                .flex_wrap()
-                .border_t_1()
-                .border_color(rgb(palette().line))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{}  ·  {}", p.name, id.pid)),
-                )
-                .child(small(format!(
-                    "{}  ·  {}  ·  {}",
-                    snap.user(p.uid),
-                    p.state_name(),
-                    bytes(p.mem)
-                )))
-                .child(div().flex_1());
-            if let Some(d) = &v.detail {
-                if let Some((user, unit)) = d.service.clone() {
-                    actions = actions.child(pill(
-                        "task-unit",
-                        format!("{} ↗", unit.trim_end_matches(".service")),
-                        cx,
-                        move |s, w, cx| s.open_service(user, unit.clone(), w, cx),
-                    ))
-                }
-                if let Some(bin) = d.exe.clone() {
-                    if distribution::files::package_location(&bin) {
-                        let target = bin.clone();
-                        actions = actions.child(pill(
-                            "task-package",
-                            "Package ↗",
-                            cx,
-                            move |s, w, cx| s.package_owner(target.clone(), w, cx),
-                        ))
-                    }
-                    actions = actions.child(pill("task-bin", "Executable", cx, move |s, w, cx| {
-                        s.reveal_path(bin.clone(), false, w, cx)
-                    }))
-                }
-                if let Some(cwd) = d.cwd.clone() {
-                    actions = actions.child(pill("task-folder", "Folder", cx, move |s, w, cx| {
-                        s.reveal_path(cwd.clone(), true, w, cx)
-                    }))
-                }
-            }
-            if p.ours() || p.id.pid == std::process::id() {
-                actions =
-                    actions.child(pill("task-sockets", "Connections", cx, move |s, w, cx| {
-                        s.task_page(View::Network, w, cx);
-                        s.set_tool_input(Tasks, format!("pid:{}", id.pid), w, cx);
-                    }));
-            }
-            if p.ours() {
-                for a in [
-                    if matches!(p.state, 'T' | 't') {
-                        Control::Resume
-                    } else {
-                        Control::Pause
-                    },
-                    Control::End,
-                    Control::Kill,
-                ] {
-                    let name = p.name.clone();
-                    actions = actions.child(
-                        pill(
-                            ("task-signal", a as usize),
-                            a.title(),
-                            cx,
-                            move |s, _, cx| {
-                                s.tools.tasks.review = Some(Review::Signal(id, name.clone(), a));
-                                cx.notify()
-                            },
-                        )
-                        .when(matches!(a, Control::Kill), |d| d.text_color(rgb(0xe67c71))),
-                    );
-                }
-            }
-            root = root.child(actions.child(
-                glyph("task-deselect", "x", "Close details").on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.tools.tasks.selected = None;
-                        cx.notify()
-                    },
-                )),
-            ));
-            if let Some(d) = &v.detail {
-                let parent = p.parent;
-                let controls = bar()
-                    .flex_wrap()
-                    .child(pill(
-                        "task-parent",
-                        format!("Parent {parent}"),
-                        cx,
-                        move |s, w, cx| s.open_process(parent, w, cx),
-                    ))
-                    .child(small(format!(
-                        "Up {}  ·  CPU time {}  ·  Peak {}  ·  Swap {}  ·  {} handles",
-                        monitor::elapsed(snap.uptime.saturating_sub(d.started)),
-                        monitor::elapsed(d.cpu_time),
-                        bytes(d.peak),
-                        bytes(d.swap),
-                        d.fds.map(|v| v.to_string()).unwrap_or_else(|| "—".into())
-                    )));
-                let controls = controls
-                    .child(div().flex_1())
-                    .when(p.ours() || id.pid == std::process::id(), |r| {
-                        r.child(pill(
-                            "process-open-files",
-                            "Open files",
-                            cx,
-                            move |s, w, cx| {
-                                s.inspect_files(monitor::open_files::Scope::Process(id), w, cx)
-                            },
-                        ))
-                    })
-                    .when(width >= 330., |r| {
-                        r.child(
-                            action("process-activity", "Activity", v.show_activity).on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    s.tools.tasks.show_activity = !s.tools.tasks.show_activity;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    })
-                    .child(
-                        action("process-threads", format!("Threads · {}", p.threads), false)
-                            .on_click(cx.listener(move |s, _, w, cx| s.task_threads(id, w, cx))),
-                    );
-                root = root.child(controls);
-                if v.show_activity && width >= 330. {
-                    root = root.child(v.activity.graphs(width, 53., id).pb_2());
-                }
-            }
-        }
         root
+    }
+
+    fn service_link(
+        &self,
+        id: Identity,
+        service: &monitor::Service,
+        w: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let unit = service.clone();
+        let hint = format!("{} · {} · Open in Services", unit.manager.name(), unit.name);
+        let accent = self.accent();
+        row()
+            .h(dp(23.))
+            .w(dp(w))
+            .px_1()
+            .rounded(dp(4.))
+            .gap_1()
+            .flex_shrink_0()
+            .id(("process-unit", id.pid as usize))
+            .cursor_pointer()
+            .hover(|d| d.bg(rgb(accent).opacity(0.12)))
+            .child(icon("server", 14., accent))
+            .when(w > 28., |d| {
+                d.child(
+                    small(service.label().to_string())
+                        .min_w_0()
+                        .text_color(rgb(accent)),
+                )
+            })
+            .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                if s.tools
+                    .tasks
+                    .sample
+                    .processes
+                    .get(&id.pid)
+                    .is_some_and(|p| p.id == id && p.service.as_ref() == Some(&unit))
+                {
+                    s.open_service(unit.manager, unit.name.to_string(), w, cx)
+                }
+            }))
+    }
+}
+
+#[::core::prelude::v1::test]
+fn column_layout_keeps_the_order_visible_and_fits_the_pane() {
+    for w in (176..1600).step_by(9) {
+        for g in [(true, true), (false, false), (false, true), (true, false)] {
+            let fields = columns(w as f32, g, Order::Memory);
+            assert!(fields.iter().any(|e| e.0 == Order::Memory));
+            assert_eq!(fields[0].0, Order::Name);
+            assert!(fields.iter().map(|v| v.1).sum::<f32>() <= w as f32);
+            assert!(g.0 || !fields.iter().any(|e| e.0 == Order::Gpu));
+            assert!(g.1 || !fields.iter().any(|e| e.0 == Order::Vram));
+        }
     }
 }

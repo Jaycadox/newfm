@@ -104,7 +104,7 @@ impl Browser {
         let v = &mut self.tools.tasks;
         let Some(drill) = v.drill.take() else { return };
         self.tools.pages[&Tasks].input.update(cx, |input, cx| {
-            input.set_placeholder("Filter processes, users or PIDs…", w, cx)
+            input.set_placeholder(Tasks.placeholder(), w, cx)
         });
         v.filter(&drill.previous);
         let selected = v.cursor().unwrap_or(0);

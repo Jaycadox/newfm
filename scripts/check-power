@@ -1,0 +1,43 @@
+# Isolated RAPL fixture. No administrator prompt or writes to sysfs.
+(
+export HOME="$tmp/watt-home" XDG_CONFIG_HOME="$tmp/watt-config" NEWFM_TEST_POWERCAP="$tmp/powercap"
+meter="$NEWFM_TEST_POWERCAP/intel-rapl:0"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm" "$meter"
+echo '{"setup_dismissed":true,"ui_theme":"OLED Black"}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+echo package-0 >"$meter/name"
+echo 1000000000 >"$meter/max_energy_range_uj"
+# Keep the sample monotonic with a realistic wrap, independent of test speed.
+python - "$meter" <<'PY' &
+import time, os, sys
+os.chdir(sys.argv[1])
+start=time.monotonic()
+while time.monotonic()-start<25:
+    with open('tmp','w') as file:
+        print((950000000+int((time.monotonic()-start)*23000000))%1000000000,file=file)
+    os.replace("tmp","energy_uj")
+    time.sleep(.05)
+PY
+sensor=$!
+"$app" --tasks >"$tmp/watt-log" 2>&1 &
+pid=$!
+trap 'kill "$pid" "$sensor" 2>/dev/null || true' EXIT
+sleep 1.3
+click_at 347 53
+sleep 3.8
+grim task-graph-oled.png
+python - <<'PY'
+from PIL import Image
+im=Image.open("task-graph-oled.png").convert("RGB")
+def orange(box):
+    return sum(r>166 and 88<g<215 and b<137 and r>g+35 for r,g,b in im.crop(box).getdata())
+# The CPU package label and a real trace should both use the watts color.
+assert orange((470,103,770,130))>18
+assert orange((450,130,770,177))>16
+# Black margins, graphite interiors. A dark idle chart is still visible.
+r,g,b=im.getpixel((252,144))
+assert (r,g,b)==(17,17,19), (r,g,b)
+assert sum(im.getpixel((198,144)))<12
+PY
+kill -0 "$pid"
+cat "$tmp/watt-log"
+)

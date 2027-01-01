@@ -1,111 +1,5 @@
-use super::performance::grid;
 use super::*;
 impl Browser {
-    pub(super) fn task_information(&self, width: f32, q: &str, cx: &Context<Self>) -> Div {
-        let snap = &self.tools.tasks.sample;
-        let mut items = vec![];
-        for (i, (group, fields)) in snap.info.iter().enumerate() {
-            let mut d = col()
-                .flex_1()
-                .min_w_0()
-                .child(section(*group).bg(rgb(palette().bar)).px_2());
-            let mut any = false;
-            for (j, (name, value)) in fields.iter().enumerate() {
-                if !format!("{group} {name} {value}").to_lowercase().contains(q) {
-                    continue;
-                }
-                d = d
-                    .child(copyable(("spec", i * 100 + j), name.clone(), value.clone(), cx).px_2());
-                any = true;
-            }
-            if any {
-                items.push(d)
-            }
-        }
-        let body = col()
-            .p_2()
-            .child(grid(items, if width > 820. { 2 } else { 1 }));
-        col().child(self.tool_scroll(Tasks, body, cx))
-    }
-    pub(super) fn task_disks(&self, width: f32, q: &str, cx: &Context<Self>) -> Div {
-        let v = &self.tools.tasks;
-        let charts = v
-            .sample
-            .disks
-            .iter()
-            .filter(|(k, _)| k.to_lowercase().contains(q))
-            .map(|(name, counters)| {
-                let wait = counters
-                    .wait
-                    .map_or_else(|| "—".into(), |n| format!("{n:.2} ms"));
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(v.history.io(name, Some(counters.busy), &counters.traffic))
-                    .child(
-                        row()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(div().child(format!("{:.0} IOPS", counters.iops)))
-                            .child(small(format!("Latency {wait}")))
-                            .child(small(format!("Avg queue {:.2}", counters.depth)))
-                            .child(small(format!("{} in flight", counters.in_flight))),
-                    )
-                    .child(small(format!(
-                        "Since boot  ·  {} read  ·  {} written",
-                        bytes(counters.traffic.input),
-                        bytes(counters.traffic.output)
-                    )))
-            })
-            .collect::<Vec<_>>();
-        let mut body = col()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .child(grid(charts, if width > 750. { 2 } else { 1 }))
-            .child(section("Mounted filesystems"));
-        for (i, vol) in self.volumes.iter().enumerate() {
-            let Some(dir) = vol
-                .path
-                .clone()
-                .filter(|_| vol.application.is_none() && (!vol.secondary() || vol.total > 0))
-            else {
-                continue;
-            };
-            let title = format!("{}   {}", vol.name, dir.display());
-            if !format!("{title} {} {}", vol.device, vol.fs)
-                .to_lowercase()
-                .contains(q)
-            {
-                continue;
-            }
-            let path = dir.clone();
-            let mut line = row()
-                .gap_2()
-                .flex_shrink_0()
-                .child(icon(vol.glyph(), 16., vol.icon_color()))
-                .child(div().flex_1().truncate().child(title))
-                .child(small(vol.capacity()));
-            if width > 620. {
-                line = line.child(small(vol.fs.clone()).w(dp(78.)))
-            }
-            let d = col()
-                .flex_shrink_0()
-                .child(
-                    line.child(pill(("disk-usage", i), "Usage", cx, move |s, w, cx| {
-                        s.open_tool(Usage, Side::Tab, Some(path.clone()), w, cx)
-                    }))
-                    .child(
-                        glyph(("open-mount", i), "folder-open", "Open folder").on_click(
-                            cx.listener(move |s, _, w, cx| s.reveal_path(dir.clone(), true, w, cx)),
-                        ),
-                    ),
-                )
-                .when_some(vol.fraction(), |d, f| d.child(meter(f, vol.color(), 3.)));
-            body = body.child(d)
-        }
-        col().child(self.tool_scroll(Tasks, body, cx))
-    }
     pub(super) fn task_startup(&self, width: f32, q: &str, cx: &Context<Self>) -> Div {
         let items = &self.tools.tasks.sample.startups;
         let entries = items
@@ -179,42 +73,13 @@ impl Browser {
     pub(super) fn task_network(&self, width: f32, q: &str, cx: &Context<Self>) -> Div {
         let v = &self.tools.tasks;
         let snap = &v.sample;
-        let mut root = col();
-        let mut tiles = vec![];
-        let mut devices = snap
-            .net
-            .iter()
-            .filter(|(name, _)| name.as_str() != "lo")
-            .collect::<Vec<_>>();
-        devices.sort_by_key(|(_, v)| std::cmp::Reverse(v.traffic.rx.saturating_add(v.traffic.tx)));
-        for (name, t) in devices
-            .iter()
-            .filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(q))
-            .take(if width > 800. { 3 } else { 1 })
+        let root = col();
+        let source = v.connections_from.as_ref().map(|(id, _)| *id);
+        if let Some(id) = source
+            && snap.processes.get(&id.pid).is_none_or(|p| p.id != id)
+            && q == format!("pid:{}", id.pid)
         {
-            let mut info = format!(
-                "{} packets/s  ·  ↓ {}  ↑ {}",
-                t.packets_per_sec,
-                bytes(t.traffic.input),
-                bytes(t.traffic.output)
-            );
-            if t.errors != 0 || t.dropped != 0 {
-                info.push_str(&format!(
-                    "  ·  {} dropped  ·  {} errors",
-                    t.dropped, t.errors
-                ));
-            }
-            tiles.push(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(v.history.io(name, None, &t.traffic))
-                    .child(small(info).truncate()),
-            )
-        }
-        if !tiles.is_empty() {
-            let n = tiles.len();
-            root = root.child(grid(tiles, n).px_2().py_1())
+            return root.child(empty_note("This process has ended"));
         }
         let items = snap
             .connections
@@ -297,11 +162,15 @@ impl Browser {
                         if let Some(pid) = c.pid
                             && let Some(proc) = snap.processes.get(&pid)
                         {
+                            let id = proc.id;
                             pill(
                                 ("socket-task", i),
                                 format!("{}  ·  {}", pid, proc.name),
                                 cx,
-                                move |s, w, cx| s.open_process(pid, w, cx),
+                                move |s, w, cx| {
+                                    s.open_process(pid, w, cx);
+                                    s.tools.tasks.wanted = Some((pid, Some(id.start)));
+                                },
                             )
                             .w(dp(w))
                             .truncate()

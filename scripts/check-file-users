@@ -25,7 +25,7 @@ sleep .5
 grim refs-owner.png
 ref_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "pid:$holder"
-click_at 1171 832
+click_at 1136 251
 sleep .5
 ref_keys -d 10 'active-document' -s 160 -k Down -s 130 -k Return
 grim refs-paths.png
@@ -34,7 +34,7 @@ ref_keys -k Escape
 ref_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "pid:$holder"
 # The process and its old ID must not be reusable after it exits.
-click_at 1171 832
+click_at 1136 251
 sleep .5
 kill "$holder"; wait "$holder" || true
 trap 'kill "$pid" 2>/dev/null || true' EXIT

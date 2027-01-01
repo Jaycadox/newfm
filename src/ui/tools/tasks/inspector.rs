@@ -1,0 +1,249 @@
+//! Live process details. Actions and graphs follow the kernel start time as
+//! well as the PID, including while the table is re-sorting itself.
+use super::*;
+
+impl Browser {
+    pub(super) fn process_inspector(
+        &self,
+        p: &monitor::Process,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let v = &self.tools.tasks;
+        let snap = &v.sample;
+        let id = p.id;
+        let detail = v.detail.as_ref().filter(|d| d.id == id);
+        let app = p.app.and_then(|i| snap.applications.get(i));
+        let icon_key = if p.id.pid == std::process::id() {
+            Some(&crate::apps::Icon::NewFM)
+        } else {
+            app.and_then(|a| a.icon.as_ref())
+        };
+        let title = app.map_or_else(|| p.name.clone(), |a| a.name.to_string());
+        let own = p.ours();
+        let accessible = own || id.pid == std::process::id();
+        let sub = format!("{}  ·  {}", snap.user(p.uid), p.state_name());
+        let header = bar()
+            .h(dp(54.))
+            .gap_2()
+            .child(application_icon(
+                icon_key,
+                if p.mem == 0 { "chip" } else { "terminal" },
+                self.accent(),
+                27.,
+            ))
+            .child(
+                col()
+                    .flex_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(small(sub)),
+            )
+            .child(
+                action("process-copy-pid", id.pid.to_string(), false)
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Copy process ID").build(w, cx)
+                    })
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(id.pid.to_string()))
+                    }),
+            )
+            .child(
+                glyph("process-close", "x", "Close details    Esc").on_click(cx.listener(
+                    |s, _, _, cx| {
+                        let v = &mut s.tools.tasks;
+                        v.selected = None;
+                        v.detail = None;
+                        v.review = None;
+                        cx.notify()
+                    },
+                )),
+            );
+        let mut root = col().child(header);
+        if own {
+            let mut controls = bar().gap_1().py_1();
+            for a in [
+                if matches!(p.state, 'T' | 't') {
+                    Control::Resume
+                } else {
+                    Control::Pause
+                },
+                Control::End,
+                Control::Kill,
+            ] {
+                let name = p.name.clone();
+                let destructive = matches!(a, Control::End | Control::Kill);
+                let tone = if palette().light { 0xb82c23 } else { 0xf28277 };
+                controls = controls.child(
+                    action(("task-signal", a as usize), a.title(), false)
+                        .flex_1()
+                        .justify_center()
+                        .px_1()
+                        .when(destructive, |d| d.text_color(rgb(tone)))
+                        .when(matches!(a, Control::End), |d| d.bg(rgb(tone).opacity(0.14)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            let v = &mut s.tools.tasks;
+                            if v.selected == Some(id) {
+                                v.review = Some(Review::Signal(id, name.clone(), a));
+                                cx.notify()
+                            }
+                        })),
+                );
+            }
+            root = root.child(controls);
+        }
+        let mut body = col();
+        if let Some(ref service) = p.service {
+            let unit = service.clone();
+            body = body.child(
+                bar()
+                    .h(dp(35.))
+                    .cursor_pointer()
+                    .gap_2()
+                    .id("task-service")
+                    .hover(|d| d.bg(rgb(palette().hover)))
+                    .child(icon("server", 16., self.accent()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(self.accent()))
+                            .child(unit.name.to_string()),
+                    )
+                    .child(small(unit.manager.name()))
+                    .child(icon("chevron-right", 14., palette().soft))
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Open in Service manager")
+                            .build(w, cx)
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.open_service(unit.manager, unit.name.to_string(), w, cx)
+                    })),
+            )
+        }
+        let mut links = bar().px_1().h(dp(34.)).gap_0().child(pill(
+            "process-threads",
+            format!("Threads · {}", p.threads),
+            cx,
+            move |s, w, cx| s.task_threads(id, w, cx),
+        ));
+        if accessible {
+            links = links
+                .child(pill(
+                    "process-open-files",
+                    "Open files",
+                    cx,
+                    move |s, w, cx| s.inspect_files(monitor::open_files::Scope::Process(id), w, cx),
+                ))
+                .child(pill(
+                    "process-sockets",
+                    "Connections",
+                    cx,
+                    move |s, w, cx| s.process_connections(id, w, cx),
+                ));
+        }
+        body = body.child(links).child(
+            v.activity
+                .graphs(width, 63., id)
+                .px_2()
+                .py_1()
+                .flex_shrink_0(),
+        );
+        let mut details = col().px_2().py_1().flex_shrink_0();
+        if let Some(parent) = snap
+            .processes
+            .get(&p.parent)
+            .filter(|p| p.id.start <= id.start)
+        {
+            let owner = parent.id;
+            let label = format!("{}  ·  {}", parent.name, owner.pid);
+            details = details.child(
+                info_pair("Parent", label)
+                    .id("task-parent")
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(palette().hover)))
+                    .child(icon("chevron-right", 14., palette().soft))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.open_process(owner.pid, w, cx);
+                        s.tools.tasks.wanted = Some((owner.pid, Some(owner.start)));
+                    })),
+            );
+        }
+        if let Some(d) = detail {
+            for (field, name, value) in [
+                (
+                    "uptime",
+                    "Running for",
+                    monitor::elapsed(snap.uptime.saturating_sub(d.started)),
+                ),
+                ("cpu-time", "CPU time", monitor::elapsed(d.cpu_time)),
+                ("nice", "Nice", p.nice.to_string()),
+                ("peak", "Peak memory", bytes(d.peak)),
+                ("swap", "Swap", bytes(d.swap)),
+                (
+                    "handles",
+                    "Handles",
+                    d.fds.map_or_else(|| "—".into(), |n| n.to_string()),
+                ),
+            ] {
+                details = details.child(copyable(field, name.into(), value, cx).h(dp(22.)))
+            }
+            for (i, title, path, dir) in [
+                ("executable", "Executable", d.exe.as_ref(), false),
+                ("working-dir", "Working folder", d.cwd.as_ref(), true),
+            ] {
+                let Some(path) = path else { continue };
+                let reveal = path.clone();
+                let text = path.display().to_string();
+                let tooltip = text.clone();
+                let mut line = row()
+                    .h(dp(30.))
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(small(title).flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis_start()
+                            .overflow_hidden()
+                            .child(text.clone())
+                            .id(i)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(palette().hover)))
+                            .tooltip(move |w, cx| {
+                                gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(w, cx)
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                            }),
+                    );
+                if !dir && distribution::files::package_location(path) {
+                    let bin = path.clone();
+                    line = line.child(
+                        glyph(
+                            "task-package",
+                            "package-variant-closed",
+                            "Show owning package",
+                        )
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.package_owner(bin.clone(), w, cx)),
+                        ),
+                    );
+                }
+                let name = if dir { "task-folder" } else { "task-bin" };
+                details = details.child(line.child(
+                    glyph(name, "folder-open", "Show in Files").on_click(
+                        cx.listener(move |s, _, w, cx| s.reveal_path(reveal.clone(), dir, w, cx)),
+                    ),
+                ));
+            }
+        }
+        root.child(self.tool_scroll(Tasks, body.child(details), cx))
+    }
+}

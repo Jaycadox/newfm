@@ -2,7 +2,9 @@ use super::*;
 use crate::monitor::{
     self, Control, Grouping, Identity, Page as View, ProcessOrder as Order, Snapshot,
 };
+mod controls;
 mod files;
+mod inspector;
 mod lists;
 mod performance;
 mod process;
@@ -16,10 +18,18 @@ pub(super) struct Monitor {
     page: View,
     sample: Arc<Snapshot>,
     rows: Vec<monitor::Row>,
+    matches: usize,
     history: History,
     activity: performance::Activity,
-    show_activity: bool,
-    graphics: bool,
+    resizing: Option<controls::Resize>,
+    gpu_columns: (bool, bool),
+    service: Option<(Identity, monitor::Service)>,
+    power: Option<monitor::power::Access>,
+    power_request: Option<Arc<()>>,
+    specs: bool,
+    facts: ScrollHandle,
+    metric: Option<performance::Focus>,
+    connections_from: Option<(Identity, String)>,
     drill: Option<threads::ThreadView>,
     files: Option<files::FileView>,
     sort: Order,
@@ -28,7 +38,6 @@ pub(super) struct Monitor {
     expanded: HashSet<Identity>,
     folded: HashSet<Identity>,
     group_cursor: Option<Identity>,
-    graphs: bool,
     selected: Option<Identity>,
     wanted: Option<(u32, Option<u64>)>,
     detail: Option<monitor::Detail>,
@@ -48,10 +57,18 @@ impl Default for Monitor {
             page: View::Processes,
             sample: Default::default(),
             rows: vec![],
+            matches: 0,
             history: Default::default(),
             activity: Default::default(),
-            show_activity: false,
-            graphics: false,
+            resizing: None,
+            gpu_columns: (false, false),
+            service: None,
+            power: None,
+            power_request: None,
+            specs: false,
+            facts: Default::default(),
+            metric: None,
+            connections_from: None,
             drill: None,
             files: None,
             sort: Order::Cpu,
@@ -60,7 +77,6 @@ impl Default for Monitor {
             expanded: Default::default(),
             folded: Default::default(),
             group_cursor: None,
-            graphs: true,
             selected: None,
             wanted: None,
             detail: None,
@@ -95,6 +111,15 @@ impl Monitor {
                     &self.expanded
                 },
             );
+            self.matches = match self.group {
+                Grouping::Apps => self
+                    .rows
+                    .iter()
+                    .filter(|r| r.indent == 0)
+                    .map(|r| r.count)
+                    .sum(),
+                _ => self.rows.len(),
+            };
             if let Some(group) = self.group_cursor
                 && self.cursor().is_none()
             {
@@ -129,7 +154,7 @@ impl Monitor {
 impl Browser {
     pub(super) fn poll_tasks(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
-        let fixed = v.files.is_some() || matches!(v.page, View::Startup | View::System);
+        let fixed = v.files.is_some() || v.page == View::Startup;
         if (!v.manual && (fixed || v.pause || v.review.is_some())) || !v.timer.ready(Tasks, cx) {
             return;
         }
@@ -138,14 +163,26 @@ impl Browser {
         let ticket = Arc::downgrade(&v.timer.ticket);
         let (page, selected, manual) = (v.page, v.selected, v.manual);
         let scope = v.files.as_ref().map(|d| d.scope.clone());
-        let graphics =
-            v.graphics && page == View::Processes && v.drill.is_none() && scope.is_none();
+        let graphics = page == View::Processes && v.drill.is_none() && scope.is_none();
+        let energy = v.power.clone();
+        let service = v.service.clone();
         let threads = v.drill.as_ref().map(|d| (d.owner, d.sample.clone()));
         v.manual = false;
         let result = cx.background_executor().spawn(async move {
-            let mut sample = Snapshot::read(Some(&last), page, selected, manual && scope.is_none());
+            let mut sample = Snapshot::read(
+                Some(&last),
+                page,
+                selected,
+                manual && scope.is_none(),
+                energy.as_ref(),
+            );
+            if let Some((id, unit)) = service
+                && let Some(p) = sample.processes.get_mut(&id.pid).filter(|p| p.id == id)
+            {
+                p.service = Some(unit);
+            }
             if graphics {
-                sample.gpu_processes((!manual).then_some(&last));
+                sample.gpu_processes(Some(&last));
             }
             let detail = sample.detail.take();
             let threads = threads.map(|(id, old)| monitor::Threads::read(id, old.as_deref()));
@@ -172,6 +209,27 @@ impl Browser {
                 v.timer.due = Some(Instant::now() + Duration::from_millis(interval));
                 if !manual && (v.pause || v.review.is_some()) {
                     return;
+                }
+                if graphics {
+                    let (util, mem) = sample.gpu_columns();
+                    let has_devices = sample
+                        .gpus
+                        .iter()
+                        .any(|g| g.percent.is_some() || g.vram > 0 || g.power.is_some());
+                    v.gpu_columns = (
+                        util || (has_devices && v.gpu_columns.0),
+                        mem || (has_devices && v.gpu_columns.1),
+                    );
+                    if (v.sort == Order::Gpu && !v.gpu_columns.0)
+                        || (v.sort == Order::Vram && !v.gpu_columns.1)
+                    {
+                        v.sort = Order::Cpu;
+                        v.reverse = true;
+                    }
+                }
+                if sample.power.restricted && v.power.take().is_some() {
+                    v.message =
+                        "CPU power is unavailable. Reconnect the meter to try again.".into();
                 }
                 v.history.push(&sample);
                 v.sample = sample;
@@ -243,21 +301,29 @@ impl Browser {
         v.detail = None;
         v.review = None;
         v.message.clear();
+        v.fresh |= v.page != page || v.drill.is_some() || v.files.is_some();
+        v.connections_from = None;
+        v.resizing = None;
+        if page != View::Performance {
+            v.power = None;
+            v.power_request = None;
+        }
+        v.metric = None;
+        v.specs = false;
+        v.facts.set_offset(Default::default());
         v.page = page;
         v.drill = None;
         v.files = None;
         v.activity = Default::default();
-        v.fresh = true;
+        v.filter("");
         v.request();
         self.tools.pages[&Tasks].input.update(cx, |i, cx| {
             i.set_placeholder(
                 match page {
-                    View::Processes => "Filter processes, users or PIDs…",
-                    View::Performance => "Filter metrics and sensors…",
+                    View::Processes => Tasks.placeholder(),
+                    View::Performance => "Find metrics, devices or specifications…",
                     View::Network => "Filter connections or processes…",
-                    View::Storage => "Filter devices and mounts…",
                     View::Startup => "Filter startup entries…",
-                    View::System => "Filter specifications…",
                 },
                 w,
                 cx,
@@ -276,6 +342,26 @@ impl Browser {
         v.wanted = Some((pid, None));
         self.set_tool_input(Tasks, pid.to_string(), w, cx)
     }
+    pub(super) fn link_service(&mut self, id: Identity, service: monitor::Service) {
+        let v = &mut self.tools.tasks;
+        v.wanted = Some((id.pid, Some(id.start)));
+        v.service = Some((id, service));
+        // Cancel the first poll if it started while switching tabs.
+        v.request();
+    }
+    fn process_connections(&mut self, id: Identity, w: &mut Window, cx: &mut Context<Self>) {
+        let query = self.tools.pages[&Tasks].text.clone();
+        self.task_page(View::Network, w, cx);
+        self.tools.tasks.connections_from = Some((id, query));
+        self.set_tool_input(Tasks, format!("pid:{}", id.pid), w, cx);
+    }
+    fn connections_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, query)) = self.tools.tasks.connections_from.take() {
+            self.task_page(View::Processes, w, cx);
+            self.tools.tasks.wanted = Some((id.pid, Some(id.start)));
+            self.set_tool_input(Tasks, query, w, cx)
+        }
+    }
     pub(super) fn task_filter(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
         if let Some(files) = &mut v.files {
@@ -291,6 +377,8 @@ impl Browser {
             return;
         }
         v.filter(&self.tools.pages[&Tasks].text);
+        v.metric = None;
+        v.facts.set_offset(Default::default());
         v.selected = None;
         v.group_cursor = None;
         v.wanted = None;
@@ -311,6 +399,16 @@ impl Browser {
         let v = &mut self.tools.tasks;
         if v.review.take().is_some() {
             cx.notify();
+            return true;
+        }
+        if v.specs || v.metric.is_some() {
+            v.specs = false;
+            v.metric = None;
+            cx.notify();
+            return true;
+        }
+        if v.connections_from.is_some() {
+            self.connections_back(w, cx);
             return true;
         }
         if v.selected.take().is_some() || v.group_cursor.take().is_some() {
@@ -404,73 +502,14 @@ impl Browser {
         .detach();
         cx.notify()
     }
-    pub(super) fn tasks_panel(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn tasks_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let v = &self.tools.tasks;
         let p = &self.tools.pages[&Tasks];
-        let mut tabs = bar().flex_wrap();
-        for &page in View::ALL {
-            tabs = tabs.child(
-                action(("task-page", page as usize), page.name(), page == v.page)
-                    .on_click(cx.listener(move |s, _, w, cx| s.task_page(page, w, cx))),
-            );
-        }
-        tabs = tabs.child(pill("see-services", "Services ↗", cx, |s, w, cx| {
-            s.run(ServiceManager, w, cx)
-        }));
-        let fixed = v.files.is_some() || matches!(v.page, View::System | View::Startup);
-        let mut controls = row()
-            .gap_1()
-            .flex_1()
-            .min_w(dp(204.))
-            .child(panel_input(&p.input));
-        if !fixed {
-            controls = controls
-                .child(pill(
-                    "task-interval",
-                    format!("{:.1} s", v.interval as f32 / 1000.),
-                    cx,
-                    |s, _, cx| {
-                        let v = &mut s.tools.tasks;
-                        v.interval = match v.interval {
-                            500 => 1000,
-                            1000 => 2000,
-                            2000 => 5000,
-                            _ => 500,
-                        };
-                        v.request();
-                        cx.notify()
-                    },
-                ))
-                .child(
-                    action(
-                        "task-pause",
-                        if v.pause { "Resume" } else { "Pause" },
-                        v.pause,
-                    )
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        let v = &mut s.tools.tasks;
-                        v.pause = !v.pause;
-                        if !v.pause {
-                            v.request()
-                        }
-                        cx.notify()
-                    })),
-                );
-        }
-        controls = controls.child(
-            glyph("task-refresh", "refresh-cw", "Sample now    F5").on_click(cx.listener(
-                |s, _, _, cx| {
-                    s.tools.tasks.request();
-                    cx.notify()
-                },
-            )),
-        );
-        let mut root = if width > 960. {
-            col().child(tabs.child(controls))
-        } else {
-            col().child(tabs).child(bar().child(controls))
-        };
+        let (controls, used) = self.task_controls(width, cx);
+        let mut room = height - used;
+        let mut root = col().child(controls);
         if let Some(review) = &v.review {
+            room -= 34.;
             let text = match review {
                 Review::Signal(id, name, a) => format!(
                     "{} · {name} ({}){}",
@@ -502,6 +541,7 @@ impl Browser {
             );
         }
         if !v.message.is_empty() && v.files.is_none() && v.drill.is_none() {
+            room -= 34.;
             root = root.child(bar().child(small(v.message.clone()).flex_1()).child(
                 glyph("task-clear", "x", "Dismiss").on_click(cx.listener(|s, _, _, cx| {
                     s.tools.tasks.message.clear();
@@ -510,18 +550,16 @@ impl Browser {
             ))
         }
         if v.fresh {
-            return root.child(empty_note("Reading system…"));
+            return root;
         }
         let q = p.text.to_lowercase();
         let content = match v.page {
             View::Processes if v.files.is_some() => self.open_files_table(width, cx),
             View::Processes if v.drill.is_some() => self.thread_table(width, cx),
-            View::Processes => self.task_processes(width, cx),
-            View::Performance => self.task_performance(width, &q, cx),
-            View::Storage => self.task_disks(width, &q, cx),
+            View::Processes => self.task_processes(width, room, cx),
+            View::Performance => self.task_performance(width, room, &q, cx),
             View::Network => self.task_network(width, &q, cx),
             View::Startup => self.task_startup(width, &q, cx),
-            View::System => self.task_information(width, &q, cx),
         };
         root.child(content.flex_1().min_h_0().overflow_hidden())
     }

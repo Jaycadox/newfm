@@ -127,7 +127,38 @@ pub fn hardware() -> Info {
             ("Swap tendency", value("/proc/sys/vm/swappiness")),
         ],
     );
-    for device in names("/sys/class/power_supply") {
+    let sorted = |p: &str| {
+        let mut ids = names(p).collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.into_iter()
+    };
+    for card in sorted("/sys/class/drm").filter(|n| {
+        n.strip_prefix("card")
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+    }) {
+        let p = Path::new("/sys/class/drm").join(&card).join("device");
+        let vendor = match value(p.join("vendor")).as_str() {
+            "0x1002" => "AMD",
+            "0x10de" => "NVIDIA",
+            "0x8086" => "Intel",
+            _ => "",
+        };
+        // Identification only. Never attach a driver to a sleeping GPU.
+        let driver = fs::read_link(p.join("driver"))
+            .ok()
+            .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        group(
+            "Graphics",
+            vec![
+                ("Device", card),
+                ("Vendor", vendor.into()),
+                ("Driver", driver),
+                ("PCI ID", value(p.join("device"))),
+            ],
+        );
+    }
+    for device in sorted("/sys/class/power_supply") {
         let p = Path::new("/sys/class/power_supply").join(&device);
         if value(p.join("type")) != "Battery" {
             continue;
@@ -150,7 +181,7 @@ pub fn hardware() -> Info {
             ],
         )
     }
-    for d in names("/sys/block").filter(|n| {
+    for d in sorted("/sys/block").filter(|n| {
         n.starts_with("sd")
             || n.starts_with("nvme")
             || n.starts_with("mmcblk")
@@ -238,7 +269,11 @@ pub(super) fn devices(mut tasks: Option<&mut super::gpu::Report>) -> Vec<Gpu> {
             if let Some(dir) = names(path.join("hwmon")).next() {
                 let p = path.join("hwmon").join(dir);
                 gpu.temp = number(p.join("temp1_input")).map(|n| n as f32 / 1000.);
-                gpu.power = number(p.join("power1_average")).map(|n| n as f32 / 1e6)
+                gpu.ppt = value(p.join("power1_label")).eq_ignore_ascii_case("ppt");
+                gpu.power = number(p.join("power1_average"))
+                    .or_else(|| number(p.join("power1_input")))
+                    .map(|n| n as f32 / 1e6)
+                    .filter(|w| *w <= 4096.)
             }
         }
         gpus.push(gpu)

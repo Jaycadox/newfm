@@ -649,6 +649,7 @@ source scripts/check-convert-animation
 source scripts/check-convert-streams
 source scripts/check-convert-pdf
 source scripts/check-tasks
+source scripts/check-power
 source scripts/check-file-users
 source scripts/check-openrc
 source scripts/check-services

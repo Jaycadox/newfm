@@ -94,17 +94,14 @@ impl Browser {
     }
     pub(super) fn open_service(
         &mut self,
-        user: bool,
+        manager: Manager,
         name: String,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.open_tool(Services, Side::Tab, None, w, cx);
         self.close_unit();
-        let key = Key {
-            manager: if user { Manager::User } else { Manager::System },
-            name,
-        };
+        let key = Key { manager, name };
         self.tools.services.filter = Filter::All;
         self.tools.services.selected = Some(key.clone());
         self.set_tool_input(
@@ -678,11 +675,18 @@ impl Browser {
         };
         let mut links = row().flex_wrap().gap_1().flex_shrink_0();
         if let Some(pid) = details.pid {
+            let process = details.process;
+            let service = crate::monitor::Service::new(unit.manager, &unit.name);
             links = links.child(pill(
                 "unit-task",
                 format!("Process {pid} ↗"),
                 cx,
-                move |s, w, cx| s.open_process(pid, w, cx),
+                move |s, w, cx| {
+                    s.open_process(pid, w, cx);
+                    if let Some(id) = process {
+                        s.link_service(id, service.clone());
+                    }
+                },
             ));
         }
         if let Some(path) = details.file.clone() {

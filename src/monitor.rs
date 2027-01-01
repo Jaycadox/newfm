@@ -12,11 +12,12 @@ mod activity;
 pub use activity::{Disk, Interface, Pressure, Traffic};
 mod processes;
 pub use processes::{
-    Control, Detail, Grouping, Identity, Process, ProcessOrder, Row, Threads, arrange, control,
-    detail, service_process,
+    Control, Detail, Grouping, Identity, Process, ProcessOrder, Row, Service, Threads, arrange,
+    control, detail, service_process,
 };
 mod gpu;
 mod hardware;
+pub mod power;
 pub use gpu::GpuUse;
 pub use hardware::{Info, hardware};
 mod startup;
@@ -31,28 +32,22 @@ pub enum Page {
     #[default]
     Processes,
     Performance,
-    Storage,
     Network,
     Startup,
-    System,
 }
 impl Page {
     pub const ALL: &'static [Self] = &[
         Self::Processes,
         Self::Performance,
-        Self::Storage,
         Self::Network,
         Self::Startup,
-        Self::System,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Processes => "Processes",
             Self::Performance => "Performance",
-            Self::Storage => "Disks",
-            Self::Network => "Network",
+            Self::Network => "Connections",
             Self::Startup => "Startup",
-            Self::System => "System",
         }
     }
 }
@@ -198,6 +193,7 @@ pub struct Gpu {
     pub used: u64,
     pub temp: Option<f32>,
     pub power: Option<f32>,
+    pub ppt: bool,
 }
 #[derive(Default)]
 pub struct Snapshot {
@@ -211,6 +207,7 @@ pub struct Snapshot {
     pub net: BTreeMap<String, Interface>,
     pub pressure: [Option<Pressure>; 3],
     pub gpus: Vec<Gpu>,
+    pub power: power::Power,
     graphics: Option<gpu::Report>,
     pub sensors: Vec<(String, String)>,
     sensors_at: Option<Instant>,
@@ -219,7 +216,7 @@ pub struct Snapshot {
     pub users: HashMap<u32, String>,
     pub tasks: u64,
     pub connections: Vec<Socket>,
-    pub info: Info,
+    pub info: std::sync::Arc<Info>,
     pub startups: Vec<Startup>,
     pub detail: Option<Detail>,
 }
@@ -235,6 +232,7 @@ impl Snapshot {
         page: Page,
         selected: Option<Identity>,
         refresh: bool,
+        energy: Option<&power::Access>,
     ) -> Self {
         let now = Instant::now();
         let seconds = last
@@ -277,6 +275,7 @@ impl Snapshot {
                 last,
                 seconds,
             ),
+            info: last.map(|s| s.info.clone()).unwrap_or_default(),
             ..Default::default()
         };
         match page {
@@ -285,8 +284,13 @@ impl Snapshot {
                     .filter(|p| !refresh && !p.users.is_empty())
                     .map(|s| s.users.clone())
                     .unwrap_or_else(processes::users);
-                snap.processes =
-                    processes::scan(last, seconds, page == Page::Processes, &snap.applications);
+                snap.processes = processes::scan(
+                    last,
+                    seconds,
+                    page == Page::Processes,
+                    refresh,
+                    &snap.applications,
+                );
                 snap.tasks = snap.processes.values().map(|p| p.threads).sum();
                 if page == Page::Network {
                     snap.connections = connections::read(&snap.processes, last.filter(|_| !refresh))
@@ -296,12 +300,14 @@ impl Snapshot {
                 }
             }
             Page::Performance => {
+                if refresh || snap.info.is_empty() {
+                    snap.info = std::sync::Arc::new(hardware());
+                }
                 snap.pressure = Pressure::read();
                 hardware::sensors(&mut snap, last, refresh);
+                snap.power = power::Power::sample(last.map(|s| &s.power), refresh, energy);
             }
-            Page::System => snap.info = hardware(),
             Page::Startup => snap.startups = autostart(),
-            Page::Storage => {}
         }
         snap
     }
@@ -328,7 +334,7 @@ mod tests {
     }
     #[test]
     fn actual_machine_snapshot() {
-        let p = Snapshot::read(None, Page::Processes, None, true);
+        let p = Snapshot::read(None, Page::Processes, None, true, None);
         assert!(
             p.memory.total > 0
                 && !p.cpus.is_empty()
@@ -345,16 +351,15 @@ mod tests {
 #[ignore = "release timing sample"]
 fn monitor_cost() {
     let mut previous = Snapshot::default();
-    for page in [
-        Page::Processes,
-        Page::Performance,
-        Page::Network,
-        Page::Storage,
-    ] {
+    for page in [Page::Processes, Page::Performance, Page::Network] {
         let mut times = vec![];
         for i in 0..17 {
             let start = Instant::now();
-            previous = Snapshot::read(Some(&previous), page, None, i == 0);
+            let mut next = Snapshot::read(Some(&previous), page, None, i == 0, None);
+            if page == Page::Processes {
+                next.gpu_processes(Some(&previous));
+            }
+            previous = next;
             if page == Page::Processes {
                 std::hint::black_box(arrange(
                     &previous,

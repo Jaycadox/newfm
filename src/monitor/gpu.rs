@@ -122,6 +122,18 @@ impl Report {
 }
 
 impl Snapshot {
+    // DRM time counters need two observations. Reserve the columns as
+    // soon as we see an engine so the first live rate doesn't move the list.
+    pub fn gpu_columns(&self) -> (bool, bool) {
+        let Some(report) = &self.graphics else {
+            return (false, false);
+        };
+        (
+            report.engines.values().any(|v| !v.is_empty())
+                || report.usage.values().any(|v| v.busy.is_some()),
+            report.usage.values().any(|v| v.vram.is_some()),
+        )
+    }
     pub fn gpu_processes(&mut self, last: Option<&Self>) {
         let mut report = Report::default();
         self.gpus = hardware::devices(Some(&mut report));
@@ -188,7 +200,7 @@ mod tests {
         let mut prev = Snapshot::default();
         let mut times = vec![];
         for _ in 0..9 {
-            let mut next = Snapshot::read(Some(&prev), Page::Processes, None, false);
+            let mut next = Snapshot::read(Some(&prev), Page::Processes, None, false, None);
             let start = Instant::now();
             next.gpu_processes(Some(&prev));
             times.push(start.elapsed());

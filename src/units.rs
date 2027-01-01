@@ -109,6 +109,7 @@ impl Unit {
 }
 #[derive(Default)]
 pub struct Detail {
+    pub process: Option<crate::monitor::Identity>,
     pub pid: Option<u32>,
     pub file: Option<PathBuf>,
     pub related: Vec<PathBuf>,
@@ -177,7 +178,7 @@ fn valid(s: &str) -> bool {
             && system::safe_name(&format!("u{v}"))
     })
 }
-fn service_name(s: &str) -> bool {
+pub(crate) fn service_name(s: &str) -> bool {
     s.ends_with(".service") && valid(s)
 }
 fn merge_systemd(data: &str, files: &str) -> Result<Vec<Unit>> {
@@ -643,6 +644,10 @@ pub fn detail(u: &Unit, logs: bool) -> Result<Detail> {
             }
         }
     }
+    d.process = d
+        .pid
+        .and_then(crate::monitor::service_process)
+        .map(|p| p.id);
     Ok(d)
 }
 pub fn actions(u: &Unit) -> Vec<Action> {

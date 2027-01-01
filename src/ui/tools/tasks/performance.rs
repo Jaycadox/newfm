@@ -1,6 +1,9 @@
 use super::*;
+mod dashboard;
+mod facts;
 mod plot;
 use crate::monitor::{Pressure, Traffic};
+pub(super) use dashboard::Focus;
 use plot::Metric;
 use std::collections::BTreeMap;
 const MAX: usize = 90;
@@ -8,6 +11,12 @@ const CPU: u32 = 0x5aacf0;
 const MEM: u32 = 0xbb87ec;
 const IO: u32 = 0x50bf93;
 const NET: u32 = 0xe2a251;
+struct GpuPoint {
+    id: u32,
+    busy: Option<f32>,
+    used: Option<(u64, u64)>,
+    watts: Option<f32>,
+}
 struct Tick {
     at: Instant,
     cpu: (f32, f32),
@@ -16,7 +25,8 @@ struct Tick {
     memory: f32,
     disks: Rates,
     net: Rates,
-    gpu: Vec<(u32, f32)>,
+    gpu: Vec<GpuPoint>,
+    watts: Option<f32>,
     disk_total: [u64; 2],
     net_total: [u64; 2],
 }
@@ -37,6 +47,9 @@ fn rates<'a>(values: impl Iterator<Item = (&'a String, &'a Traffic)>) -> (Rates,
     (series, total)
 }
 impl Tick {
+    fn gpu(&self, num: u32) -> Option<&GpuPoint> {
+        self.gpu.iter().find(|p| p.id == num)
+    }
     fn core(&self, at: usize, number: u32) -> Option<(f32, f32)> {
         let item = self.cores.get(at).filter(|p| p.0 == number).or_else(|| {
             self.cores
@@ -72,10 +85,16 @@ impl History {
             net_total,
             disks,
             net,
+            watts: s.power.watts,
             gpu: s
                 .gpus
                 .iter()
-                .filter_map(|g| Some((g.card, g.percent?)))
+                .map(|g| GpuPoint {
+                    id: g.card,
+                    busy: g.percent,
+                    used: (g.vram > 0).then_some((g.used, g.vram)),
+                    watts: g.power,
+                })
                 .collect(),
         })
     }
@@ -98,25 +117,41 @@ impl History {
         points.reverse();
         plot::series(caption, detail, color, height, metric, points)
     }
-    pub(super) fn io(&self, name: &str, busy: Option<f32>, t: &Traffic) -> Div {
-        let disk = busy.is_some();
-        let label = busy
-            .map(|busy| format!("/dev/{name}  ·  {busy:.0}% busy"))
-            .unwrap_or_else(|| name.to_string());
-        self.chart(
-            label,
-            format!("↓ {}/s  ↑ {}/s", bytes(t.rx), bytes(t.tx)),
-            if disk { IO } else { NET },
-            72.,
-            Metric::Throughput,
-            |p| {
-                let v = if disk {
-                    p.disks.get(name)
-                } else {
-                    p.net.get(name)
-                };
-                v.copied()
+    fn power_chart(
+        &self,
+        caption: String,
+        detail: String,
+        color: u32,
+        height: f32,
+        card: Option<u32>,
+    ) -> Div {
+        let mut power = Vec::with_capacity(self.0.len());
+        let mut points = Vec::with_capacity(self.0.len());
+        for t in self.0.iter().rev() {
+            if let Some(id) = card {
+                let Some(g) = t.gpu(id) else { break };
+                let Some(busy) = g.busy else { break };
+                points.push((t.at, (busy, 0.)));
+                power.push(g.watts);
+            } else {
+                points.push((t.at, t.cpu));
+                power.push(t.watts);
+            }
+        }
+        power.reverse();
+        points.reverse();
+        plot::series_power(
+            caption,
+            detail,
+            color,
+            height,
+            if card.is_some() {
+                Metric::Percent
+            } else {
+                Metric::Cpu
             },
+            points,
+            power,
         )
     }
 }
@@ -130,20 +165,6 @@ fn rows(n: usize, available: usize) -> impl Iterator<Item = usize> {
         .find(|&cols| n.is_multiple_of(cols))
         .map_or_else(|| n.div_ceil(max), |cols| n / cols);
     (0..lines).map(move |i| n / lines + usize::from(i < n % lines))
-}
-pub(super) fn grid(items: Vec<Div>, count: usize) -> Div {
-    let mut wrap = col().gap_2().flex_shrink_0();
-    let mut it = items.into_iter();
-    for n in rows(it.len(), count) {
-        wrap = wrap.child(
-            row()
-                .gap_2()
-                .items_start()
-                .flex_shrink_0()
-                .children(it.by_ref().take(n)),
-        );
-    }
-    wrap
 }
 #[::core::prelude::v1::test]
 fn layouts_cover_all_logical_cpus_without_empty_cells() {
@@ -161,7 +182,7 @@ fn layouts_cover_all_logical_cpus_without_empty_cells() {
     }
 }
 impl Browser {
-    pub(super) fn task_overview(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn task_overview(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let hist = &self.tools.tasks.history;
         let mut charts = Vec::with_capacity(4);
         let Some(last) = hist.0.back() else {
@@ -174,40 +195,41 @@ impl Browser {
                 format!("{}/s", bytes(n[0].saturating_add(n[1])))
             }
         };
-        let mut add = |key: &'static str, target: View, content: Div| {
+        let mut add = |key: &'static str, target: Option<Focus>, content: Div| {
             let tile = content
                 .id(key)
                 .cursor_pointer()
                 .px_1()
                 .hover(|d| d.bg(rgb(palette().hover)))
                 .on_click(cx.listener(move |s, _, w, cx| {
-                    s.task_page(target, w, cx);
-                    if key == "history-ram" {
-                        s.set_tool_input(Tasks, "memory".into(), w, cx);
+                    s.task_page(View::Performance, w, cx);
+                    if let Some(f) = target.clone() {
+                        s.tools.tasks.metric = Some(f);
+                        s.tools.tasks.specs = true;
                     }
                 }));
             charts.push(tile);
         };
         add(
             "history-cpu",
-            View::Performance,
+            None,
             hist.chart(
                 "CPU".into(),
                 format!("{:.1}%", last.cpu.0),
                 CPU,
-                29.,
+                height,
                 Metric::Percent,
                 |t| (t.cpu.0, 0.),
             ),
         );
         add(
             "history-ram",
-            View::Performance,
+            Some(Focus::Memory),
             hist.chart(
                 "Memory".into(),
                 format!("{:.1}%", last.memory),
                 MEM,
-                29.,
+                height,
                 Metric::Percent,
                 |t| (t.memory, 0.),
             ),
@@ -215,221 +237,30 @@ impl Browser {
         if width >= 606. {
             add(
                 "history-disk",
-                View::Storage,
+                Some(Focus::Disk(None)),
                 hist.chart(
                     "Disk".into(),
                     label(last.disk_total),
                     IO,
-                    29.,
+                    height,
                     Metric::Throughput,
                     |t| (t.disk_total[0] as f32, t.disk_total[1] as f32),
                 ),
             );
             add(
                 "history-net",
-                View::Network,
+                Some(Focus::Network(None)),
                 hist.chart(
                     "Network".into(),
                     label(last.net_total),
                     NET,
-                    29.,
+                    height,
                     Metric::Throughput,
                     |t| (t.net_total[0] as f32, t.net_total[1] as f32),
                 ),
             );
         }
-        bar().gap_2().py_0().pb_1().children(charts)
-    }
-    pub(super) fn task_performance(&self, width: f32, q: &str, cx: &Context<Self>) -> Div {
-        let v = &self.tools.tasks;
-        let snap = &v.sample;
-        let hist = &v.history;
-        let mut root = col();
-        let cpu = snap.cpus.first().copied().unwrap_or_default();
-        let memory = snap.memory;
-        let mut top = bar()
-            .flex_wrap()
-            .child(
-                action("core-grid", "Logical CPUs", v.core_grid).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.tools.tasks.core_grid = !s.tools.tasks.core_grid;
-                        cx.notify()
-                    },
-                )),
-            )
-            .child(small(format!(
-                "Load  {}  ·  Uptime {}",
-                snap.load,
-                monitor::elapsed(snap.uptime)
-            )));
-        if let Some(speed) = snap.speeds.iter().max().filter(|&&s| s > 0) {
-            top = top.child(small(format!("  ·  Peak {speed} MHz")))
-        }
-        root = root.child(top);
-        let cols = if width >= 620. { 2 } else { 1 };
-        let mut body = col().px_3().py_2().gap_2();
-        let matches = |title: &str| title.to_lowercase().contains(q);
-        let mut charts = vec![];
-        if matches("CPU processor kernel") {
-            charts.push(hist.chart(
-                "CPU".into(),
-                format!("{:.1}%  ·  Kernel {:.1}%", cpu.busy, cpu.system),
-                CPU,
-                100.,
-                Metric::Cpu,
-                |t| t.cpu,
-            ))
-        }
-        if matches("RAM memory swap") {
-            charts.push(hist.chart(
-                "Memory".into(),
-                format!(
-                    "{} / {}  ·  {:.1}%",
-                    bytes(memory.total.saturating_sub(memory.available)),
-                    bytes(memory.total),
-                    memory.percent()
-                ),
-                MEM,
-                100.,
-                Metric::Percent,
-                |t| (t.memory, 0.),
-            ))
-        }
-        if !charts.is_empty() {
-            body = body.child(grid(charts, cols))
-        }
-        if v.core_grid {
-            let columns = ((width - 16.) / 139.).clamp(1., 16.) as usize;
-            let tile_width = (width - 16.) / columns as f32;
-            let tiles = snap
-                .cpus
-                .iter()
-                .enumerate()
-                .skip(1)
-                .filter_map(|(i, c)| {
-                    let number = c.number?;
-                    let label = format!("CPU {number}");
-                    if !matches(&label) {
-                        return None;
-                    }
-                    let detail = if tile_width >= 164.
-                        && let Some(&mhz) = snap.speeds.get(i - 1).filter(|&&v| v > 0)
-                    {
-                        format!("{:.1} GHz  ·  {:.0}%", mhz as f32 / 1000., c.busy)
-                    } else {
-                        format!("{:.0}%", c.busy)
-                    };
-                    Some(hist.chart(label, detail, CPU, 58., Metric::Cpu, |t| {
-                        t.core(i - 1, number)
-                    }))
-                })
-                .collect::<Vec<_>>();
-            if !tiles.is_empty() {
-                body = body.child(grid(tiles, columns))
-            }
-        }
-        let gpus = snap
-            .gpus
-            .iter()
-            .filter(|g| matches(&format!("GPU {}", g.name)))
-            .map(|g| {
-                let mut info = String::new();
-                if let Some(n) = g.temp {
-                    info.push_str(&format!("  ·  {n:.0} °C"))
-                }
-                if let Some(n) = g.power {
-                    info.push_str(&format!("  ·  {n:.1} W"))
-                }
-                if g.vram > 0 {
-                    info.push_str(&format!("  ·  VRAM {} / {}", bytes(g.used), bytes(g.vram)))
-                }
-                col()
-                    .flex_1()
-                    .child(
-                        hist.chart(
-                            g.name.clone(),
-                            g.percent
-                                .map(|n| format!("{n:.0}%"))
-                                .unwrap_or_else(|| "—".into()),
-                            IO,
-                            72.,
-                            Metric::Percent,
-                            |t| {
-                                t.gpu
-                                    .iter()
-                                    .find(|(id, _)| *id == g.card)
-                                    .map(|(_, v)| (*v, 0.))
-                            },
-                        ),
-                    )
-                    .child(small(info.trim_start_matches("  ·  ").to_string()))
-            })
-            .collect::<Vec<_>>();
-        if !gpus.is_empty() {
-            body = body.child(grid(gpus, cols))
-        }
-        let stalls = ["CPU", "Memory", "I/O"]
-            .iter()
-            .enumerate()
-            .filter_map(|(i, name)| {
-                let p = snap.pressure[i]?;
-                if !matches(&format!("Resource pressure PSI stalls {name}")) {
-                    return None;
-                }
-                let detail = if let Some(full) = p.full {
-                    format!("{:.2}%  ·  Full {full:.2}%", p.some)
-                } else {
-                    format!("{:.2}%", p.some)
-                };
-                Some(hist.chart(
-                    (*name).into(),
-                    detail,
-                    [CPU, MEM, IO][i],
-                    58.,
-                    Metric::Pressure,
-                    |t| t.pressure[i].map(|p| (p.some, p.full.unwrap_or_default())),
-                ))
-            })
-            .collect::<Vec<_>>();
-        if !stalls.is_empty() {
-            body = body
-                .child(section(
-                    "Resource pressure  ·  Stalled time over 10 seconds",
-                ))
-                .child(grid(stalls, if width >= 735. { 3 } else { 1 }));
-        }
-        if matches("RAM memory swap") {
-            let cells = [
-                ("Available", memory.available),
-                ("Cached", memory.cached),
-                ("Active", memory.active),
-                ("Buffers", memory.buffers),
-                ("Dirty", memory.dirty),
-                ("Slab", memory.slab),
-                ("Anonymous", memory.anon),
-                ("Swap used", memory.swap.saturating_sub(memory.swap_free)),
-                ("Swap total", memory.swap),
-            ];
-            body = body.child(section("Memory")).child(grid(
-                cells
-                    .into_iter()
-                    .map(|(title, n)| info_pair(title, bytes(n)).flex_1())
-                    .collect(),
-                ((width / 255.) as usize).clamp(1, 5),
-            ))
-        }
-        let sensors = snap
-            .sensors
-            .iter()
-            .filter(|(k, _)| matches(k))
-            .map(|(name, value)| info_pair(name.clone(), value.clone()).flex_1())
-            .collect::<Vec<_>>();
-        if !sensors.is_empty() {
-            body = body
-                .child(section("Sensors"))
-                .child(grid(sensors, ((width / 262.) as usize).clamp(1, 5)))
-        }
-        root.child(self.tool_scroll(Tasks, body, cx))
+        row().px_1().flex_shrink_0().gap_1().children(charts)
     }
 }
 
@@ -438,6 +269,7 @@ struct ProcessPoint {
     cpu: f32,
     rss: u64,
     io: Option<Traffic>,
+    graphics: monitor::GpuUse,
 }
 #[derive(Default)]
 pub(super) struct Activity {
@@ -468,14 +300,15 @@ impl Activity {
             cpu: p.cpu,
             rss: p.mem,
             io: p.io,
+            graphics: p.graphics,
         });
     }
     pub(super) fn graphs(&self, width: f32, height: f32, id: Identity) -> Div {
         let Some(last) = self.points.back().filter(|_| self.id == Some(id)) else {
             return div();
         };
-        let mut row = row().px_2().gap_3().flex_shrink_0();
-        row = row.child(plot::series(
+        let mut tiles = row().gap_2().flex_shrink_0();
+        tiles = tiles.child(plot::series(
             "CPU".into(),
             format!("{:.1}%", last.cpu),
             CPU,
@@ -483,7 +316,7 @@ impl Activity {
             Metric::Process,
             self.points.iter().map(|v| (v.at, (v.cpu, 0.))).collect(),
         ));
-        row = row.child(plot::series(
+        tiles = tiles.child(plot::series(
             "Resident".into(),
             bytes(last.rss),
             MEM,
@@ -494,31 +327,70 @@ impl Activity {
                 .map(|v| (v.at, (v.rss as f32, 0.)))
                 .collect(),
         ));
-        if let Some(io) = last.io
-            && width >= 610.
-        {
-            let detail = if width > 790. {
+        let mut stack = col().flex_shrink_0().child(tiles);
+        if let Some(io) = last.io {
+            let detail = if width > 267. {
                 format!("↓ {}  ↑ {}/s", bytes(io.rx), bytes(io.tx))
             } else {
                 format!("{}/s", bytes(io.rx.saturating_add(io.tx)))
             };
-            row = row.child(plot::series(
-                "Disk".into(),
-                detail,
-                IO,
-                height,
-                Metric::Throughput,
-                self.points
-                    .iter()
-                    .map(|v| {
-                        (
-                            v.at,
-                            v.io.map(|t| (t.rx as f32, t.tx as f32)).unwrap_or_default(),
-                        )
-                    })
-                    .collect(),
-            ));
+            stack = stack.child(
+                row().flex_shrink_0().child(plot::series(
+                    "Disk".into(),
+                    detail,
+                    IO,
+                    height,
+                    Metric::Throughput,
+                    self.points
+                        .iter()
+                        .map(|v| {
+                            (
+                                v.at,
+                                v.io.map(|t| (t.rx as f32, t.tx as f32)).unwrap_or_default(),
+                            )
+                        })
+                        .collect(),
+                )),
+            );
         }
-        row
+        if last.graphics.busy.is_some() || last.graphics.vram.is_some() {
+            let mut graphs = row().gap_2().flex_shrink_0();
+            if let Some(p) = last.graphics.busy {
+                graphs = graphs.child(plot::series(
+                    "GPU".into(),
+                    format!("{p:.1}%"),
+                    IO,
+                    height,
+                    Metric::Process,
+                    self.points
+                        .iter()
+                        .rev()
+                        .map_while(|v| Some((v.at, (v.graphics.busy?, 0.))))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect(),
+                ));
+            }
+            if let Some(mem) = last.graphics.vram {
+                graphs = graphs.child(plot::series(
+                    "VRAM".into(),
+                    bytes(mem),
+                    MEM,
+                    height,
+                    Metric::Bytes,
+                    self.points
+                        .iter()
+                        .rev()
+                        .map_while(|v| Some((v.at, (v.graphics.vram? as f32, 0.))))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect(),
+                ));
+            }
+            stack = stack.child(graphs);
+        }
+        stack
     }
 }

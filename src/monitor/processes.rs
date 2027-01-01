@@ -1,6 +1,8 @@
 use super::*;
+mod services;
 mod threads;
 use rustix::process::{self, Pid, PidfdFlags, Signal};
+pub use services::Service;
 use std::{cmp::Ordering, collections::HashSet, os::unix::fs::MetadataExt};
 pub use threads::Threads;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -20,6 +22,8 @@ pub struct Process {
     pub nice: i32,
     pub cpu: f32,
     pub graphics: GpuUse,
+    pub service: Option<Service>,
+    service_due: Option<Instant>,
     pub mem: u64,
     pub io: Option<Traffic>,
     ticks: u64,
@@ -127,12 +131,14 @@ pub fn scan(
     last: Option<&Snapshot>,
     seconds: f64,
     with_io: bool,
+    refresh: bool,
     apps: &std::sync::Arc<crate::apps::Database>,
 ) -> HashMap<u32, Process> {
     let hz = sysconf(libc::_SC_CLK_TCK, 100) as f64;
     let page = sysconf(libc::_SC_PAGESIZE, 4096);
     let mut result = HashMap::with_capacity(last.map(|s| s.processes.len()).unwrap_or(512));
     let uid = process::geteuid().as_raw();
+    let now = Instant::now();
     for pid in names("/proc")
         .filter_map(|n| n.parse::<u32>().ok())
         .take(262144)
@@ -147,6 +153,7 @@ pub fn scan(
             p.cpu = (100. * p.ticks.saturating_sub(old.ticks) as f64 / hz / seconds) as f32;
         }
         if with_io && p.mem > 0 {
+            services::sample(&mut p, old.filter(|_| !refresh), uid, now);
             p.app = if let Some(old) = old.filter(|o| {
                 o.name == p.name
                     && last.is_some_and(|s| std::sync::Arc::ptr_eq(apps, &s.applications))
@@ -175,10 +182,11 @@ pub fn scan(
     result
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum ProcessOrder {
     Name,
     Pid,
+    Unit,
     User,
     #[default]
     Cpu,
@@ -197,6 +205,7 @@ impl ProcessOrder {
         match self {
             Name => "Name",
             Pid => "PID",
+            Unit => "Service",
             User => "User",
             Cpu => "CPU",
             Memory => "Memory",
@@ -258,9 +267,14 @@ pub fn arrange(
     let q = query.to_lowercase();
     let mut pid = None;
     let mut parent = None;
+    let mut service = None;
     let terms = q
         .split_whitespace()
         .filter(|term| {
+            if let Some(name) = term.strip_prefix("service:") {
+                service = Some(name);
+                return false;
+            }
             for (prefix, slot) in [("pid:", &mut pid), ("parent:", &mut parent)] {
                 if let Some(n) = term
                     .strip_prefix(prefix)
@@ -280,13 +294,21 @@ pub fn arrange(
             if pid.is_some_and(|n| p.id.pid != n) || parent.is_some_and(|n| p.parent != n) {
                 return false;
             }
+            if service.is_some_and(|q| {
+                !p.service
+                    .as_ref()
+                    .is_some_and(|s| s.name.to_lowercase().contains(q))
+            }) {
+                return false;
+            }
             terms.is_empty() || {
                 let text = format!(
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {}",
                     p.name,
                     p.id.pid,
                     s.user(p.uid),
                     p.state_name(),
+                    p.service.as_ref().map_or("", |s| s.name.as_ref()),
                     p.app
                         .and_then(|i| s.applications.get(i))
                         .map_or("", |a| a.name.as_ref())
@@ -305,6 +327,7 @@ pub fn arrange(
             Name => p.name.cmp(&q.name),
             User => s.users.get(&p.uid).cmp(&s.users.get(&q.uid)),
             Pid => a.pid.cmp(&b.pid),
+            Unit => p.service.cmp(&q.service),
             Cpu => a.cpu.total_cmp(&b.cpu),
             Memory => a.memory.cmp(&b.memory),
             Gpu => a
@@ -402,27 +425,11 @@ pub struct Detail {
     pub id: Identity,
     pub exe: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
-    pub service: Option<(bool, String)>,
     pub started: u64,
     pub cpu_time: u64,
     pub peak: u64,
     pub swap: u64,
     pub fds: Option<usize>,
-}
-fn unit(cgroup: &str) -> Option<(bool, String)> {
-    for line in cgroup.lines() {
-        let Some((_, path)) = line.rsplit_once(':') else {
-            continue;
-        };
-        let user = path.contains("/user.slice/");
-        if let Some(s) = path
-            .rsplit('/')
-            .find(|s| s.ends_with(".service") && !s.starts_with("user@"))
-        {
-            return Some((user, s.to_string()));
-        }
-    }
-    None
 }
 pub fn detail(id: Identity) -> Result<Detail> {
     let root = PathBuf::from(format!("/proc/{}", id.pid));
@@ -435,7 +442,6 @@ pub fn detail(id: Identity) -> Result<Detail> {
             .map(|v| num(v.split_ascii_whitespace().next()) * 1024)
             .unwrap_or_default()
     };
-    let service = unit(&value(root.join("cgroup")));
     let exe = fs::read_link(root.join("exe")).ok();
     let cwd = fs::read_link(root.join("cwd")).ok();
     let fds = fs::read_dir(root.join("fd"))
@@ -447,7 +453,6 @@ pub fn detail(id: Identity) -> Result<Detail> {
         id,
         exe,
         cwd,
-        service,
         started: id.start / hz,
         cpu_time: current.ticks / hz,
         peak: kb("VmHWM:"),
@@ -519,14 +524,6 @@ mod tests {
             ),
             (33, 9, "a ) b c", 29, -4, 20, 22, 24 * 4096)
         );
-        assert_eq!(
-            unit("0::/user.slice/user-123.slice/user@123.service/app.slice/newfm.service"),
-            Some((true, "newfm.service".into()))
-        );
-        assert_eq!(
-            unit("0::/system.slice/sshd.service"),
-            Some((false, "sshd.service".into()))
-        )
     }
     #[test]
     fn grouping_and_sorting() {
@@ -538,10 +535,28 @@ mod tests {
                     id: Identity { pid, start: 100 },
                     parent,
                     name: name.into(),
+                    service: (pid == 2)
+                        .then(|| Service::new(crate::units::Manager::User, "pipewire.service")),
                     mem,
                     ..Default::default()
                 },
             );
+        }
+        for q in [
+            "service:",
+            "service:PipeWire",
+            "pipewire",
+            "app service:pipewire",
+        ] {
+            let found = arrange(
+                &s,
+                q,
+                Grouping::Flat,
+                ProcessOrder::Unit,
+                false,
+                &HashSet::new(),
+            );
+            assert_eq!((found.len(), found[0].pid), (1, 2));
         }
         let rows = |g| arrange(&s, "", g, ProcessOrder::Memory, true, &HashSet::new());
         let apps = rows(Grouping::Apps);

@@ -1517,6 +1517,14 @@ impl Browser {
     }
     pub(super) fn layout_events(&self, root: Div, cx: &Context<Self>) -> Div {
         root.on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+            if s.size_tasks(
+                e.position,
+                e.pressed_button == Some(MouseButton::Left),
+                w,
+                cx,
+            ) {
+                return;
+            }
             if e.pressed_button != Some(MouseButton::Left) {
                 if s.workspace.moving.take().is_some_and(|m| m.2) {
                     cx.notify()
@@ -1549,6 +1557,9 @@ impl Browser {
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|s, e: &MouseUpEvent, w, cx| {
+                if s.size_tasks(e.position, false, w, cx) {
+                    return;
+                }
                 s.workspace.sizing = None;
                 if let Some((item, _, true)) = s.workspace.moving.take() {
                     let id = w.window_handle().window_id();
