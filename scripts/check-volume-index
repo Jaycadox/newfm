@@ -1,0 +1,139 @@
+# Use only a throwaway ui-test volume beneath the declared synthetic root.
+(
+root=$(mktemp -d "$PWD/mount-test.XXXXXXXX")
+export HOME=$root/home XDG_CACHE_HOME=$root/cache XDG_CONFIG_HOME=$root/config XDG_DATA_HOME=$root/share
+export NEWFM_TEST_MOUNT="$HOME/Network" NEWFM_INDEX_ROOT=@home NEWFM_TIMING=1
+mkdir -p "$NEWFM_TEST_MOUNT" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
+echo '{"setup_dismissed":true,"system_index":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+python - "$NEWFM_TEST_MOUNT" <<'PY_MOUNT'
+from pathlib import Path
+import sys
+share=Path(sys.argv[1])
+for n in range(100):
+    d=share/('Directory%03d'%n)
+    d.mkdir()
+    for i in range(180):
+        (d/f'data{i}.log').touch()
+(share/'Directory099'/'MountNeedle.txt').write_text('index fixture')
+PY_MOUNT
+start_ui(){
+    "$app" "$HOME" >>manual-menu.log 2>&1 &
+    pid=$!
+    sleep .8
+}
+trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$root"' EXIT
+menu_open(){
+    move_cursor 328 84
+    echo '328 84 5' >&3
+    sleep .12
+    echo '328 84 4' >&3
+    sleep .3
+}
+mount_keys(){ wtype -k Shift_L -s 100 "$@" -s 310; }
+start_ui
+grim mount-base.png
+menu_open
+grim mount-start.png
+cache=$XDG_CACHE_HOME/newfm/catalog
+wait_phase(){
+    for _ in {1..200}; do
+        if grep -q "\"phase\":\"$1\"" "$cache"/volume-*.json 2>/dev/null; then return; fi
+        sleep .08
+    done
+    cat "$cache"/volume-*.json manual-menu.log
+    exit 1
+}
+quit_ui(){ kill "$pid"; wait "$pid" || true; }
+count(){ python -c 'import sys,json;print(json.load(open(sys.argv[1]))["stats"]["items"])' "$cache"/volume-*.json; }
+click_at 430 307
+wait_phase Reading
+sleep 1.3
+grim mount-running.png
+click_at 536 523
+wait_phase Paused
+sleep .5
+grim mount-paused.png
+paused=$(count)
+test "$paused" -gt 0
+quit_ui
+start_ui
+menu_open
+grim mount-resume.png
+test "$(count)" = "$paused"
+click_at 532 523
+wait_phase Reading
+sleep .9
+test "$(count)" -gt "$paused"
+quit_ui
+before=$(count)
+sleep .8
+test "$(count)" -gt "$before"
+# Interrupt the specific fixture worker. Never touch any other NewFM process.
+key=$(basename "$cache"/volume-*.json .json | cut -d- -f2)
+python - "$key" <<'PY_CRASH'
+import os,sys,signal,subprocess
+key=sys.argv[1]
+for line in subprocess.check_output(['ps','-u',str(os.getuid()),'-o','pid=,args='],text=True).splitlines():
+    fields=line.strip().split()
+    if fields[-2:]==['--newfm-index-volume',key] and len(fields)==4:
+        os.kill(int(fields[0]),signal.SIGKILL)
+        break
+else: raise AssertionError("worker missing")
+PY_CRASH
+mv "$NEWFM_TEST_MOUNT" "$root/unplugged"
+mkdir "$NEWFM_TEST_MOUNT"
+touch "$NEWFM_TEST_MOUNT/other"
+start_ui
+wait_phase Waiting
+test ! -e "$cache/volume-$key.zst"
+quit_ui
+mv "$NEWFM_TEST_MOUNT" "$root/other-volume"
+mv "$root/unplugged" "$NEWFM_TEST_MOUNT"
+start_ui
+mount_keys -M ctrl -M shift -k f -m shift -m ctrl -s 300 -d 12 'MountNeedle'
+wait_phase Ready
+sleep .8
+grim mount-search.png
+test "$(count)" = 18101
+test -f "$cache/volume-$key.zst"
+test ! -f "$cache/volume-$key.db"
+test "$(stat -c %a "$cache/volume-$key.zst")" = 600
+mount_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$NEWFM_TEST_MOUNT/Directory099/MountNeedle.txt"
+touch "$NEWFM_TEST_MOUNT/Directory099/MountNeedle-not-indexed.txt"
+mount_keys -M ctrl -k w -m ctrl
+menu_open
+grim mount-ready.png
+mount_keys -d 10 'disk usage' -s 150 -k Return
+sleep .4
+grim mount-usage.png
+mount_keys -M ctrl -M shift -k c -m shift -m ctrl
+[[ $(wl-paste -n) = "$NEWFM_TEST_MOUNT/"* ]]
+mount_keys -M ctrl -k w -m ctrl
+menu_open
+click_at 430 307
+wait_phase Reading
+sleep .7
+click_at 591 523
+wait_phase Stopped
+grim mount-stopped.png
+test ! -f "$cache/volume-$key.db"
+test -f "$cache/volume-$key.zst"
+quit_ui
+start_ui
+mount_keys -M ctrl -M shift -k f -m shift -m ctrl -s 300 -d 10 'MountNeedle'
+sleep .4
+grim mount-reopen.png
+mount_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$NEWFM_TEST_MOUNT/Directory099/MountNeedle.txt"
+mount_keys -M ctrl -k w -m ctrl
+menu_open
+grim mount-remove.png
+test "$(count)" = 18101
+click_at 507 523
+sleep .4
+test ! -f "$cache/volume-$key.zst"
+test ! -f "$cache/volume-$key.json"
+test -f "$NEWFM_TEST_MOUNT/Directory099/MountNeedle.txt"
+cat manual-menu.log
+)

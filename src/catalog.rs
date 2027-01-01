@@ -41,6 +41,7 @@ mod changes;
 mod column;
 mod enumerate;
 mod journal;
+pub mod manual;
 mod mounts;
 mod overlay;
 use overlay::Overlay;
@@ -121,6 +122,7 @@ pub struct Catalog {
     postings: std::sync::OnceLock<query::Postings>,
     rows: Column<Record>,
     overlay: Option<Overlay>,
+    volumes: Vec<(manual::Target, std::ops::Range<usize>)>,
     names: Column<u8>,
     large: Vec<(u64, u64)>,
     pub skipped: usize,
@@ -207,8 +209,9 @@ impl Catalog {
         if disk { d } else { s }
     }
     pub fn memory(&self) -> usize {
-        self.overlay.as_ref().map_or(0, |o| o.base.memory())
-            + self.names.capacity()
+        self.overlay.as_ref().map_or(0, |o| {
+            o.base.memory() + o.sources.iter().map(|c| c.memory()).sum::<usize>()
+        }) + self.names.capacity()
             + self.rows.capacity() * std::mem::size_of::<Record>()
             + self.large.capacity() * std::mem::size_of::<(u64, u64)>()
     }
@@ -232,6 +235,9 @@ impl Catalog {
         id: u32,
         size: u64,
     ) -> Option<(fs::File, fs::Metadata)> {
+        if self.on_manual_volume(id as usize) {
+            return None;
+        }
         let path = self.path(id as usize);
         let relative = path.strip_prefix(&self.root).ok()?;
         let fd = self
@@ -294,13 +300,12 @@ impl Catalog {
             .map(|&id| {
                 ensure!(live(), "Cancelled");
                 let path = self.path(id as usize);
-                let entry =
-                    Self::resolve_in(&self.root, &dir, path, &self.mounts).with_context(|| {
-                        format!(
-                            "Could not resolve {}",
-                            self.name(id as usize).to_string_lossy()
-                        )
-                    })?;
+                let entry = self.resolve_under(&dir, path).with_context(|| {
+                    format!(
+                        "Could not resolve {}",
+                        self.name(id as usize).to_string_lossy()
+                    )
+                })?;
                 ensure!(
                     entry.dir == self.record(id as usize).dir(),
                     "Item changed · {}",
@@ -386,6 +391,17 @@ impl Scan<'_> {
             };
             let name = entry.file_name();
             if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            #[cfg(feature = "ui-test")]
+            if let Some(p) = std::env::var_os("NEWFM_TEST_MOUNT")
+                && Path::new(&p).file_name() == Some(OsStr::from_bytes(name.to_bytes()))
+                && self
+                    .data
+                    .path(parent)
+                    .join(OsStr::from_bytes(name.to_bytes()))
+                    == Path::new(&p)
+            {
                 continue;
             }
             // Resolve the directory with NO_XDEV *before* stat, even for bind
@@ -545,6 +561,7 @@ impl Maintenance {
             return;
         }
         self.last = Some(Instant::now());
+        manual::restore();
         if !enabled() || !cache::available() {
             self.watcher = None;
             return;

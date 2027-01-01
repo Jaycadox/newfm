@@ -12,6 +12,7 @@ mod folder_icon;
 use folder_icon::{folder, place_icon};
 mod dock;
 pub(crate) mod drag;
+mod mount_index;
 pub(crate) mod property_panel;
 mod setup;
 mod specimen;
@@ -4791,13 +4792,15 @@ impl Browser {
         let active = self.highlight;
         let entity = cx.weak_entity();
         let color = self.accent();
+        let progress = self.index_progress(cx);
+        let foot = if progress.is_some() { units(76.) } else { 0. };
         let height = (n.max(1) as f32 * units(28.))
-            .min(f32::from(content_bounds(w).size.height) - units(65.));
+            .min((f32::from(content_bounds(w).size.height) - units(65.) - foot).max(0.));
         let x = f32::from(pos.x)
             .min(f32::from(content_bounds(w).size.width) - units(299.))
             .max(0.);
         let y = f32::from(pos.y)
-            .min(f32::from(content_bounds(w).size.height) - height - units(52.))
+            .min(f32::from(content_bounds(w).size.height) - height - units(52.) - foot)
             .max(0.);
         let mut body = col()
             .absolute()
@@ -4869,7 +4872,7 @@ impl Browser {
                 cx,
             )));
         }
-        effects::overlay(div().absolute().inset_0().occlude(), 0).child(body)
+        effects::overlay(div().absolute().inset_0().occlude(), 0).child(body.children(progress))
     }
 }
 
@@ -6537,6 +6540,25 @@ impl Browser {
                 v.capacity()
             )
         };
+        let indexing = v
+            .index_target
+            .as_deref()
+            .and_then(|t| self.mount_jobs.iter().find(|j| j.target.key == t.key))
+            .filter(|j| j.phase.running() || j.phase == catalog::manual::Phase::Paused);
+        let caption = if let Some(job) = indexing {
+            format!(
+                "{}\n{} · {} items",
+                caption,
+                if job.phase == catalog::manual::Phase::Paused {
+                    "Index paused"
+                } else {
+                    "Indexing"
+                },
+                job.stats.items
+            )
+        } else {
+            caption
+        };
         let active = !side && idx == self.highlight;
         let fg = if active { 0xe1f4fd } else { palette().soft };
         let info = div()
@@ -6600,7 +6622,25 @@ impl Browser {
                 row()
                     .flex_shrink_0()
                     .when(side, |d| d.mr_1())
-                    .child(volume_icon(v, if side { 19. } else { 16. })),
+                    .relative()
+                    .child(volume_icon(v, if side { 19. } else { 16. }))
+                    .when_some(indexing, |d, job| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(dp(-2.))
+                                .bottom(dp(-1.))
+                                .size(dp(7.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(palette().side))
+                                .bg(rgb(if job.phase == catalog::manual::Phase::Paused {
+                                    0xe5a752
+                                } else {
+                                    self.accent()
+                                })),
+                        )
+                    }),
             )
             .child(info)
             .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {

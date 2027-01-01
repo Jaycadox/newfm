@@ -69,6 +69,7 @@ commands! {
  BootMedia,"Boot media","usb-flash-drive","";
  MountVolume,"Mount","plus","";
  UnmountVolume,"Unmount","eject","";
+ IndexVolume,"One-time index","search","";
  CopyDevicePath,"Copy device path","copy","";
 
  OpenTab,"Open in new tab","plus","";
@@ -117,6 +118,8 @@ pub struct PickerPage {
 
 struct VolumeActions {
     volume: storage::Volume,
+    index_pending: bool,
+    index_error: String,
     device: Option<flash::Device>,
     ticket: Arc<()>,
 }
@@ -155,7 +158,94 @@ impl Browser {
             _ => None,
         }
     }
+    pub fn menu_index(
+        &self,
+    ) -> Option<(
+        &catalog::manual::Target,
+        Option<&catalog::manual::Job>,
+        bool,
+        &str,
+    )> {
+        let v = self.context_menu.as_ref()?.volume.as_ref()?;
+        let target = v.volume.index_target.as_deref()?;
+        let job = self.mount_jobs.iter().find(|j| j.target.key == target.key);
+        Some((target, job, v.index_pending, &v.index_error))
+    }
+    pub fn index_control(&mut self, cmd: catalog::manual::Control, cx: &mut Context<Self>) {
+        let Some(v) = self.context_menu.as_mut().and_then(|m| m.volume.as_mut()) else {
+            return;
+        };
+        let Some(target) = v.volume.index_target.as_deref().cloned() else {
+            return;
+        };
+        if v.index_pending {
+            return;
+        }
+        v.index_pending = true;
+        v.index_error.clear();
+        let ticket = Arc::downgrade(&v.ticket);
+        let refresh = self.storage_refresh.clone();
+        let key = target.key.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = catalog::manual::control(target, cmd);
+            let _ = refresh.send(storage::Request::Indexes);
+            result
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |s, cx| {
+                if let Some(v) = s.context_menu.as_mut().and_then(|m| m.volume.as_mut())
+                    && ticket.ptr_eq(&Arc::downgrade(&v.ticket))
+                {
+                    v.index_pending = false;
+                    if let Err(e) = &result {
+                        v.index_error = format!("{e:#}");
+                    }
+                }
+                if let Ok(job) = result {
+                    let old = s.mount_jobs.clone();
+                    let jobs = Arc::make_mut(&mut s.mount_jobs);
+                    jobs.retain(|j| j.target.key != key);
+                    if let Some(job) = job {
+                        jobs.push(job);
+                    }
+                    jobs.sort_by(|a, b| {
+                        a.target
+                            .root
+                            .cmp(&b.target.root)
+                            .then_with(|| a.target.key.cmp(&b.target.key))
+                    });
+                    if !catalog::manual::publications(&old).eq(catalog::manual::publications(jobs))
+                    {
+                        s.refresh_mount_indexes(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     pub fn action_name(&self, cmd: Cmd) -> &'static str {
+        if cmd == UnmountVolume
+            && self
+                .menu_index()
+                .is_some_and(|(_, j, _, _)| j.is_some_and(|j| j.phase.running()))
+        {
+            return "Pause index and unmount";
+        }
+        if cmd == IndexVolume
+            && let Some((_, Some(j), _, _)) = self.menu_index()
+        {
+            use catalog::manual::Phase::*;
+            return match j.phase {
+                Paused | Failed => "Resume indexing",
+                Stopping => "Stopping…",
+                Ready => "Refresh one-time index",
+                Stopped => cmd.name(),
+                _ => "Pause indexing",
+            };
+        }
         if cmd == CopyPath
             && self
                 .context_menu
@@ -238,6 +328,7 @@ impl Browser {
                 MountVolume,
                 UnmountVolume,
                 DiskUsage,
+                IndexVolume,
                 ShellHere,
                 Pin,
                 CopyPath,
@@ -321,7 +412,9 @@ impl Browser {
             })
             .filter(|&&a| match a {
                 Palette => false,
-                MountVolume | UnmountVolume | CopyDevicePath => self.context_menu.is_some(),
+                MountVolume | UnmountVolume | CopyDevicePath | IndexVolume => {
+                    self.context_menu.is_some()
+                }
                 WithTerminal | WithoutTerminal => {
                     self.available(a)
                         && self.context_menu.as_ref().is_none_or(|menu| {
@@ -374,6 +467,8 @@ impl Browser {
             terminal: self.settings.program_terminal,
             volume: Some(Box::new(VolumeActions {
                 volume,
+                index_pending: false,
+                index_error: String::new(),
                 device: None,
                 ticket,
             })),
@@ -445,6 +540,20 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(path) = folder.as_ref().or_else(|| {
+            (self.tab().selection.len() == 1)
+                .then(|| self.tab().inspected())
+                .flatten()
+                .filter(|e| e.dir)
+                .map(|e| &e.path)
+        }) && let Some(v) = self
+            .mounts
+            .get(path)
+            .filter(|v| v.application.is_none() && v.index_target.is_some())
+        {
+            self.volume_context(position, v.clone(), w, cx);
+            return;
+        }
         let executable = (folder.is_none() && self.available(WithTerminal))
             .then(|| self.tab().inspected().unwrap().path.clone());
         self.context_menu = Some(ActionMenu {
@@ -887,6 +996,19 @@ impl Browser {
         }
     }
     fn dispatch_command(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
+        if a == IndexVolume {
+            use catalog::manual::{Control, Phase};
+            if let Some((_, state, false, _)) = self.menu_index() {
+                let cmd = match state.map(|j| j.phase) {
+                    Some(Phase::Paused | Phase::Failed) => Control::Resume,
+                    Some(Phase::Stopping) => return,
+                    Some(p) if p.running() => Control::Pause,
+                    _ => Control::Start,
+                };
+                self.index_control(cmd, cx);
+            }
+            return;
+        }
         if self.code.is_some() && matches!(a, Info | PinPreview | EditImage) {
             self.workspace.select(Item::Preview);
             cx.notify();
@@ -1928,6 +2050,10 @@ impl Cmd {
                 "Flash a disk image, ISO or Windows installer to a USB drive, SD card or blank disc.",
             ),
             MountVolume => ("Storage", "Mount this volume."),
+            IndexVolume => (
+                "Storage",
+                "One-time index for System search and Disk usage.",
+            ),
             UnmountVolume => ("Storage", "Flush pending writes and unmount this volume."),
             CopyDevicePath => ("Storage", "Copy this volume’s device path."),
             PackageManager => (
@@ -2107,6 +2233,7 @@ impl Browser {
                 BootMedia => v.device.is_some(),
                 MountVolume => v.volume.mountable(),
                 UnmountVolume => v.volume.detachable(),
+                IndexVolume => v.volume.index_target.is_some(),
                 CopyDevicePath => !v.volume.device.is_empty(),
                 Paste => v.volume.path.is_some() && self.clipboard.is_some(),
                 _ => v.volume.path.is_some(),
@@ -2134,7 +2261,7 @@ impl Browser {
                     .is_some_and(|m| m.folder.is_some())
                     || (n <= 1 && !inside && t.path != recycle::place())
             }
-            MountVolume | UnmountVolume | CopyDevicePath => false,
+            MountVolume | UnmountVolume | CopyDevicePath | IndexVolume => false,
             DeleteNow => n > 0 && !inside,
             RestoreTrash => n > 0 && t.path == recycle::place(),
             ClearTrash => self

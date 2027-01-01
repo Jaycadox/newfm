@@ -120,7 +120,10 @@ impl Catalog {
                 let id = ids[at] as usize;
                 let disk = self.bytes(id, true);
                 // Very sparse disk images can span terabytes of holes.
-                if !self.record(id).linked() && disk > 0 && (size < 64 << 20 || disk >= size / 128)
+                if !self.on_manual_volume(id)
+                    && !self.record(id).linked()
+                    && disk > 0
+                    && (size < 64 << 20 || disk >= size / 128)
                 {
                     ids[keep] = id as u32;
                     keep += 1;

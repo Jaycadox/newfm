@@ -9,28 +9,51 @@ struct Span {
     first: usize,
     end: usize,
     source: usize,
+    origin: usize,
     parent: usize,
     cumulative: usize,
 }
 pub(super) struct Overlay {
     pub base: Arc<Catalog>,
+    pub sources: Vec<Arc<Catalog>>,
     spans: Vec<Span>,
     reused: usize,
 }
 impl Overlay {
     pub fn new(base: Arc<Catalog>) -> Self {
-        debug_assert!(base.overlay.is_none());
         Self {
             base,
+            sources: vec![],
             spans: vec![],
             reused: 0,
         }
     }
     pub fn borrow(&mut self, at: usize, source: usize, n: usize, parent: usize) -> Result<()> {
+        self.from_tree(0, at, source, n, parent)
+    }
+    fn origin(&self, span: Span) -> &Catalog {
+        if span.origin == 0 {
+            &self.base
+        } else {
+            &self.sources[span.origin - 1]
+        }
+    }
+    pub fn from_tree(
+        &mut self,
+        origin: usize,
+        at: usize,
+        source: usize,
+        n: usize,
+        parent: usize,
+    ) -> Result<()> {
+        if n == 0 {
+            return Ok(());
+        }
         ensure!(at + n <= MAX_ROWS);
         self.reused += n;
         if let Some(last) = self.spans.last_mut()
             && last.end == at
+            && last.origin == origin
             && last.source + last.end - last.first == source
             && parent == last.parent
         {
@@ -41,6 +64,7 @@ impl Overlay {
                 first: at,
                 end: at + n,
                 source,
+                origin,
                 parent,
                 cumulative: self.reused,
             });
@@ -71,11 +95,16 @@ impl Catalog {
     pub(super) fn run(&self, id: usize) -> (&Self, usize, usize) {
         if let Some(o) = &self.overlay {
             let (s, offset, end) = o.locate(id);
-            (
-                if s.is_some() { &o.base } else { self },
-                offset,
-                end.min(self.len()),
-            )
+            if let Some(span) = s {
+                let tree = o.origin(span);
+                if tree.overlay.is_some() {
+                    let (source, raw, limit) = tree.run(offset);
+                    return (source, raw, end.min(id + limit - offset));
+                }
+                (tree, offset, end)
+            } else {
+                (self, offset, end.min(self.len()))
+            }
         } else {
             (self, id, self.rows.len())
         }
@@ -95,7 +124,7 @@ impl Catalog {
         };
         let (s, offset, _) = o.locate(id);
         let Some(s) = s else { return self.rows[offset] };
-        let mut row = o.base.rows[offset];
+        let mut row = o.origin(s).record(offset);
         let p = row.parent_id() as usize;
         let parent = if p < s.source {
             s.parent
@@ -121,9 +150,9 @@ impl Catalog {
                 o.spans
                     .iter()
                     .map(|s| {
-                        o.base.rows[s.source..s.source + s.end - s.first]
-                            .iter()
-                            .filter(|r| r.dir())
+                        let tree = o.origin(*s);
+                        (s.source..s.source + s.end - s.first)
+                            .filter(|&i| tree.record(i).dir())
                             .count()
                     })
                     .sum()

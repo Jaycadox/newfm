@@ -629,6 +629,7 @@ source scripts/check-tool-launch
 source scripts/check-catalog
 source scripts/check-catalog-live
 source scripts/check-catalog-service
+source scripts/check-volume-index
 source scripts/check-search-actions
 source scripts/check-search-selection
 source scripts/check-contents

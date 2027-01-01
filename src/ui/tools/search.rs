@@ -57,6 +57,25 @@ fn items(n: usize) -> String {
     }
 }
 impl Browser {
+    // A finished or removed snapshot changes only the view. Keep the exact
+    // live SSD subscription, search text, scope, selection and local rows.
+    pub(crate) fn refresh_mount_indexes(&mut self, cx: &mut Context<Self>) {
+        let system = catalog::system_root();
+        for k in [Search, Usage] {
+            let Some(r) = self.tools.pages.get_mut(&k).map(|p| &mut p.report) else {
+                continue;
+            };
+            if r.root != system {
+                continue;
+            }
+            if let Some(index) = r.next.as_ref().or(r.index.as_ref()) {
+                r.next = Some(index.system_tree());
+                if r.duplicates.is_none() && !r.content_snapshot() {
+                    self.query_index(k, cx);
+                }
+            }
+        }
+    }
     pub(super) fn scan_index(
         &mut self,
         k: Kind,
@@ -292,12 +311,9 @@ impl Browser {
                             match &availability {
                                 Ok(change) => {
                                     r.coverage = Some((change.watched, change.directories));
-                                    if !r
-                                        .next
-                                        .as_ref()
-                                        .or(r.index.as_ref())
-                                        .is_some_and(|old| Arc::ptr_eq(old, &change.index))
-                                    {
+                                    if !r.next.as_ref().or(r.index.as_ref()).is_some_and(|old| {
+                                        Arc::ptr_eq(&old.system_tree(), &change.index)
+                                    }) {
                                         r.next = Some(change.index.clone());
                                         if r.duplicates.is_none() && !r.content_snapshot() {
                                             s.query_index(key, cx);
@@ -353,6 +369,9 @@ impl Browser {
         let Some(index) = r.next.clone().or_else(|| r.index.clone()) else {
             return;
         };
+        let mounts =
+            (r.next.is_some() && !self.mount_jobs.is_empty() && r.root == catalog::system_root())
+                .then(|| self.mount_jobs.clone());
         let mut q = r.q.clone();
         let requested = r.requested.clone();
         let parent = if r.next.is_some() && q.parent != 0 {
@@ -379,6 +398,14 @@ impl Browser {
             let (data, areas, index, parent, selection, marks, time, missing, content_bytes) = cx
                 .background_executor()
                 .spawn(async move {
+                    let index = if let Some(mounts) = mounts {
+                        let base = index.system_tree();
+                        catalog::manual::Library::open(&mounts)
+                            .combine(base.clone())
+                            .unwrap_or(base)
+                    } else {
+                        index
+                    };
                     if let Some(path) = requested {
                         let Some(id) = index.locate(&path).filter(|&i| index.record(i).dir())
                         else {

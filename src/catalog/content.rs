@@ -105,6 +105,9 @@ impl Catalog {
         let Some(root) = self.get(q.parent) else {
             return Default::default();
         };
+        if self.on_manual_volume(q.parent) {
+            return Default::default();
+        }
         let mut at = q.parent + 1;
         let indices = std::iter::from_fn(|| {
             while at < root.end() {
@@ -115,6 +118,10 @@ impl Catalog {
                 let row = &self.record(id);
                 at += 1;
                 if row.dir() {
+                    if self.on_manual_volume(id) {
+                        at = row.end();
+                        continue;
+                    }
                     if !caches
                         && matches!(
                             self.name(id).as_bytes(),

@@ -45,6 +45,7 @@ mod typefaces;
 mod ui;
 mod units;
 mod video;
+mod worker;
 mod xdnd;
 use commands::*;
 use files::*;
@@ -343,6 +344,7 @@ struct Browser {
     apps_collapsed: HashSet<storage::Application>,
     volumes: Vec<storage::Volume>,
     mounts: storage::Mounts,
+    mount_jobs: Arc<Vec<catalog::manual::Job>>,
     storage_refresh: std::sync::mpsc::Sender<storage::Request>,
     storage_note: String,
     archives: ui::archive_panel::State,
@@ -707,6 +709,7 @@ impl Browser {
             apps_collapsed: HashSet::new(),
             volumes: vec![],
             mounts: Default::default(),
+            mount_jobs: Arc::default(),
             storage_refresh: sidebar.refresh.clone(),
             storage_note: String::new(),
             archives: Default::default(),
@@ -1276,6 +1279,17 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--newfm-index-volume")
+    {
+        let key = std::env::args_os().nth(2).unwrap_or_default();
+        if let Err(e) = catalog::manual::worker(&key.to_string_lossy()) {
+            eprintln!("NewFM volume index: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(mode) = std::env::args_os().nth(1)
         && matches!(
             mode.to_str(),

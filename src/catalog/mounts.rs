@@ -8,7 +8,7 @@ use rustix::{
 };
 use std::collections::HashMap;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Mounts(HashMap<PathBuf, u64>);
 
 impl Mounts {

@@ -361,6 +361,7 @@ impl Catalog {
             mounts: Mounts::detect(root),
             recents: Default::default(),
             overlay: None,
+            volumes: vec![],
             postings: Default::default(),
             skipped,
         })

@@ -87,11 +87,16 @@ impl Browser {
         } else {
             r.root.clone()
         };
+        let index = r.index.clone();
         let pos = w.mouse_position();
         let handle = w.window_handle();
-        let job = cx
-            .background_executor()
-            .spawn(async move { Catalog::resolve(&root, path) });
+        let job = cx.background_executor().spawn(async move {
+            if let Some(index) = index {
+                index.resolve_item(path)
+            } else {
+                Catalog::resolve(&root, path)
+            }
+        });
         cx.spawn(async move |view, cx| {
             let result = job.await;
             if ticket.strong_count() == 0 {

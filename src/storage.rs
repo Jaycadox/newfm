@@ -42,6 +42,7 @@ pub struct Volume {
     pub removable: bool,
     pub network: bool,
     pub gvfs: bool,
+    pub index_target: Option<Arc<catalog::manual::Target>>,
     pub application: Option<Application>,
     pub app_icon: Option<Arc<RenderImage>>,
     id: String,
@@ -260,23 +261,7 @@ fn volumes(info: &str, blocks: &Value) -> Vec<Volume> {
         let mut fields = right.split_whitespace();
         let Some(fs) = fields.next() else { continue };
         let source = decoded(fields.next().unwrap_or(""));
-        let network = matches!(
-            fs,
-            "nfs"
-                | "nfs4"
-                | "cifs"
-                | "smb3"
-                | "smbfs"
-                | "9p"
-                | "ceph"
-                | "davfs"
-                | "fuse.sshfs"
-                | "fuse.rclone"
-                | "fuse.davfs"
-                | "fuse.smbnetfs"
-                | "glusterfs"
-                | "afs"
-        ) || source.starts_with("//");
+        let network = catalog::manual::network(fs, &source);
         if !network && let Some(name) = appimage::fallback(&path, fs, &source) {
             out.push(Volume {
                 name,
@@ -400,6 +385,25 @@ fn from_mounts(mounts: &str, blocks: &Value) -> Vec<Volume> {
             });
         }
     }
+    #[cfg(feature = "ui-test")]
+    if let Some(t) = catalog::manual::Target::fixture() {
+        list.push(Volume {
+            name: "Fixture network".into(),
+            fs: "cifs".into(),
+            id: t.key.clone(),
+            network: true,
+            path: Some(t.root),
+            ..Default::default()
+        });
+    }
+    for item in &mut list {
+        if item.application.is_none()
+            && (item.network || item.device.starts_with("/dev/"))
+            && let Some(path) = &item.path
+        {
+            item.index_target = catalog::manual::Target::detect(path, mounts).map(Arc::new);
+        }
+    }
     list.sort_by_key(Volume::rank);
     list
 }
@@ -410,10 +414,12 @@ enum Update {
     Places(Vec<Place>),
     Steam(Vec<(String, PathBuf)>),
     Volumes(Vec<Volume>),
+    Indexes(Arc<Vec<catalog::manual::Job>>),
 }
 
 pub enum Request {
     Refresh,
+    Indexes,
     Changed(bool),
     Probed(String, Option<Space>),
     Application(String, appimage::Metadata),
@@ -454,9 +460,16 @@ impl Sidebar {
                 if view
                     .update(cx, |s, cx| {
                         let previous = s.mounts.clone();
+                        let before = s.mount_jobs.clone();
                         s.apply_sidebar(update);
                         while let Ok(next) = self.events.try_recv() {
                             s.apply_sidebar(next);
+                        }
+                        if !Arc::ptr_eq(&before, &s.mount_jobs)
+                            && !catalog::manual::publications(&before)
+                                .eq(catalog::manual::publications(&s.mount_jobs))
+                        {
+                            s.refresh_mount_indexes(cx);
                         }
                         for (path, old) in previous.iter() {
                             if old.application.is_some_and(|a| a != Application::Flatpak)
@@ -598,6 +611,8 @@ fn monitor(
     // Let the first paint finish before launching lsblk and share probes.
     thread::sleep(Duration::from_millis(32));
     let mut pending = HashSet::new();
+    let mut jobs = Arc::new(Vec::new());
+    let mut check_jobs = Instant::now();
     let mut applications = HashMap::<String, appimage::Metadata>::new();
     let mut cached: HashMap<_, _> = previous
         .iter()
@@ -613,6 +628,24 @@ fn monitor(
     let mut items = vec![];
     while !tx.is_closed() {
         let now = Instant::now();
+        if now >= check_jobs || now >= refresh {
+            let next = catalog::manual::restore();
+            check_jobs = now
+                + if next.iter().any(|job| {
+                    (job.phase.running() && job.phase != catalog::manual::Phase::Waiting)
+                        || job.phase == catalog::manual::Phase::Stopping
+                }) {
+                    Duration::from_millis(350)
+                } else {
+                    Duration::from_secs(12)
+                };
+            if next != *jobs {
+                jobs = Arc::new(next);
+                if tx.send_blocking(Update::Indexes(jobs.clone())).is_err() {
+                    return;
+                }
+            }
+        }
         if now >= refresh {
             // The capacity timer doubles as recovery for missed hotplug events.
             // It never launches lsblk on an unchanged device inventory.
@@ -708,7 +741,7 @@ fn monitor(
             }
             save_at = None;
         }
-        let deadline = refresh;
+        let deadline = refresh.min(check_jobs);
         let wait = save_at
             .unwrap_or(deadline)
             .min(deadline)
@@ -716,6 +749,7 @@ fn monitor(
         if let Ok(event) = rx.recv_timeout(wait) {
             for event in std::iter::once(event).chain(rx.try_iter()) {
                 match event {
+                    Request::Indexes => check_jobs = Instant::now(),
                     Request::Changed(block) => {
                         probe_blocks |= block;
                         refresh = refresh.min(Instant::now() + Duration::from_millis(150));
@@ -853,6 +887,7 @@ impl Browser {
                     self.steam_places = Some(places);
                 }
             }
+            Update::Indexes(jobs) => self.mount_jobs = jobs,
             Update::Volumes(list) => {
                 self.mounts = mount_index(&list);
                 self.volumes = list;
@@ -933,7 +968,14 @@ impl Browser {
         cx.notify();
         let detached = v.path.clone();
         let v = v.clone();
-        let task = cx.background_executor().spawn(async move { change(&v) });
+        let task = cx.background_executor().spawn(async move {
+            let _guard = v
+                .index_target
+                .as_deref()
+                .map(catalog::manual::before_unmount)
+                .transpose()?;
+            change(&v)
+        });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |s, cx| {

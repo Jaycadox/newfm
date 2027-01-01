@@ -94,6 +94,9 @@ impl Postings {
 impl Catalog {
     pub fn prepare(&self) {
         if let Some(o) = &self.overlay {
+            for tree in &o.sources {
+                tree.prepare();
+            }
             return o.base.prepare();
         }
         // A bounded, optional accelerator. All entries stay searchable
