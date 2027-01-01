@@ -1,34 +1,30 @@
 use super::*;
+mod launch;
 use crate::runner::{self, Engine, Gpu, Plan, Profile, Runtimes, Store, WineArch};
+use launch::{Environment, LaunchPage};
 use std::path::Path;
 #[derive(Default)]
 pub(super) struct Manager {
-    target: Option<PathBuf>,
+    pub(super) target: Option<PathBuf>,
+    screen: LaunchPage,
+    submitting: bool,
+    selecting: Arc<()>,
+    environments: Vec<Environment>,
+    env_scroll: UniformListScrollHandle,
+    env_pos: usize,
+    runner_pos: usize,
+    prefix_name: Option<String>,
     detected: Runtimes,
     profile: Profile,
     ticket: Arc<()>,
     status: String,
     loading: bool,
     install: Option<(&'static str, Plan)>,
-    advanced: bool,
     refresh: Arc<()>,
     forget: Option<PathBuf>,
     prefix_details: Option<PathBuf>,
     checked: Option<PathBuf>,
     pub(super) games_page: usize,
-}
-fn path_from(text: &str) -> Option<PathBuf> {
-    let text = text.trim();
-    let path = if let Some(relative) = text.strip_prefix("~/") {
-        home().join(relative)
-    } else {
-        PathBuf::from(text)
-    };
-    (path.is_absolute()
-        && path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("msi")))
-    .then_some(path)
 }
 fn install(package: &str) -> anyhow::Result<Plan> {
     use crate::distribution::{self, Action, Package, Source, Source::*};
@@ -42,7 +38,7 @@ fn install(package: &str) -> anyhow::Result<Plan> {
     let source = Source::detect()
         .into_iter()
         .find(|s| matches!(s, Pacman | Apt | Dnf | Zypper | Xbps | Apk | Ostree))
-        .with_context(|| format!("Install {package} with your distribution’s package manager."))?;
+        .context("No supported system package source is available")?;
     let pkg = Package {
         name: package.into(),
         ..Default::default()
@@ -81,28 +77,13 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tools.wine.target.is_none() {
-            self.refresh_steam(cx);
-        }
+        self.refresh_steam(cx);
         let state = &mut self.tools.wine;
-        *state = Manager {
-            target: path.clone(),
-            loading: true,
-            ..Default::default()
-        };
+        state.start(path.clone());
         let ticket = Arc::downgrade(&state.ticket);
         let steam = self.steam.clone();
         let handle = w.window_handle();
-        self.set_tool_input(
-            Windows,
-            path.as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            w,
-            cx,
-        );
         let page = self.tools.pages.get_mut(&Windows).unwrap();
-        page.input.update(cx, |i, cx| i.select_all(w, cx));
         page.fields.clear();
         page.body.set_offset(Default::default());
         let job = cx.background_executor().spawn(async move {
@@ -120,6 +101,14 @@ impl Browser {
                     let state = &mut s.tools.wine;
                     state.loading = false;
                     state.detected = runs;
+                    if state.target.is_none() {
+                        s.update_windows_list(cx);
+                        cx.notify();
+                        return;
+                    }
+                    if state.detected.program.is_none() && state.status.is_empty() {
+                        state.status = "Choose a valid Windows program or installer".into();
+                    }
                     let p = match profile {
                         Ok(p) => p.unwrap_or_default(),
                         Err(e) => {
@@ -132,20 +121,30 @@ impl Browser {
                         Windows,
                         &[
                             ("Automatic prefix", &p.prefix),
-                            ("Optional command-line arguments", &p.args),
+                            ("Optional", &p.args),
                             ("Uncapped", &p.fps),
                             ("Automatic", &p.game_id),
                             ("Program folder", &p.cwd),
                             ("1280x800", &p.resolution),
+                            ("Search prefixes and games…", ""),
                         ],
                         w,
                         cx,
                     );
+                    s.update_windows_list(cx);
+                    cx.subscribe(&s.tools.pages[&Windows].fields[6], |s, _, ev, cx| {
+                        if matches!(ev, EditEvent::Change) {
+                            s.update_windows_list(cx);
+                            cx.notify()
+                        }
+                    })
+                    .detach();
                     cx.subscribe(&s.tools.pages[&Windows].fields[0], |s, field, ev, cx| {
                         if matches!(ev, EditEvent::Change) {
                             if !field.read(cx).value().is_empty() {
                                 s.tools.wine.profile.isolated = false;
                             }
+                            s.update_windows_list(cx);
                             cx.notify()
                         }
                     })
@@ -177,6 +176,7 @@ impl Browser {
                 if ticket.strong_count() > 0 {
                     s.tools.wine.detected = runs;
                     s.tools.wine.install = None;
+                    s.update_windows_list(cx);
                     cx.notify()
                 }
             });
@@ -214,10 +214,15 @@ impl Browser {
         })
         .detach()
     }
-    fn assign_prefix(&mut self, prefix: &Path, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.tools.wine.target.clone() else {
+    pub(in crate::ui::tools) fn assign_prefix(
+        &mut self,
+        prefix: &Path,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tools.wine.target.is_none() || self.tools.pages[&Windows].fields.is_empty() {
             return;
-        };
+        }
         let Some(text) = prefix.to_str() else {
             self.tools.wine.status = "Prefix path needs UTF-8".into();
             cx.notify();
@@ -229,10 +234,11 @@ impl Browser {
             p.engine = Engine::Auto;
         }
         self.tools.wine.status.clear();
-        self.set_tool_input(Windows, target.display().to_string(), w, cx);
+        self.launch_page(LaunchPage::Launch, w, cx);
         let page = &self.tools.pages[&Windows];
         page.fields[0].update(cx, |i, cx| i.set_value(text.to_owned(), w, cx));
         page.body.set_offset(Default::default());
+        self.update_windows_list(cx);
         cx.notify();
     }
     fn check_steam_prefix(&mut self, prefix: PathBuf, cx: &mut Context<Self>) {
@@ -255,6 +261,7 @@ impl Browser {
                 } else {
                     state.checked = Some(prefix);
                 }
+                s.update_windows_list(cx);
                 cx.notify()
             });
         })
@@ -299,11 +306,17 @@ impl Browser {
         let Some(path) = self.tools.wine.target.clone() else {
             return;
         };
-        if path_from(&self.tools.pages[&Windows].text).as_ref() != Some(&path) {
-            self.tools.wine.status = "Load the new path with Enter before saving or running".into();
-            cx.notify();
+        let state = &mut self.tools.wine;
+        if state.loading
+            || state.submitting
+            || state.install.is_some()
+            || self.tools.pages[&Windows].fields.len() < 6
+        {
             return;
         }
+        state.submitting = true;
+        state.status.clear();
+        cx.notify();
         let mut profile = self.tools.wine.profile.clone();
         profile.prefix = self.form_value(Windows, 0, cx);
         profile.args = self.form_value(Windows, 1, cx);
@@ -329,16 +342,19 @@ impl Browser {
                     if ticket.strong_count() == 0 {
                         return;
                     }
+                    s.tools.wine.submitting = false;
                     match result {
                         Err(e) => s.tools.wine.status = format!("{e:#}"),
                         Ok(None) => {
                             s.tools.wine.status = "Profile saved".into();
                             if !s.tools.wine.detected.saved.contains(&path) {
-                                s.tools.wine.detected.saved.push(path)
+                                s.tools.wine.detected.saved.push(path);
+                                s.update_windows_list(cx)
                             }
                         }
                         Ok(Some(plan)) => {
-                            s.tools.wine.status = format!("Starting {}", label(&plan.program));
+                            s.end_sheet(w, cx);
+                            s.animate_open(&path, cx);
                             s.launch_plan(plan, path, s.settings.program_terminal, w, cx)
                         }
                     }
@@ -355,13 +371,13 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> bool {
         match key {
-            "enter" => {
-                if let Some(path) = path_from(&self.tools.pages[&Windows].text) {
-                    self.windows_load(Some(path), w, cx)
-                } else {
-                    self.tools.wine.status = "Enter an absolute path to an EXE or MSI".into();
-                    cx.notify()
-                }
+            "enter" if self.tools.pages[&Windows].text.is_empty() => {
+                self.choose_input(Windows, w, cx)
+            }
+            "escape" if self.tools.wine.install.is_some() || self.tools.wine.forget.is_some() => {
+                self.tools.wine.install = None;
+                self.tools.wine.forget = None;
+                cx.notify()
             }
             "f5" => self.windows_refresh(None, cx),
             "escape" => self.layout_close(Item::Tool(Windows), w, cx),
@@ -373,280 +389,31 @@ impl Browser {
         let state = &self.tools.wine;
         let runs = &state.detected;
         let page = &self.tools.pages[&Windows];
-        let p = &state.profile;
-        let mut header = bar()
+        let header = bar()
             .child(panel_input(&page.input))
             .child(
-                glyph("select-win", "folder-open", "Load program profile").on_click(cx.listener(
-                    |s, _, w, cx| {
-                        s.windows_key("enter", w, cx);
-                    },
-                )),
+                glyph(
+                    "select-win",
+                    "folder-open",
+                    "Choose a Windows program    Ctrl+O",
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.choose_input(Windows, w, cx))),
             )
             .child(
-                glyph(
-                    "detect-wine",
-                    "refresh-cw",
-                    "Detect installed runners again",
-                )
-                .on_click(cx.listener(|s, _, _, cx| s.windows_refresh(None, cx))),
-            );
-        let mut body = col().px_3().py_2().gap_1();
-        let installing = self.tools.downloads.current(Windows).is_some();
-        body = body.children(self.job_link(Windows, cx));
-        if !state.status.is_empty() {
-            body = body.child(div().flex_shrink_0().child(state.status.clone()))
-        }
-        if state.loading {
-            return col().child(header).child(small("Checking runners…").p_3());
-        }
-        if let Some(exe) = state.target.as_ref().filter(|_| !page.fields.is_empty()) {
-            if width > 390. {
-                header = header
-                    .child(
-                        action("save-win", "Save", false)
-                            .on_click(cx.listener(|s, _, w, cx| s.windows_submit(true, w, cx))),
-                    )
-                    .child(
-                        action("run-win", "Run", true)
-                            .on_click(cx.listener(|s, _, w, cx| s.windows_submit(false, w, cx))),
-                    );
+                glyph("detect-wine", "refresh-cw", "Refresh    F5")
+                    .on_click(cx.listener(|s, _, _, cx| s.windows_refresh(None, cx))),
+            )
+            .child(self.runtime_line(cx));
+        let mut body = col()
+            .px_3()
+            .py_2()
+            .gap_1()
+            .children(self.job_link(Windows, cx));
+        if state.target.is_none() {
+            body = body.children(self.install_review(cx));
+            if !state.status.is_empty() {
+                body = body.child(small(state.status.clone()))
             }
-            let game = self.steam.game(exe);
-            let mut live = p.clone();
-            live.prefix = self.form_value(Windows, 0, cx);
-            let p = &live;
-            let mut engines = vec![Engine::Auto, Engine::Wine, Engine::Umu, Engine::Ge];
-            if game.is_some() {
-                engines.push(Engine::Steam)
-            }
-            engines.extend(runs.proton.iter().cloned().map(Engine::Local));
-            engines.push(Engine::Desktop);
-            let auto = runs.auto(&self.steam, exe, p);
-            let auto_name = if auto == Engine::Auto {
-                "No runner".into()
-            } else {
-                auto.name()
-            };
-            body = body.child(section(format!(
-                "{}{}  ·  Automatic uses {auto_name}",
-                label(exe),
-                runs.program.as_ref().map_or(String::new(), |p| format!(
-                    "  ·  {} {}",
-                    p.architecture, p.kind
-                ))
-            )));
-            let mut choices = row().flex_wrap().flex_shrink_0().gap_1();
-            for (i, engine) in engines.into_iter().enumerate() {
-                choices = choices.child(
-                    action(("win-engine", i), engine.name(), engine == p.engine).on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            s.tools.wine.profile.engine = engine.clone();
-                            cx.notify()
-                        }),
-                    ),
-                );
-            }
-            body = body.child(choices);
-            let effective = if p.engine == Engine::Auto {
-                &auto
-            } else {
-                &p.engine
-            };
-            if matches!(effective, Engine::Ge | Engine::Umu)
-                || matches!(effective, Engine::Local(_)) && runs.umu.is_some()
-            {
-                body = body.child(small(
-                    "UMU can download Proton and the Steam runtime on first use.",
-                ))
-            }
-            if *effective == Engine::Steam {
-                body = body.child(small(
-                    "Steam launches the registered game with its own compatibility settings.",
-                ))
-            } else if *effective != Engine::Desktop {
-                let prefix = runs.prefix(&self.steam, exe, p);
-                let resolved =
-                    (prefix != Path::new(&p.prefix)).then(|| prefix.display().to_string());
-                if let Some((_, id)) = self.steam.compat(&prefix) {
-                    let hint = if *effective == Engine::Wine {
-                        "System Wine may change this Proton prefix"
-                    } else if *effective == Engine::Auto {
-                        "Install UMU or select an installed Proton build"
-                    } else {
-                        "Uses this game’s Windows environment"
-                    };
-                    body = body.child(small(format!("Steam {id}  ·  {hint}")));
-                }
-                body = body
-                    .child(section("Launch options"))
-                    .child(
-                        row()
-                            .gap_2()
-                            .flex_shrink_0()
-                            .child(self.form_field(Windows, 0, "Prefix"))
-                            .child(
-                                glyph("open-prefix", "folder-open", "Browse resolved prefix")
-                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                        s.reveal_path(prefix.clone(), true, w, cx)
-                                    })),
-                            ),
-                    )
-                    .when_some(resolved, |d, path| {
-                        d.child(small(path).ml(dp(92.)).text_ellipsis_start())
-                    })
-                    .child(
-                        row()
-                            .flex_shrink_0()
-                            .child(self.form_field(Windows, 1, "Arguments")),
-                    )
-                    .child(
-                        row()
-                            .flex_shrink_0()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(self.form_field(Windows, 2, "FPS limit"))
-                            .child(self.form_field(Windows, 3, "Game ID")),
-                    );
-                let mut toggles = row().flex_shrink_0().flex_wrap().gap_x_3();
-                for (i, (label, on)) in [
-                    ("Separate prefix", p.isolated),
-                    ("WineD3D", p.wine_d3d),
-                    ("Disable Esync", p.no_esync),
-                    ("Disable Fsync", p.no_fsync),
-                    ("DXVK metrics", p.hud),
-                    ("GameMode", p.gamemode),
-                    ("Debug logs", p.logs),
-                    ("Virtual desktop", p.virtual_desktop),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    if i == 7 && *effective != Engine::Wine || i == 0 && !p.prefix.is_empty() {
-                        continue;
-                    }
-                    toggles = toggles.child(form_toggle(("win-option", i), label, on).on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            let p = &mut s.tools.wine.profile;
-                            *match i {
-                                0 => &mut p.isolated,
-                                1 => &mut p.wine_d3d,
-                                2 => &mut p.no_esync,
-                                3 => &mut p.no_fsync,
-                                4 => &mut p.hud,
-                                5 => &mut p.gamemode,
-                                6 => &mut p.logs,
-                                _ => &mut p.virtual_desktop,
-                            } = !on;
-                            cx.notify()
-                        }),
-                    ));
-                }
-                body = body
-                    .child(toggles)
-                    .child(row().gap_2().flex_shrink_0().child(
-                        action("wine-advanced", "Advanced", state.advanced).on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.tools.wine.advanced = !s.tools.wine.advanced;
-                                cx.notify()
-                            },
-                        )),
-                    ));
-                if state.advanced {
-                    body = body.child(self.advanced_windows(p, effective, cx))
-                }
-            }
-            if width <= 390. {
-                body = body.child(
-                    row()
-                        .child(
-                            action("save-win", "Save", false)
-                                .on_click(cx.listener(|s, _, w, cx| s.windows_submit(true, w, cx))),
-                        )
-                        .child(
-                            action("run-win", "Run", true).on_click(
-                                cx.listener(|s, _, w, cx| s.windows_submit(false, w, cx)),
-                            ),
-                        ),
-                )
-            }
-        }
-        body = body.child(section("Runners"));
-        for (i, (label, package, path)) in [
-            ("Wine", "wine", &runs.wine),
-            ("UMU", "umu-launcher", &runs.umu),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let status = if path.is_some() {
-                icon("check", 15., 0x61b78d)
-            } else {
-                icon("minus", 15., palette().soft)
-            };
-            let description = path
-                .as_ref()
-                .map_or("Not installed".into(), |p| p.display().to_string());
-            let mut entry = row()
-                .h(dp(29.))
-                .flex_shrink_0()
-                .gap_2()
-                .child(status)
-                .child(div().min_w(dp(84.)).child(label))
-                .child(small(description).flex_1().text_ellipsis_start());
-            if path.is_none() && !installing {
-                entry = entry.child(action(("install-runner", i), "Install…", false).on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        let ticket = Arc::downgrade(&s.tools.wine.ticket);
-                        let task = cx
-                            .background_executor()
-                            .spawn(async move { install(package) });
-                        cx.spawn(async move |view, cx| {
-                            let plan = task.await;
-                            let _ = view.update(cx, |s, cx| {
-                                if ticket.strong_count() == 0 {
-                                    return;
-                                }
-                                match plan {
-                                    Ok(plan) => s.tools.wine.install = Some((label, plan)),
-                                    Err(e) => {
-                                        s.tools.wine.install = None;
-                                        s.tools.wine.status = format!("{e:#}")
-                                    }
-                                }
-                                cx.notify()
-                            });
-                        })
-                        .detach()
-                    }),
-                ));
-            }
-            body = body.child(entry);
-        }
-        if let Some((label, _)) = &state.install {
-            body = body.child(command_review(
-                format!("Install {label} from your distribution?"),
-                |s, cx| {
-                    s.tools.wine.install = None;
-                    cx.notify()
-                },
-                |s, _, cx| {
-                    if let Some((name, plan)) = s.tools.wine.install.take() {
-                        s.tools.wine.status.clear();
-                        s.run_reviewed(Windows, format!("Install {name}"), plan, cx)
-                    }
-                },
-                cx,
-            ));
-        }
-        if !runs.proton.is_empty() {
-            body = body.child(small(
-                runs.proton
-                    .iter()
-                    .map(|path| label(path))
-                    .collect::<Vec<_>>()
-                    .join("  ·  "),
-            ))
         }
         if !runs.prefixes.is_empty() {
             body = body.child(section("Prefixes"));
@@ -658,17 +425,6 @@ impl Browser {
                     .h(dp(28.))
                     .child(icon("folder", 16., 0xe4b65d))
                     .child(small(path.display().to_string()).flex_1());
-                if state.target.is_some() && !page.fields.is_empty() {
-                    let chosen = prefix.clone();
-                    let selected = chosen == Path::new(&self.form_value(Windows, 0, cx));
-                    d = d.child(
-                        action(("use-prefix", i), "Use", selected).on_click(cx.listener(
-                            move |s, _, w, cx| {
-                                s.assign_prefix(&chosen, w, cx);
-                            },
-                        )),
-                    );
-                }
                 if let Some(bin) = runs.wine.clone() {
                     for (name, exe) in [("Configure", "winecfg"), ("Programs", "uninstaller")] {
                         let mut plan = Plan::new(bin.clone());
@@ -694,11 +450,7 @@ impl Browser {
                 ));
             }
         }
-        let filter = if path_from(&page.text).is_some() {
-            String::new()
-        } else {
-            page.text.to_lowercase()
-        };
+        let filter = page.text.to_lowercase();
         if !runs.saved.is_empty() {
             body = body.child(section("Saved profiles"));
             for (i, exe) in runs
@@ -738,7 +490,9 @@ impl Browser {
                                 )),
                             )
                             .child(action(("profile", i), "Edit", false).on_click(cx.listener(
-                                move |s, _, w, cx| s.windows_load(Some(path.clone()), w, cx),
+                                move |s, _, w, cx| {
+                                    s.open_tool(Windows, Side::Tab, Some(path.clone()), w, cx)
+                                },
                             )))
                             .child(
                                 glyph(("start-win", i), "play-circle", "Run program").on_click(
@@ -801,14 +555,6 @@ impl Browser {
                     .child(self.steam.icon(g, 19.))
                     .child(div().flex_1().truncate().child(g.name.clone()))
                     .when(width > 480., |d| d.child(small(g.id.to_string())));
-                if visible.is_some() && state.target.is_some() && !page.fields.is_empty() {
-                    let chosen = prefix.clone();
-                    let selected = chosen == Path::new(&self.form_value(Windows, 0, cx));
-                    d =
-                        d.child(action(("game-use", i), "Use", selected).on_click(
-                            cx.listener(move |s, _, w, cx| s.assign_prefix(&chosen, w, cx)),
-                        ));
-                }
                 let detail = prefix.clone();
                 d = d
                     .child(
@@ -988,28 +734,16 @@ impl Browser {
             }
             panel = panel.child(store)
         }
-        panel = panel.child(row().child(self.form_field(Windows, 4, "Start in")));
-        let mut toggles = row().flex_wrap().gap_x_3();
-        for (i, (label, on)) in [
-            ("English locale", p.english),
-            ("MangoHud", p.mango),
-            ("Disable NVAPI", p.no_nvapi),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            toggles = toggles.child(form_toggle(("win-advanced", i), label, on).on_click(
-                cx.listener(move |s, _, _, cx| {
-                    let p = &mut s.tools.wine.profile;
-                    *match i {
-                        0 => &mut p.english,
-                        1 => &mut p.mango,
-                        _ => &mut p.no_nvapi,
-                    } = !on;
-                    cx.notify()
-                }),
-            ))
-        }
-        panel.child(toggles)
+        panel = panel.child(
+            row()
+                .gap_1()
+                .child(self.form_field(Windows, 4, "Start in"))
+                .child(
+                    glyph("wine-cwd", "folder-open", "Choose working folder").on_click(
+                        cx.listener(|s, _, w, cx| s.pick_field(Pick::Folder(Windows, 4), w, cx)),
+                    ),
+                ),
+        );
+        panel
     }
 }

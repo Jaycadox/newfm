@@ -43,6 +43,9 @@ impl Browser {
         };
         self.motion.stop();
         self.tools.picker = None;
+        if sheet.kind == Windows {
+            self.close_windows_options()
+        }
         if self.tools.running(sheet.kind) {
             self.tools.minimized = Some(sheet.kind);
         } else if self.workspace.owner(Item::Tool(sheet.kind)).is_none() {
@@ -84,6 +87,7 @@ impl Browser {
             self.pick_key(key, m, w, cx)
         } else if let Some(s) = self.tools.sheet.filter(|s| s.window == owner) {
             match key {
+                _ if s.kind == Windows && self.launch_key(key, m.control, w, cx) => true,
                 _ if s.kind == Convert && self.export_key(key, m.control, w, cx) => true,
                 "escape" if s.kind == Media && self.media_escape(w, cx) => true,
                 "escape" => {
@@ -123,11 +127,13 @@ impl Browser {
         let (width, height) = match s.kind {
             Convert => self.export_dimensions(room),
             Media => (room.min(652.), self.boot_height()),
+            Windows => (room.min(624.), self.launch_height(room)),
             _ => return None,
         };
         let body = match s.kind {
             Convert => self.export_panel(width, cx),
             Media => self.boot_panel(width, cx),
+            Windows => self.launch_panel(width, cx),
             _ => return None,
         };
         Some(self.sheet_frame(w, cx, width, height, body))

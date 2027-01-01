@@ -1336,7 +1336,8 @@ impl Browser {
             }
             TaskManager => self.open_tool(ui::tools::Kind::Tasks, Side::Tab, None, w, cx),
             ServiceManager => self.open_tool(ui::tools::Kind::Services, Side::Tab, None, w, cx),
-            WindowsApps | WindowsOptions => {
+            WindowsApps => self.open_tool(ui::tools::Kind::Windows, Side::Tab, None, w, cx),
+            WindowsOptions => {
                 let path = self
                     .tab()
                     .inspected()

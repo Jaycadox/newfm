@@ -32,30 +32,39 @@ win_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
 win_keys -k Return
 grep -Fx "$XDG_DATA_HOME/newfm/prefixes/Windows" "$HOME/wine-call"
 grep -Fx "$HOME/Tools/Test Utility.exe" "$HOME/wine-call"
-win_keys -M ctrl -k p -m ctrl -s 200 -d 15 'windows launch' -s 200 -k Return
+move_cursor 264 78
+echo '264 78 5' >&3
+sleep .1
+echo '264 78 4' >&3
+sleep .35
+grim win-menu.png
+click_at 371 161
+sleep .45
 grim win-manager.png
-click_at 698 308
-click_at 244 339
-click_at 483 367
+win_keys -M ctrl -k o -m ctrl
+grim win-picker.png
+win_keys -k Escape
+click_at 480 310
+click_at 642 385
+click_at 839 481
 grim win-advanced.png
-click_at 1283 52
-sleep .4
+win_keys -M ctrl -k s -m ctrl
 grim win-save.png
 cat windows.log
 grep -q '"hud":true' "$XDG_CONFIG_HOME"/newfm/windows/*
 grep -q '"gpu":"Nvidia"' "$XDG_CONFIG_HOME"/newfm/windows/*
-click_at 1334 52
-sleep .4
-grep -q 'fps,frametimes' "$HOME/wine-call"
-click_at 469 146
-click_at 1334 52
+click_at 959 573
 sleep .3
+grep -q 'fps,frametimes' "$HOME/wine-call"
+win_keys -M ctrl -k p -m ctrl -s 200 -d 15 'windows launch' -s 200 -k Return
+click_at 611 350
+grim win-runners.png
+win_keys -k Down -k Down -k Down -k Return
 grim win-umu.png
+win_keys -k Return
 grep -Fx 'umu-default' "$HOME/umu-call"
 grep -Fx 'GE-Proton' "$HOME/umu-call"
 grep -Fx '1' "$HOME/umu-call"
-click_at 401 53
-win_keys -M ctrl -k w -m ctrl
 click_at 61 114
 sleep .55
 grim steam-library.png

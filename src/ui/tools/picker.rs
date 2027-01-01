@@ -139,6 +139,8 @@ impl Browser {
     pub(super) fn choose_input(&mut self, k: Kind, w: &mut Window, cx: &mut Context<Self>) {
         let current = if k == Convert {
             self.tools.export.paths.first().cloned().unwrap_or_default()
+        } else if k == Windows {
+            self.tools.wine.target.clone().unwrap_or_default()
         } else {
             self.tools
                 .pages
@@ -158,7 +160,15 @@ impl Browser {
             return;
         };
         let current = PathBuf::from(self.form_value(k, i, cx));
-        let start = if !current.is_absolute() {
+        let start = if !current.is_absolute() && k == Windows {
+            self.tools
+                .wine
+                .target
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or(&self.tab().path)
+                .to_owned()
+        } else if !current.is_absolute() {
             self.tab().path.clone()
         } else if matches!(purpose, Pick::Save(..)) {
             current.parent().unwrap_or(&current).to_owned()
@@ -346,6 +356,7 @@ impl Browser {
             Pick::Save(Media, 0) => self.media_output(path, w, cx),
             Pick::Input(Convert) => self.export_load(vec![path], w, cx),
             Pick::Input(Windows) => self.open_tool(Windows, Side::Tab, Some(path), w, cx),
+            Pick::Folder(Windows, 0) => self.assign_prefix(&path, w, cx),
             Pick::Folder(k, n) | Pick::Save(k, n) => {
                 if let Some(f) = self.tools.pages.get(&k).and_then(|p| p.fields.get(n)) {
                     f.update(cx, |i, cx| i.set_value(path.display().to_string(), w, cx));

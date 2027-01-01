@@ -353,10 +353,7 @@ impl Browser {
             .iter()
             .map(|p| p.tab().path.clone())
             .collect::<Vec<_>>();
-        let inventory = self
-            .workspace
-            .owner(crate::layout::Item::Tool(crate::ui::tools::Kind::Windows))
-            .is_some();
+        let inventory = self.tools.needs_steam_games();
         self.steam_ticket = Arc::new(());
         let live = Arc::downgrade(&self.steam_ticket);
         cx.spawn(async move |view, cx| {
@@ -378,6 +375,9 @@ impl Browser {
                 let _ = view.update(cx, |s, cx| {
                     s.steam_places = None;
                     s.steam = Arc::new(state);
+                    if inventory {
+                        s.update_windows_list(cx);
+                    }
                     cx.notify()
                 });
             }

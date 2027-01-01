@@ -53,7 +53,7 @@ impl Kind {
             Software => "Search packages…",
             Convert => "Convert to…",
             Media => "Disk image path · ISO, IMG, RAW, DD…",
-            Windows => "Executable path or search Steam games…",
+            Windows => "Search games, profiles and prefixes…",
         }
     }
 }
@@ -83,6 +83,9 @@ struct Page {
     body: ScrollHandle,
 }
 impl Tools {
+    pub(crate) fn needs_steam_games(&self) -> bool {
+        self.pages.contains_key(&Windows)
+    }
     pub(super) fn has_sheet(&self) -> bool {
         self.sheet.is_some()
     }
@@ -236,7 +239,8 @@ impl Browser {
             self.convert_files(files, w, cx);
             return;
         }
-        let new = self.prepare_tool(k, side, matches!(k, Media), w, cx);
+        let contextual = k == Media || k == Windows && path.is_some();
+        let new = self.prepare_tool(k, side, contextual, w, cx);
         match k {
             Media => self.media_open(path, w, cx),
             Services if new => self.units_refresh(cx),
@@ -379,6 +383,7 @@ impl Browser {
             }
             _ if editing => return true,
             "w" if m.control => self.layout_close(Item::Tool(k), w, cx),
+            "o" if k == Windows && m.control => self.choose_input(k, w, cx),
             "tab" if m.control => self.layout_cycle(Item::Tool(k), m.shift, w, cx),
             "l" if m.control && m.shift => {
                 self.workspace

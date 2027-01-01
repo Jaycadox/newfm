@@ -83,7 +83,7 @@ impl Runtimes {
             && !self.is_installer(exe)
             && s.game(exe).is_some_and(|g| self.steam_bin(s, g).is_some())
     }
-    pub(super) fn game_like(&self, s: &Steam, exe: &Path) -> bool {
+    pub fn game_like(&self, s: &Steam, exe: &Path) -> bool {
         s.game(exe).is_some()
             || self.program.as_ref().is_some_and(|p| p.game_dir.is_some())
             || exe.starts_with(home().join("Games"))

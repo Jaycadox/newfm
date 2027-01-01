@@ -30,7 +30,7 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep .75
 wtype -k Shift_L -s 100 -M ctrl -k p -m ctrl -s 200 -d 15 'windows launch' -s 200 -k Return -s 600
 grim steam-prefix.png
-click_at 1254 526
+click_at 567 313
 grim steam-details.png
 verify_prefix_call() {
   for _ in {1..50}; do [[ -s $HOME/call ]] && break; sleep .04; done
@@ -39,19 +39,17 @@ verify_prefix_call() {
   [[ ! -e "$HOME/unexpected" ]]
   rm "$HOME/call"
 }
-click_at 326 577
+click_at 818 380
 verify_prefix_call winecfg
-click_at 408 577
+click_at 902 380
 verify_prefix_call uninstaller
-click_at 1206 522
+click_at 963 380
 sleep .2
 grim steam-target.png
-click_at 1331 52
-verify_prefix_call msiexec /i "$HOME/Tools/Mod Installer.msi"
-click_at 1283 52
-sleep .3
+wtype -k Shift_L -s 100 -M ctrl -k s -m ctrl -s 390
 grep -F "$data/pfx" "$XDG_CONFIG_HOME"/newfm/windows/*
-wtype -k Shift_L -s 60 -M ctrl -k w -m ctrl
+click_at 955 575
+verify_prefix_call msiexec /i "$HOME/Tools/Mod Installer.msi"
 sleep .35
 grim steam-closed.png
 double_click_entry

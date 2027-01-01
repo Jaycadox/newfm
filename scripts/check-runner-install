@@ -29,12 +29,12 @@ sleep 1
 win_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
 win_keys -k Return
 grim win-missing.png
-click_at 480 267
+click_at 572 424
 win_keys -d 10 "preserved"
-click_at 1315 424
+click_at 927 575
 grim win-review.png
 test ! -f "$HOME/request"
-click_at 1300 486
+click_at 932 578
 sleep .65
 grim win-downloading.png
 sleep 1.55
@@ -44,13 +44,15 @@ test "$(tail -1 "$HOME/request")" = wine
 test -x "$tmp/installer-bin/wine"
 python - <<'PY'
 from PIL import Image
-def pixels(name):
+def bar_length(name):
+    # The sheet dims the sidebar. Check the filled fraction of the 170px
+    # progress track independently of the exact composited accent colour.
     im = Image.open('win-'+name+'.png').convert('RGB')
-    return sum(n for n,(r,g,b) in im.crop((0,794,188,839)).getcolors(1<<20) if r<25 and g>90 and b>120)
-assert 130 < pixels('downloading') < 410
-assert pixels('installed') < 50
+    return max(sum(b>r+60 and g>r+35 for r,g,b in im.crop((12,y,182,y+1)).getdata()) for y in range(812,822))
+assert 55 <= bar_length('downloading') <= 61
+assert bar_length('installed') == 0
 PY
-click_at 1283 52
+click_at 881 575
 sleep .25
 grep -q '"args":"preserved"' "$XDG_CONFIG_HOME"/newfm/windows/*
 )
