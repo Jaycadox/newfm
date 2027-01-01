@@ -177,6 +177,27 @@ impl Release {
             .as_deref()
             .and_then(|s| s.strip_prefix("sha256:"))
             .context("GitHub has no SHA-256 for this file")?;
+        // GitHub switches asset names and the release description in
+        // separate requests. Never pair a new file with an old revision.
+        if let Some(marker) = body
+            .body
+            .lines()
+            .find_map(|l| l.strip_prefix("<!-- newfm-v1 "))
+        {
+            let pair = marker.strip_suffix(" -->").and_then(|s| s.split_once(' '));
+            ensure!(
+                pair.is_some_and(|(app, native)| {
+                    hex(app, 64)
+                        && hex(native, 64)
+                        && digest.eq_ignore_ascii_case(if format == Format::AppImage {
+                            app
+                        } else {
+                            native
+                        })
+                }),
+                "Release is being published. Check again in a minute."
+            );
+        }
         let item = Self {
             format,
             revision: revision.to_ascii_lowercase(),
@@ -298,6 +319,23 @@ mod tests {
         serde_json::json!({"tag_name":"preview","draft":false,"body":format!("Built from {}. [Source]","a".repeat(40)),
           "assets":[{"name":"NewFM-x86_64.tar.zst","state":"uploaded","size":632,"digest":format!("sha256:{}","b".repeat(64))},
             {"name":"NewFM-x86_64.AppImage","state":"uploaded","size":1123,"digest":format!("sha256:{}","c".repeat(64))}]})
+    }
+    #[test]
+    fn release_revision_and_asset_must_switch_together() {
+        let mut data = release();
+        data["body"] = serde_json::json!(format!(
+            "Built from {}. Preview\r\n\r\n<!-- newfm-v1 {} {} -->\r\n",
+            "a".repeat(40),
+            "c".repeat(64),
+            "b".repeat(64)
+        ));
+        for format in [Format::AppImage, Format::Native] {
+            assert!(Release::parse(&serde_json::to_vec(&data).unwrap(), format).is_ok());
+        }
+        data["assets"][0]["digest"] = serde_json::json!(format!("sha256:{}", "1".repeat(64)));
+        let bytes = serde_json::to_vec(&data).unwrap();
+        assert!(Release::parse(&bytes, Format::Native).is_err());
+        assert!(Release::parse(&bytes, Format::AppImage).is_ok());
     }
     #[test]
     fn correct_format_and_integrity_data_are_required() {

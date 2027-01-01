@@ -200,6 +200,7 @@ fn open_asset(item: &Release, start: u64) -> Result<(Box<dyn Read>, u64)> {
     open_range(
         &client(60 * 40),
         item.format.asset(),
+        &item.sha256,
         item.size,
         start..item.size,
     )
@@ -210,12 +211,13 @@ fn open_asset(item: &Release, start: u64) -> Result<(Box<dyn Read>, u64)> {
 fn open_range(
     agent: &ureq::Agent,
     name: &str,
+    digest: &str,
     size: u64,
     range: std::ops::Range<u64>,
 ) -> Result<(Box<dyn Read>, u64)> {
     let (start, end) = (range.start, range.end);
     ensure!(
-        start < end && end <= size && size <= MAX_ASSET,
+        start < end && end <= size && size <= MAX_ASSET && hex(digest, 64),
         "Invalid release range"
     );
     #[cfg(feature = "ui-test")]
@@ -225,13 +227,29 @@ fn open_range(
         file.seek(io::SeekFrom::Start(start))?;
         return Ok((Box::new(file.take(end - start)), start));
     }
-    let url = format!("{ASSETS}/{name}");
-    let mut request = agent.get(&url).header("Accept-Encoding", "identity");
+    // Use a separate CDN cache key for each build of a rolling filename.
+    let url = format!("{ASSETS}/{name}?sha256={digest}");
     let partial = start > 0 || end != size;
-    if partial {
-        request = request.header("Range", format!("bytes={start}-{}", end - 1));
+    let request = || {
+        let mut request = agent.get(&url).header("Accept-Encoding", "identity");
+        if partial {
+            request = request.header("Range", format!("bytes={start}-{}", end - 1));
+        }
+        request.call()
+    };
+    let mut reply = request();
+    // Immutable patch names can fall back immediately. A stable name may
+    // briefly return 404 while the publisher swaps two verified assets.
+    if name == Format::Native.asset() || name == Format::AppImage.asset() {
+        for millis in [250, 500, 1000, 2000] {
+            if !matches!(reply, Err(ureq::Error::StatusCode(404))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(millis));
+            reply = request();
+        }
     }
-    let reply = request.call().map_err(|e| match e {
+    let reply = reply.map_err(|e| match e {
         ureq::Error::StatusCode(404) => {
             anyhow::anyhow!("This release changed. Check for updates again.")
         }

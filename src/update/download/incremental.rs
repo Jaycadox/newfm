@@ -62,7 +62,8 @@ fn fetch(
             }
             let patch = &item.patches[*i];
             let name = patch.name(item.format);
-            let (mut input, mut pos) = open_range(&agent, &name, patch.size, range.clone())?;
+            let (mut input, mut pos) =
+                open_range(&agent, &name, &patch.sha256, patch.size, range.clone())?;
             ensure!(pos == range.start, "Server ignored the update range");
             while pos < range.end {
                 if stopped.load(Ordering::Relaxed) || cancel.exists() {

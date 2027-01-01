@@ -23,6 +23,14 @@ APP
 sha256sum "$n" > "$n.sha256"
 case "$scenario" in
     bad) echo "unexpected" >> "$n";;
+    rollover)
+        if [[ ! -e "$HOME/waited" ]]; then
+            touch "$HOME/waited"
+            echo "different generation" >> "$n"
+        else
+            test ! -e "$HOME/launched"
+        fi
+        ;;
     name) cp "$n" other; sha256sum other > "$n.sha256";;
     fail) exit 22;;
 esac
@@ -33,6 +41,10 @@ for scenario in bad name fail; do
     if bash -c "$line" >/dev/null 2>&1; then exit 1; fi
     test ! -e "$HOME/launched"
 done
+export scenario=rollover
+bash -c "$line" >/dev/null 2>&1
+test -f "$HOME/waited" && test -f "$HOME/launched"
+rm "$HOME/launched"
 export scenario=good
 bash -c "$line"
 test -f "$HOME/launched"
