@@ -656,6 +656,7 @@ source scripts/check-task-apps
 source scripts/check-task-wine
 source scripts/check-task-hover
 source scripts/check-task-menus
+source scripts/check-task-batch
 source scripts/check-power
 source scripts/check-file-users
 source scripts/check-openrc

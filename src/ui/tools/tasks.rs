@@ -13,7 +13,7 @@ mod process;
 mod threads;
 use performance::History;
 enum Review {
-    Signal(Identity, String, Control),
+    Signal(Arc<[Identity]>, String, Control),
     Startup(monitor::Startup),
     Service(String, Box<runner::Plan>),
 }
@@ -561,7 +561,7 @@ impl Browser {
         let ticket = Arc::downgrade(&self.tools.tasks.timer.ticket);
         let job = cx.background_executor().spawn(async move {
             match review {
-                Review::Signal(id, _, action) => monitor::control(id, action),
+                Review::Signal(ids, _, action) => monitor::control(&ids, action),
                 Review::Startup(entry) => monitor::change_startup(&entry),
                 Review::Service(..) => unreachable!(),
             }
@@ -591,10 +591,14 @@ impl Browser {
             room -= 34.;
             let text = match review {
                 Review::Service(title, _) => title.clone(),
-                Review::Signal(id, name, a) => format!(
+                Review::Signal(ids, name, a) => format!(
                     "{} · {name} ({}){}",
                     a.title(),
-                    id.pid,
+                    if let [id] = &ids[..] {
+                        format!("PID {}", id.pid)
+                    } else {
+                        format!("{} processes", ids.len())
+                    },
                     if matches!(a, Control::End | Control::Kill) {
                         " · Unsaved work may be lost"
                     } else {
@@ -610,7 +614,7 @@ impl Browser {
             root = root.child(
                 bar()
                     .bg(rgb(0xd6a353).opacity(0.12))
-                    .child(div().flex_1().child(text))
+                    .child(div().flex_1().min_w_0().truncate().child(text))
                     .child(pill("task-back", "Cancel", cx, |s, w, cx| {
                         s.clear_task_review(w, cx);
                     }))

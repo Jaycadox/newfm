@@ -347,8 +347,8 @@ mod tests {
         );
         let id = p.processes[&std::process::id()].id;
         assert_eq!(detail(id).unwrap().id, id);
-        assert!(control(id, Control::Pause).is_err());
-        assert!(control(Identity { pid: 1, start: 0 }, Control::Pause).is_err())
+        assert!(control(&[id], Control::Pause).is_err());
+        assert!(control(&[Identity { pid: 1, start: 0 }], Control::Pause).is_err())
     }
 }
 

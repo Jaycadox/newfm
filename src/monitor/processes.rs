@@ -467,7 +467,7 @@ impl Control {
         }
     }
 }
-pub fn control(id: Identity, action: Control) -> Result<()> {
+fn hold(id: Identity) -> Result<(std::os::fd::OwnedFd, bool)> {
     ensure!(
         id.pid > 1 && id.pid != std::process::id(),
         "Protected process"
@@ -482,13 +482,40 @@ pub fn control(id: Identity, action: Control) -> Result<()> {
         current.id == id && current.ours(),
         "Process changed or belongs to a different user"
     );
+    Ok((fd, current.state == 'T'))
+}
+pub fn control(ids: &[Identity], action: Control) -> Result<()> {
+    // Pin and validate the entire set *before* sending the first signal.
+    // A stale group or file-descriptor exhaustion must not leave half a
+    // browser paused. New workers cannot join an already reviewed action.
+    ensure!(!ids.is_empty(), "No live processes");
+    let handles = ids.iter().map(|&id| hold(id)).collect::<Result<Vec<_>>>()?;
     let signal = match action {
         Control::Pause => Signal::STOP,
         Control::Resume => Signal::CONT,
         Control::End => Signal::TERM,
         Control::Kill => Signal::KILL,
     };
-    process::pidfd_send_signal(fd, signal)?;
+    let mut error = None;
+    for (fd, stopped) in handles {
+        match process::pidfd_send_signal(&fd, signal) {
+            Ok(()) if stopped && matches!(action, Control::End) => {
+                // A paused process cannot handle SIGTERM until continued.
+                if let Err(e) = process::pidfd_send_signal(&fd, Signal::CONT)
+                    && e != rustix::io::Errno::SRCH
+                {
+                    error = Some(e)
+                }
+            }
+            // Other members can exit as soon as the application shuts down.
+            Err(rustix::io::Errno::SRCH) if matches!(action, Control::End | Control::Kill) => {}
+            Err(e) => error = Some(e),
+            _ => {}
+        }
+    }
+    if let Some(e) = error {
+        return Err(e).context("Could not apply the action to every process");
+    }
     Ok(())
 }
 #[cfg(test)]
@@ -710,10 +737,10 @@ fn numeric_pid_reuse_is_never_a_fallback() {
     let p = read(child.id(), 4096).unwrap();
     let mut stale = p.id;
     stale.start += 1;
-    assert!(control(stale, Control::End).is_err() && child.try_wait().unwrap().is_none());
-    control(p.id, Control::Pause).unwrap();
-    control(p.id, Control::Resume).unwrap();
-    control(p.id, Control::End).unwrap();
+    assert!(control(&[p.id, stale], Control::End).is_err() && child.try_wait().unwrap().is_none());
+    control(&[p.id], Control::Pause).unwrap();
+    control(&[p.id], Control::Resume).unwrap();
+    control(&[p.id], Control::End).unwrap();
     assert!(!child.wait().unwrap().success());
-    assert!(control(p.id, Control::Resume).is_err())
+    assert!(control(&[p.id], Control::Resume).is_err())
 }

@@ -1,0 +1,50 @@
+# A confirmation must target only the original members, even if another
+# process with the same executable starts during the review.
+(
+export HOME="$tmp/batch-home" XDG_CONFIG_HOME="$tmp/batch-config"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+name="nfmt-$BASHPID"
+cp /usr/bin/sleep "$HOME/$name"
+"$HOME/$name" 90 & a=$!
+"$HOME/$name" 90 & b=$!
+"$app" --tasks >"$tmp/task-batch-log" 2>&1 & pid=$!
+stop_batch(){
+    for j in "$a" "$b" "${c:-}" "$pid"; do
+        [[ -n "$j" ]] || continue
+        kill -CONT "$j" 2>/dev/null || true
+        kill "$j" 2>/dev/null || true
+    done
+}
+trap stop_batch EXIT
+batch_keys(){ wtype -k Shift_L -s 105 "$@" -s 340; }
+batch_action(){
+    move_cursor 272 110
+    echo '272 110 5' >&3; sleep .1; echo '272 110 4' >&3; sleep .28
+    grim "tasks-batch-$1.png"
+    batch_keys -d 10 "$1" -s 150 -k Return
+    grim "tasks-batch-$1-review.png"
+}
+sleep 1.3
+batch_keys -d 20 "$name"
+batch_action pause
+"$HOME/$name" 90 & c=$!
+click_at 1315 88
+sleep 1.25
+[[ $(ps -o state= -p "$a") == T && $(ps -o state= -p "$b") == T ]]
+[[ $(ps -o state= -p "$c") != T ]]
+batch_action resume
+click_at 1315 88
+sleep 1.25
+[[ $(ps -o state= -p "$a") != T && $(ps -o state= -p "$b") != T ]]
+batch_action 'end task'
+click_at 1315 88
+sleep .5
+for j in "$a" "$b" "$c"; do
+    ! kill -0 "$j" 2>/dev/null || exit 1
+    status=0; wait "$j" || status=$?
+    test "$status" = 143
+done
+a=''; b=''; c=''
+cat "$tmp/task-batch-log"
+)
