@@ -1,5 +1,7 @@
 use super::*;
+mod table;
 use crate::units::{self, Action, Manager, Unit};
+use table::Field;
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Filter {
     #[default]
@@ -15,6 +17,9 @@ pub(super) struct ServicesView {
     entries: Vec<Unit>,
     visible: Vec<usize>,
     filter: Filter,
+    sort: Field,
+    reverse: bool,
+    trail: Vec<(String, Filter, String)>,
     selected: Option<String>,
     detail: Option<units::Detail>,
     logs: bool,
@@ -51,6 +56,8 @@ impl Browser {
         let v = &mut self.tools.services;
         v.manager = if user { Manager::User } else { Manager::System };
         v.filter = Filter::All;
+        v.trail.clear();
+        v.inspect = Default::default();
         v.pending = None;
         v.detail = None;
         v.selected = Some(name.clone());
@@ -92,8 +99,21 @@ impl Browser {
                 v.manager = m;
                 v.timer.reset();
                 v.timer.due = Some(Instant::now() + Duration::from_secs(5));
+                let mut active = Vec::new();
                 match result {
-                    Ok(entries) => {
+                    Ok(mut entries) => {
+                        if matches!(m, Manager::System | Manager::User) {
+                            for unit in &mut entries {
+                                if unit.active() || unit.failed() {
+                                    active.push(unit.name.clone());
+                                    if let Ok(old) =
+                                        v.entries.binary_search_by(|e| e.name.cmp(&unit.name))
+                                    {
+                                        unit.stats = v.entries[old].stats;
+                                    }
+                                }
+                            }
+                        }
                         v.entries = entries;
                         v.error.clear();
                     }
@@ -101,6 +121,9 @@ impl Browser {
                 }
                 let selected = v.selected.clone();
                 s.units_project(false);
+                if !active.is_empty() {
+                    s.unit_counters(m, active, cx);
+                }
                 if let Some(name) = selected {
                     if s.tools.services.selected_unit().is_some() {
                         s.inspect_service(name, false, cx)
@@ -114,6 +137,30 @@ impl Browser {
         })
         .detach();
         cx.notify()
+    }
+    fn unit_counters(&mut self, m: Manager, names: Vec<String>, cx: &mut Context<Self>) {
+        let ticket = Arc::downgrade(&self.tools.services.query);
+        let check = ticket.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { units::counters(m, &names, || check.strong_count() != 0) });
+        cx.spawn(async move |view, cx| {
+            let mut stats = job.await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let v = &mut s.tools.services;
+                for u in &mut v.entries {
+                    if u.active() || u.failed() {
+                        u.stats = stats.remove(&u.name).unwrap_or_default();
+                    }
+                }
+                s.units_project(false);
+                cx.notify()
+            });
+        })
+        .detach();
     }
     fn units_project(&mut self, reset: bool) {
         let q = self.tools.pages[&Services].text.trim().to_lowercase();
@@ -133,23 +180,59 @@ impl Browser {
             })
             .map(|(i, _)| i)
             .collect();
+        v.visible
+            .sort_unstable_by(|&a, &b| v.sort.cmp(&v.entries[a], &v.entries[b], v.reverse));
+        let pos = v
+            .selected
+            .as_ref()
+            .and_then(|name| v.visible.iter().position(|&i| &v.entries[i].name == name));
         if reset {
-            self.reset_tool_position(Services)
+            self.reset_tool_position(Services);
+        }
+        if let Some(i) = pos {
+            if reset {
+                self.scroll_tool_to(Services, i)
+            } else {
+                self.tools.pages.get_mut(&Services).unwrap().selected = i;
+            }
         }
     }
     pub(super) fn units_filter(&mut self, cx: &mut Context<Self>) {
-        self.units_project(true);
         self.close_unit();
+        self.units_project(true);
         cx.notify()
     }
     fn close_unit(&mut self) {
         let v = &mut self.tools.services;
         v.detail = None;
         v.inspect = Arc::new(());
+        v.trail.clear();
         v.selected = None;
         v.pending = None;
         v.logs = false;
         v.status.clear()
+    }
+    fn follow_unit(&mut self, name: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+        let v = &mut self.tools.services;
+        let previous = self.tools.pages[&Services].text.clone();
+        let (name, filter, q) = if let Some(target) = name {
+            if let Some(here) = v.selected.clone() {
+                if v.trail.len() >= 32 {
+                    v.trail.remove(0);
+                }
+                v.trail.push((here, v.filter, previous))
+            }
+            (target, Filter::All, String::new())
+        } else if let Some(item) = v.trail.pop() {
+            item
+        } else {
+            return;
+        };
+        v.filter = filter;
+        v.selected = Some(name.clone());
+        self.set_tool_input(Services, q, w, cx);
+        self.units_project(true);
+        self.inspect_service(name, true, cx);
     }
     fn inspect_service(&mut self, name: String, reset: bool, cx: &mut Context<Self>) {
         let v = &mut self.tools.services;
@@ -222,10 +305,14 @@ impl Browser {
         })
         .detach();
     }
-    pub(super) fn clear_unit_review(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn clear_unit_review(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let v = &mut self.tools.services;
         if v.pending.take().is_some() {
             cx.notify();
+            return true;
+        }
+        if !v.trail.is_empty() {
+            self.follow_unit(None, w, cx);
             return true;
         }
         if v.selected.is_some() {
@@ -248,7 +335,7 @@ impl Browser {
             "up" | "down" | "pageup" | "pagedown" | "enter" if len > 0 => {
                 let i = match key {
                     "up" => p.selected.saturating_sub(1),
-                    "down" => p.selected + 1,
+                    "down" if v.selected.is_some() => p.selected + 1,
                     "pageup" => p.selected.saturating_sub(15),
                     "pagedown" => p.selected + 15,
                     _ => p.selected,
@@ -365,22 +452,7 @@ impl Browser {
         if v.visible.is_empty() && !v.working {
             list = list.child(empty_note("No matching services"))
         }
-        if left >= 340. {
-            list = list.child(
-                row()
-                    .w_full()
-                    .h(dp(26.))
-                    .px_2()
-                    .gap_1()
-                    .bg(rgb(palette().bar))
-                    .child(small("Service").flex_1())
-                    .child(small("State").w(dp(77.)))
-                    .when(left >= 420., |d| d.child(small("Startup").w(dp(86.))))
-                    .when(left >= 680., |d| {
-                        d.child(small("Description").w(dp(left * 0.34)))
-                    }),
-            )
-        }
+        list = list.child(self.unit_head(left, cx));
         list = list.child(
             self.tool_list(Services, v.visible.len(), cx, move |s, i, _, cx| {
                 s.unit_row(i, left, cx)
@@ -409,52 +481,6 @@ impl Browser {
             root.child(list)
         }
     }
-    fn unit_row(&self, i: usize, width: f32, cx: &Context<Self>) -> AnyElement {
-        let v = &self.tools.services;
-        let Some(unit) = v.visible.get(i).and_then(|&i| v.entries.get(i)) else {
-            return div().into_any_element();
-        };
-        let name = unit.name.clone();
-        let selected = v.selected.as_ref() == Some(&name);
-        let tone = status_tone(unit.active(), unit.failed());
-        row()
-            .id(("unit", i))
-            .h(dp(27.))
-            .w(dp(width))
-            .px_2()
-            .gap_1()
-            .cursor_pointer()
-            .when(selected, |d| d.bg(self.tint()))
-            .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
-            .child(div().size(dp(6.)).rounded_full().bg(rgb(tone)))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(name.trim_end_matches(".service").to_string()),
-            )
-            .child(
-                small(unit.state.clone())
-                    .w(dp(77.))
-                    .truncate()
-                    .text_color(rgb(tone)),
-            )
-            .when(width >= 420., |d| {
-                d.child(small(unit.startup.clone()).w(dp(86.)).truncate())
-            })
-            .when(width >= 680., |d| {
-                d.child(
-                    small(unit.description.clone())
-                        .w(dp(width * 0.34))
-                        .truncate(),
-                )
-            })
-            .on_click(cx.listener(move |s, _, _, cx| {
-                s.tools.pages.get_mut(&Services).unwrap().selected = i;
-                s.inspect_service(name.clone(), true, cx)
-            }))
-            .into_any_element()
-    }
 }
 
 impl Browser {
@@ -462,6 +488,12 @@ impl Browser {
         let v = &self.tools.services;
         let mut view = col().min_h_0().min_w_0().overflow_hidden().child(
             bar()
+                .when(!v.trail.is_empty(), |d| {
+                    d.child(
+                        glyph("unit-back", "arrow-left", "Back to previous service    Esc")
+                            .on_click(cx.listener(|s, _, w, cx| s.follow_unit(None, w, cx))),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
@@ -560,7 +592,58 @@ impl Browser {
                     cx,
                 ))
             }
+            let mut remaining_links = 32;
             for (i, (label, value)) in details.props.iter().enumerate() {
+                if remaining_links > 0
+                    && matches!(
+                        label.as_str(),
+                        "After"
+                            | "Before"
+                            | "Wants"
+                            | "WantedBy"
+                            | "Requires"
+                            | "RequiredBy"
+                            | "PartOf"
+                    )
+                {
+                    let mut line = row()
+                        .gap_1()
+                        .flex_wrap()
+                        .flex_shrink_0()
+                        .child(small(label.clone()).w(dp(116.)));
+                    let mut shown = 0;
+                    let mut total = 0;
+                    for name in value.split_ascii_whitespace() {
+                        total += 1;
+                        if remaining_links == 0
+                            || shown >= 8
+                            || v.entries
+                                .binary_search_by(|u| u.name.as_str().cmp(name))
+                                .is_err()
+                        {
+                            continue;
+                        }
+                        let name = name.to_owned();
+                        line = line.child(
+                            pill(
+                                ("unit-related", remaining_links as usize),
+                                format!("{} ↗", name.trim_end_matches(".service")),
+                                cx,
+                                move |s, w, cx| s.follow_unit(Some(name.clone()), w, cx),
+                            )
+                            .max_w_full()
+                            .truncate(),
+                        );
+                        shown += 1;
+                        remaining_links -= 1;
+                    }
+                    if shown > 0 {
+                        body = body.child(line);
+                        if shown == total {
+                            continue;
+                        }
+                    }
+                }
                 body = body.child(copyable(
                     ("service-property", i),
                     label.clone(),

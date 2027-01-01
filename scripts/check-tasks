@@ -27,7 +27,8 @@ printf '%s\n' "$*" >> "$HOME/units.log"
 case "$*" in
   *list-units*) echo '[{"unit":"worker.service","active":"active","sub":"running","description":"Desktop test worker"}]' ;;
   *list-unit-files*) echo '[{"unit_file":"worker.service","state":"enabled"},{"unit_file":"printer.service","state":"disabled"}]' ;;
-  *show*) printf 'MainPID=%s\nUser=fixture\nMemoryCurrent=1048576\nResult=success\nFragmentPath=/etc/systemd/system/worker.service\n' "$NEWFM_FIXTURE_PID" ;;
+  *show*Id,MainPID*) printf 'Id=worker.service\nMainPID=%s\nMemoryCurrent=1048576\nTasksCurrent=1\nNRestarts=0\n' "$NEWFM_FIXTURE_PID" ;;
+  *show*) printf 'MainPID=%s\nWants=printer.service\nUser=fixture\nMemoryCurrent=1048576\nResult=success\nFragmentPath=/etc/systemd/system/worker.service\n' "$NEWFM_FIXTURE_PID" ;;
   *) exit 1 ;;
 esac
 MOCK
@@ -98,9 +99,26 @@ grim task-system.png
 task_keys -M ctrl -k p -m ctrl -s 150 -d 10 "service manager" -s 250 -k Return
 sleep .3
 grim services.png
+grep -q 'show .*Id,MainPID' "$HOME/units.log"
+click_at 790 120
+grim services-sorted.png
+python - <<'PY'
+from PIL import Image
+def running(path, y):
+    r,g,b=Image.open(path).convert("RGB").getpixel((207,y))
+    return g > r + 45
+assert running("services.png",172)
+assert running("services-sorted.png",145)
+PY
 task_keys -d 5 worker -s 250 -k Return
 sleep .4
 grim service-detail.png
+click_at 1027 322
+sleep .2
+grep -q 'show .* -- printer.service' "$HOME/units.log"
+task_keys -k Escape
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = worker
 click_at 941 236
 sleep .3
 grim service-review.png

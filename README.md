@@ -85,7 +85,7 @@ Performance tracks up to 90 samples of CPU, kernel time, RAM and GPU activity. H
 
 Startup controls XDG desktop entries for your account. Disabling a system entry writes a private mask. Enabling it again removes the unchanged mask. Desktop-specific restrictions can still affect whether an entry starts. System shows specifications and lets you copy values.
 
-**Service manager** detects systemd, runit and OpenRC. Filter running, enabled or failed services, see recent logs where available, jump to the main process or reveal a definition. Live polling is optional. Review the exact command before running it in the embedded terminal. Enabling a service and starting it are separate systemd actions. OpenRC changes target the default runlevel. For runit, enabling adds a supervised link and disabling only removes a link.
+**Service manager** detects systemd, runit and OpenRC. Filter running, enabled or failed services, see recent logs where available, jump to the main process or reveal a definition. Sort running systemd services by PID, memory, task count, restarts or uptime when those counters are available. Follow related services in the details panel and press Escape to return to the previous filter. Live polling is optional. Review the exact command before running it in the embedded terminal. Enabling a service and starting it are separate systemd actions. OpenRC changes target the default runlevel. For runit, enabling adds a supervised link and disabling only removes a link.
 
 ### Packages
 

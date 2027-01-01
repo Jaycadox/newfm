@@ -335,7 +335,7 @@ impl Browser {
                 .input
                 .update(cx, |i, cx| i.select_all(w, cx)),
             "escape" if k == Software && self.software_escape(cx) => {}
-            "escape" if k == Services && self.clear_unit_review(cx) => {}
+            "escape" if k == Services && self.clear_unit_review(w, cx) => {}
             "escape" if k == Tasks && self.clear_task_review(cx) => {}
             "escape" if !self.tools.pages[&k].text.is_empty() => {
                 self.set_tool_input(k, String::new(), w, cx);

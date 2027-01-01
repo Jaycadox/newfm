@@ -1,9 +1,11 @@
 //! Service inventory. Enumeration never triggers privilege escalation.
+mod metrics;
 use crate::{
     runner::{self, Plan},
     system,
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use metrics::{Counters, counters};
 use std::{
     collections::BTreeMap,
     fs,
@@ -58,7 +60,7 @@ pub struct Unit {
     pub state: String,
     pub sub: String,
     pub startup: String,
-    pub pid: Option<u32>,
+    pub stats: Counters,
     path: Option<PathBuf>,
     supervised_link: bool,
 }
@@ -76,13 +78,21 @@ impl Unit {
         self.startup.starts_with("enabled") || self.startup == "default"
     }
     pub fn matches(&self, q: &str) -> bool {
-        q.is_empty()
-            || format!(
-                "{} {} {} {} {}",
-                self.name, self.description, self.state, self.sub, self.startup
-            )
-            .to_lowercase()
-            .contains(q)
+        if q.is_empty() {
+            return true;
+        }
+        let common = format!(
+            "{} {} {} {} {}",
+            self.name, self.description, self.state, self.sub, self.startup
+        )
+        .to_lowercase();
+        q.split_ascii_whitespace().all(|word| {
+            if let Some(pid) = word.strip_prefix("pid:").and_then(|s| s.parse().ok()) {
+                self.stats.pid == Some(pid)
+            } else {
+                common.contains(word) || self.stats.pid.is_some_and(|n| n.to_string() == word)
+            }
+        })
     }
 }
 #[derive(Default)]
@@ -296,7 +306,7 @@ fn runit_status(entries: &mut BTreeMap<String, Unit>, data: &str) {
         if let Some(u) = entries.get_mut(name) {
             u.state = state.trim().into();
             u.sub = text.split(';').next().unwrap_or("").trim().to_owned();
-            u.pid = text
+            u.stats.pid = text
                 .split_once("(pid ")
                 .and_then(|(_, tail)| tail.split(')').next()?.parse().ok())
         }
@@ -344,6 +354,29 @@ fn runit() -> Result<Vec<Unit>> {
     }
     Ok(entries.into_values().collect())
 }
+fn openrc_pid(name: &str) -> Option<u32> {
+    // Do not invoke an init script just to display its status. Only accept
+    // a root-owned, regular pidfile directly in /run for an active service.
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    if !system::safe_name(name) {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(Path::new("/run").join(format!("{name}.pid")))
+        .ok()?;
+    let info = file.metadata().ok()?;
+    if !info.is_file() || info.uid() != 0 || info.len() > 24 {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(25).read_to_string(&mut text).ok()?;
+    let pid = text.trim().parse::<u32>().ok()?;
+    (pid > 1 && Path::new("/proc").join(pid.to_string()).is_dir()).then_some(pid)
+}
+
 fn openrc_data(names: &str, status: &str, levels: &str) -> Vec<Unit> {
     let mut map = BTreeMap::new();
     for n in names.split_whitespace().filter(|s| system::safe_name(s)) {
@@ -363,7 +396,10 @@ fn openrc_data(names: &str, status: &str, levels: &str) -> Vec<Unit> {
             continue;
         };
         if let Some(u) = map.get_mut(name.trim()) {
-            u.state = rest.trim().trim_end_matches(']').trim().to_lowercase()
+            let status = rest.split(']').next().unwrap_or("").trim();
+            let mut parts = status.split_whitespace();
+            u.state = parts.next().unwrap_or("").to_lowercase();
+            u.sub = parts.collect::<Vec<_>>().join(" ");
         }
     }
     for line in levels.lines() {
@@ -385,22 +421,28 @@ pub fn list(m: Manager) -> Result<Vec<Unit>> {
     match m {
         Manager::System | Manager::User => systemd(m),
         Manager::Runit => runit(),
-        Manager::OpenRc => Ok(openrc_data(
-            &system::read("rc-service", &["--list"])?,
-            &system::read("rc-status", &["--all", "--nocolor"])?,
-            &system::read("rc-update", &["show"])?,
-        )),
+        Manager::OpenRc => {
+            let mut units = openrc_data(
+                &system::read("rc-service", &["--list"])?,
+                &system::read("rc-status", &["--all", "--nocolor"])?,
+                &system::read("rc-update", &["show"])?,
+            );
+            for u in units.iter_mut().filter(|u| u.active()) {
+                u.stats.pid = openrc_pid(&u.name);
+            }
+            Ok(units)
+        }
     }
 }
 pub fn detail(m: Manager, u: &Unit, logs: bool) -> Result<Detail> {
     ensure!(valid(&u.name), "Unsupported service name");
     let mut d = Detail {
-        pid: u.pid,
+        pid: u.stats.pid,
         ..Default::default()
     };
     match m {
         Manager::System | Manager::User => {
-            let fields = "MainPID,FragmentPath,User,Group,ActiveEnterTimestamp,Result,MemoryCurrent,TasksCurrent,NRestarts,After,Wants,Requires,PartOf,TriggeredBy,DropInPaths";
+            let fields = "MainPID,FragmentPath,User,Group,ActiveEnterTimestamp,Result,MemoryCurrent,TasksCurrent,NRestarts,Type,Restart,CPUUsageNSec,MemoryPeak,TasksMax,After,Before,Wants,WantedBy,Requires,RequiredBy,PartOf,TriggeredBy,DropInPaths";
             let data = system::read(
                 "systemctl",
                 &[
@@ -426,6 +468,9 @@ pub fn detail(m: Manager, u: &Unit, logs: bool) -> Result<Detail> {
                     _ => d.props.push((
                         match key {
                             "MemoryCurrent" => "Memory",
+                            "MemoryPeak" => "Peak memory",
+                            "CPUUsageNSec" => "CPU time",
+                            "TasksMax" => "Task limit",
                             "TasksCurrent" => "Tasks",
                             "ActiveEnterTimestamp" => "Active since",
                             "NRestarts" => "Restarts",
@@ -434,10 +479,10 @@ pub fn detail(m: Manager, u: &Unit, logs: bool) -> Result<Detail> {
                             v => v,
                         }
                         .into(),
-                        if key == "MemoryCurrent" {
-                            crate::files::bytes(v.parse().unwrap_or(0))
-                        } else {
-                            v.into()
+                        match (key, v.parse::<u64>()) {
+                            ("MemoryCurrent" | "MemoryPeak", Ok(n)) => crate::files::bytes(n),
+                            ("CPUUsageNSec", Ok(n)) => crate::monitor::elapsed(n / 1_000_000_000),
+                            _ => v.into(),
                         },
                     )),
                 }
@@ -476,11 +521,20 @@ pub fn detail(m: Manager, u: &Unit, logs: bool) -> Result<Detail> {
         }
         Manager::OpenRc => {
             d.file = u.path.clone();
-            if let Ok(v) =
-                system::query("rc-service", &[&u.name, "status"], 4, 128 << 10, &[0, 1, 3])
-            {
-                d.props.push(("Status".into(), v.trim().into()));
-                d.logs = v
+            if logs && runner::executable("logread").is_some() {
+                d.logs = system::query("logread", &[], 3, 2 << 20, &[0])
+                    .map(|v| {
+                        v.lines()
+                            .rev()
+                            .filter(|l| l.contains(&u.name))
+                            .take(120)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_else(|e| format!("{e:#}"))
             }
         }
     }
@@ -608,10 +662,10 @@ mod tests {
             &mut units,
             "run: /var/service/sshd: (pid 112) 230s; run: log: (pid 23) 1s",
         );
-        assert_eq!(units["sshd"].pid, Some(112));
+        assert_eq!(units["sshd"].stats.pid, Some(112));
         let units = openrc_data(
             "cron\nsshd\n",
-            "Runlevel: default\n cron  [ started ]\n sshd [ stopped ]",
+            "Runlevel: default\n cron  [ started 00:09:02 ]\n sshd [ stopped ]",
             " cron | boot default\n",
         );
         assert!(units[0].active() && units[0].enabled());
