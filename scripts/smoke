@@ -639,6 +639,7 @@ if [[ -n ${2:-} ]]; then
     source scripts/check-coexist
     scripts/check-install-x11 "$production"
     source scripts/check-update
+    source scripts/check-incremental
 fi
 source scripts/check-volume-index
 source scripts/check-search-actions

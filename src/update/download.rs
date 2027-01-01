@@ -1,6 +1,7 @@
 //! One private, non-executable download per running copy. A partial file may be
 //! resumed only against the same release. The verified flag is a UI hint.
 //! The file is hashed again from an open descriptor before applying it.
+mod incremental;
 use super::*;
 use crate::files::bytes;
 use sha2::{Digest, Sha256};
@@ -111,14 +112,18 @@ fn encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 fn hash(file: &mut File, item: &Release) -> Result<()> {
+    ensure!(item.valid(), "Invalid release");
+    verify_file(file, item.size, &item.sha256)
+}
+fn verify_file(file: &mut File, size: u64, expected: &str) -> Result<()> {
     ensure!(
-        item.valid() && file.metadata()?.len() == item.size,
+        file.metadata()?.len() == size,
         "Incomplete update. Download again."
     );
     file.rewind()?;
     let mut digest = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
-    let mut left = item.size;
+    let mut left = size;
     while left > 0 {
         let count = (left as usize).min(buf.len());
         file.read_exact(&mut buf[..count])?;
@@ -126,7 +131,7 @@ fn hash(file: &mut File, item: &Release) -> Result<()> {
         left -= count as u64;
     }
     ensure!(
-        encode(&digest.finalize()) == item.sha256,
+        encode(&digest.finalize()) == expected,
         "SHA-256 mismatch. The download was discarded."
     );
     file.rewind()?;
@@ -162,7 +167,8 @@ pub fn verified(item: &Release) -> Result<Verified> {
     let slot = Slot::open(item.format, false).context("Download the update again")?;
     let lock = Exclusive::acquire(slot.file("lock", true)?).context("An update is in progress")?;
     ensure!(
-        slot.state().is_some_and(|v| v.ready && &v.release == item),
+        slot.state()
+            .is_some_and(|v| v.ready && v.release.same_file(item)),
         "The download changed. Check for updates again."
     );
     let mut file = slot.file("part", false)?;
@@ -191,17 +197,39 @@ pub fn cancel(id: &str) -> Result<()> {
     Ok(())
 }
 fn open_asset(item: &Release, start: u64) -> Result<(Box<dyn Read>, u64)> {
+    open_range(
+        &client(60 * 40),
+        item.format.asset(),
+        item.size,
+        start..item.size,
+    )
+}
+
+// Only callers which validated the revision grammar or selected one of
+// the two fixed full-release names can construct a download path.
+fn open_range(
+    agent: &ureq::Agent,
+    name: &str,
+    size: u64,
+    range: std::ops::Range<u64>,
+) -> Result<(Box<dyn Read>, u64)> {
+    let (start, end) = (range.start, range.end);
+    ensure!(
+        start < end && end <= size && size <= MAX_ASSET,
+        "Invalid release range"
+    );
     #[cfg(feature = "ui-test")]
     if let Some(dir) = fixture() {
-        let mut file = File::open(dir.join(item.format.asset()))?;
+        let mut file = File::open(dir.join(name))?;
+        ensure!(file.metadata()?.len() == size, "Fixture length mismatch");
         file.seek(io::SeekFrom::Start(start))?;
-        return Ok((Box::new(file), start));
+        return Ok((Box::new(file.take(end - start)), start));
     }
-    let agent = client(60 * 40);
-    let url = format!("{ASSETS}/{}", item.format.asset());
+    let url = format!("{ASSETS}/{name}");
     let mut request = agent.get(&url).header("Accept-Encoding", "identity");
-    if start > 0 {
-        request = request.header("Range", format!("bytes={start}-"));
+    let partial = start > 0 || end != size;
+    if partial {
+        request = request.header("Range", format!("bytes={start}-{}", end - 1));
     }
     let reply = request.call().map_err(|e| match e {
         ureq::Error::StatusCode(404) => {
@@ -210,14 +238,14 @@ fn open_asset(item: &Release, start: u64) -> Result<(Box<dyn Read>, u64)> {
         _ => anyhow::anyhow!("Download interrupted · {e}"),
     })?;
     let offset = match reply.status().as_u16() {
-        200 => 0,
-        206 if start > 0 => {
+        200 if end == size => 0,
+        206 if partial => {
             let range = reply
                 .headers()
                 .get("content-range")
                 .and_then(|v| v.to_str().ok());
             ensure!(
-                range == Some(&format!("bytes {start}-{}/{}", item.size - 1, item.size)),
+                range == Some(&format!("bytes {start}-{}/{size}", end - 1)),
                 "The server returned a different file range"
             );
             start
@@ -226,7 +254,7 @@ fn open_asset(item: &Release, start: u64) -> Result<(Box<dyn Read>, u64)> {
     };
     if let Some(length) = reply.headers().get("content-length") {
         ensure!(
-            length.to_str()?.parse::<u64>()? == item.size - offset,
+            length.to_str()?.parse::<u64>()? == end - offset,
             "Release size changed. Check for updates again."
         );
     }
@@ -258,7 +286,7 @@ fn run(
     ensure!(item.valid(), "Invalid release");
     let _lock =
         Exclusive::acquire(slot.file("lock", true)?).context("Another NewFM download is active")?;
-    if !slot.state().is_some_and(|v| &v.release == item) {
+    if !slot.state().is_some_and(|v| v.release.same_file(item)) {
         slot.clear()
     }
     slot.record(item, false)?;
@@ -276,6 +304,25 @@ fn run(
     if cancel.exists() {
         slot.clear();
         return Ok(false);
+    }
+    if done == 0 && !item.patches.is_empty() {
+        let result = incremental::download(slot, item, cancel, report);
+        if cancel.exists() {
+            slot.clear();
+            return Ok(false);
+        }
+        match result {
+            Ok(()) => {
+                slot.record(item, true)?;
+                return Ok(true);
+            }
+            Err(error) => {
+                // Patches never write to the resumable file until every
+                // check passes. A full download is always an independent try.
+                eprintln!("NewFM smaller update: {error:#}");
+                report("Using full download…".into(), Some(0), None)?;
+            }
+        }
     }
     if done < item.size {
         let (mut reader, start) = open(item, done)?;
@@ -349,7 +396,42 @@ mod tests {
             size: data.len() as u64,
             sha256: encode(&Sha256::digest(data)),
             target: target().to_owned(),
+            patches: vec![],
         }
+    }
+    #[test]
+    fn ten_links_fit_cache_and_are_independent_of_file_identity() -> Result<()> {
+        let mut item = release(&[7; 128]);
+        let plain = item.clone();
+        let mut from = REVISION.to_owned();
+        if !hex(&from, 40) {
+            // A source archive without a Git revision cannot use patches.
+            return Ok(());
+        }
+        for i in 1..=10 {
+            let to = if i == 10 {
+                item.revision.clone()
+            } else {
+                format!("{i:040x}")
+            };
+            item.patches.push(patches::Patch {
+                from,
+                to: to.clone(),
+                size: 3,
+                sha256: "b".repeat(64),
+            });
+            from = to;
+        }
+        assert!(item.valid());
+        let dir = tempfile::tempdir()?;
+        let slot = Slot::at(dir.path().join("files"), Format::Native, true)?;
+        slot.record(&item, true)?;
+        assert!(slot.state().unwrap().release.same_file(&plain));
+        item.sha256 = "c".repeat(64);
+        assert!(!item.same_file(&plain));
+        item.patches[2].size = u64::MAX;
+        assert!(!item.valid());
+        Ok(())
     }
     #[test]
     fn resumes_identical_files_and_checks_again_before_use() -> Result<()> {

@@ -34,14 +34,19 @@ stamp_sources platform vendor/gpui-fast-linux/src/gpui_platform_linux.rs vendor/
 stamp_sources build build.rs build.rs Cargo.toml
 stamp_sources launcher src/bin/newfm-launch.rs src/bin src/activation.rs src/meter_reader.rs Cargo.toml
 stamp_sources app src/main.rs src assets Cargo.toml Cargo.lock
+stamp_sources update-delta examples/update_delta/main.rs examples/update_delta src/update/blocks.rs
 for example in examples/*.rs; do stamp_sources "${example##*/}" "$example" "$example"; done
 profile=release
 if [[ $1 == dist ]]; then profile=dist; fi
-if [[ $1 == test || $1 == smoke ]]; then cargo test --release --locked; fi
+if [[ $1 == test || $1 == smoke ]]; then
+  cargo test --release --locked
+  cargo test --release --locked --example update_delta
+fi
 cargo build --profile "$profile" --locked
 cp "$CARGO_TARGET_DIR/$profile/newfm" newfm
 cp "$CARGO_TARGET_DIR/$profile/newfm-launch" newfm-launch
 if [[ $1 == smoke ]]; then
+  cargo build --release --locked --example update_delta
   # Give the isolated release fixture a real older binary with a distinct
   # revision. Its replacement is the production build above, unchanged.
   NEWFM_BUILD_REVISION=0000000000000000000000000000000000000000 cargo build --release --locked --features ui-test

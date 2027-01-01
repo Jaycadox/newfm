@@ -1,9 +1,11 @@
 //! Manual updates for the NewFM rolling release. GitHub publishes the
 //! commit and each asset's SHA-256. Never accept a path, program, command
 //! or download URL from a release, settings file or saved job.
+mod blocks;
 mod download;
 pub mod handoff;
 mod install;
+mod patches;
 mod transaction;
 pub(crate) use install::{Action, Source, Ticket, registered_command, same};
 pub fn install_only() -> Result<PathBuf> {
@@ -98,6 +100,14 @@ impl Format {
         }
     }
 }
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    digest: Option<String>,
+    state: String,
+    size: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Release {
     pub format: Format,
@@ -105,16 +115,28 @@ pub struct Release {
     pub size: u64,
     sha256: String,
     target: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    patches: Vec<patches::Patch>,
 }
 fn hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 impl Release {
+    // A newly published shortcut or an expired link cannot change the
+    // identity of a full download or its already-verified bytes.
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        self.format == other.format
+            && self.target == other.target
+            && self.revision == other.revision
+            && self.size == other.size
+            && self.sha256 == other.sha256
+    }
     pub fn valid(&self) -> bool {
         hex(&self.revision, 40)
             && hex(&self.sha256, 64)
             && hex(&self.target, 32)
             && (1..=MAX_ASSET).contains(&self.size)
+            && self.valid_path()
     }
     pub fn for_this_copy(&self) -> bool {
         self.valid() && self.target == target()
@@ -124,18 +146,11 @@ impl Release {
     }
     fn parse(bytes: &[u8], format: Format) -> Result<Self> {
         #[derive(Deserialize)]
-        struct Entry {
-            name: String,
-            digest: Option<String>,
-            state: String,
-            size: u64,
-        }
-        #[derive(Deserialize)]
         struct Metadata {
             tag_name: String,
             draft: bool,
             body: String,
-            assets: Vec<Entry>,
+            assets: Vec<Asset>,
         }
         let body: Metadata = serde_json::from_slice(bytes).context("Invalid GitHub release")?;
         ensure!(
@@ -149,7 +164,7 @@ impl Release {
             .map(|p| p.0)
             .filter(|s| hex(s, 40))
             .context("Missing release revision")?;
-        let mut matches = body.assets.into_iter().filter(|a| a.name == format.asset());
+        let mut matches = body.assets.iter().filter(|a| a.name == format.asset());
         let asset = matches
             .next()
             .with_context(|| format!("No {} build in this release yet", format.name()))?;
@@ -168,6 +183,7 @@ impl Release {
             size: asset.size,
             sha256: digest.to_ascii_lowercase(),
             target: target().to_owned(),
+            patches: patches::choose(&body.assets, format, REVISION, revision, asset.size),
         };
         ensure!(item.valid(), "Invalid release hash or size");
         Ok(item)

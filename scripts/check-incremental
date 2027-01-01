@@ -1,0 +1,95 @@
+# Exercise both paths from Settings. A two-hop update must reconstruct the
+# full byte stream with no full download present. When the final hash
+# changes, the worker must abandon those bytes and fetch the full asset.
+(
+set -euo pipefail
+dir="$tmp/incremental"
+export HOME="$dir/Home" XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache"
+export XDG_RUNTIME_DIR="$dir/runtime" WAYLAND_DISPLAY="$tmp/wayland-1" NEWFM_INDEX_ROOT=@home
+export NEWFM_NO_STANDBY=1 NEWFM_TEST_RELEASE="$dir/release"
+unset APPDIR APPIMAGE NEWFM_LAUNCHER
+mkdir -pm700 "$HOME" "$XDG_CONFIG_HOME/newfm" "$XDG_RUNTIME_DIR" "$NEWFM_TEST_RELEASE" "$dir"/{old,mid}
+echo '{"setup_dismissed":true,"fast_reopen":false}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+for name in old mid; do cp --reflink=auto "$(dirname "$app")"/{newfm,newfm-launch} "$dir/$name/";done
+printf 'test intermediate' >>"$dir/mid/newfm-launch"
+original=$(sha256sum "$dir/old/newfm")
+before=$("$app" --version | awk '{print $3}')
+after=$("$production" --version | awk '{print $3}')
+mid=1234567890123456789012345678901234567890
+tool="$(dirname "$app")/examples/update_delta"
+asset=NewFM-x86_64.tar.zst
+first="NewFM-update-v1-native-$before-$mid.zst"
+last="NewFM-update-v1-native-$mid-$after.zst"
+"$tool" native "$dir/mid" "$dir/mid.tar.zst"
+"$tool" native "$(dirname "$production")" "$dir/$asset"
+"$tool" diff "$dir/old" "$dir/mid" "$dir/mid.tar.zst" "$NEWFM_TEST_RELEASE/$first"
+"$tool" diff "$dir/mid" "$(dirname "$production")" "$dir/$asset" "$NEWFM_TEST_RELEASE/$last"
+info() {
+    python3 - "$NEWFM_TEST_RELEASE" "$dir/$asset" "$after" <<'PY'
+import hashlib,json,pathlib,sys
+root=pathlib.Path(sys.argv[1])
+files=[pathlib.Path(sys.argv[2]), *sorted(root.glob("NewFM-update-*.zst"),reverse=True)]
+def entry(f):
+    return dict(name=f.name,state="uploaded",size=f.stat().st_size,digest="sha256:"+hashlib.sha256(f.read_bytes()).hexdigest())
+assets=list(map(entry,files))
+assert len(assets)==3 and sum(a["size"] for a in assets[1:])<assets[0]["size"]
+(root/'preview.json').write_text(json.dumps(dict(tag_name="preview",draft=False,body="Built from "+sys.argv[3]+". Test",assets=assets)))
+PY
+}
+pid=''
+stop_delta(){ if [[ -n $pid ]];then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :;pid='';fi; }
+trap stop_delta EXIT
+download(){
+    "$dir/old/newfm" "$HOME" >>delta.log 2>&1 &
+    pid=$!
+    sleep 1
+    wtype -k Shift_L -s 110 -M ctrl -k comma -m ctrl -s 210 -d 8 install -s 450
+    click_at 895 464
+    sleep .4
+    grim "delta-$1-offer.png"
+    click_at 895 464
+    if [[ $1 == cancel ]]; then
+        for _ in {1..200}; do
+            if grep -qs 'Rebuilding release' "$XDG_RUNTIME_DIR"/newfm-jobs-*/*.json; then break; fi
+            sleep .025
+        done
+        grep -qs 'Rebuilding release' "$XDG_RUNTIME_DIR"/newfm-jobs-*/*.json
+        click_at 895 464
+        for _ in {1..200}; do
+            if grep -qs '"state":"Cancelled"' "$XDG_RUNTIME_DIR"/newfm-jobs-*/*.json; then break; fi
+            sleep .05
+        done
+        grep -qs '"state":"Cancelled"' "$XDG_RUNTIME_DIR"/newfm-jobs-*/*.json
+        ! compgen -G "$XDG_CACHE_HOME/newfm/updates/*/*.part" >/dev/null || exit 1
+        ! compgen -G "$XDG_CACHE_HOME/newfm/updates/*/*.json" >/dev/null || exit 1
+        test "$original" = "$(sha256sum "$dir/old/newfm")"
+        stop_delta
+        return
+    fi
+    for _ in {1..400};do
+        if grep -qs '"ready":true' "$XDG_CACHE_HOME"/newfm/updates/*/*.json;then break;fi
+        sleep .08
+    done
+    grim "delta-$1.png"
+    grep -qs '"ready":true' "$XDG_CACHE_HOME"/newfm/updates/*/*.json
+    grep -qs '"patches":' "$XDG_CACHE_HOME"/newfm/updates/*/*.json
+    cmp "$XDG_CACHE_HOME"/newfm/updates/*/*.part "$dir/$asset"
+    test "$original" = "$(sha256sum "$dir/old/newfm")"
+    stop_delta
+    rm -rf -- "$XDG_CACHE_HOME/newfm/updates"
+}
+info
+download cancel
+download chain
+# A different, valid tar stream for the same pair. Patch and intermediate
+# hashes are all correct. Only the independent full asset SHA-256 differs.
+tar -C "$(dirname "$production")" --format=ustar -cf - newfm newfm-launch |
+    zstd -q -1 -f -o "$dir/$asset"
+cp "$dir/$asset" "$NEWFM_TEST_RELEASE/$asset"
+info
+download fallback
+# Corruption in transit must be rejected before opening a patch.
+printf 'damaged' | dd of="$NEWFM_TEST_RELEASE/$first" conv=notrunc status=none
+download corrupt
+echo 'Cancellation, two-hop download, independent final hash and automatic full-file recovery passed'
+)

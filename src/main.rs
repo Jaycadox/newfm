@@ -1361,7 +1361,7 @@ fn main() {
                     "NewFM {} · {} · {} · Download in Settings",
                     item.short(),
                     item.format.name(),
-                    files::bytes(item.size)
+                    files::bytes(item.download_size())
                 ),
                 Ok(None) => println!("NewFM is up to date"),
                 Err(e) => {

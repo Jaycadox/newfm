@@ -97,7 +97,9 @@ impl State {
             entry.set_mtime(0);
             entry.set_uid(0);
             entry.set_gid(0);
-            archive.append_data(&mut entry, name, file.take(size))?;
+            let mut capped = file.take(size);
+            archive.append_data(&mut entry, name, &mut capped)?;
+            ensure!(capped.limit() == 0, "Native binary truncated");
             Ok(())
         };
         add("newfm", len, &mut app)?;
@@ -161,15 +163,26 @@ impl State {
                 n != 0 && n <= bytes.len() - pos && runs <= MAX_RUNS,
                 "Invalid update range"
             );
-            let out = &mut bytes[pos..pos + n];
-            input.read_exact(out)?;
-            if at != u32::MAX as usize {
-                let old = self
-                    .bytes
-                    .get(at..at + n)
-                    .context("Invalid update offset")?;
-                for (a, b) in out.iter_mut().zip(old) {
-                    *a = a.wrapping_add(*b);
+            let old = if at == u32::MAX as usize {
+                None
+            } else {
+                Some(
+                    self.bytes
+                        .get(at..)
+                        .and_then(|tail| tail.get(..n))
+                        .context("Invalid update offset")?,
+                )
+            };
+            // A single literal or copy can span the entire application.
+            for (index, out) in bytes[pos..pos + n].chunks_mut(BLOCK).enumerate() {
+                if index != 0 {
+                    ensure!(!cancelled(), "Update cancelled");
+                }
+                input.read_exact(out)?;
+                if let Some(old) = old {
+                    for (a, b) in out.iter_mut().zip(&old[index * BLOCK..]) {
+                        *a = a.wrapping_add(*b);
+                    }
                 }
             }
             pos += n;
@@ -226,5 +239,75 @@ impl State {
         );
         out.write_all(&self.bytes[end..])?;
         progress(plain, plain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn sample(n: usize) -> (State, Header) {
+        let layout = Layout {
+            offset: 0,
+            packed: 0,
+            plain: n,
+            total: n,
+        };
+        let state = State {
+            layout,
+            bytes: vec![42; n],
+        };
+        let header = Header {
+            old: layout,
+            new: layout,
+            before: state.digest(),
+            after: state.digest(),
+        };
+        (state, header)
+    }
+
+    fn run(n: u32, at: u32, data: &[u8]) -> Vec<u8> {
+        [n.to_le_bytes().as_slice(), &at.to_le_bytes(), data].concat()
+    }
+
+    #[test]
+    fn reject_invalid_ranges_incomplete_runs_and_changed_bytes() {
+        let (base, header) = sample(3);
+        let apply = |data: &[u8]| base.apply(&header, &mut &data[..], || false);
+        assert!(apply(&run(3, 0, &[0; 3])).is_ok());
+        assert!(apply(&run(3, u32::MAX, &[42; 3])).is_ok());
+        for bad in [
+            run(0, 0, &[]),
+            run(4, 0, &[0; 4]),
+            run(3, 1, &[0; 3]),
+            run(3, u32::MAX - 1, &[0; 3]),
+            run(3, u32::MAX, &[42; 2]),
+            run(3, 0, &[0; 4]),
+            run(3, 0, &[0, 1, 0]),
+        ] {
+            assert!(apply(&bad).is_err());
+        }
+        assert!(State::native(&b"file"[..], 7, &b"app"[..], 3).is_err());
+        assert!(
+            !Layout {
+                offset: usize::MAX,
+                packed: 1,
+                plain: 1,
+                total: 4
+            }
+            .valid()
+        );
+    }
+
+    #[test]
+    fn cancel_in_the_middle_of_a_single_large_run() {
+        let (base, header) = sample(BLOCK + 1);
+        let data = run((BLOCK + 1) as u32, 0, &vec![0; BLOCK + 1]);
+        let mut input = data.as_slice();
+        let stop = Cell::new(false);
+        let result = base.apply(&header, &mut input, || stop.replace(true));
+        assert!(result.is_err());
+        assert_eq!(input.len(), 1);
     }
 }

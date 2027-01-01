@@ -82,7 +82,9 @@ impl Browser {
         let work = cx.background_executor().spawn(async {
             let format = Format::current();
             let release = update::check(format)?;
-            let ready = release.is_some() && release == update::cached(format);
+            let ready = release.as_ref().is_some_and(|item| {
+                update::cached(format).is_some_and(|download| download.same_file(item))
+            });
             Ok::<_, anyhow::Error>((release, ready))
         });
         cx.spawn(async move |view, cx| {
@@ -372,6 +374,13 @@ impl Browser {
                 format!("{} · SHA-256 verified", r.short())
             } else if !u.note.is_empty() && !u.error {
                 u.note.clone()
+            } else if r.download_size() < r.size {
+                format!(
+                    "{} · {} update · saves {}",
+                    r.short(),
+                    bytes(r.download_size()),
+                    bytes(r.size - r.download_size())
+                )
             } else {
                 format!("{} · {}", r.short(), bytes(r.size))
             };

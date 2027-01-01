@@ -31,7 +31,7 @@ pub struct Source {
     pub registered: Option<PathBuf>,
     pub writable: bool,
     pub path: PathBuf,
-    companion: Option<PathBuf>,
+    pub(super) companion: Option<PathBuf>,
     identity: Option<Stamp>,
     companion_id: Option<Stamp>,
 }
@@ -41,7 +41,7 @@ pub(crate) fn same(a: &Path, b: &Path) -> bool {
         .zip(fs::metadata(b).ok())
         .is_some_and(|(a, b)| a.ino() == b.ino() && a.dev() == b.dev())
 }
-fn regular(path: &Path, limit: u64) -> Result<File> {
+pub(super) fn regular(path: &Path, limit: u64) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
