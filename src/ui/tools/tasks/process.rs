@@ -293,7 +293,7 @@ impl Browser {
                 .id((
                     match group {
                         Some(Group::Kernel) => "process-kernel",
-                        Some(Group::Systemd) => "process-systemd",
+                        Some(Group::Services) => "process-services",
                         Some(Group::Unit(_)) => "process-unit-group",
                         Some(Group::App(_)) => "process-app",
                         None => "process-row",
@@ -354,7 +354,7 @@ impl Browser {
                         };
                         let symbol = if kernel_group {
                             icon("linux", 17., palette().text).into_any_element()
-                        } else if group == Some(Group::Systemd) {
+                        } else if group == Some(Group::Services) {
                             icon("settings", 16., palette().text).into_any_element()
                         } else if unit_group {
                             icon("layers", 16., s.accent()).into_any_element()
@@ -446,7 +446,7 @@ impl Browser {
                         let text = match key {
                             Pid if grouped => "".into(),
                             Pid => r.pid.to_string(),
-                            User if group == Some(Group::Systemd) || unit_group => String::new(),
+                            User if group == Some(Group::Services) || unit_group => String::new(),
                             User => snap.user(p.uid),
                             State if grouped => String::new(),
                             State => p.state_name().into(),

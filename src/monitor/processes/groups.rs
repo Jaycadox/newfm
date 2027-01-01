@@ -5,24 +5,24 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Group {
     Kernel,
-    Systemd,
+    Services,
     Unit(Service),
     App(Identity),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum SystemdGroup {
+pub enum ServiceGroup {
     #[default]
     Off,
     Core,
     All,
 }
-impl SystemdGroup {
+impl ServiceGroup {
     pub fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
         #[serde(untagged)]
         enum Value {
-            Mode(SystemdGroup),
+            Mode(ServiceGroup),
             Legacy(bool),
         }
         Ok(match <Value as serde::Deserialize>::deserialize(d)? {
@@ -31,13 +31,28 @@ impl SystemdGroup {
             Value::Legacy(false) => Self::Off,
         })
     }
-    fn unit(self, service: &Service) -> bool {
-        if !service.systemd() {
-            return false;
+    pub fn effective(self) -> Self {
+        self.on_host(crate::units::systemd_running())
+    }
+    pub fn on_host(self, systemd: bool) -> Self {
+        if !systemd && self == Self::Core {
+            Self::Off
+        } else {
+            self
         }
+    }
+    pub fn options(systemd: bool) -> &'static [Self] {
+        if systemd {
+            &[Self::Off, Self::Core, Self::All]
+        } else {
+            &[Self::Off, Self::All]
+        }
+    }
+    fn unit(self, service: &Service) -> bool {
         match self {
             Self::Off => false,
             Self::All => true,
+            Self::Core if !service.systemd() => false,
             Self::Core => {
                 // Match project units and the system/user managers, never
                 // a substring of a process name or the whole system slice.
@@ -73,8 +88,8 @@ impl SystemdGroup {
 #[derive(Clone, Copy, Default)]
 pub struct Categories {
     pub kernel: bool,
-    pub services: bool,
-    pub systemd: SystemdGroup,
+    pub workers: bool,
+    pub services: ServiceGroup,
 }
 
 #[derive(Default)]
@@ -115,17 +130,17 @@ impl Branches {
                         .collect::<HashSet<_>>()
                 })
                 .contains(unit),
-            Group::Kernel | Group::Systemd => true,
+            Group::Kernel | Group::Services => true,
         });
     }
     pub fn reveal(&mut self, p: &Process, prefs: Categories) {
         if p.kernel && prefs.kernel {
             self.expanded.insert(Group::Kernel);
         }
-        if prefs.systemd.includes(p) {
-            self.expanded.insert(Group::Systemd);
+        if prefs.services.includes(p) {
+            self.expanded.insert(Group::Services);
         }
-        if prefs.services
+        if prefs.workers
             && let Some(unit) = &p.service
         {
             self.expanded.insert(Group::Unit(unit.clone()));
@@ -137,7 +152,7 @@ impl Row {
     pub fn label<'a>(&'a self, p: &'a Process) -> &'a str {
         match &self.group {
             Some(Group::Kernel) => "Kernel",
-            Some(Group::Systemd) => "systemd",
+            Some(Group::Services) => "Services",
             Some(Group::Unit(unit)) => unit.label(),
             _ => &p.name,
         }
@@ -167,7 +182,7 @@ pub(super) fn display<'a>(
     compare: impl Fn(&Row, &Row) -> Ordering + Copy,
 ) -> Vec<Row> {
     let mut kernel = None;
-    let mut systemd = None;
+    let mut services = None;
     let mut threads = Vec::new();
     let mut supervised = Vec::new();
     let mut units: HashMap<&Service, Vec<Row>> = HashMap::new();
@@ -175,7 +190,7 @@ pub(super) fn display<'a>(
     let mut roots = Vec::new();
     let mut children = HashMap::<Group, Vec<Row>>::new();
     let show_kernel = branches.expanded.contains(&Group::Kernel);
-    let show_systemd = branches.expanded.contains(&Group::Systemd);
+    let show_services = branches.expanded.contains(&Group::Services);
     for p in input {
         let row = Row::from(p, 0);
         if prefs.kernel && p.kernel {
@@ -185,14 +200,14 @@ pub(super) fn display<'a>(
             }
             continue;
         }
-        let nested = prefs.systemd.includes(p);
+        let nested = prefs.services.includes(p);
         if nested {
-            Row::accumulate(&mut systemd, &row, Group::Systemd);
-            if !show_systemd {
+            Row::accumulate(&mut services, &row, Group::Services);
+            if !show_services {
                 continue;
             }
         }
-        if prefs.services
+        if prefs.workers
             && let Some(unit) = &p.service
         {
             units.entry(unit).or_default().push(row);
@@ -223,7 +238,7 @@ pub(super) fn display<'a>(
     };
     for (unit, members) in units {
         let row = combine(members, Some(unit));
-        if prefs.systemd.unit(unit) {
+        if prefs.services.unit(unit) {
             supervised.push(row);
         } else if row.grouped() {
             roots.push(row);
@@ -244,7 +259,7 @@ pub(super) fn display<'a>(
                     p.uid,
                     p.app,
                     if p.app.is_none() { p.name.as_str() } else { "" },
-                    if prefs.services {
+                    if prefs.workers {
                         p.service.as_ref()
                     } else {
                         None
@@ -263,11 +278,11 @@ pub(super) fn display<'a>(
             children.insert(Group::Kernel, threads);
         }
     }
-    if let Some(row) = systemd {
+    if let Some(row) = services {
         roots.push(row);
-        if show_systemd {
+        if show_services {
             supervised.sort_unstable_by(compare);
-            children.insert(Group::Systemd, supervised);
+            children.insert(Group::Services, supervised);
         }
     }
     let mut descendants = HashMap::<u32, Vec<Row>>::new();
@@ -351,6 +366,13 @@ mod tests {
     }
     #[test]
     fn core_includes_project_units_but_leaves_unrelated_daemons_visible() {
+        assert_eq!(
+            ServiceGroup::options(false),
+            &[ServiceGroup::Off, ServiceGroup::All]
+        );
+        assert_eq!(ServiceGroup::Core.on_host(false), ServiceGroup::Off);
+        assert!(ServiceGroup::All.unit(&Service::new(Runit, "sshd")));
+        assert!(!ServiceGroup::Core.unit(&Service::new(Runit, "systemd-logging")));
         let mut s = fixture();
         let unit = Service::new(System, "systemd-journald.service");
         for pid in [2, 3] {
@@ -358,8 +380,8 @@ mod tests {
         }
         let prefs = Categories {
             kernel: true,
-            services: true,
-            systemd: SystemdGroup::Core,
+            workers: true,
+            services: ServiceGroup::Core,
         };
         let rows = arrange(
             &s,
@@ -370,17 +392,17 @@ mod tests {
             &Branches::default(),
             prefs,
         );
-        assert_eq!(rows[0].group, Some(Group::Systemd));
+        assert_eq!(rows[0].group, Some(Group::Services));
         assert_eq!(rows[0].count, 3);
         assert_eq!(
             rows[1].group,
             Some(Group::Unit(Service::new(User, "example.service")))
         );
         assert_eq!(rows[1].count, 2);
-        assert!(SystemdGroup::Core.unit(&Service::new(System, "user@1000.service")));
-        assert!(SystemdGroup::Core.unit(&Service::new(User, "systemd-tmpfiles-clean.service")));
-        assert!(!SystemdGroup::Core.unit(&Service::new(OpenRc, "systemd-journald")));
-        assert!(!SystemdGroup::Core.unit(&Service::new(System, "my-systemd-observer.service")));
+        assert!(ServiceGroup::Core.unit(&Service::new(System, "user@1000.service")));
+        assert!(ServiceGroup::Core.unit(&Service::new(User, "systemd-tmpfiles-clean.service")));
+        assert!(!ServiceGroup::Core.unit(&Service::new(OpenRc, "systemd-journald")));
+        assert!(!ServiceGroup::Core.unit(&Service::new(System, "my-systemd-observer.service")));
     }
     #[test]
     fn scoped_groups_are_independent_sorted_and_searchable() {
@@ -403,19 +425,19 @@ mod tests {
                     &b,
                     Categories {
                         kernel: true,
-                        services,
-                        systemd: if all {
-                            SystemdGroup::All
+                        workers: services,
+                        services: if all {
+                            ServiceGroup::All
                         } else {
-                            SystemdGroup::Off
+                            ServiceGroup::Off
                         },
                     },
                 )
             };
             let folded = list("", true, true, &[]);
-            assert_eq!(folded.len(), 3);
+            assert_eq!(folded.len(), 2);
             let top = &folded[0];
-            assert_eq!(top.group, Some(Group::Systemd));
+            assert_eq!(top.group, Some(Group::Services));
             assert_eq!(
                 (
                     top.count,
@@ -424,24 +446,24 @@ mod tests {
                     top.graphics.vram,
                     top.threads
                 ),
-                (5, 15., 1500, Some(15), 5)
+                (7, 30., 3000, Some(30), 7)
             );
-            assert_eq!(folded[1].group.as_ref(), Some(&openrc));
-            assert_eq!(folded[2].pid, 6);
-            let show = list("", true, true, &[Group::Systemd, user.clone()]);
-            assert_eq!(show[1].group.as_ref(), Some(&user));
-            assert_eq!(show[4].group.as_ref(), Some(&system));
+            assert_eq!(folded[1].pid, 6);
+            let show = list("", true, true, &[Group::Services, user.clone()]);
+            assert_eq!(show[1].group.as_ref(), Some(&openrc));
+            assert_eq!(show[2].group.as_ref(), Some(&user));
+            assert_eq!(show[5].group.as_ref(), Some(&system));
             assert_eq!(
                 show.iter().map(|r| r.indent).collect::<Vec<_>>(),
-                [0, 1, 2, 2, 1, 1, 0, 0]
+                [0, 1, 1, 2, 2, 1, 1, 0]
             );
             assert_eq!(
                 show.iter().map(|r| r.pid).collect::<Vec<_>>(),
-                [1, 4, 5, 4, 2, 1, 7, 6]
+                [1, 7, 4, 5, 4, 2, 1, 6]
             );
-            let one_level = list("", false, true, &[Group::Systemd]);
+            let one_level = list("", false, true, &[Group::Services]);
             assert!(
-                one_level[1..6]
+                one_level[1..8]
                     .iter()
                     .all(|r| r.indent == 1 && !r.grouped())
             );
@@ -453,7 +475,7 @@ mod tests {
                     .count(),
                 3
             );
-            assert!(units.iter().all(|r| r.group != Some(Group::Systemd)));
+            assert!(units.iter().all(|r| r.group != Some(Group::Services)));
             let flat = list("", false, false, &[]);
             assert!(
                 flat.iter()
@@ -471,8 +493,8 @@ mod tests {
         let mut b = Branches::default();
         let prefs = Categories {
             kernel: true,
-            services: true,
-            systemd: SystemdGroup::All,
+            workers: true,
+            services: ServiceGroup::All,
         };
         b.reveal(&s.processes[&2], prefs);
         let mut p = s.processes.remove(&2).unwrap();
@@ -481,7 +503,7 @@ mod tests {
         b.retain(&s);
         let rows = arrange(
             &s,
-            "systemd",
+            "services",
             Grouping::Flat,
             ProcessOrder::Pid,
             false,
@@ -500,7 +522,7 @@ mod tests {
                 .filter(|r| !r.grouped() || !b.open(r, &s))
                 .map(|r| r.count)
                 .sum::<usize>(),
-            5
+            7
         );
     }
 }

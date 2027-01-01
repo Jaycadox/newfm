@@ -137,3 +137,106 @@ fn unit_ownership_respects_scopes_controllers_and_escaped_names() {
         assert_eq!(current(path), None, "{path}");
     }
 }
+
+// Supervisors without per-unit cgroups need ancestry. Restrict lookups to
+// active service directories and root-owned runsv processes. Never execute
+// a service script or spawn a status command as part of a process sample.
+fn runsv_name(cmd: &[u8]) -> Option<&str> {
+    let arg = cmd.split(|&b| b == 0).nth(1)?;
+    let path = Path::new(std::str::from_utf8(arg).ok()?);
+    path.file_name()?
+        .to_str()
+        .filter(|s| crate::system::safe_name(s))
+}
+pub(super) fn supervisors(processes: &mut HashMap<u32, Process>) {
+    let mut roots = Vec::new();
+    let mut runit = None;
+    for p in processes.values() {
+        if p.name == "runsv"
+            && p.uid == 0
+            && !p.kernel
+            && let Some(dir) = runit.get_or_insert_with(crate::units::runit_root).as_ref()
+            && let Ok(mut file) = fs::File::open(format!("/proc/{}/cmdline", p.id.pid))
+        {
+            let mut buf = [0; 4096];
+            if let Ok(n) = file.read(&mut buf)
+                && n < buf.len()
+                && let Some(name) = runsv_name(&buf[..n])
+                && dir.join(name).join("run").is_file()
+            {
+                roots.push((p.id.pid, Service::new(Manager::Runit, name)));
+            }
+        }
+    }
+    if !crate::units::systemd_running()
+        && let Ok(started) = fs::read_dir("/run/openrc/started")
+    {
+        for entry in started.flatten().take(4096) {
+            if let Some(name) = entry.file_name().to_str()
+                && let Some(pid) = crate::units::openrc_pid(name)
+            {
+                roots.push((pid, Service::new(Manager::OpenRc, name)))
+            }
+        }
+    }
+    if !roots.is_empty() {
+        inherit(processes, roots)
+    }
+}
+
+fn inherit(processes: &mut HashMap<u32, Process>, mut roots: Vec<(u32, Service)>) {
+    let mut children = HashMap::<u32, Vec<u32>>::new();
+    for p in processes.values() {
+        if !p.kernel && p.id.pid > 1 && p.id.pid != p.parent && p.service.is_none() {
+            children.entry(p.parent).or_default().push(p.id.pid);
+        }
+    }
+    // Mark every root before descending so a nested supervisor always wins.
+    let mut next = Vec::new();
+    while !roots.is_empty() {
+        for (id, unit) in roots.drain(..) {
+            if let Some(p) = processes.get_mut(&id)
+                && id > 1
+                && !p.kernel
+                && p.service.is_none()
+            {
+                p.service = Some(unit.clone());
+                // Inherited ownership must be re-evaluated after reparenting.
+                p.service_due = None;
+                if let Some(list) = children.remove(&id) {
+                    next.extend(list.into_iter().map(|pid| (pid, unit.clone())));
+                }
+            }
+        }
+        std::mem::swap(&mut roots, &mut next);
+    }
+}
+
+#[test]
+fn supervised_trees_do_not_cross_service_boundaries() {
+    assert_eq!(runsv_name(b"runsv\0/var/service/sshd\0"), Some("sshd"));
+    assert_eq!(runsv_name(b"runsv\0..\0"), None);
+    let mut ps = HashMap::new();
+    for (pid, parent) in [(5, 1), (6, 5), (7, 6), (8, 7), (9, 6), (10, 7)] {
+        ps.insert(
+            pid,
+            Process {
+                id: Identity { pid, start: 10 },
+                parent,
+                ..Default::default()
+            },
+        );
+    }
+    let ssh = Service::new(Manager::Runit, "sshd");
+    let log = Service::new(Manager::OpenRc, "log");
+    let other = Service::new(Manager::User, "other.service");
+    ps.get_mut(&10).unwrap().service = Some(other.clone());
+    inherit(&mut ps, vec![(5, ssh.clone()), (7, log.clone())]);
+    for pid in [5, 6, 9] {
+        assert_eq!(ps[&pid].service.as_ref(), Some(&ssh));
+    }
+    for pid in [7, 8] {
+        assert_eq!(ps[&pid].service.as_ref(), Some(&log));
+    }
+    assert_eq!(ps[&10].service.as_ref(), Some(&other));
+}

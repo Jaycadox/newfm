@@ -3519,25 +3519,26 @@ impl Browser {
                     )),
             );
         }
-        if "group systemd services task manager processes systemd core services all systemd services no grouping".contains(&query) {
-            use crate::monitor::SystemdGroup;
+        if "group services task manager processes group systemd services core systemd runit openrc all services no grouping".contains(&query) {
+            use crate::monitor::ServiceGroup;
             let select = |b: &mut Browser, level, cx: &mut Context<Browser>| {
-                if b.settings.group_systemd_services != level {
-                    b.settings.group_systemd_services = level;
+                if b.settings.group_services != level {
+                    b.settings.group_services = level;
                     b.regroup_tasks(cx);
                 }
             };
             programs.add(groups.line(
                 Some("server"),
-                self.setting_label("Group systemd services", s.group_systemd_services != defaults.group_systemd_services, cx,
-                    move |b, _, cx| select(b, setting_defaults().group_systemd_services, cx)),
-                [
-                    (SystemdGroup::Off, "Off", "Keep services separate. Processes in one service can still be grouped."),
-                    (SystemdGroup::Core, "Core", "Only systemd itself and its own units, including journald, networkd and resolved."),
-                    (SystemdGroup::All, "All", "Nest every system and user unit under systemd in Task Manager."),
-                ].map(|(level, title, hint)| {
-                    segment(("systemd-group",level as usize),title)
-                        .when(s.group_systemd_services == level, |d|d.bg(self.tint()))
+                self.setting_label("Group services", s.group_services != defaults.group_services, cx,
+                    move |b, _, cx| select(b, setting_defaults().group_services, cx)),
+                ServiceGroup::options(crate::units::systemd_running()).iter().map(|&level| {
+                    let (title,hint)=match level {
+                        ServiceGroup::Off=>("None", "Show services separately. Processes in one service can still be grouped."),
+                        ServiceGroup::Core=>("Core systemd", "Group only systemd itself and its own units, including journald, networkd and resolved."),
+                        ServiceGroup::All=>("All", "Group all detected services across systemd, runit and OpenRC in Task Manager."),
+                    };
+                    segment(("service-group",level as usize),title)
+                        .when(s.group_services.effective() == level, |d|d.bg(self.tint()))
                         .tooltip(move |w,cx|gpui::component::tooltip::Tooltip::new(hint).build(w,cx))
                         .on_activate(cx.listener(move |b,_,_,cx| select(b,level,cx)))
                 }),

@@ -294,7 +294,16 @@ fn systemd(m: Manager) -> Result<Vec<Unit>> {
     let files = list("list-unit-files")?;
     merge_systemd(&data, &files)
 }
-fn runit_root() -> Option<PathBuf> {
+pub fn systemd_running() -> bool {
+    static SYSTEMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SYSTEMD.get_or_init(|| {
+        fs::read_to_string("/proc/1/comm").map_or_else(
+            |_| Path::new("/run/systemd/system").is_dir(),
+            |name| name.trim() == "systemd",
+        )
+    })
+}
+pub(crate) fn runit_root() -> Option<PathBuf> {
     [
         "/var/service",
         "/run/runit/service",
@@ -378,7 +387,7 @@ fn runit() -> Result<Vec<Unit>> {
     }
     Ok(entries.into_values().collect())
 }
-fn openrc_pid(name: &str) -> Option<u32> {
+pub(crate) fn openrc_pid(name: &str) -> Option<u32> {
     // Do not invoke an init script just to display its status. Only accept
     // a root-owned, regular pidfile directly in /run for an active service.
     use std::io::Read;

@@ -11,7 +11,7 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT
 group_keys(){ wtype -k Shift_L -s 100 "$@" -s 340; }
 sleep 1.4
 click_at 651 84
-group_keys -d 10 systemd
+group_keys -d 10 services
 grim groups-closed.png
 group_keys -k Down -s 100 -k Right
 grim groups-systemd.png
@@ -21,16 +21,16 @@ group_keys -k Left -s 130 -k Left
 grim groups-back.png
 group_keys -M ctrl -k comma -m ctrl -s 200 -d 10 'task manager'
 grim groups-settings.png
-group_keys -M ctrl -k a -m ctrl -d 10 'group systemd'
+group_keys -M ctrl -k a -m ctrl -d 10 'group services'
 click_at 807 443
-grep -q '"group_systemd_services": "Core"' "$settings"
+grep -q '"group_services": "Core"' "$settings"
 group_keys -k Escape
 grim groups-core.png
-group_keys -M ctrl -k comma -m ctrl -s 200 -d 10 'group systemd'
+group_keys -M ctrl -k comma -m ctrl -s 200 -d 10 'group services'
 click_at 658 443
 group_keys -k Escape
 grim groups-units.png
-grep -q '"group_systemd_services": "Off"' "$settings"
+grep -q '"group_services": "Off"' "$settings"
 group_keys -M ctrl -k comma -m ctrl -s 200 -d 10 'group processes'
 click_at 632 443
 group_keys -k Escape

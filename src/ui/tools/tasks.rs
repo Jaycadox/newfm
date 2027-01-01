@@ -148,10 +148,10 @@ impl Browser {
         if !prefs.kernel {
             v.branches.expanded.remove(&Group::Kernel);
         }
-        if prefs.systemd == monitor::SystemdGroup::Off {
-            v.branches.expanded.remove(&Group::Systemd);
+        if prefs.services == monitor::ServiceGroup::Off {
+            v.branches.expanded.remove(&Group::Services);
         }
-        if !prefs.services {
+        if !prefs.workers {
             v.branches.expanded.retain(|g| !matches!(g, Group::Unit(_)));
         }
         if let Some(p) = v

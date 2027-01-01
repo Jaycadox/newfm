@@ -1,7 +1,7 @@
 use super::*;
 mod groups;
 mod services;
-pub use groups::{Branches, Categories, Group, SystemdGroup};
+pub use groups::{Branches, Categories, Group, ServiceGroup};
 mod threads;
 use rustix::process::{self, Pid, PidfdFlags, Signal};
 pub use services::Service;
@@ -188,6 +188,9 @@ pub fn scan(
         }
         result.insert(pid, p);
     }
+    if with_io {
+        services::supervisors(&mut result);
+    }
     result
 }
 
@@ -316,10 +319,10 @@ pub fn arrange(
     // Targeted searches always reveal actual matching processes. Exact
     // group searches also expose the corresponding expand/collapse control.
     prefs.kernel &= matches!(q.trim(), "" | "kernel");
-    if !matches!(q.trim(), "" | "systemd") {
-        prefs.systemd = SystemdGroup::Off;
+    if !matches!(q.trim(), "" | "services" | "systemd") {
+        prefs.services = ServiceGroup::Off;
     }
-    prefs.services &= matches!(q.trim(), "" | "systemd");
+    prefs.workers &= matches!(q.trim(), "" | "services" | "systemd");
     let processes = s.processes.values().filter(|p| {
         if pid.is_some_and(|n| p.id.pid != n) || parent.is_some_and(|n| p.parent != n) {
             return false;
@@ -347,7 +350,10 @@ pub fn arrange(
             terms.iter().all(|q| {
                 text.contains(q)
                     || (p.kernel && "kernel".contains(q))
-                    || (*q == "systemd" && prefs.systemd.includes(p))
+                    || (*q == "services" && prefs.services.includes(p))
+                    || (*q == "systemd"
+                        && prefs.services.includes(p)
+                        && (p.service.as_ref().is_none_or(Service::systemd)))
             })
         }
     });
