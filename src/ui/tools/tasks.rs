@@ -28,6 +28,7 @@ pub(super) struct Monitor {
     power_request: Option<Arc<()>>,
     specs: bool,
     facts: ScrollHandle,
+    overview: ScrollHandle,
     metric: Option<performance::Focus>,
     connections_from: Option<(Identity, String)>,
     drill: Option<threads::ThreadView>,
@@ -67,6 +68,7 @@ impl Default for Monitor {
             power_request: None,
             specs: false,
             facts: Default::default(),
+            overview: Default::default(),
             metric: None,
             connections_from: None,
             drill: None,
@@ -321,7 +323,7 @@ impl Browser {
             i.set_placeholder(
                 match page {
                     View::Processes => Tasks.placeholder(),
-                    View::Performance => "Find metrics, devices or specifications…",
+                    View::Performance => "Filter metrics…",
                     View::Network => "Filter connections or processes…",
                     View::Startup => "Filter startup entries…",
                 },

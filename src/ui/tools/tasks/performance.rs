@@ -183,84 +183,136 @@ fn layouts_cover_all_logical_cpus_without_empty_cells() {
 }
 impl Browser {
     pub(super) fn task_overview(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
-        let hist = &self.tools.tasks.history;
-        let mut charts = Vec::with_capacity(4);
+        let v = &self.tools.tasks;
+        let hist = &v.history;
         let Some(last) = hist.0.back() else {
             return div();
         };
+        // Preserve card identity when utilization crosses over, and never
+        // represent missing readings from a sleeping card as zero load.
+        let devices = last
+            .gpu
+            .iter()
+            .filter(|g| g.busy.is_some() || g.used.is_some() || g.watts.is_some());
+        let n = devices.clone().count();
+        let count = (n + 4) as f32;
+        let gap = 4.;
+        let h = ((height - gap) / count - gap - 24.).max(37.);
         let label = |n: [u64; 2]| {
-            if width >= 860. {
+            if width >= 238. {
                 format!("↓ {}  ↑ {}/s", bytes(n[0]), bytes(n[1]))
             } else {
                 format!("{}/s", bytes(n[0].saturating_add(n[1])))
             }
         };
-        let mut add = |key: &'static str, target: Option<Focus>, content: Div| {
+        let mut charts = Vec::with_capacity(4 + n);
+        let mut add = |target: Focus, content: Div| {
             let tile = content
-                .id(key)
+                .id(("history", charts.len()))
                 .cursor_pointer()
+                .flex_none()
+                .h(dp(24. + h))
                 .px_1()
                 .hover(|d| d.bg(rgb(palette().hover)))
                 .on_activate(cx.listener(move |s, _, w, cx| {
                     s.task_page(View::Performance, w, cx);
-                    if let Some(f) = target.clone() {
-                        s.tools.tasks.metric = Some(f);
-                        s.tools.tasks.specs = true;
-                    }
+                    s.metric_details(Some(target.clone()), cx);
                 }));
             charts.push(tile);
         };
-        add(
-            "history-cpu",
-            None,
-            hist.chart(
-                "CPU".into(),
-                format!("{:.1}%", last.cpu.0),
-                CPU,
-                height,
-                Metric::Percent,
-                |t| (t.cpu.0, 0.),
-            ),
-        );
-        add(
-            "history-ram",
-            Some(Focus::Memory),
-            hist.chart(
-                "Memory".into(),
-                format!("{:.1}%", last.memory),
-                MEM,
-                height,
-                Metric::Percent,
-                |t| (t.memory, 0.),
-            ),
-        );
-        if width >= 606. {
-            add(
-                "history-disk",
-                Some(Focus::Disk(None)),
-                hist.chart(
-                    "Disk".into(),
-                    label(last.disk_total),
-                    IO,
-                    height,
-                    Metric::Throughput,
-                    |t| (t.disk_total[0] as f32, t.disk_total[1] as f32),
-                ),
-            );
-            add(
-                "history-net",
-                Some(Focus::Network(None)),
-                hist.chart(
-                    "Network".into(),
-                    label(last.net_total),
-                    NET,
-                    height,
-                    Metric::Throughput,
-                    |t| (t.net_total[0] as f32, t.net_total[1] as f32),
-                ),
-            );
+        for tile in [dashboard::Tile::Cpu, dashboard::Tile::Memory] {
+            let (focus, plot) = tile.render(&v.sample, hist, width - 16., h);
+            add(focus, plot);
         }
-        row().px_1().flex_shrink_0().gap_1().children(charts)
+        for g in devices {
+            let id = g.id;
+            let mut caption = if n == 1 {
+                "GPU".into()
+            } else {
+                format!("GPU {id}")
+            };
+            if width >= 248.
+                && let Some(card) = v.sample.gpus.iter().find(|card| card.card == id)
+            {
+                let vendor = card.name.split_once(" · ").map_or_else(
+                    || card.name.split_ascii_whitespace().next().unwrap_or(""),
+                    |(_, name)| name,
+                );
+                if matches!(vendor, "NVIDIA" | "AMD" | "Intel") {
+                    caption.push_str(" · ");
+                    caption.push_str(vendor);
+                }
+            }
+            let chart = if let Some(p) = g.busy {
+                let mut detail = format!("{p:.0}%");
+                if width >= 250.
+                    && let Some((used, _)) = g.used
+                {
+                    detail = format!("{}  ·  {detail}", bytes(used));
+                }
+                hist.power_chart(caption, detail, dashboard::GPU, h, Some(id))
+            } else if let Some((used, total)) = g.used {
+                hist.chart(
+                    format!("{caption} VRAM"),
+                    bytes(used),
+                    dashboard::VRAM,
+                    h,
+                    Metric::Capacity(total),
+                    |t| {
+                        let (used, capacity) = t.gpu(id)?.used?;
+                        (total == capacity).then_some((used as f32, 0.))
+                    },
+                )
+            } else {
+                hist.chart(
+                    caption,
+                    format!("{:.1} W", g.watts.unwrap_or_default()),
+                    plot::power_color(),
+                    h,
+                    Metric::Watts,
+                    |t| Some((t.gpu(id)?.watts?, 0.)),
+                )
+            };
+            add(Focus::Graphics(id), chart)
+        }
+        add(
+            Focus::Disk(None),
+            hist.chart(
+                "Disk".into(),
+                label(last.disk_total),
+                IO,
+                h,
+                Metric::Throughput,
+                |t| (t.disk_total[0] as f32, t.disk_total[1] as f32),
+            ),
+        );
+        add(
+            Focus::Network(None),
+            hist.chart(
+                "Network".into(),
+                label(last.net_total),
+                NET,
+                h,
+                Metric::Throughput,
+                |t| (t.net_total[0] as f32, t.net_total[1] as f32),
+            ),
+        );
+        let body = col()
+            .id("task-overview")
+            .size_full()
+            .px_1()
+            .pb(dp(gap))
+            .gap(dp(gap))
+            .children(charts)
+            .track_scroll(&v.overview)
+            .overflow_y_scroll();
+        div()
+            .relative()
+            .h_full()
+            .min_h_0()
+            .overflow_hidden()
+            .child(self.viewport(Surface::TaskOverview, Some(&v.overview), body, cx))
+            .child(Scrollbar::vertical(&v.overview).id("task-overview-scroll"))
     }
 }
 
@@ -327,7 +379,7 @@ impl Activity {
                 .map(|v| (v.at, (v.rss as f32, 0.)))
                 .collect(),
         ));
-        let mut stack = col().flex_shrink_0().child(tiles);
+        let mut stack = col().gap(dp(4.)).flex_shrink_0().child(tiles);
         if let Some(io) = last.io {
             let detail = if width > 267. {
                 format!("↓ {}  ↑ {}/s", bytes(io.rx), bytes(io.tx))

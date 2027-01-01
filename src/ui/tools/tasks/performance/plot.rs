@@ -86,6 +86,7 @@ fn probe(
     power_peak: f32,
     peak: f32,
     color: u32,
+    inset: bool,
     w: &mut Window,
     cx: &mut App,
 ) {
@@ -172,7 +173,14 @@ fn probe(
         } else {
             (x - extent - dp(6.)).max(b.left() + dp(2.))
         };
-        let origin = point(left, b.top() + dp(2.));
+        let origin = point(
+            left,
+            if inset {
+                (b.bottom() - h - dp(2.)).max(b.top())
+            } else {
+                b.top() + dp(2.)
+            },
+        );
         w.paint_quad(
             fill(
                 Bounds::new(origin, size(extent, h)),
@@ -189,6 +197,38 @@ fn probe(
             cx,
         );
     });
+}
+
+fn luminance(rgb: u32) -> f32 {
+    // A single table for all chart captions. Most dark theme colors already
+    // pass and only need the contrast check, including in large CPU grids.
+    static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let v = i as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+    let c = |n| LINEAR[((rgb >> n) & 255u32) as usize];
+    0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
+}
+
+fn ink(color: u32, bg: u32) -> u32 {
+    let l = luminance(bg);
+    let to = if l > 0.179 { 0 } else { 255 };
+    let mut result = color;
+    for step in 1u32..=8 {
+        let f = luminance(result);
+        if (l.max(f) + 0.05) >= 5.5 * (l.min(f) + 0.05) {
+            break;
+        }
+        let channel = |n: u32| -> u32 { (((color >> n) & 255u32) * (8 - step) + to * step) / 8u32 };
+        result = channel(16) << 16 | channel(8) << 8 | channel(0);
+    }
+    result
 }
 
 pub(super) fn series(
@@ -217,6 +257,9 @@ pub(super) fn series_power(
     let p = palette();
     let guide = rgb(p.line).opacity(if p.bar == 0 { 0.76 } else { 0.55 });
     let bg = p.plot();
+    // Give short plots the height of their caption too. Both arrangements
+    // consume exactly the same outer space, including fractional UI scales.
+    let inset = height < 144.;
     let plot = canvas(
         |b, w, _| w.insert_hitbox(b, HitboxBehavior::Normal),
         move |b, hit, w, cx| {
@@ -304,38 +347,56 @@ pub(super) fn series_power(
                 }
             }
             probe(
-                b, hit, &points, metric, &power, power_peak, peak, color, w, cx,
+                b, hit, &points, metric, &power, power_peak, peak, color, inset, w, cx,
             );
         },
     )
     .w_full()
-    .h(dp(height))
+    .h(dp(if inset { height + 24. } else { height }))
     .bg(rgb(bg));
-    col()
-        .min_w_0()
-        .flex_1()
+    // Mask only the glyph area. Grid lines, spikes and the hover probe stay
+    // visible between the left title and the right-aligned values.
+    let label = |text: String, color| {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_size(text_dp(12.))
+            .text_color(rgb(ink(color, bg)))
+            .when(inset, |d| {
+                d.px(dp(3.)).rounded(dp(2.)).bg(rgb(bg).opacity(0.89))
+            })
+            .child(text)
+    };
+    let header = row()
+        .h(dp(24.))
+        .gap(dp(if inset { 1. } else { 5. }))
+        .when(inset, |d| d.absolute().left(dp(2.)).top_0().right(dp(2.)))
         .child(
             row()
-                .h(dp(24.))
-                .gap_1()
-                .child(div().flex_1().truncate().child(caption))
-                .child(small(detail).text_color(rgb(color)))
-                .when_some(latest, |d, watts| {
-                    d.child(
-                        small(format!("{watts:.1} W"))
-                            .flex_shrink_0()
-                            .text_color(rgb(power_color()))
-                            .id(("plot-power", color as usize))
-                            .tooltip(move |w, cx| {
-                                gpui::component::tooltip::Tooltip::new(format!(
-                                    "Power · separate scale 0–{power_peak:.0} W"
-                                ))
-                                .build(w, cx)
-                            }),
-                    )
-                }),
+                .flex_1()
+                .overflow_hidden()
+                .child(label(caption, p.text)),
         )
-        .child(plot)
+        .child(label(detail, color))
+        .when_some(latest, |d, watts| {
+            d.child(
+                label(format!("{watts:.1} W"), power_color())
+                    .flex_shrink_0()
+                    .id(("plot-power", color as usize))
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(format!(
+                            "Power · separate scale 0–{power_peak:.0} W"
+                        ))
+                        .build(w, cx)
+                    }),
+            )
+        });
+    let tile = col().min_w_0().flex_1().relative();
+    if inset {
+        tile.child(plot).child(header)
+    } else {
+        tile.child(header).child(plot)
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -349,5 +410,30 @@ fn coordinates_match_only_actual_measurements() {
             assert_eq!(sample_at(position(i, n), n), Some(i));
         }
         assert_eq!(sample_at(1., n), Some(n - 1));
+    }
+}
+
+#[::core::prelude::v1::test]
+fn captions_remain_readable_across_themes() {
+    for bg in [
+        0x111113, 0x222526, 0x000000, 0xffffff, 0xe4eaf0, 0x343642, 0x1d3440,
+    ] {
+        for fg in [
+            CPU,
+            MEM,
+            IO,
+            NET,
+            dashboard::GPU,
+            dashboard::VRAM,
+            0xffb454,
+            0xac600c,
+            0x7f7f7f,
+        ] {
+            let (a, b) = (luminance(bg), luminance(ink(fg, bg)));
+            assert!(
+                (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 5.49,
+                "{fg:x} on {bg:x}"
+            );
+        }
     }
 }

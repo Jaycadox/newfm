@@ -292,6 +292,9 @@ impl Snapshot {
                     &snap.applications,
                 );
                 snap.tasks = snap.processes.values().map(|p| p.threads).sum();
+                if page == Page::Processes {
+                    snap.power = power::Power::sample(last.map(|s| &s.power), refresh, energy);
+                }
                 if page == Page::Network {
                     snap.connections = connections::read(&snap.processes, last.filter(|_| !refresh))
                 }

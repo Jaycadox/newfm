@@ -7,13 +7,14 @@ echo '{"setup_dismissed":true,"ui_theme":"OLED Black"}' >"$XDG_CONFIG_HOME/newfm
 echo package-0 >"$meter/name"
 echo 1000000000 >"$meter/max_energy_range_uj"
 # Keep the sample monotonic with a realistic wrap, independent of test speed.
+# At 6 W on a 10 W scale the line crosses the middle of the plot, clear of the inset title.
 python - "$meter" <<'PY' &
 import time, os, sys
 os.chdir(sys.argv[1])
 start=time.monotonic()
 while time.monotonic()-start<25:
     with open('tmp','w') as file:
-        print((950000000+int((time.monotonic()-start)*23000000))%1000000000,file=file)
+        print((980000000+int((time.monotonic()-start)*6000000))%1000000000,file=file)
     os.replace("tmp","energy_uj")
     time.sleep(.05)
 PY
@@ -31,12 +32,12 @@ im=Image.open("task-graph-oled.png").convert("RGB")
 def orange(box):
     return sum(r>166 and 88<g<215 and b<137 and r>g+35 for r,g,b in im.crop(box).getdata())
 # The CPU package label and a real trace should both use the watts color.
-assert orange((470,103,770,130))>18
-assert orange((450,130,770,177))>16
+assert orange((470,73,770,100))>18
+assert orange((450,100,770,147))>16
 # Black margins, graphite interiors. A dark idle chart is still visible.
-r,g,b=im.getpixel((252,144))
+r,g,b=im.getpixel((252,114))
 assert (r,g,b)==(17,17,19), (r,g,b)
-assert sum(im.getpixel((198,144)))<12
+assert sum(im.getpixel((198,114)))<12
 PY
 kill -0 "$pid"
 cat "$tmp/watt-log"

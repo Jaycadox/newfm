@@ -1,6 +1,6 @@
 use super::*;
 const BAR: f32 = 36.;
-const MIN_GRAPH: f32 = 25.;
+const MIN_GRAPH: f32 = 172.;
 const MIN_INSPECTOR: f32 = 292.;
 
 #[derive(Clone, Copy)]
@@ -25,19 +25,19 @@ impl Axis {
     }
     pub(super) fn limit(self, total: f32) -> f32 {
         match self {
-            Self::Graph => (total - 142.).clamp(MIN_GRAPH, 800.),
+            Self::Graph => (total - 298.).clamp(MIN_GRAPH, 720.),
             Self::Inspector => (total - 257.).clamp(MIN_INSPECTOR, 960.),
         }
     }
     fn value(self, s: &Browser) -> u16 {
         match self {
-            Self::Graph => s.settings.task_graph_height,
+            Self::Graph => s.settings.task_graph_width,
             Self::Inspector => s.settings.task_inspector_width,
         }
     }
     fn set(self, s: &mut Browser, value: u16) {
         match self {
-            Self::Graph => s.settings.task_graph_height = value,
+            Self::Graph => s.settings.task_graph_width = value,
             Self::Inspector => s.settings.task_inspector_width = value,
         }
     }
@@ -48,46 +48,37 @@ impl Axis {
 impl Browser {
     pub(super) fn task_handle(&self, axis: Axis, room: f32, cx: &Context<Self>) -> Stateful<Div> {
         let graph = matches!(axis, Axis::Graph);
-        let (id, style, hint) = if graph {
-            (
-                "graph-height",
-                CursorStyle::ResizeUpDown,
-                "Resize charts · Double-click to reset",
-            )
+        let (id, hint) = if graph {
+            ("graph-width", "Resize charts · Double-click to reset")
         } else {
-            (
-                "task-width",
-                CursorStyle::ResizeLeftRight,
-                "Resize details · Double-click to reset",
-            )
+            ("task-width", "Resize details · Double-click to reset")
         };
         div()
             .id(id)
             .relative()
             .flex_shrink_0()
-            .cursor(style)
-            .when(graph, |r| r.w_full().h(dp(6.)))
-            .when(!graph, |r| r.w(dp(6.)).h_full())
+            .cursor(CursorStyle::ResizeLeftRight)
+            .w(dp(6.))
+            .h_full()
             .hover(|d| d.bg(self.tint()))
             .child(
                 div()
                     .absolute()
                     .bg(rgb(palette().line))
-                    .when(graph, |d| d.top(dp(3.)).h(px(1.)).w_full())
-                    .when(!graph, |d| d.left(dp(3.)).w(px(1.)).h_full()),
+                    .left(dp(3.))
+                    .w(px(1.))
+                    .h_full(),
             )
-            .when(graph, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(dp(2.))
-                        .left(relative(0.48))
-                        .w(relative(0.04))
-                        .h(dp(3.))
-                        .rounded_full()
-                        .bg(rgb(palette().soft).opacity(0.66)),
-                )
-            })
+            .child(
+                div()
+                    .absolute()
+                    .top(relative(0.47))
+                    .left(dp(2.))
+                    .h(relative(0.06))
+                    .w(dp(3.))
+                    .rounded_full()
+                    .bg(rgb(palette().soft).opacity(0.60)),
+            )
             .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
             .capture_any_mouse_up(cx.listener(|s, e: &MouseUpEvent, w, cx| {
                 if e.button == MouseButton::Left {
@@ -109,7 +100,7 @@ impl Browser {
                         axis.set(
                             s,
                             if graph {
-                                setting_defaults().task_graph_height
+                                setting_defaults().task_graph_width
                             } else {
                                 setting_defaults().task_inspector_width
                             },
@@ -141,14 +132,11 @@ impl Browser {
             return false;
         }
         let axis = resize.axis;
-        let delta = match axis {
-            Axis::Graph => at.y - resize.start.y,
-            Axis::Inspector => resize.start.x - at.x,
-        };
+        let delta = resize.start.x - at.x;
         let value = (resize.value + f32::from(delta) / units(1.))
             .round()
             .clamp(axis.min(), resize.limit) as u16;
-        if held && value != axis.value(self) {
+        if value != axis.value(self) && (held || delta != px(0.)) {
             axis.set(self, value);
             cx.notify()
         }
@@ -204,42 +192,22 @@ impl Browser {
             );
         }
         if v.page == View::Performance {
-            d = d
-                .child(
-                    glyph(
-                        "core-grid",
-                        "grid-2x2",
-                        if v.core_grid {
-                            "Hide logical CPUs"
-                        } else {
-                            "Show logical CPUs"
-                        },
-                    )
-                    .when(v.core_grid, |d| d.bg(self.tint()))
-                    .on_activate(cx.listener(|s, _, _, cx| {
-                        s.tools.tasks.core_grid = !s.tools.tasks.core_grid;
-                        cx.notify()
-                    })),
+            d = d.child(self.machine_status(width, cx)).child(
+                glyph(
+                    "core-grid",
+                    "grid-2x2",
+                    if v.core_grid {
+                        "Hide logical CPUs"
+                    } else {
+                        "Show logical CPUs"
+                    },
                 )
-                .child(
-                    glyph(
-                        "spec-list",
-                        "panel-right",
-                        if v.specs {
-                            "Close system details"
-                        } else {
-                            "System details"
-                        },
-                    )
-                    .when(v.specs, |d| d.bg(self.tint()))
-                    .on_activate(cx.listener(|s, _, _, cx| {
-                        let v = &mut s.tools.tasks;
-                        v.specs = !v.specs;
-                        v.metric = None;
-                        v.facts.set_offset(Default::default());
-                        cx.notify()
-                    })),
-                );
+                .when(v.core_grid, |d| d.bg(self.tint()))
+                .on_activate(cx.listener(|s, _, _, cx| {
+                    s.tools.tasks.core_grid = !s.tools.tasks.core_grid;
+                    cx.notify()
+                })),
+            );
         }
         if !fixed {
             if width >= 413. {
@@ -307,6 +275,7 @@ impl Browser {
     pub(super) fn task_controls(&self, width: f32, cx: &Context<Self>) -> (Div, f32) {
         let v = &self.tools.tasks;
         let mut tabs = row().items_end().gap_1().h_full().pb_0().flex_shrink_0();
+        let icons_only = width < 339. || (474.0..678.).contains(&width);
         for &page in View::ALL {
             let icon = match page {
                 View::Processes => "layers",
@@ -314,16 +283,12 @@ impl Browser {
                 View::Network => "folder-network",
                 View::Startup => "rocket-launch",
             };
-            let name = if width < 339. { "" } else { page.name() };
+            let name = if icons_only { "" } else { page.name() };
             tabs = tabs.child(
                 view_tab(
                     ("task-page", page as usize),
                     name,
-                    if width < 339. || width > 926. {
-                        icon
-                    } else {
-                        ""
-                    },
+                    if icons_only || width > 926. { icon } else { "" },
                     page == v.page,
                 )
                 .tooltip(move |w, cx| {
@@ -343,8 +308,15 @@ impl Browser {
         let mut top = line().child(tabs);
         let mut used = BAR;
         let mut root = col().flex_shrink_0();
-        if width >= 790. {
-            top = top.child(self.task_buttons(width - 365., cx));
+        if width >= 474. {
+            let reserved = if icons_only {
+                170.
+            } else if width > 926. {
+                417.
+            } else {
+                339.
+            };
+            top = top.child(self.task_buttons(width - reserved, cx));
         } else {
             root = root.child(top);
             top = line().child(self.task_buttons(width, cx));

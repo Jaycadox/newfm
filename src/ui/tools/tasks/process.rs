@@ -38,6 +38,10 @@ fn columns(width: f32, graphics: (bool, bool), sort: Order) -> Vec<(Order, f32)>
         .chain(slots.into_iter().map(|(o, w, _)| (o, w)))
         .collect()
 }
+fn chart_space(width: f32, height: f32, inspecting: bool) -> (f32, bool) {
+    let room = width - if inspecting { 298. } else { 0. };
+    (room, room >= 470. && height >= 176.)
+}
 fn speed(n: u64) -> String {
     if n == 0 { "·".into() } else { bytes(n) }
 }
@@ -147,20 +151,19 @@ impl Browser {
         let visible = v
             .selected
             .and_then(|id| v.sample.processes.get(&id.pid).filter(|p| p.id == id));
-        let inspector = Axis::Inspector.size(self, width);
-        let drawer = width < 570.;
+        // Reserve room for the process names first. Keep charts anchored
+        // to the outside edge as the user opens and closes the inspector.
+        let (chart_room, charts) = chart_space(width, height, visible.is_some());
+        let charts = charts && !self.settings.task_graphs_hidden;
+        let chart_width = Axis::Graph.size(self, chart_room);
+        let room = width - if charts { chart_width + 6. } else { 0. };
+        let inspector = Axis::Inspector.size(self, room);
+        let drawer = room < 570.;
         let avail = if visible.is_some() && !drawer {
-            width - inspector - 6.
+            room - inspector - 6.
         } else {
-            width
+            room
         };
-        let graphs = !self.settings.task_graphs_hidden && width >= 310. && height >= 198.;
-        let mut root = col();
-        if graphs {
-            root = root
-                .child(self.task_overview(width, Axis::Graph.size(self, height), cx))
-                .child(self.task_handle(Axis::Graph, height, cx));
-        }
         let mut content = row()
             .relative()
             .items_stretch()
@@ -168,7 +171,7 @@ impl Browser {
             .flex_1()
             .child(self.process_table(avail, cx).flex_1().overflow_hidden());
         if let Some(p) = visible {
-            let size = inspector.min(width);
+            let size = inspector.min(room);
             let aside = self
                 .process_inspector(p, size, cx)
                 .w(dp(size))
@@ -188,11 +191,20 @@ impl Browser {
                 );
             } else {
                 content = content
-                    .child(self.task_handle(Axis::Inspector, width, cx))
+                    .child(self.task_handle(Axis::Inspector, room, cx))
                     .child(aside);
             }
         }
-        root.child(content)
+        if charts {
+            content = content
+                .child(self.task_handle(Axis::Graph, chart_room, cx))
+                .child(
+                    self.task_overview(chart_width, height, cx)
+                        .w(dp(chart_width))
+                        .flex_shrink_0(),
+                );
+        }
+        content
     }
     fn process_table(&self, width: f32, cx: &Context<Self>) -> Div {
         let v = &self.tools.tasks;

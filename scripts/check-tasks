@@ -51,11 +51,11 @@ assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,85,229,
 PY
 test ! -e ./launcher-must-not-run
 # review for selected process, then cancel
-click_at 1184 214
+click_at 902 140
 grim task-end.png
 task_keys -k Escape
 kill -0 "$worker"
-click_at 1068 251
+click_at 786 175
 sleep .4
 grim task-threads.png
 task_keys -k Down -s 140 -k Return
@@ -64,7 +64,7 @@ task_keys -k Escape
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = newfm-worker
 grim task-threads-back.png
-click_at 1217 251
+click_at 935 175
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "pid:$worker"
 grim task-connections.png
@@ -79,45 +79,49 @@ grim tasks-collapse.png
 python - <<'PY'
 from PIL import Image
 def selected(path, row):
-    r,g,b=Image.open(path).convert('RGB').getpixel((475,186+26*row))
+    r,g,b=Image.open(path).convert('RGB').getpixel((475,110+26*row))
     return b>r+30 and g>r+20
 assert selected("tasks-group.png",1)
 assert selected("tasks-collapse.png",0)
 assert not selected("tasks-collapse.png",1)
 PY
-move_cursor 590 144
-echo '590 144 1' >&3
+move_cursor 1081 318
+echo '1081 318 1' >&3
 sleep .16
-move_cursor 585 190
-move_cursor 585 235
-echo '585 235 0' >&3
+move_cursor 1035 318
+move_cursor 990 318
+echo '990 318 0' >&3
 sleep .4
 grim task-scale.png
 python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
 import json,sys
 settings=json.load(open(sys.argv[1]))
-assert abs(settings["task_graph_height"]-137) <= 1, settings
+assert abs(settings["task_graph_width"]-367) <= 1, settings
 PY
-# Reopen the tab to confirm the new height also applies in a new session.
+# Reopen the tab to confirm the new width also applies in a new session.
 kill "$pid"
 wait "$pid" || true
 PATH="$tmp/task-bin:$PATH" "$app" --tasks >>tasks.log 2>&1 &
 pid=$!
 sleep 1.2
-grim task-height-restored.png
+grim task-width-restored.png
 python - <<'PY'
 from PIL import Image
-def at(image,y):
-    return Image.open(image).convert("RGB").getpixel((275,y))
-assert at("task-height-restored.png",200)==at("task-scale.png",200)
-assert at("task-height-restored.png",200)!=at("tasks-collapse.png",200)
+def vertical(image,x):
+    frame=Image.open(image+".png").convert("RGB")
+    return all(frame.getpixel((x,y)) == (52,55,56) for y in [95,190,620,745])
+for name in ("task-width-restored","task-scale"):
+    assert vertical(name,990), name
+assert vertical("task-processes",1081)
+assert vertical("task-detail",1081)
+assert vertical("tasks-collapse",1081)
 PY
 click_at 350 52
 sleep 2.4
 click_at 1283 51
 sleep .35
 grim task-graphs.png
-move_cursor 737 169
+move_cursor 737 139
 sleep .25
 grim task-probe.png
 move_cursor 460 47
@@ -126,7 +130,7 @@ grim task-probe-left.png
 python - <<'PY'
 from PIL import Image, ImageChops
 def plot(name):
-    return Image.open(name + ".png").convert("RGB").crop((215,129,763,197))
+    return Image.open(name + ".png").convert("RGB").crop((215,100,763,168))
 a=plot("task-graphs")
 b=plot("task-probe")
 c=plot("task-probe-left")
@@ -135,7 +139,7 @@ assert changed and changed[2]-changed[0]>60 and changed[3]-changed[1]>29, change
 assert ImageChops.difference(a,c).getbbox() is None
 PY
 # Open the hardware pane on the same page, then return to all graphs.
-click_at 257 87
+click_at 907 52
 grim task-system.png
 task_keys -k Escape
 click_at 288 151
@@ -195,7 +199,7 @@ task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "$worker"
 # The explicit service link survives the next sample. It targets the
 # same manager even if another supervisor uses the same unit name.
-click_at 1100 342
+click_at 728 176
 sleep .45
 grim service-roundtrip.png
 task_keys -M ctrl -k a -k c -m ctrl

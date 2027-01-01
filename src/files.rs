@@ -179,7 +179,7 @@ pub struct Settings {
     pub close_program: crate::terminal::CloseAction,
     pub columns: [Column; 7],
     pub library: crate::steam::table::Table,
-    pub task_graph_height: u16,
+    pub task_graph_width: u16,
     pub task_graphs_hidden: bool,
     pub task_inspector_width: u16,
     #[serde(alias = "side_by_side", deserialize_with = "read_layout")]
@@ -810,7 +810,7 @@ impl Settings {
             sidebar: std::mem::take(&mut self.sidebar),
             columns: self.columns,
             library: self.library,
-            task_graph_height: self.task_graph_height,
+            task_graph_width: self.task_graph_width,
             task_graphs_hidden: self.task_graphs_hidden,
             task_inspector_width: self.task_inspector_width,
             sort: self.sort,
@@ -858,6 +858,7 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
     s.sort = Sort::Name;
     s.reverse = false;
     s.columns[1].width = 143;
+    s.task_graph_width = 318;
     s.sidebar = serde_json::from_str(r#"{"categories":["Storage","Places","Bookmarks"]}"#).unwrap();
     s.ui_theme = "OLED Black".into();
     s.syntax_theme = "Catppuccin Latte".into();
@@ -904,7 +905,7 @@ impl Default for Settings {
             close_program: Default::default(),
             columns: default_columns(),
             library: Default::default(),
-            task_graph_height: 46,
+            task_graph_width: 276,
             task_graphs_hidden: false,
             task_inspector_width: 342,
             folder_layout: Default::default(),

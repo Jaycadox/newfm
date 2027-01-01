@@ -4,8 +4,8 @@
 use super::super::controls::Axis;
 use super::*;
 
-const GPU: u32 = 0x4dcaae;
-const VRAM: u32 = 0x9b91f4;
+pub(super) const GPU: u32 = 0x4dcaae;
+pub(super) const VRAM: u32 = 0x9b91f4;
 const TITLE: f32 = 24.;
 const GAP: f32 = 5.;
 const COLUMN_GAP: f32 = 12.;
@@ -35,7 +35,7 @@ impl Focus {
 }
 
 #[derive(Clone, Copy)]
-enum Tile<'a> {
+pub(super) enum Tile<'a> {
     Cpu,
     Memory,
     Core(usize),
@@ -153,7 +153,7 @@ fn unit_height(plan: &[Band<'_>], height: f32) -> f32 {
 }
 
 impl Tile<'_> {
-    fn render(self, s: &Snapshot, hist: &History, w: f32, h: f32) -> (Focus, Div) {
+    pub(super) fn render(self, s: &Snapshot, hist: &History, w: f32, h: f32) -> (Focus, Div) {
         match self {
             Self::Cpu => {
                 let cpu = s.cpus.first().copied().unwrap_or_default();
@@ -357,10 +357,14 @@ impl Browser {
         .detach();
         cx.notify()
     }
-    fn performance_header(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(in crate::ui::tools::tasks) fn machine_status(
+        &self,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let v = &self.tools.tasks;
         let s = &v.sample;
-        let mut left = vec![];
+        let mut labels = vec![];
         for (title, key) in [
             ("Operating system", "Computer"),
             ("Operating system", "Distribution"),
@@ -370,58 +374,97 @@ impl Browser {
             if let Some((_, items)) = s.info.iter().find(|(k, _)| *k == title)
                 && let Some((_, value)) = items.iter().find(|(k, _)| k == key)
             {
-                left.push(value.as_str())
+                labels.push(value.as_str())
             }
         }
-        let mut top = bar().py_0().gap_2().h(dp(30.)).child(
+        let uptime = monitor::elapsed(s.uptime);
+        let tip = format!(
+            "{}  ·  Load {}  ·  Up {uptime}",
+            labels.join("  ·  "),
+            s.load
+        );
+        let waiting = v.power_request.is_some();
+        let protected = s.power.restricted || waiting;
+        let show_caption = width >= 710.;
+        // Budget fixed slots for the live readouts so neither the search field
+        // nor the buttons jump when digits or authorization state change.
+        let budget = (width - 386.).clamp(25., 828.);
+        let work = budget >= 274.;
+        let full = budget >= 518.;
+        let fields = if budget >= 705. {
+            4
+        } else if full {
+            3
+        } else if budget >= 412. || (182.0..274.).contains(&budget) {
+            2
+        } else {
+            1
+        };
+        labels.truncate(fields);
+        let mut d = row().gap_1().flex_shrink_0().child(
             row()
-                .flex_1()
-                .gap_2()
-                .h_full()
                 .id("task-machine")
+                .h(dp(26.))
+                .max_w(dp(budget))
+                .min_w(dp(25.))
+                .px_1()
+                .rounded(dp(4.))
+                .gap_1()
                 .cursor_pointer()
+                .when(v.specs, |d| d.bg(self.tint()))
                 .hover(|d| d.bg(rgb(palette().hover)))
-                .child(icon("monitor", 15., palette().soft))
-                .child(small(left.join("  ·  ")).min_w_0().flex_1())
-                .tooltip(|w, cx| {
-                    gpui::component::tooltip::Tooltip::new(
-                        "View system specifications, sensors and storage",
+                .child(icon("monitor", 16., palette().soft))
+                .when(budget >= 91., |d| {
+                    d.child(small(labels.join("  ·  ")).min_w_0().truncate())
+                })
+                .when(work, |d| {
+                    let load = if full {
+                        s.load.as_str()
+                    } else {
+                        s.load.split_ascii_whitespace().next().unwrap_or("")
+                    };
+                    let up = if full {
+                        uptime.as_str()
+                    } else {
+                        uptime
+                            .rsplit_once(':')
+                            .map_or(uptime.as_str(), |(prefix, _)| prefix)
+                    };
+                    d.child(
+                        small(format!("Load {load}"))
+                            .w(dp(if full { 140. } else { 68. }))
+                            .text_right()
+                            .flex_shrink_0(),
                     )
-                    .build(w, cx)
+                    .child(
+                        small(format!("Up {up}"))
+                            .w(dp(if full { 100. } else { 84. }))
+                            .text_right()
+                            .flex_shrink_0(),
+                    )
+                })
+                .tooltip(move |w, cx| {
+                    gpui::component::tooltip::Tooltip::new(format!("System details\n{tip}"))
+                        .build(w, cx)
                 })
                 .on_activate(cx.listener(|s, _, _, cx| s.metric_details(None, cx))),
         );
-        if width > 810. {
-            top = top.child(
-                small(format!(
-                    "Load {}  ·  Up {}",
-                    s.load,
-                    monitor::elapsed(s.uptime)
-                ))
-                .flex_shrink_0(),
-            );
-        }
-        if s.power.restricted || v.power_request.is_some() {
-            let waiting = v.power_request.is_some();
-            top = top.child(
+        if protected {
+            d = d.child(
                 row()
                     .id("cpu-energy")
                     .cursor_pointer()
-                    .h(dp(24.))
+                    .h(dp(25.))
                     .flex_shrink_0()
                     .gap_1()
                     .px_1()
                     .rounded_sm()
                     .child(icon(
                         if waiting { "timer-sand" } else { "shield-lock" },
-                        14.,
+                        15.,
                         palette().soft,
                     ))
-                    .child(small(if waiting {
-                        "Authorizing…"
-                    } else {
-                        "CPU power"
-                    }))
+                    .when(show_caption, |d| d.child(small("CPU power")))
                     .hover(|d| d.bg(rgb(palette().hover)))
                     .tooltip(|w, cx| {
                         gpui::component::tooltip::Tooltip::new(
@@ -432,8 +475,9 @@ impl Browser {
                     .on_activate(cx.listener(|s, _, _, cx| s.meter_access(cx))),
             );
         }
-        top
+        d
     }
+
     pub(in crate::ui::tools::tasks) fn metric_details(
         &mut self,
         f: Option<Focus>,
@@ -458,7 +502,7 @@ impl Browser {
         let overlay = width < 655.;
         let w = width - 2. * PAD - if v.specs && !overlay { facts + 6. } else { 0. };
         let plan = plan(s, w, q, v.core_grid);
-        let h = unit_height(&plan, height - 30.);
+        let h = unit_height(&plan, height);
         let mut body = col().px(dp(PAD)).py(dp(GAP)).gap(dp(GAP));
         let mut idx = 0;
         for band in &plan {
@@ -512,9 +556,7 @@ impl Browser {
                     .child(pane.w(dp(facts)).flex_shrink_0())
             }
         }
-        col()
-            .child(self.performance_header(width, cx))
-            .child(content)
+        content
     }
 }
 

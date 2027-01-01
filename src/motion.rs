@@ -18,6 +18,7 @@ pub enum Surface {
     Tools(crate::ui::tools::Kind),
     ToolDetails(crate::ui::tools::Kind),
     TaskFacts,
+    TaskOverview,
     Settings,
     Downloads,
     Properties,
