@@ -1,5 +1,6 @@
 //! Fixed worker count, bounded backlog and decoded cache. Only visible rows ask for work.
 mod native;
+pub(crate) use native::resize_to;
 mod photoshop;
 use crate::files::{Entry, xdg};
 use crate::{media, model};

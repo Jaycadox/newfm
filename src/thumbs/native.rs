@@ -129,19 +129,31 @@ pub(super) fn fit(im: image::DynamicImage, edge: u32) -> Option<RgbaImage> {
 }
 
 fn resize(im: image::DynamicImage, edge: u32) -> Option<image::DynamicImage> {
-    use fir::{PixelType, images::Image};
-    use image::DynamicImage;
     let (w, h) = (im.width(), im.height());
     let scaled = |n: u32| ((n * edge + w.max(h) / 2) / w.max(h)).max(1);
     let (dw, dh) = (scaled(w), scaled(h));
+    resize_to(im, dw, dh, fir::FilterType::Bilinear)
+}
+
+pub(crate) fn resize_to(
+    im: image::DynamicImage,
+    dw: u32,
+    dh: u32,
+    filter: fir::FilterType,
+) -> Option<image::DynamicImage> {
+    use fir::{PixelType, images::Image};
+    use image::DynamicImage;
+    let (w, h) = (im.width(), im.height());
+    if w == 0 || h == 0 || dw == 0 || dh == 0 {
+        return None;
+    }
     let (bytes, kind) = match im {
         DynamicImage::ImageRgb8(v) => (v.into_raw(), PixelType::U8x3),
         other => (other.into_rgba8().into_raw(), PixelType::U8x4),
     };
     let src = Image::from_vec_u8(w, h, bytes, kind).ok()?;
     let mut dst = Image::new(dw, dh, kind);
-    let options = fir::ResizeOptions::new()
-        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
+    let options = fir::ResizeOptions::new().resize_alg(fir::ResizeAlg::Convolution(filter));
     thread_local! {static RESIZER:RefCell<fir::Resizer>=RefCell::new(fir::Resizer::new());}
     RESIZER.with_borrow_mut(|r| {
         // Dispatch only the pixel layouts we decode. The generic resize
