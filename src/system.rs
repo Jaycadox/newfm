@@ -48,7 +48,8 @@ pub fn query(
             detail.chars().take(260).collect::<String>()
         )
     }
-    Ok(String::from_utf8_lossy(&data).into_owned())
+    Ok(String::from_utf8(data)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 pub fn safe_name(name: &str) -> bool {
     !name.is_empty()

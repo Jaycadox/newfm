@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, path::Path};
+mod appstream;
 mod catalog;
 mod parse;
 mod plans;
@@ -157,7 +158,10 @@ impl Source {
     pub fn remote(self, page: Page) -> bool {
         match page {
             Page::Installed => false,
-            Page::Discover => matches!(self, Aur | Snap | Nix | Ostree | Guix),
+            Page::Discover => matches!(
+                self,
+                Aur | Snap | Nix | Ostree | Guix | Flatpak | FlatpakUser
+            ),
             Page::Updates => matches!(
                 self,
                 Aur | Flatpak | FlatpakUser | Snap | Ostree | Brew | Nix | Guix
@@ -252,6 +256,7 @@ pub fn valid(source: Source, name: &str) -> bool {
 #[derive(Default)]
 pub struct Inventory {
     pub rows: Vec<Package>,
+    pub cards: appstream::Matches,
     pub note: String,
 }
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -391,34 +396,47 @@ pub fn category(name: &str) -> Section {
         _ => All,
     }
 }
-pub fn app_category(name: &str, app: Option<&crate::apps::Application>) -> Section {
-    let Some(app) = app else {
-        return category(name);
-    };
-    for tag in app.categories.split(';') {
+fn tagged_category(tags: &str) -> Option<Section> {
+    for tag in tags.split(';') {
         match tag {
-            "Development" | "IDE" | "TerminalEmulator" => return Section::Development,
-            "Graphics" | "Photography" => return Section::Graphics,
-            "Audio" | "Video" | "AudioVideo" => return Section::Media,
-            "Office" => return Section::Office,
-            "Network" | "WebBrowser" => return Section::Internet,
-            "Game" => return Section::Games,
-            "Utility" | "System" | "Settings" => return Section::Utilities,
+            "Development" | "IDE" | "TerminalEmulator" => return Some(Section::Development),
+            "Graphics" | "Photography" => return Some(Section::Graphics),
+            "Audio" | "Video" | "AudioVideo" => return Some(Section::Media),
+            "Office" => return Some(Section::Office),
+            "Network" | "WebBrowser" => return Some(Section::Internet),
+            "Game" => return Some(Section::Games),
+            "Utility" | "System" | "Settings" => return Some(Section::Utilities),
             _ => {}
         }
     }
+    None
+}
+pub fn app_category(
+    name: &str,
+    app: Option<&crate::apps::Application>,
+    card: Option<&appstream::Card>,
+) -> Section {
+    if let Some(known) = app.and_then(|a| tagged_category(&a.categories)) {
+        return known;
+    }
+    if let Some(c) = card
+        && c.section != Section::Apps
+    {
+        return c.section;
+    }
     match category(name) {
-        Section::All => Section::Apps,
+        Section::All if app.is_some() || card.is_some() => Section::Apps,
         known => known,
     }
 }
 pub fn filter_apps(
-    rows: &[Package],
+    list: &Inventory,
     section: Section,
     text: &str,
     apps_first: bool,
     apps: &crate::apps::Database,
 ) -> Vec<usize> {
+    let rows = &list.rows;
     let q = text.trim().to_lowercase();
     if q.is_empty() && section == Section::All && !apps_first {
         return (0..rows.len()).collect();
@@ -441,8 +459,9 @@ pub fn filter_apps(
             p.name.as_ref()
         };
         let app = apps.lookup(name);
+        let card = list.cards.get(&i).map(AsRef::as_ref);
         let cat = if section != Section::All || q.is_empty() {
-            app_category(name, app)
+            app_category(name, app, card)
         } else {
             Section::All
         };
@@ -463,7 +482,9 @@ pub fn filter_apps(
             }
         } else if name == q {
             100_000
-        } else if app.is_some_and(|a| a.name.to_lowercase().contains(&q)) {
+        } else if app.is_some_and(|a| a.name.to_lowercase().contains(&q))
+            || card.is_some_and(|a| a.name.to_lowercase().contains(&q))
+        {
             85_000
         } else if name.starts_with(&q) {
             80_000 - name.len().min(1000) as u32
@@ -473,6 +494,11 @@ pub fn filter_apps(
             pattern.score(nucleo_matcher::Utf32Str::new(name, &mut buf), &mut matcher)
         {
             20_000 + score.min(35_000)
+        } else if card.is_some_and(|c| {
+            let lower = c.summary.to_lowercase();
+            words.iter().all(|t| lower.contains(t) || name.contains(t))
+        }) {
+            1400
         } else if !p.summary.is_empty() && {
             let lower = p.summary.to_lowercase();
             words.iter().all(|t| lower.contains(t) || name.contains(t))
@@ -504,7 +530,7 @@ fn native_package_cost() {
             let mut hits = 0;
             for t in &mut samples {
                 let start = std::time::Instant::now();
-                hits = filter_apps(&inv.rows, Section::All, "frfx", true, &apps).len();
+                hits = filter_apps(&inv, Section::All, "frfx", true, &apps).len();
                 *t = start.elapsed();
             }
             samples.sort();
@@ -524,7 +550,7 @@ fn native_package_cost() {
                 assert!(details(source, candidate).unwrap().contains("Name"));
                 if page == Page::Discover {
                     assert_eq!(
-                        inv.rows[filter_apps(&inv.rows, Section::All, "firefox", true, &apps)[0]]
+                        inv.rows[filter_apps(&inv, Section::All, "firefox", true, &apps)[0]]
                             .name
                             .as_ref(),
                         "firefox"

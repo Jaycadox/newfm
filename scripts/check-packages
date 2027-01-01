@@ -13,13 +13,23 @@ Categories=Graphics;
 Exec=/bin/touch ./launcher-must-not-run
 ENTRY
 magick -size 48x48 xc:'#40f38a' "$XDG_DATA_HOME/icons/hicolor/48x48/apps/newfm-fixture-pencil.png"
+mkdir -p "$XDG_DATA_HOME/swcatalog/xml" "$XDG_DATA_HOME/swcatalog/icons/fixture/64x64"
+magick -size 64x64 xc:'#c44fdb' "$XDG_DATA_HOME/swcatalog/icons/fixture/64x64/drafts.png"
+gzip -c > "$XDG_DATA_HOME/swcatalog/xml/apps.xml.gz" <<'XML'
+<components origin="fixture">
+<component type="desktop-application"><id>example.art</id><pkgname>photo-tool</pkgname>
+<name>Watercolour</name><summary>Mix &amp; paint</summary>
+<categories><category>Graphics</category></categories>
+<icon type="cached" width="64">drafts.png</icon></component>
+</components>
+XML
 echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
 cat >"$tmp/package-bin/pacman" <<'MOCK'
 #!/bin/sh
 echo "$*" >> "$HOME/queries"
 case "$1" in
  -Qs) printf 'local/pencil 2.7-2\n    Pencil drawing tools\nlocal/gimp 3.0\n    Image editor\n' ;;
- -Ss) printf 'extra/krita 5.2\n    Digital painting and drawing\nextra/inkscape 1.4\n    Vector design\nextra/gimp 3.1 [installed: 3.0]\n    Image editor\n' ;;
+ -Ss) printf 'extra/photo-tool 2.0\n    Graphics\nextra/krita 5.2\n    Digital painting and drawing\nextra/inkscape 1.4\n    Vector design\nextra/gimp 3.1 [installed: 3.0]\n    Image editor\n' ;;
  -Qi|-Si) printf 'Name            : %s\nVersion         : 5.2\nDescription     : Fixture\nInstalled Size  : 4 MiB\n' "$5" ;;
  -Qu) printf 'gimp 3.0 -> 3.1\n' ;;
  *) exit 2 ;;
@@ -43,7 +53,16 @@ test ! -e ./launcher-must-not-run
 click_at 301 50
 sleep .4
 grim packages-discover.png
-pkg_keys -d 20 krta -s 150 -k Return
+pkg_keys -d 10 watercolour -s 150 -k Return
+grim package-appstream.png
+grep -q '^-Si .*photo-tool' "$HOME/queries"
+python - <<'PY'
+from PIL import Image
+im=Image.open('package-appstream.png').convert('RGB')
+rgb=(196, 79, 219)
+assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,130,229,245)).getdata()) > 120, 'Missing repository artwork'
+PY
+pkg_keys -k Escape -s 120 -M ctrl -k a -m ctrl -d 20 krta -s 150 -k Return
 grim packages-selected.png
 cat packages.log
 cat "$HOME/queries"
@@ -55,5 +74,5 @@ click_at 375 52
 sleep .3
 grim packages-updates.png
 grep -q '^-Qu' "$HOME/queries"
-test "$(wc -l < "$HOME/queries")" -eq 4
+test "$(wc -l < "$HOME/queries")" -eq 5
 )

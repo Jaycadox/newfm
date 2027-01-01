@@ -102,7 +102,7 @@ Startup controls XDG desktop entries for your account. Disabling a system entry 
 
 ### Packages
 
-Browse installed software, discover apps and check updates for each detected source. Tasks and Packages share a local catalog of installed desktop apps. Recognized apps get their own icons, display names and categories. Repository suggestions cover common apps without a desktop entry. Search matches package names, app names and available descriptions. For remote searches, type a query and press Enter. Refresh contacts configured Flatpak remotes when their cached summaries are missing.
+Browse installed software, discover apps and check updates for each detected source. Tasks and Packages share a local catalog of installed desktop apps. Recognized apps get their own icons, display names and categories. Discover reads local AppStream XML catalogs for localized names, categories, descriptions and cached icons. Package names and versions come from the selected repository. Suggestions cover common apps without metadata. Search matches package names, app names and available descriptions. For remote searches, type a query and press Enter. Use Refresh to load apps from configured Flatpak remotes. Switching tabs reuses recent listings.
 
 Supported command-line backends include pacman, APT, DNF, XBPS, Zypper, APK, Portage, rpm-ostree, Flatpak (system and user), Snap, Homebrew, Nix profiles and Guix. AUR builds use paru or yay and should always be reviewed. The foreign package inventory can include manual installs. With checkupdates, Arch online checks use a separate package database. Nix and Guix use profile-wide upgrade previews. Available commands and metadata depend on installed tools and repositories.
 

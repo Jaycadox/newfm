@@ -92,7 +92,13 @@ fn remote_query(s: Source, query: &str) -> Result<()> {
     );
     Ok(())
 }
-fn flatpak(s: Source, page: Page, online: bool, note: &mut String) -> Result<Vec<Package>> {
+fn flatpak(s: Source, page: Page, online: bool) -> Result<Vec<Package>> {
+    // Flatpak --cached still falls back to a network request when a
+    // remote has no summary. Only load remote refs on an explicit request.
+    ensure!(
+        page == Installed || online,
+        "Refresh to contact configured remotes"
+    );
     let scope = s.scope();
     let cols = "--columns=application:f,name:f,version:f,origin:f,branch:f,description:f";
     let local = run("flatpak", &["list", scope, "--app", cols])?;
@@ -103,18 +109,8 @@ fn flatpak(s: Source, page: Page, online: bool, note: &mut String) -> Result<Vec
     let mut args = vec!["remote-ls", scope, "--app", cols];
     if page == Updates {
         args.push("--updates")
-    } else if !online {
-        args.push("--cached");
-        *note = "Cached remote lists · Refresh to contact the configured remotes".into()
     }
-    let data = match run("flatpak", &args) {
-        Ok(data) => data,
-        Err(e) if !online && page == Discover => {
-            *note = format!("Refresh to contact configured remotes  ·  {e:#}");
-            return Ok(vec![]);
-        }
-        Err(e) => return Err(e),
-    };
+    let data = run("flatpak", &args)?;
     let mut entries = parse::other(s, page, &data);
     let keys = installed
         .iter()
@@ -237,7 +233,7 @@ pub fn load(s: Source, page: Page, query: &str, online: bool) -> Result<Inventor
             };
             parse::apt(&data, page)
         }
-        Flatpak | FlatpakUser => flatpak(s, page, online, &mut note)?,
+        Flatpak | FlatpakUser => flatpak(s, page, online)?,
         Xbps => {
             let data = match page {
                 Installed => run("xbps-query", &["-l"])?,
@@ -357,7 +353,63 @@ pub fn load(s: Source, page: Page, query: &str, online: bool) -> Result<Inventor
     rows.dedup_by(|a, b| {
         a.name == b.name && a.repo == b.repo && a.branch == b.branch && a.version == b.version
     });
-    Ok(Inventory { rows, note })
+    if page == Discover
+        && matches!(
+            s,
+            Xbps | Dnf | Snap | Brew | Portage | Nix | Guix | Ostree | Zypper | Apk
+        )
+        || page == Updates && matches!(s, Xbps | Dnf | Snap | Apk)
+    {
+        // Most remote-only lists omit local markers entirely. Merge by
+        // package id, never by a guessed launcher or by the display name.
+        match load(s, Installed, "", false) {
+            Ok(local) => reconcile(&mut rows, &local.rows, page, s),
+            Err(e) => {
+                if !note.is_empty() {
+                    note.push_str("  ·  ")
+                }
+                note.push_str(&format!("Installed versions unavailable  ·  {e:#}"));
+            }
+        }
+    }
+    let cards = if page == Discover {
+        appstream::discover(s, &rows)
+    } else {
+        Default::default()
+    };
+    Ok(Inventory { rows, note, cards })
+}
+fn reconcile(rows: &mut [Package], local: &[Package], page: Page, source: Source) {
+    let map: std::collections::HashMap<_, _> = local.iter().map(|p| (p.name.as_ref(), p)).collect();
+    for p in rows {
+        if let Some(found) = map.get(p.name.as_ref()) {
+            p.installed = true;
+            if page == Updates && p.version.is_empty() {
+                p.version = found.version.clone()
+            }
+            if source == Ostree {
+                p.repo = found.repo.clone()
+            }
+            if p.summary.is_empty() {
+                p.summary = found.summary.clone()
+            }
+        }
+    }
+}
+#[test]
+fn remote_inventory_merges_only_exact_package_ids() {
+    let installed = parse::other(Dnf, Installed, "code\t1.0\t@System\tIDE");
+    let mut discover = parse::other(
+        Dnf,
+        Discover,
+        "code\t2.0\tmain\tCode\ncode-tools\t3.1\tmore\tTools",
+    );
+    reconcile(&mut discover, &installed, Discover, Dnf);
+    assert!(discover[0].installed && !discover[1].installed);
+    assert_eq!(&*discover[0].version, "2.0");
+    let mut updates = parse::other(Dnf, Updates, "code\t2.0\tmain");
+    reconcile(&mut updates, &installed, Updates, Dnf);
+    assert_eq!(updates[0].version_label(), "1.0 → 2.0");
 }
 pub fn details(s: Source, p: &Package) -> Result<String> {
     let name = &*p.name;

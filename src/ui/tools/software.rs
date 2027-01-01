@@ -130,7 +130,7 @@ impl Browser {
         };
         v.begin(!force || query != v.query);
         v.query = query.clone();
-        if v.explicit() && query.is_empty() || source.remote(mode) && !online {
+        if v.explicit() && query.is_empty() {
             v.loading = false;
             v.query.clear();
             cx.notify();
@@ -143,8 +143,15 @@ impl Browser {
                 .find(|(s, m, q, _)| (*s, *m, q.as_str()) == (source, mode, &query))
         {
             v.list = list.clone();
+            v.checked = true;
             v.loading = false;
             self.filter_packages(cx);
+            return;
+        }
+        if source.remote(mode) && !online {
+            v.loading = false;
+            v.query.clear();
+            cx.notify();
             return;
         }
         let ticket = Arc::downgrade(&v.read);
@@ -225,13 +232,7 @@ impl Browser {
             let indices = cx
                 .background_executor()
                 .spawn(async move {
-                    dist::filter_apps(
-                        &list.rows,
-                        section,
-                        &text,
-                        mode == Mode::Discover,
-                        &applications,
-                    )
+                    dist::filter_apps(&list, section, &text, mode == Mode::Discover, &applications)
                 })
                 .await;
             if ticket.strong_count() == 0 {
@@ -501,8 +502,14 @@ impl Browser {
                 v.source.name()
             )))
         }
-        let notice = if !v.error.is_empty() {
+        let notice: &str = if !v.error.is_empty() {
             &v.error
+        } else if !v.checked
+            && !v.loading
+            && v.mode == Mode::Discover
+            && matches!(v.source, Source::Flatpak | Source::FlatpakUser)
+        {
+            "Refresh to load apps from your configured Flatpak remotes."
         } else {
             &v.list.note
         };
@@ -514,7 +521,7 @@ impl Browser {
                             .flex_1()
                             .text_size(text_dp(12.))
                             .text_color(rgb(palette().soft))
-                            .child(notice.clone()),
+                            .child(notice.to_owned()),
                     )
                     .when(
                         matches!(v.source, Source::Flatpak | Source::FlatpakUser)
@@ -561,7 +568,7 @@ impl Browser {
             && !v.loading
             && v.error.is_empty()
             && v.review.is_none()
-            && v.list.note.is_empty()
+            && notice.is_empty()
             && !v.explicit()
         {
             let msg = match v.mode {
@@ -612,7 +619,25 @@ impl Browser {
         };
         let selected = Some(idx) == v.selected;
         let app = v.applications.lookup(&p.name);
-        let section = dist::app_category(&p.name.to_ascii_lowercase(), app);
+        let card = v.list.cards.get(&idx).map(AsRef::as_ref);
+        let section = dist::app_category(&p.name.to_ascii_lowercase(), app, card);
+        let display_name = card.map(|c| c.name.as_ref()).unwrap_or(&p.name);
+        let summary = if let Some(c) = card {
+            let description = if c.summary.is_empty() {
+                &p.summary
+            } else {
+                &c.summary
+            };
+            if display_name.eq_ignore_ascii_case(&p.name) {
+                description.to_string()
+            } else if description.is_empty() {
+                p.name.to_string()
+            } else {
+                format!("{}  ·  {description}", p.name)
+            }
+        } else {
+            p.summary.to_string()
+        };
         let color = match section {
             Section::Media => 0xda8fa8,
             Section::Office => 0x6aafed,
@@ -623,6 +648,7 @@ impl Browser {
             Section::Graphics => 0xc888f8,
             _ => palette().soft,
         };
+        let list = Arc::downgrade(&v.list);
         row()
             .id(("pkg-row", i))
             .w(dp(width))
@@ -634,7 +660,8 @@ impl Browser {
             .when(selected, |d| d.bg(self.tint()))
             .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
             .child(application_icon(
-                app.and_then(|a| a.icon.as_ref()),
+                app.and_then(|a| a.icon.as_ref())
+                    .or_else(|| card.and_then(|c| c.icon.as_ref())),
                 section.icon(),
                 color,
                 17.,
@@ -644,10 +671,10 @@ impl Browser {
                     .w(dp((width * 0.31).max(115.).min(290.)))
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(p.name.to_string()),
+                    .child(display_name.to_owned()),
             )
             .when(width >= 535., |d| {
-                d.child(small(p.summary.to_string()).flex_1().min_w_0())
+                d.child(small(summary).flex_1().min_w_0())
             })
             .when(width < 535., |d| d.child(div().flex_1()))
             .when(width >= 820. && v.mode == Mode::Discover, |d| {
@@ -665,7 +692,14 @@ impl Browser {
                     }))
                     .text_right(),
             )
-            .on_click(cx.listener(move |s, _, _, cx| s.select_package(i, cx)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                let v = &s.tools.software;
+                if list.ptr_eq(&Arc::downgrade(&v.list))
+                    && let Some(pos) = v.visible.iter().position(|&id| id == idx)
+                {
+                    s.select_package(pos, cx)
+                }
+            }))
             .into_any_element()
     }
     fn package_detail(&self, p: &Package, cx: &Context<Self>) -> Div {
@@ -732,6 +766,23 @@ impl Browser {
             );
             if !app.comment.is_empty() && app.comment != p.summary {
                 body = body.child(small(app.comment.to_string()))
+            }
+        } else if let Some(c) = v.selected.and_then(|i| v.list.cards.get(&i)) {
+            body = body.child(
+                row()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(application_icon(
+                        c.icon.as_ref(),
+                        c.section.icon(),
+                        self.accent(),
+                        25.,
+                    ))
+                    .child(div().flex_1().truncate().child(c.name.to_string()))
+                    .child(small(c.section.name())),
+            );
+            if !c.summary.is_empty() && c.summary != p.summary {
+                body = body.child(div().flex_shrink_0().child(c.summary.to_string()))
             }
         }
         let mut labels = HashSet::new();
