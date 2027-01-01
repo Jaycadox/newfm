@@ -104,13 +104,10 @@ fn operations(
         Flatpak | FlatpakUser => {
             root = false;
             let scope = s.scope();
-            let mut reference = name.to_string();
-            if let Some(p) = pkg
-                && !p.branch.is_empty()
-            {
-                ensure!(system::safe_name(&p.branch), "Unsupported branch");
-                reference = format!("{name}//{}", p.branch);
-            }
+            let reference = pkg
+                .map(Package::flatpak_ref)
+                .transpose()?
+                .unwrap_or_default();
             (
                 "flatpak",
                 match a {

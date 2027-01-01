@@ -1,10 +1,12 @@
+//! Package browsing and update checks use one source-aware inventory.
+//! Source switches only filter it. Remote lookup is always explicit.
 use super::*;
 
 impl Store {
     pub(super) fn package_source(&self, row: usize) -> Source {
         self.list.provider(row).unwrap_or(self.source)
     }
-    pub(super) fn update_note(&self) -> &str {
+    pub(super) fn note(&self) -> &str {
         if !self.all_sources
             && let Some(group) = self.list.group(self.source)
         {
@@ -12,73 +14,108 @@ impl Store {
         }
         &self.list.note
     }
-    pub(super) fn source_label(&self, source: Source) -> String {
-        match self.list.group(source) {
-            Some(g) if g.failed => format!("{}  !", source.name()),
-            Some(g) if g.rows.is_empty() && !g.note.is_empty() => format!("{}  ·", source.name()),
-            Some(g) => format!("{}  {}", source.name(), g.rows.len()),
-            None => source.name().into(),
+    fn cached(&self) -> Option<Arc<Inventory>> {
+        if self.mode == Mode::Updates {
+            self.upgrades.clone()
+        } else {
+            self.catalogue.clone()
         }
+    }
+    pub(super) fn remote(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|s| s.remote(Mode::Discover) || s.explicit_search())
     }
 }
-
 impl Browser {
-    pub(super) fn refresh_packages(&mut self, cx: &mut Context<Self>) {
-        if self.tools.software.all_sources {
-            self.check_sources(cx)
-        } else {
-            self.packages_load(true, true, cx)
-        }
-    }
-    pub(super) fn choose_updates(
+    pub(super) fn choose_source(
         &mut self,
         source: Option<Source>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let v = &mut self.tools.software;
-        if v.mode != Mode::Updates || v.list.groups.is_empty() || v.loading {
+        if v.owner.is_some() {
             return;
         }
         v.all_sources = source.is_none();
-        if let Some(source) = source {
-            v.source = source;
+        if let Some(m) = source {
+            v.source = m
         }
         v.status.clear();
         self.tools.focus(Software, w, cx);
-        self.filter_packages(cx);
+        self.filter_packages(cx)
     }
-    fn check_sources(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn packages_load(&mut self, online: bool, force: bool, cx: &mut Context<Self>) {
         let v = &mut self.tools.software;
-        if v.mode != Mode::Updates || v.busy || v.checking.is_some() || v.sources.is_empty() {
+        let mode = if v.mode == Mode::Updates {
+            Mode::Updates
+        } else {
+            Mode::Discover
+        };
+        let same = v.owner.is_none() && v.mode == mode && !v.list.groups.is_empty();
+        let selected = if v.sources.len() == 1 {
+            v.sources.first().copied()
+        } else {
+            (!v.all_sources && same).then_some(v.source)
+        };
+        v.begin(!same);
+        v.mode = mode;
+        v.all_sources = selected.is_none();
+        if let Some(source) = selected {
+            v.source = source
+        }
+        if !force && let Some(cache) = v.cached() {
+            v.list = cache;
+            v.loading = false;
+            self.filter_packages(cx);
             return;
         }
-        v.begin(true);
-        v.all_sources = true;
-        v.checking = Some(0);
-        v.status.clear();
         let sources = v.sources.clone();
-        let ticket = Arc::downgrade(&v.read);
         let total = sources.len();
+        if total == 0 {
+            v.loading = false;
+            v.error = "No supported package manager found".into();
+            cx.notify();
+            return;
+        }
+        let ticket = Arc::downgrade(&v.read);
+        let cache = if online && mode == Mode::Discover {
+            v.catalogue.clone()
+        } else {
+            None
+        };
+        let search = self.tools.pages[&Software].text.trim().to_owned();
+        let updates = mode == Mode::Updates;
+        v.checking = Some(0);
         let (pending, queue) = async_channel::bounded(total);
-        let (tx, rx) = async_channel::bounded(2);
+        let (tx, rx) = async_channel::bounded(3);
         for (order, source) in sources.into_iter().enumerate() {
             let _ = pending.try_send((order, source));
         }
         drop(pending);
-        // A package manager may itself spawn other helpers. Limit the number
-        // of simultaneous requests regardless of how many are installed.
-        for _ in 0..total.min(2) {
+        for _ in 0..total.min(3) {
             let queue = queue.clone();
             let tx = tx.clone();
+            let cache = cache.clone();
             let active = ticket.clone();
+            let query = search.clone();
             cx.background_executor()
                 .spawn(async move {
                     while let Ok((order, source)) = queue.try_recv() {
                         if active.strong_count() == 0 {
                             break;
                         }
-                        let result = dist::load(source, Mode::Updates, "", true);
+                        let result = if !updates {
+                            Inventory::browse(source, &query, online, cache.as_deref())
+                        } else if !online && source.remote(Mode::Updates) {
+                            Ok(Inventory {
+                                note: "Check online for updates".into(),
+                                ..Default::default()
+                            })
+                        } else {
+                            dist::load(source, Mode::Updates, "", online)
+                        };
                         if tx.send((order, source, result)).await.is_err() {
                             break;
                         }
@@ -107,16 +144,15 @@ impl Browser {
             if ticket.strong_count() == 0 {
                 return;
             }
-            let list = cx
+            let (list, apps) = cx
                 .background_executor()
                 .spawn(async move {
                     results.sort_unstable_by_key(|(order, _, _)| *order);
-                    Inventory::updates(
-                        results
-                            .into_iter()
-                            .map(|(_, source, result)| (source, result))
-                            .collect(),
-                    )
+                    let list = Inventory::collect(
+                        results.into_iter().map(|(_, s, r)| (s, r)).collect(),
+                        updates,
+                    );
+                    (Arc::new(list), crate::apps::catalogue(force && !online))
                 })
                 .await;
             if ticket.strong_count() == 0 {
@@ -124,78 +160,88 @@ impl Browser {
             }
             let _ = view.update(cx, |s, cx| {
                 let v = &mut s.tools.software;
+                v.applications = apps;
                 v.loading = false;
                 v.checking = None;
-                v.checked = true;
-                if list.groups.len() != total {
-                    v.error = "Some checks could not finish. Press F5 to try again.".into()
+                if updates {
+                    v.upgrades = Some(list.clone())
+                } else {
+                    v.catalogue = Some(list.clone());
+                    v.query = if online { search } else { String::new() };
                 }
-                v.list = Arc::new(list);
+                v.pending = Some(list);
                 s.filter_packages(cx);
             });
         })
         .detach();
         cx.notify()
     }
-
-    pub(super) fn update_actions(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn package_sources(&self, width: f32, cx: &Context<Self>) -> Div {
         let v = &self.tools.software;
-        let mut actions = bar().flex_wrap();
-        if let Some(n) = v.checking {
-            return actions
-                .child(small(format!(
-                    "Checking {n} of {} sources…",
-                    v.sources.len()
-                )))
-                .child(div().w(dp(128.)).child(meter(
-                    n as f32 / v.sources.len().max(1) as f32,
-                    self.accent(),
-                    5.,
-                )));
-        }
+        let mut tabs = bar().py_0().min_h(dp(32.)).items_end().flex_wrap();
         if v.sources.len() > 1 {
-            let help = "Query all sources. Some use local metadata. Others contact configured repositories.";
-            actions = actions.child(
-                action("check-sources", "Check all sources", false)
-                    .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(help).build(w, cx))
-                    .on_click(cx.listener(|s, _, _, cx| s.check_sources(cx))),
+            tabs = tabs.child(
+                view_tab("pkg-everywhere", "All sources", "", v.all_sources)
+                    .on_click(cx.listener(|s, _, w, cx| s.choose_source(None, w, cx))),
+            );
+            for &source in &v.sources {
+                let group = v.list.group(source);
+                let error = group.is_some_and(|g| g.failed);
+                tabs = tabs.child(
+                    view_tab(
+                        ("pkg-source", source as usize),
+                        source.name(),
+                        "",
+                        !v.all_sources && v.source == source,
+                    )
+                    .when(error, |d| d.child(icon("alert", 13., 0xdf9a55)))
+                    .when_some(group, |d, g| {
+                        let note = if g.note.is_empty() {
+                            format!("{} packages", g.rows.len())
+                        } else {
+                            g.note.clone()
+                        };
+                        d.tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(note.clone()).build(w, cx)
+                        })
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| s.choose_source(Some(source), w, cx))),
+                );
+            }
+        }
+        tabs = tabs.child(div().flex_1());
+        if v.mode == Mode::Updates && !v.all_sources && !v.sources.is_empty() {
+            if v.source.offers_refresh() {
+                tabs = tabs.child(pill(
+                    "package-sync",
+                    Action::Refresh.label(),
+                    cx,
+                    |s, _, cx| s.package_action(Action::Refresh, cx),
+                ));
+            }
+            tabs = tabs.child(
+                action(
+                    "package-upgrade",
+                    format!("Update all · {}", v.source.name()),
+                    true,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.package_action(Action::All, cx))),
             );
         }
-        if v.all_sources || v.sources.is_empty() {
-            return actions.child(
-                small(v.list.note.clone())
-                    .ml_1()
-                    .truncate()
-                    .flex_1()
-                    .min_w_0(),
-            );
+        if width > 370. {
+            let count = v.visible.len();
+            tabs = tabs.child(row().h(dp(29.)).px_1().child(small(
+                if let Some(done) = v.checking {
+                    format!("{done}/{} sources", v.sources.len())
+                } else {
+                    format!(
+                        "{} {}",
+                        count,
+                        if count == 1 { "package" } else { "packages" }
+                    )
+                },
+            )));
         }
-        let remote = v.source.remote(v.mode) || matches!(v.source, Source::Pacman | Source::Dnf);
-        actions = actions.child(pill(
-            "query-upgrades",
-            if remote {
-                "Check online"
-            } else {
-                "Check updates"
-            },
-            cx,
-            |s, _, cx| s.packages_load(true, true, cx),
-        ));
-        if v.source.offers_refresh() {
-            actions = actions.child(pill(
-                "refresh-index",
-                Action::Refresh.label(),
-                cx,
-                |s, _, cx| s.package_action(Action::Refresh, cx),
-            ))
-        }
-        actions.child(div().flex_1()).child(
-            action(
-                "upgrade-all",
-                format!("Update all · {}", v.source.name()),
-                true,
-            )
-            .on_click(cx.listener(|s, _, _, cx| s.package_action(Action::All, cx))),
-        )
+        tabs
     }
 }

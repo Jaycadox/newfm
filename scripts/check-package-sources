@@ -11,6 +11,12 @@ tool=$( /usr/bin/basename "$0" )
 echo "$tool $*" >> "$HOME/queries"
 case "$tool $1" in
   'pacman -Qs') printf 'local/pencil 1.1\n    Pencil drawing tools\n';;
+  'pacman -Ss') printf 'extra/pencil 1.2 [installed: 1.1]\n    Pencil drawing tools\nextra/shared-design 1.18\n    Library\n';;
+  'pacman -Qq') printf 'pencil\n';;
+  'paru -Ss') printf 'aur/shared-art 0.9\n    Drawing app\n';;
+  'snap list') printf 'Name   Version Rev Tracking Publisher Notes\nshared-print 3.0 5 latest/stable studio -\n';;
+  'snap find') printf 'Name    Version Publisher Notes  Summary\nshared-snap 2.8 studio - Share screenshots\n';;
+  'flatpak update') test "$3" = org.example.Shared//stable; echo "$*" >>"$HOME/reviewed";;
   'pacman -Qu') printf 'pencil 1.1 -> 1.2\n';;
   'checkupdates --nocolor') /usr/bin/sleep .35; printf 'pencil 1.1 -> 1.3\n';;
   'paru -Qua') printf 'glyph-edit 2.7 -> 2.9\n';;
@@ -30,37 +36,62 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep 1.2
 pkg_key(){ wtype -k Shift_L -s 100 "$@" -s 380; }
-click_at 376 51
-sleep .2
-grim source-updates.png
-test "$(wc -l <"$HOME/queries")" -eq 2
-click_at 257 118
-sleep .8
-grim updates-all.png
-cat "$HOME/queries"
-test "$(wc -l <"$HOME/queries")" -eq 9
-pkg_key -d 10 shared -s 200 -k Return
-grep -q '^flatpak info --system org.example.Shared' "$HOME/queries"
-pkg_key -k Down
-grep -q '^flatpak info --user org.example.Shared' "$HOME/queries"
-grim updates-filtered.png
-click_at 1322 190
-grim scope-review.png
-wl-copy test
-click_at 1340 182
-test "$(wl-paste -n)" = "$bin/flatpak update --user org.example.Shared//stable"
-pkg_key -k Escape
-pkg_key -k Up
-grep -q '^flatpak info --system org.example.Shared' "$HOME/queries"
-click_at 1322 190
-wl-copy test
-click_at 1340 182
-test "$(wl-paste -n)" = "$bin/flatpak update --system org.example.Shared//stable"
-pkg_key -k Escape
-click_at 680 88
-grim updates-offline.png
-click_at 246 87
-pkg_key -k Return
-test "$(wc -l <"$HOME/queries")" -eq 13
+grim source-first.png
+test "$(wc -l <"$HOME/queries")" -eq 5
+pkg_key -d 10 shared
+grim source-typed.png
+test "$(wc -l <"$HOME/queries")" -eq 5
+! grep -Eq 'remote-ls|paru|snap find' "$HOME/queries"
+pkg_key -M ctrl -k Return -m ctrl -s 550
+grim source-online.png
+grep -q 'paru -Ss .*shared$' "$HOME/queries"
+grep -q '^snap find shared$' "$HOME/queries"
+test "$(grep -c 'remote-ls' "$HOME/queries")" -eq 2
+test "$(grep -c '^pacman -Ss' "$HOME/queries")" -eq 1
+python - <<'PY'
+from PIL import Image
+im=Image.open('source-online.png').convert('RGB')
+def blue(y):
+    r,g,b=im.getpixel((460,y))
+    return b-r>18 and g-r>6
+assert [blue(y) for y in range(117,270,29)] == [True]*3+[False]*3
+assert all(sum(max(px)>100 for px in im.crop((229,y-8,464,y+8)).getdata())>80 for y in range(117,270,29))
+PY
+count=$(wc -l < "$HOME/queries")
+click_at 554 88
+grim source-user.png
+click_at 245 88
+test "$(wc -l <"$HOME/queries")" -eq "$count"
+for scope in user system; do
+  click_at 307 53
+  sleep .45
+  grim updates-cached.png
+  test "$(grep -c '^pacman -Qu' "$HOME/queries")" -ge 1
+  click_at 1260 53
+  sleep .85
+  grim updates-all.png
+  grep -q '^snap refresh --list' "$HOME/queries"
+  before=$(wc -l <"$HOME/queries")
+  click_at 634 88
+  grim updates-offline.png
+  click_at 245 88
+  test "$(wc -l <"$HOME/queries")" -eq "$before"
+  pkg_key -M ctrl -k f -m ctrl -d 10 shared -s 200 -k Return
+  grep -q '^flatpak info --system org.example.Shared//stable$' "$HOME/queries"
+  if [[ $scope == user ]]; then
+      pkg_key -k Down
+      grep -q '^flatpak info --user org.example.Shared//stable$' "$HOME/queries"
+  fi
+  grim updates-filtered.png
+  click_at 1322 154
+  sleep .2
+  grim "scope-review-$scope.png"
+  ! grep -q "^flatpak update --$scope" "$HOME/queries"
+  click_at 1306 123
+  sleep .9
+  cat "$HOME/queries"
+  grep -qx "update --$scope org.example.Shared//stable" "$HOME/reviewed"
+done
+test "$(wc -l < "$HOME/reviewed")" -eq 2
 ! grep -q UNEXPECTED "$HOME/queries"
 )

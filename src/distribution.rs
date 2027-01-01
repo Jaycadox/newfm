@@ -1,5 +1,5 @@
 //! Package browsers use local, bounded queries. Nothing here executes the
-//! returned transaction plan. The user reviews it before a PTY is opened.
+//! returned transaction plan. Mutations run only in reviewed workers.
 use crate::{
     runner::{self, Plan},
     system,
@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, path::Path};
 mod alpm;
 mod appstream;
+mod browse;
 mod catalog;
 pub mod files;
 mod parse;
@@ -163,22 +164,12 @@ impl Source {
             Page::Installed => false,
             Page::Discover => matches!(
                 self,
-                Aur | Snap | Nix | Ostree | Guix | Flatpak | FlatpakUser
+                Aur | Snap | Nix | Ostree | Guix | Flatpak | FlatpakUser | Brew
             ),
             Page::Updates => matches!(
                 self,
                 Aur | Flatpak | FlatpakUser | Snap | Ostree | Brew | Nix | Guix
             ),
-        }
-    }
-}
-impl Page {
-    pub const ALL: &'static [Self] = &[Self::Installed, Self::Discover, Self::Updates];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Discover => "Discover",
-            Self::Installed => "Installed",
-            Self::Updates => "Updates",
         }
     }
 }
@@ -228,6 +219,13 @@ impl Package {
             actions.push(Action::Remove)
         }
         actions
+    }
+    fn flatpak_ref(&self) -> Result<String> {
+        if self.branch.is_empty() {
+            return Ok(self.name.to_string());
+        }
+        ensure!(system::safe_name(&self.branch), "Unsupported branch");
+        Ok(format!("{}//{}", self.name, self.branch))
     }
     pub fn version_label(&self) -> String {
         if self.new.is_empty() {
@@ -454,7 +452,11 @@ pub fn filter_apps(
         nucleo_matcher::pattern::Normalization::Smart,
     );
     let mut buf = vec![];
+    let mut group = 0;
     for (i, p) in rows.iter().enumerate() {
+        while list.groups.get(group).is_some_and(|g| i >= g.rows.end) {
+            group += 1;
+        }
         let folded;
         let name = if p.name.bytes().any(|c| c.is_ascii_uppercase()) {
             folded = p.name.to_ascii_lowercase();
@@ -511,10 +513,15 @@ pub fn filter_apps(
         } else {
             continue;
         };
-        matches.push((std::cmp::Reverse(score), i))
+        matches.push((
+            apps_first && !p.installed,
+            group,
+            std::cmp::Reverse(score),
+            i,
+        ))
     }
     matches.sort_unstable();
-    matches.into_iter().map(|(_, i)| i).collect()
+    matches.into_iter().map(|(_, _, _, i)| i).collect()
 }
 
 #[test]

@@ -12,7 +12,7 @@ pub struct Group {
 }
 
 impl Inventory {
-    pub fn updates(replies: Vec<(Source, Result<Self>)>) -> Self {
+    pub fn collect(replies: Vec<(Source, Result<Self>)>, updates: bool) -> Self {
         let mut all = Self::default();
         let mut failed = Vec::new();
         let mut notes = Vec::new();
@@ -21,8 +21,13 @@ impl Inventory {
             let error = reply.is_err();
             let note = match reply {
                 Ok(list) => {
+                    all.cards.extend(
+                        list.cards
+                            .into_iter()
+                            .map(|(index, card)| (start + index, card)),
+                    );
                     all.rows.extend(list.rows);
-                    if !list.note.is_empty() && matches!(source, Guix | Nix | Ostree) {
+                    if updates && !list.note.is_empty() && matches!(source, Guix | Nix | Ostree) {
                         notes.push(source.name());
                     }
                     list.note
@@ -46,7 +51,7 @@ impl Inventory {
         if !notes.is_empty() {
             messages.push(format!("Details available for {}", notes.join(", ")));
         }
-        if all.rows.is_empty() && messages.is_empty() {
+        if updates && all.rows.is_empty() && messages.is_empty() {
             messages.push("No updates reported by the checked sources".into());
         }
         all.note = messages.join("  ·  ");
@@ -75,12 +80,15 @@ fn distinct_update_targets_and_failed_checks_survive_aggregation() {
         )],
         ..Default::default()
     };
-    let updates = Inventory::updates(vec![
-        (Flatpak, Ok(list())),
-        (Snap, Err(anyhow::anyhow!("No connection"))),
-        (Apt, Ok(Inventory::default())),
-        (FlatpakUser, Ok(list())),
-    ]);
+    let updates = Inventory::collect(
+        vec![
+            (Flatpak, Ok(list())),
+            (Snap, Err(anyhow::anyhow!("No connection"))),
+            (Apt, Ok(Inventory::default())),
+            (FlatpakUser, Ok(list())),
+        ],
+        true,
+    );
     assert_eq!(updates.rows.len(), 2);
     assert_eq!(updates.provider(0), Some(Flatpak));
     assert_eq!(updates.provider(1), Some(FlatpakUser));

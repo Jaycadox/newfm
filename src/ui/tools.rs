@@ -373,6 +373,7 @@ impl Browser {
             }
             "escape" if k == Media && self.media_escape(w, cx) => {}
             "escape" if editing => self.tools.focus(k, w, cx),
+            "enter" if k == Software && m.control => self.package_online(cx),
             "enter" if k == Convert && m.control => {
                 self.export_key(key, true, w, cx);
             }

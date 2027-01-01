@@ -156,7 +156,7 @@ pub fn owner_rows(source: Source, names: &[String], list: &Inventory) -> Vec<usi
                     && names
                         .iter()
                         .any(|n| n.split_once(':').is_some_and(|(base, _)| base == name));
-            (pkg.installed && matches).then_some(i)
+            (pkg.installed && matches && list.provider(i).is_none_or(|s| s == source)).then_some(i)
         })
         .collect()
 }
@@ -303,7 +303,12 @@ pub fn install_folder(source: Source, package: &Package) -> Result<PathBuf> {
         Flatpak | FlatpakUser => PathBuf::from(
             system::read(
                 "flatpak",
-                &["info", source.scope(), "--show-location", name],
+                &[
+                    "info",
+                    source.scope(),
+                    "--show-location",
+                    &package.flatpak_ref()?,
+                ],
             )?
             .trim_end(),
         ),

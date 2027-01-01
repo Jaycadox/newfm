@@ -50,14 +50,12 @@ impl Browser {
         v.owner = Some(path.clone());
         v.status.clear();
         let ticket = Arc::downgrade(&v.read);
-        let cached = v.cache.clone();
+        let cached = v.catalogue.clone();
         let job = cx.background_executor().spawn(async move {
             let sources = Source::detect();
             let found = (|| -> anyhow::Result<_> {
                 let (source, names) = files::owner(&path, &sources)?;
-                let inventory = if let Some((_, _, _, list)) = cached
-                    .iter()
-                    .find(|(s, m, _, _)| *s == source && *m == Mode::Installed)
+                let inventory = if let Some(list) = cached.as_ref()
                     && !files::owner_rows(source, &names, list).is_empty()
                 {
                     list.clone()
@@ -77,7 +75,6 @@ impl Browser {
                     .collect();
                 Ok((
                     source,
-                    inventory,
                     Inventory {
                         rows,
                         ..Default::default()
@@ -98,11 +95,8 @@ impl Browser {
                 v.sources = sources;
                 v.source = v.sources.first().copied().unwrap_or_default();
                 match result {
-                    Ok((source, all, found)) => {
+                    Ok((source, found)) => {
                         v.source = source;
-                        v.list = all;
-                        v.cache();
-                        v.checked = true;
                         v.visible = (0..found.rows.len()).collect();
                         v.list = Arc::new(found);
                         if s.tools.pages[&Software].text.is_empty() {

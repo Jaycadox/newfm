@@ -97,7 +97,7 @@ fn remote_query(s: Source, query: &str) -> Result<()> {
     );
     Ok(())
 }
-fn flatpak(s: Source, page: Page, online: bool) -> Result<Vec<Package>> {
+fn flatpak(s: Source, page: Page, online: bool, local: Option<&[Package]>) -> Result<Vec<Package>> {
     // Flatpak --cached still falls back to a network request when a
     // remote has no summary. Only load remote refs on an explicit request.
     ensure!(
@@ -106,11 +106,17 @@ fn flatpak(s: Source, page: Page, online: bool) -> Result<Vec<Package>> {
     );
     let scope = s.scope();
     let cols = "--columns=application:f,name:f,version:f,origin:f,branch:f,description:f";
-    let local = run("flatpak", &["list", scope, "--app", cols])?;
-    let installed = parse::other(s, Installed, &local);
-    if page == Installed {
-        return Ok(installed);
-    }
+    let from_cli;
+    let installed = if let Some(rows) = local {
+        rows
+    } else {
+        let output = run("flatpak", &["list", scope, "--app", cols])?;
+        from_cli = parse::other(s, Installed, &output);
+        if page == Installed {
+            return Ok(from_cli);
+        }
+        &from_cli
+    };
     let mut args = vec!["remote-ls", scope, "--app", cols];
     if page == Updates {
         args.push("--updates")
@@ -119,10 +125,10 @@ fn flatpak(s: Source, page: Page, online: bool) -> Result<Vec<Package>> {
     let mut entries = parse::other(s, page, &data);
     let keys = installed
         .iter()
-        .map(|p| ((&p.name, &p.branch), &p.version))
+        .map(|p| ((&p.name, &p.branch, &p.repo), &p.version))
         .collect::<std::collections::HashMap<_, _>>();
     for p in &mut entries {
-        if let Some(v) = keys.get(&(&p.name, &p.branch)) {
+        if let Some(v) = keys.get(&(&p.name, &p.branch, &p.repo)) {
             p.installed = true;
             if page == Updates {
                 p.version = (*v).clone()
@@ -217,6 +223,15 @@ fn check_profile(s: Source) -> Result<String> {
     })
 }
 pub fn load(s: Source, page: Page, query: &str, online: bool) -> Result<Inventory> {
+    read_catalog(s, page, query, online, None)
+}
+pub(super) fn read_catalog(
+    s: Source,
+    page: Page,
+    query: &str,
+    online: bool,
+    known: Option<&[Package]>,
+) -> Result<Inventory> {
     let query = query.trim();
     if page == Discover && s.explicit_search() {
         remote_query(s, query)?
@@ -238,7 +253,7 @@ pub fn load(s: Source, page: Page, query: &str, online: bool) -> Result<Inventor
             };
             parse::apt(&data, page)
         }
-        Flatpak | FlatpakUser => flatpak(s, page, online)?,
+        Flatpak | FlatpakUser => flatpak(s, page, online, known)?,
         Xbps => {
             let data = match page {
                 Installed => run("xbps-query", &["-l"])?,
@@ -358,12 +373,13 @@ pub fn load(s: Source, page: Page, query: &str, online: bool) -> Result<Inventor
     rows.dedup_by(|a, b| {
         a.name == b.name && a.repo == b.repo && a.branch == b.branch && a.version == b.version
     });
-    if page == Discover
-        && matches!(
-            s,
-            Xbps | Dnf | Snap | Brew | Portage | Nix | Guix | Ostree | Zypper | Apk
-        )
-        || page == Updates && matches!(s, Xbps | Dnf | Snap | Apk)
+    if known.is_none()
+        && (page == Discover
+            && matches!(
+                s,
+                Xbps | Dnf | Snap | Brew | Portage | Nix | Guix | Ostree | Zypper | Apk
+            )
+            || page == Updates && matches!(s, Xbps | Dnf | Snap | Apk))
     {
         // Most remote-only lists omit local markers entirely. Merge by
         // package id, never by a guessed launcher or by the display name.
@@ -452,10 +468,18 @@ pub fn details(s: Source, p: &Package) -> Result<String> {
         ),
         Zypper => run("zypper", &["--no-refresh", "info", name]),
         Apk => run("apk", &["info", "-a", name]),
-        Flatpak | FlatpakUser if p.installed => run("flatpak", &["info", s.scope(), name]),
+        Flatpak | FlatpakUser if p.installed => {
+            run("flatpak", &["info", s.scope(), &p.flatpak_ref()?])
+        }
         Flatpak | FlatpakUser if system::safe_name(&p.repo) => run(
             "flatpak",
-            &["remote-info", s.scope(), "--cached", &p.repo, name],
+            &[
+                "remote-info",
+                s.scope(),
+                "--cached",
+                &p.repo,
+                &p.flatpak_ref()?,
+            ],
         ),
         Snap if p.installed => run("snap", &["list", name]),
         Brew if p.installed => run("brew", &["info", name]),

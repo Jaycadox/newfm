@@ -36,7 +36,7 @@ case "$1" in
 esac
 MOCK
 chmod +x "$tmp/package-bin/pacman"
-PATH="$tmp/package-bin:$PATH" "$app" "$HOME" >packages.log 2>&1 &
+PATH="$tmp/package-bin" "$app" "$HOME" >packages.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep 1
@@ -46,31 +46,26 @@ grim packages.png
 python - <<'PY'
 from PIL import Image
 im=Image.open('packages.png').convert('RGB')
-rgb=(64, 243, 138)
-assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,85,229,245)).getdata()) > 120, 'Missing installed app artwork'
+for y,rgb in ((146,(64,243,138)),(233,(196,79,219))):
+    assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,y-13,229,y+13)).getdata()) > 120, 'Missing installed or repository app artwork'
+def blue(y):
+    r,g,b=im.getpixel((460,y))
+    return b-r>18 and g-r>6
+assert [blue(y) for y in (116,146,175,204,233)]==[True,True,False,False,False]
 PY
 test ! -e ./launcher-must-not-run
-click_at 301 50
-sleep .4
-grim packages-discover.png
-pkg_keys -d 10 watercolour -s 150 -k Return
+pkg_keys -M ctrl -k f -m ctrl -d 10 watercolour -s 200 -k Return
 grim package-appstream.png
 grep -q '^-Si .*photo-tool' "$HOME/queries"
-python - <<'PY'
-from PIL import Image
-im=Image.open('package-appstream.png').convert('RGB')
-rgb=(196, 79, 219)
-assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,130,229,245)).getdata()) > 120, 'Missing repository artwork'
-PY
 pkg_keys -k Escape -s 120 -M ctrl -k a -m ctrl -d 20 krta -s 150 -k Return
 grim packages-selected.png
 cat packages.log
 cat "$HOME/queries"
 grep -q '^-Si .*krita' "$HOME/queries"
-click_at 1320 196
+click_at 1320 154
 grim packages-review.png
 pkg_keys -k Escape
-click_at 375 52
+click_at 307 53
 sleep .3
 grim packages-updates.png
 grep -q '^-Qu' "$HOME/queries"
