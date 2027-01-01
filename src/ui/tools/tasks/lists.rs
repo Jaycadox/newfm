@@ -53,14 +53,30 @@ impl Browser {
                             })),
                     )
                     .when(entry.editable, |d| {
+                        let stamp = s.tools.tasks.review.as_ref().and_then(|r| match &r.value {
+                            Review::Startup(e)
+                                if e.path == entry.path && e.enabled == entry.enabled =>
+                            {
+                                Some(r.stamp)
+                            }
+                            _ => None,
+                        });
+                        let op = if entry.enabled { "Disable" } else { "Enable" };
                         d.child(
-                            pill(
+                            confirm::button(
                                 ("startup-toggle", i),
-                                if entry.enabled { "Disable" } else { "Enable" },
+                                op,
+                                format!("{op} {} at login", entry.name),
+                                entry.enabled,
+                                false,
+                                stamp,
                                 cx,
-                                move |s, _, cx| {
-                                    s.tools.tasks.review = Some(Review::Startup(picked.clone()));
-                                    cx.notify()
+                                move |s, t, cx| {
+                                    if let Some(t) = t {
+                                        s.task_confirm(t, cx)
+                                    } else {
+                                        s.arm_task(Review::Startup(picked.clone()), cx)
+                                    }
                                 },
                             )
                             .w(dp(70.)),

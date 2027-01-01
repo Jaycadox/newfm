@@ -452,7 +452,7 @@ pub fn detail(id: Identity) -> Result<Detail> {
         fds,
     })
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Pause,
     Resume,

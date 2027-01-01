@@ -38,8 +38,7 @@ impl Browser {
         }
         let name = p.name.clone();
         self.select_process(id, cx);
-        self.tools.tasks.review = Some(Review::Signal(Arc::from([id]), name, action));
-        cx.notify();
+        self.arm_task(Review::Signal(Arc::from([id]), name, action), cx);
     }
     fn group_actions(&self, group: &Group, name: &str, actions: &mut Vec<ContextChoice>) {
         let v = &self.tools.tasks;
@@ -121,7 +120,7 @@ impl Browser {
                     }) {
                         v.message = "Process group changed · Reopen its menu".into();
                     } else {
-                        v.review = Some(Review::Signal(ids.clone(), name.clone(), a));
+                        s.arm_task(Review::Signal(ids.clone(), name.clone(), a), cx);
                     }
                     cx.notify();
                 })
@@ -253,8 +252,7 @@ impl Browser {
         let v = &mut self.tools.tasks;
         if v.page == View::Processes && v.review.is_none() && v.files.is_none() && v.drill.is_none()
         {
-            v.review = Some(Review::Service(title, Box::new(plan)));
-            cx.notify();
+            self.arm_task(Review::Service(title, Box::new(plan)), cx);
         }
     }
     pub(in crate::ui::tools) fn service_message(&mut self, msg: String, cx: &mut Context<Self>) {

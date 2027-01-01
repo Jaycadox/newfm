@@ -29,18 +29,24 @@ menu_keys -d 15 'nfm-context'
 menu_action copy 'copy pid'
 test "$(wl-paste -n)" = "$worker"
 menu_action pause 'pause'
-click_at 1315 88
+click_at 792 142
 sleep 1.25
 [[ $(ps -o state= -p "$worker") == T ]]
 menu_action resume 'resume'
-click_at 1315 88
+click_at 792 142
 sleep 1.25
 [[ $(ps -o state= -p "$worker") != T ]]
+# An expired or cancelled confirmation cannot kill the reviewed process.
+menu_action expire 'force quit'
+sleep 5.2
+click_at 1015 142
+menu_keys -k Escape
+kill -0 "$worker"
 menu_action cancel 'force quit'
 menu_keys -k Escape
 kill -0 "$worker"
 menu_action end 'end task'
-click_at 1315 88
+click_at 905 142
 for _ in {1..40}; do kill -0 "$worker" 2>/dev/null || break; sleep .05; done
 ! kill -0 "$worker" 2>/dev/null || exit 1
 status=0

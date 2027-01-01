@@ -54,7 +54,7 @@ pub(super) struct Monitor {
     manual: bool,
     fresh: bool,
     pub(super) timer: Timer,
-    review: Option<Review>,
+    review: Option<Armed<Review>>,
     message: String,
     core_grid: bool,
 }
@@ -568,8 +568,11 @@ impl Browser {
         cx.notify();
         true
     }
-    fn task_confirm(&mut self, cx: &mut Context<Self>) {
-        let Some(review) = self.tools.tasks.review.take() else {
+    fn arm_task(&mut self, review: Review, cx: &mut Context<Self>) {
+        Armed::set(self, review, |s| &mut s.tools.tasks.review, cx);
+    }
+    fn task_confirm(&mut self, stamp: Stamp, cx: &mut Context<Self>) {
+        let Some(review) = Armed::accept(&mut self.tools.tasks.review, stamp) else {
             return;
         };
         if let Review::Service(title, plan) = review {
@@ -605,44 +608,51 @@ impl Browser {
         let (controls, used) = self.task_controls(width, cx);
         let mut room = height - used;
         let mut root = col().child(controls);
-        if let Some(review) = &v.review {
-            room -= 34.;
-            let text = match review {
-                Review::Service(title, _) => title.clone(),
-                Review::Signal(ids, name, a) => format!(
-                    "{} · {name} ({}){}",
-                    a.title(),
-                    if let [id] = &ids[..] {
-                        format!("PID {}", id.pid)
-                    } else {
-                        format!("{} processes", ids.len())
-                    },
-                    if matches!(a, Control::End | Control::Kill) {
-                        " · Unsaved work may be lost"
-                    } else {
-                        ""
-                    }
+        // Startup entries and individual processes own their confirmations.
+        // Menu-only operations get a floating action, anchored over the header.
+        let prompt = v.review.as_ref().and_then(|review| {
+            let stamp = review.stamp;
+            let (title, danger) = match &review.value {
+                Review::Service(title, _) => (title.clone(), true),
+                Review::Signal(ids, name, a) if ids.len() > 1 => (
+                    format!("{} · {} · {} processes", a.title(), name, ids.len()),
+                    matches!(a, Control::End | Control::Kill),
                 ),
-                Review::Startup(entry) => format!(
-                    "{} {} at login?",
-                    if entry.enabled { "Disable" } else { "Enable" },
-                    entry.name
-                ),
+                _ => return None,
             };
-            root = root.child(
+            Some(
                 bar()
-                    .bg(rgb(0xd6a353).opacity(0.12))
-                    .child(div().flex_1().min_w_0().truncate().child(text))
-                    .child(pill("task-back", "Cancel", cx, |s, w, cx| {
-                        s.clear_task_review(w, cx);
-                    }))
+                    .absolute()
+                    .right_0()
+                    .top(dp(used))
+                    .max_w_full()
+                    .occlude()
+                    .bg(rgb(palette().bar))
+                    .border_l_1()
+                    .child(div().min_w_0().truncate().child(title.clone()))
                     .child(
-                        action("task-apply", "Confirm", false)
-                            .on_release(cx.listener(|s, _, _, cx| s.task_confirm(cx)))
-                            .text_color(rgb(0xe88473)),
-                    ),
-            );
-        }
+                        glyph("task-back", "x", "Cancel    Esc").on_activate(cx.listener(
+                            |s, _, w, cx| {
+                                s.clear_task_review(w, cx);
+                            },
+                        )),
+                    )
+                    .child(confirm::button(
+                        "task-apply",
+                        "Confirm",
+                        title,
+                        danger,
+                        false,
+                        Some(stamp),
+                        cx,
+                        |s, t, cx| {
+                            if let Some(t) = t {
+                                s.task_confirm(t, cx)
+                            }
+                        },
+                    )),
+            )
+        });
         if !v.message.is_empty() && v.files.is_none() && v.drill.is_none() {
             room -= 34.;
             root = root.child(bar().child(small(v.message.clone()).flex_1()).child(
@@ -664,7 +674,9 @@ impl Browser {
             View::Network => self.task_network(width, &q, cx),
             View::Startup => self.task_startup(width, &q, cx),
         };
-        root.child(content.flex_1().min_h_0().overflow_hidden())
+        root.relative()
+            .child(content.flex_1().min_h_0().overflow_hidden())
+            .children(prompt)
     }
 }
 

@@ -33,6 +33,8 @@ impl Key {
 }
 struct Review {
     key: Key,
+    op: Action,
+    level: Option<String>,
     title: String,
     plan: runner::Plan,
 }
@@ -55,7 +57,7 @@ pub(super) struct ServicesView {
     pub(super) timer: Timer,
     query: Arc<()>,
     inspect: Arc<()>,
-    pending: Option<Review>,
+    pending: Option<Armed<Review>>,
 }
 impl ServicesView {
     fn selected_unit(&self) -> Option<&Unit> {
@@ -401,6 +403,7 @@ impl Browser {
         if let Some(level) = &level {
             title.push_str(&format!(" · {level}"))
         }
+        let selection = level.clone();
         let ticket = if source == Tasks {
             Arc::downgrade(&self.tools.tasks.timer.ticket)
         } else {
@@ -424,7 +427,19 @@ impl Browser {
                 }
                 let v = &mut s.tools.services;
                 match result {
-                    Ok(plan) => v.pending = Some(Review { key, title, plan }),
+                    Ok(plan) if v.selected.as_ref() == Some(&key) => Armed::set(
+                        s,
+                        Review {
+                            key,
+                            title,
+                            plan,
+                            op: a,
+                            level: selection,
+                        },
+                        |s| &mut s.tools.services.pending,
+                        cx,
+                    ),
+                    Ok(_) => return,
                     Err(e) => v.status = format!("{e:#}"),
                 }
                 cx.notify()
@@ -541,25 +556,6 @@ impl Browser {
             root = root.child(empty_note(v.status.clone()))
         }
         root = root.children(self.job_link(Services, cx));
-        if let Some(review) = &v.pending {
-            root = root.child(command_review(
-                review.title.clone(),
-                |s, cx| {
-                    s.tools.services.pending = None;
-                    cx.notify()
-                },
-                |s, _, cx| {
-                    if let Some(review) = s.tools.services.pending.take()
-                        && s.tools.services.selected.as_ref() == Some(&review.key)
-                        && s.tools.services.selected_unit().is_some()
-                    {
-                        s.tools.services.status.clear();
-                        s.run_reviewed(Services, review.title, review.plan, cx);
-                    }
-                },
-                cx,
-            ));
-        }
         let side = if v.selected.is_some() && width >= 770. {
             (width * 0.43).clamp(350., 580.)
         } else {
@@ -607,6 +603,25 @@ impl Browser {
 }
 
 impl Browser {
+    fn unit_confirm(&mut self, stamp: Stamp, cx: &mut Context<Self>) {
+        let v = &mut self.tools.services;
+        if let Some(review) = Armed::accept(&mut v.pending, stamp)
+            && v.selected.as_ref() == Some(&review.key)
+            && v.selected_unit().is_some_and(|u| {
+                if let Some(level) = &review.level {
+                    u.manager == Manager::OpenRc
+                        && v.levels.contains(level)
+                        && (review.op == Action::Disable) == u.runlevels.contains(level)
+                } else {
+                    units::actions(u).contains(&review.op)
+                }
+            })
+        {
+            v.status.clear();
+            self.run_reviewed(Services, review.title, review.plan, cx);
+        }
+        cx.notify();
+    }
     fn unit_details(&self, unit: &Unit, cx: &Context<Self>) -> Div {
         let v = &self.tools.services;
         let menu = Key::from(unit);
@@ -656,19 +671,36 @@ impl Browser {
         body = body
             .child(info_pair("Status", status))
             .child(info_pair("Startup", unit.startup.clone()));
+        let pending = |op: Action, level: Option<&str>| {
+            v.pending
+                .as_ref()
+                .filter(|r| {
+                    r.value.key.is(unit) && r.value.op == op && r.value.level.as_deref() == level
+                })
+                .map(|r| r.stamp)
+        };
         let mut actions = row().flex_wrap().gap_1().flex_shrink_0();
         for a in units::actions(unit) {
+            let stamp = pending(a, None);
             actions = actions.child(
-                pill(
+                confirm::button(
                     ("service-action", a as usize),
                     a.name(),
+                    format!("{} · {} · {}", a.name(), unit.name, unit.manager.name()),
+                    matches!(a, Action::Stop | Action::Mask | Action::Disable),
+                    false,
+                    stamp,
                     cx,
-                    move |s, _, cx| s.unit_action(a, None, cx),
+                    move |s, t, cx| {
+                        if let Some(t) = t {
+                            s.unit_confirm(t, cx)
+                        } else {
+                            s.unit_action(a, None, cx)
+                        }
+                    },
                 )
-                .when(matches!(a, Action::Stop | Action::Mask), |d| {
-                    d.text_color(rgb(0xef7b79))
-                }),
-            )
+                .w(dp(if a.name().len() > 7 { 98. } else { 66. })),
+            );
         }
         body = body.child(actions);
         if unit.manager == Manager::OpenRc {
@@ -686,12 +718,24 @@ impl Browser {
                 };
                 let level = name.clone();
                 levels = levels.child(
-                    action(("unit-level", i), name.clone(), enabled)
-                        .max_w_full()
-                        .truncate()
-                        .on_activate(cx.listener(move |s, _, _, cx| {
-                            s.unit_action(op, Some(level.clone()), cx)
-                        })),
+                    confirm::button(
+                        ("unit-level", i),
+                        name.clone(),
+                        format!("{} {} · {level}", op.name(), unit.name),
+                        enabled,
+                        enabled,
+                        pending(op, Some(name)),
+                        cx,
+                        move |s, t, cx| {
+                            if let Some(t) = t {
+                                s.unit_confirm(t, cx)
+                            } else {
+                                s.unit_action(op, Some(level.clone()), cx)
+                            }
+                        },
+                    )
+                    .max_w_full()
+                    .truncate(),
                 );
             }
             body = body.child(levels);

@@ -3,6 +3,8 @@ use super::*;
 use crate::layout::Side;
 use std::collections::HashMap;
 mod boot;
+mod confirm;
+use confirm::{Armed,Stamp};
 mod downloads;
 mod export;
 mod navigation;

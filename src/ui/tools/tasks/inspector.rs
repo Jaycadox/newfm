@@ -74,19 +74,42 @@ impl Browser {
             let mut controls = bar().gap_1().py_1();
             for a in p.controls() {
                 let destructive = matches!(a, Control::End | Control::Kill);
-                let tone = if palette().light { 0xb82c23 } else { 0xf28277 };
+                let stamp = v.review.as_ref().and_then(|r| match &r.value {
+                    Review::Signal(ids, _, chosen) if *chosen == a && ids.as_ref() == [id] => {
+                        Some(r.stamp)
+                    }
+                    _ => None,
+                });
+                let warning = if destructive {
+                    " · Unsaved work can be lost"
+                } else {
+                    ""
+                };
+                let hint = format!("{} · {} ({}){}", a.title(), p.name, id.pid, warning);
                 controls = controls.child(
-                    action(("task-signal", a as usize), a.title(), false)
-                        .flex_1()
-                        .justify_center()
-                        .px_1()
-                        .when(destructive, |d| d.text_color(rgb(tone)))
-                        .when(matches!(a, Control::End), |d| d.bg(rgb(tone).opacity(0.14)))
-                        .on_activate(cx.listener(move |s, _, _, cx| {
-                            if s.tools.tasks.selected == Some(id) {
+                    confirm::button(
+                        ("task-signal", a as usize),
+                        a.title(),
+                        hint,
+                        destructive,
+                        false,
+                        stamp,
+                        cx,
+                        move |s, t, cx| {
+                            if s.tools.tasks.selected != Some(id) {
+                                return;
+                            }
+                            if let Some(t) = t {
+                                s.task_confirm(t, cx)
+                            } else {
                                 s.signal_review(id, a, cx)
                             }
-                        })),
+                        },
+                    )
+                    .flex_1()
+                    .when(stamp.is_none() && a == Control::End, |d| {
+                        d.bg(rgb(0xdf524c).opacity(0.14))
+                    }),
                 );
             }
             root = root.child(controls);

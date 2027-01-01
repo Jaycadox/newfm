@@ -94,7 +94,7 @@ def ink(im,y):
     return sum(n for n,(r,g,b) in im.crop((213,y-10,298,y+10)).getcolors(65536) if min(r,g,b)>160)
 im=image("scopes")
 assert ink(im,110)>ink(im,191)*1.05,(ink(im,110),ink(im,191))
-assert blue(image('review'),147)
+assert blue(image('review'),110)
 assert blue(image('dismissed'),110)
 CHECK
 click_at 1004 230
