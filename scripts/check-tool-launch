@@ -11,6 +11,8 @@ launcher=$(dirname "$app")/newfm-launch
 echo '{"setup_dismissed":true,"fast_reopen":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
 echo 'one' > "$HOME/My Projects/Magic Light.txt"
 echo 'two' > "$HOME/Magic.txt"
+mkdir -p "$HOME/My Projects/Examples"
+echo 'another' > "$HOME/My Projects/Examples/Magic.txt"
 dd if=/dev/zero of="$HOME/My Projects/Large.bin" bs=4096 count=400 status=none
 dd if=/dev/zero of="$HOME/Bigger.bin" bs=4096 count=800 status=none
 tool_copy(){
@@ -33,5 +35,18 @@ timeout 4s "$launcher" --search "$HOME/My Projects"
 grep -q 'warm activation' "$tools_root/warm-log" || { cat "$tools_root/warm-log"; exit 1; }
 wtype -k Shift_L -s 120 -d 8 "magic" -s 360
 grim direct-search.png
+tool_copy "Examples/Magic.txt"
+tool_keys(){ wtype -k Shift_L -s 100 "$@" -s 400; }
+tool_keys -M ctrl -k l -m ctrl
+grim scope-select.png
+tool_keys -d 10 Examples -s 130 -k Return
+grim scope-changed.png
+tool_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = magic
+tool_copy "Examples/Magic.txt"
+tool_keys -M ctrl -k l -m ctrl -d 10 "no such folder" -s 180 -k Escape
+tool_copy "Examples/Magic.txt"
+tool_keys -M ctrl -k l -m ctrl -d 10 ".." -s 180 -k Return
+tool_keys -k Down
 tool_copy "Magic Light.txt"
 )

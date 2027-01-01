@@ -280,7 +280,7 @@ impl Browser {
                         self.tab().path.clone()
                     }
                 });
-                self.scan_index(k, root, false, false, cx);
+                self.choose_scope(k, root, cx);
             }
             _ => {}
         }
@@ -307,6 +307,13 @@ impl Browser {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         match key {
+            "l" if m.control && !m.shift && matches!(k, Search | Usage) => {
+                self.edit_scope(k, true, w, cx)
+            }
+            "enter" if editing && matches!(k, Search | Usage) => self.end_scope(k, true, w, cx),
+            "escape" if matches!(k, Search | Usage) && !self.tools.pages[&k].fields.is_empty() => {
+                self.end_scope(k, false, w, cx)
+            }
             "escape" if k == Media && self.media_escape(w, cx) => {}
             "escape" if editing => self.tools.focus(k, w, cx),
             "enter" if k == Convert && m.control => {

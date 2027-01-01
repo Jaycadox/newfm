@@ -1,6 +1,7 @@
 use super::*;
 mod actions;
 mod filters;
+mod scope;
 mod space_map;
 use crate::catalog::{self, Catalog, Query, Results, Sort as Order};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 pub(super) struct Report {
     root: PathBuf,
+    requested: Option<PathBuf>,
     index: Option<Arc<Catalog>>,
     next: Option<Arc<Catalog>>,
     watch: Option<Arc<catalog::live::Subscription>>,
@@ -17,6 +19,7 @@ pub(super) struct Report {
     expanded: std::collections::HashSet<PathBuf>,
     keep_selection: bool,
     hide_map: bool,
+    hot_area: Option<(usize, Option<usize>)>,
     filters: bool,
     q: Query,
     ticket: Arc<()>,
@@ -45,6 +48,17 @@ impl Browser {
         refresh: bool,
         cx: &mut Context<Self>,
     ) {
+        self.scan_at(k, root, allow_slow, refresh, None, cx)
+    }
+    fn scan_at(
+        &mut self,
+        k: Kind,
+        root: PathBuf,
+        allow_slow: bool,
+        refresh: bool,
+        requested: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
         if r.root != root {
             *r = Report {
@@ -62,6 +76,7 @@ impl Browser {
                 ..Default::default()
             };
         }
+        r.requested = requested;
         r.warning = false;
         if !refresh {
             // Share a scan even when the second tab opens before the first
@@ -97,6 +112,7 @@ impl Browser {
             }
             if r.index.is_some() || r.next.is_some() || r.progress.is_some() {
                 r.q.parent = 0;
+                r.areas.clear();
                 r.data = Default::default();
                 self.query_index(k, cx);
                 cx.notify();
@@ -282,6 +298,7 @@ impl Browser {
         if k == Search && q.text.trim().is_empty() {
             q.recursive = false
         }
+        let requested = r.requested.clone();
         let parent = if r.next.is_some() && q.parent != 0 {
             r.index.as_ref().map(|c| c.path(q.parent))
         } else {
@@ -307,10 +324,23 @@ impl Browser {
                 return;
             }
             let live = ticket.clone();
-            let (data, areas, index, parent, selection, time) = cx
+            let (data, areas, index, parent, selection, time, missing) = cx
                 .background_executor()
                 .spawn(async move {
-                    if let Some(path) = parent {
+                    if let Some(path) = requested {
+                        let Some(id) = index.locate(&path).filter(|&i| index.rows[i].dir()) else {
+                            return (
+                                Results::default(),
+                                vec![],
+                                index,
+                                0,
+                                None,
+                                Duration::ZERO,
+                                Some(path),
+                            );
+                        };
+                        q.parent = id;
+                    } else if let Some(path) = parent {
                         q.parent = path
                             .ancestors()
                             .find_map(|p| index.locate(p).filter(|&i| index.rows[i].dir()))
@@ -326,20 +356,36 @@ impl Browser {
                     let selected = selected
                         .and_then(|path| index.locate(&path))
                         .and_then(|id| data.ids.iter().position(|&i| i as usize == id));
-                    (data, areas, index, q.parent, selected, start.elapsed())
+                    (
+                        data,
+                        areas,
+                        index,
+                        q.parent,
+                        selected,
+                        start.elapsed(),
+                        None,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 if ticket.strong_count() == 0 {
                     return;
                 }
+                if let Some(path) = missing {
+                    // New, skipped, truncated or independently mounted. Start
+                    // a separate scan with the usual slow-drive check.
+                    s.scan_index(k, path, false, false, cx);
+                    return;
+                }
                 let p = s.tools.pages.get_mut(&k).unwrap();
                 let r = &mut p.report;
+                r.requested = None;
                 r.index = Some(index);
                 r.next = None;
                 r.q.parent = parent;
                 r.data = data;
                 r.areas = areas;
+                r.hot_area = None;
                 r.pending = false;
                 r.elapsed = time;
                 if preserve {
@@ -383,7 +429,13 @@ impl Browser {
             self.tools.focus(k, w, cx);
         } else {
             let path = index.path(id);
-            self.reveal_path(path, dir && !reveal, w, cx);
+            self.index_action(
+                k,
+                path,
+                if dir && !reveal { Location } else { Other },
+                w,
+                cx,
+            );
         }
     }
     fn toggle_branch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -503,7 +555,13 @@ impl Browser {
             }
             "escape" | "backspace" if p.text.is_empty() && r.q.parent > 0 => {
                 let id = r.index.as_ref().unwrap().parent(r.q.parent);
-                self.open_result(k, id, false, w, cx)
+                if k == Search {
+                    r.q.parent = id;
+                    r.data = Default::default();
+                    self.query_index(k, cx)
+                } else {
+                    self.open_result(k, id, false, w, cx)
+                }
             }
             "escape" => self.layout_close(Item::Tool(k), w, cx),
             "f5" => {
@@ -542,10 +600,7 @@ impl Browser {
         let page = &self.tools.pages[&k];
         let r = &page.report;
         let palette = palette();
-        let scope = r
-            .index
-            .as_ref()
-            .map_or_else(|| r.root.clone(), |c| c.path(r.q.parent));
+        let scope = r.scope();
         let progress = r.progress.is_some();
         let mut header = bar().child(panel_input(&page.input));
         if k == Search || width > 500. {
@@ -575,7 +630,7 @@ impl Browser {
                 header = header.child(
                     action(("scope", i), title, r.root == path && r.q.parent == 0).on_click(
                         cx.listener(move |s, _, w, cx| {
-                            s.scan_index(k, path.clone(), false, false, cx);
+                            s.choose_scope(k, path.clone(), cx);
                             s.tools.focus(k, w, cx)
                         }),
                     ),
@@ -618,9 +673,26 @@ impl Browser {
                 ));
         }
         opts = opts.child(
-            small(scope.display().to_string())
+            row()
+                .id("edit-scope")
                 .flex_1()
-                .text_ellipsis_start(),
+                .min_w_0()
+                .h(dp(25.))
+                .px_1()
+                .gap_1()
+                .cursor_text()
+                .rounded(dp(4.))
+                .hover(|d| d.bg(rgb(palette.hover)))
+                .child(icon("folder-open", 14., palette.soft))
+                .child(
+                    small(scope.display().to_string())
+                        .flex_1()
+                        .text_ellipsis_start(),
+                )
+                .tooltip(move |w, cx| {
+                    gpui::component::tooltip::Tooltip::new("Change folder    Ctrl+L").build(w, cx)
+                })
+                .on_click(cx.listener(move |s, _, w, cx| s.edit_scope(k, false, w, cx))),
         );
         if k == Usage {
             for (i, name) in ["Folders & files", "Largest files", "On disk"]
@@ -659,7 +731,11 @@ impl Browser {
         if r.filters {
             main = main.child(self.index_filters(k, cx));
         }
-        main = main.child(opts);
+        main = main.child(if page.fields.is_empty() {
+            opts
+        } else {
+            self.scope_editor(k, cx)
+        });
         if r.warning {
             let root = r.root.clone();
             main = main.child(
@@ -769,6 +845,13 @@ impl Browser {
             let disk = r.q.disk;
             let list = self.tool_list(k, r.data.ids.len(), cx, move |s, i, _, cx| {
                 let p = &s.tools.pages[&k];
+                if p.report
+                    .index
+                    .as_ref()
+                    .is_none_or(|next| !Arc::ptr_eq(&c, next))
+                {
+                    return div().into_any_element();
+                }
                 let Some(&id) = p.report.data.ids.get(i) else {
                     return div().into_any_element();
                 };
@@ -784,75 +867,86 @@ impl Browser {
                 let tree = k == Usage && !p.report.q.files_only && p.text.is_empty();
                 let name = c.name(id).to_string_lossy();
                 let entry = Entry::draft(path.parent().unwrap_or(&path), &name, dir);
-                let mut d = row()
-                    .id(("index-hit", i))
-                    .w(dp(width))
-                    .h(dp(29.))
-                    .px_2()
-                    .pr_3()
-                    .gap_2()
-                    .cursor_pointer()
-                    .when(i == p.selected, |d| d.bg(s.tint()))
-                    .hover(|d| d.bg(rgb(palette.hover)))
-                    .when(tree, |d| {
-                        let mut depth = 0;
-                        let mut parent = c.parent(id);
-                        while parent != p.report.q.parent && parent != 0 && depth < 10 {
-                            depth += 1;
-                            parent = c.parent(parent)
-                        }
-                        let d = d.pl(dp(6. + (depth as f32 * 15.).min(width * 0.2)));
-                        if dir && rec.count(id) > 0 {
+                let mut d =
+                    row()
+                        .id(("index-hit", i))
+                        .w(dp(width))
+                        .h(dp(29.))
+                        .px_2()
+                        .pr_3()
+                        .gap_2()
+                        .cursor_pointer()
+                        .when(i == p.selected, |d| d.bg(s.tint()))
+                        .when(
+                            k == Usage && !p.report.hide_map && !p.report.areas.is_empty(),
+                            |d| {
+                                let area = p.report.map_id(&c, id);
+                                d.when(p.report.hot_area.map(|h| h.0) == Some(area), |d| {
+                                    d.bg(rgb(palette.accent).opacity(0.23))
+                                })
+                                .on_hover(space_map::hover(cx.weak_entity(), area, Some(id)))
+                            },
+                        )
+                        .hover(|d| d.bg(rgb(palette.hover)))
+                        .when(tree, |d| {
+                            let mut depth = 0;
+                            let mut parent = c.parent(id);
+                            while parent != p.report.q.parent && parent != 0 && depth < 10 {
+                                depth += 1;
+                                parent = c.parent(parent)
+                            }
+                            let d = d.pl(dp(6. + (depth as f32 * 15.).min(width * 0.2)));
+                            if dir && rec.count(id) > 0 {
+                                let target = path.clone();
+                                let open = p.report.expanded.contains(&target);
+                                d.child(
+                                    button(("expand-tree", i))
+                                        .size(dp(17.))
+                                        .child(icon(
+                                            if open {
+                                                "chevron-down"
+                                            } else {
+                                                "chevron-right"
+                                            },
+                                            14.,
+                                            palette.soft,
+                                        ))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |s, _, w, cx| {
+                                                cx.stop_propagation();
+                                                s.tools.pages.get_mut(&Usage).unwrap().selected = i;
+                                                s.tools.focus(Usage, w, cx);
+                                                s.toggle_branch(target.clone(), cx)
+                                            }),
+                                        ),
+                                )
+                            } else {
+                                d.child(div().w(dp(17.)).flex_shrink_0())
+                            }
+                        })
+                        .map(|d| {
                             let target = path.clone();
-                            let open = p.report.expanded.contains(&target);
-                            d.child(
-                                button(("expand-tree", i))
-                                    .size(dp(17.))
-                                    .child(icon(
-                                        if open {
-                                            "chevron-down"
-                                        } else {
-                                            "chevron-right"
-                                        },
-                                        14.,
-                                        palette.soft,
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, _, w, cx| {
-                                            cx.stop_propagation();
-                                            s.tools.pages.get_mut(&Usage).unwrap().selected = i;
-                                            s.tools.focus(Usage, w, cx);
-                                            s.toggle_branch(target.clone(), cx)
-                                        }),
-                                    ),
+                            let middle = path.clone();
+                            d.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |s, _, w, cx| {
+                                    let p = s.tools.pages.get_mut(&k).unwrap();
+                                    p.selected = i;
+                                    p.report.engaged = true;
+                                    s.tools.focus(k, w, cx);
+                                    s.index_action(k, target.clone(), Palette, w, cx)
+                                }),
                             )
-                        } else {
-                            d.child(div().w(dp(17.)).flex_shrink_0())
-                        }
-                    })
-                    .map(|d| {
-                        let target = path.clone();
-                        let middle = path.clone();
-                        d.on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |s, _, w, cx| {
-                                let p = s.tools.pages.get_mut(&k).unwrap();
-                                p.selected = i;
-                                p.report.engaged = true;
-                                s.tools.focus(k, w, cx);
-                                s.index_action(k, target.clone(), Palette, w, cx)
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Middle,
-                            cx.listener(move |s, _, w, cx| {
-                                s.index_action(k, middle.clone(), OpenTab, w, cx)
-                            }),
-                        )
-                    })
-                    .child(s.file_icon(&entry, 16.))
-                    .child(div().truncate().flex_1().child(name.into_owned()));
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |s, _, w, cx| {
+                                    s.index_action(k, middle.clone(), OpenTab, w, cx)
+                                }),
+                            )
+                        })
+                        .child(s.file_icon(&entry, 16.))
+                        .child(div().truncate().flex_1().child(name.into_owned()));
                 if width > 515. {
                     if k == Usage && !p.report.q.files_only {
                         d = d.child(
@@ -883,6 +977,8 @@ impl Browser {
                 }
                 let preview = path.clone();
                 let target = path.clone();
+                let reveal = path.clone();
+                let rendered = Arc::downgrade(&c);
                 d.child(div().text_right().w(dp(85.)).child(bytes(size)))
                     .when(width >= 488., |d| {
                         d.child(
@@ -913,7 +1009,7 @@ impl Browser {
                                 MouseButton::Left,
                                 cx.listener(move |s, _, w, cx| {
                                     cx.stop_propagation();
-                                    s.open_result(k, id, true, w, cx)
+                                    s.index_action(k, reveal.clone(), Other, w, cx)
                                 }),
                             ),
                     )
@@ -924,7 +1020,17 @@ impl Browser {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                            let p = s.tools.pages.get_mut(&k).unwrap();
+                            let Some(p) = s.tools.pages.get_mut(&k) else {
+                                return;
+                            };
+                            if p.report
+                                .index
+                                .as_ref()
+                                .is_none_or(|index| !rendered.ptr_eq(&Arc::downgrade(index)))
+                                || p.report.data.ids.get(i) != Some(&(id as u32))
+                            {
+                                return;
+                            }
                             p.selected = i;
                             p.report.engaged = true;
                             p.report.action = Default::default();

@@ -35,6 +35,44 @@ fn tile(parts: &[catalog::Area], bounds: Rect, out: &mut Vec<Rect>) {
     tile(&parts[..at], a, out);
     tile(&parts[at..], b, out)
 }
+impl Report {
+    pub(super) fn map_id(&self, index: &Catalog, mut id: usize) -> usize {
+        // Expanded rows belong to their top-level directory. In largest
+        // files mode each file is its own candidate for a map cell.
+        if !self.q.files_only {
+            while id > 0 && index.parent(id) != self.q.parent {
+                id = index.parent(id);
+            }
+        }
+        id
+    }
+}
+pub(super) fn hover(
+    view: WeakEntity<Browser>,
+    id: usize,
+    row: Option<usize>,
+) -> impl Fn(&bool, &mut Window, &mut App) {
+    move |inside, _, cx| {
+        let _ = view.update(cx, |s, cx| {
+            let Some(p) = s.tools.pages.get_mut(&Usage) else {
+                return;
+            };
+            // An old row's leave event can arrive after entering the block
+            // representing the very same folder, or an expanded sibling.
+            let source = (id, row);
+            let hot = &mut p.report.hot_area;
+            if *inside {
+                if hot.replace(source) != Some(source) {
+                    cx.notify()
+                }
+            } else if *hot == Some(source) {
+                *hot = None;
+                cx.notify();
+            }
+        });
+    }
+}
+
 impl Browser {
     pub(super) fn usage_map(
         &self,
@@ -63,7 +101,9 @@ impl Browser {
             },
             &mut rects,
         );
-        let total = r.areas.iter().map(|a| a.bytes as f64).sum::<f64>().max(1.);
+        // Every label refers to the same enclosing folder as the list.
+        // Filtering or hiding an entry must not inflate its neighbors.
+        let total = index.bytes(r.q.parent, r.q.disk).max(1) as f64;
         let tones = [
             p.accent, 0x4774bb, 0x459b98, 0x737ec5, 0x4695bd, 0x56a980, 0x8a71b6,
         ];
@@ -107,25 +147,35 @@ impl Browser {
                     gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                 });
             if let Some(id) = id {
+                let rendered = Arc::downgrade(r.index.as_ref().unwrap());
                 cell = cell
                     .cursor_pointer()
+                    .on_hover(hover(cx.weak_entity(), id, None))
+                    .when(r.hot_area.map(|h| h.0) == Some(id), |d| {
+                        d.bg(tone.opacity(0.45)).border_color(tone)
+                    })
                     .hover(move |d| d.bg(tone.opacity(0.45)).border_color(tone))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, w, cx| {
                             cx.stop_propagation();
-                            s.open_result(Usage, id, false, w, cx)
+                            if s.tools
+                                .pages
+                                .get(&Usage)
+                                .and_then(|p| p.report.index.as_ref())
+                                .is_some_and(|index| rendered.ptr_eq(&Arc::downgrade(index)))
+                            {
+                                s.open_result(Usage, id, false, w, cx)
+                            }
                         }),
                     );
-                if dir {
-                    let path = index.path(id);
-                    cell = cell.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                            s.context(e.position, Some(path.clone()), w, cx)
-                        }),
-                    );
-                }
+                let path = index.path(id);
+                cell = cell.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, _, w, cx| {
+                        s.index_action(Usage, path.clone(), Palette, w, cx)
+                    }),
+                );
             }
             if rect.w >= 45. && rect.h >= 20. {
                 cell = cell.px_2().py_1().child(

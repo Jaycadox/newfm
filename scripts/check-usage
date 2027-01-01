@@ -17,6 +17,14 @@ usage_keys(){ wtype -k Shift_L -s 100 "$@" -s 350; }
 usage_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
 if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 121; sleep .3; fi
 grim usage-folders.png
+move_cursor 450 182
+sleep .18
+grim usage-hover-row.png
+move_cursor 890 695
+sleep .18
+grim usage-hover-cell.png
+move_cursor 525 460
+sleep .2
 usage_keys -k Right -s 180 -k Right -s 180 -k Right -s 180 -k Right
 grim usage-tree.png
 usage_copy(){ usage_keys -M ctrl -M shift -k c -m shift -m ctrl; test "$(wl-paste -n)" = "$HOME/$1"; }
@@ -36,6 +44,10 @@ from PIL import Image, ImageChops
 def area(screen):
     return Image.open("usage-"+screen+".png").convert("RGB").crop((230,628,1330,788))
 assert not ImageChops.difference(area("tree"),area("folders")).getbbox()
+def rgb(name,x,y):
+    return Image.open("usage-"+name+".png").convert("RGB").getpixel((x,y))
+assert rgb("hover-row",930,725)!=rgb("folders",930,725)
+assert rgb("hover-cell",450,182)!=rgb("folders",450,182)
 assert len(area("no-map").getcolors(1<<20))==1
 assert len(area("folders").getcolors(1<<20))>12
 PY

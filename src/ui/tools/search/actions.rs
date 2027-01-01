@@ -121,6 +121,7 @@ impl Browser {
             }
             Properties => self.show_properties(vec![entry.path], w, cx),
             Other => self.reveal_path(entry.path, false, w, cx),
+            Location if entry.dir => self.reveal_path(entry.path, true, w, cx),
             OpenTab | OpenWindow | OpenPane => {
                 let dir = if entry.dir {
                     path.as_path()
