@@ -19,6 +19,9 @@ PY
         "$app" "$HOME" >"$tmp/detail.log" 2>&1 &
         pid=$!
         sleep .8
+        # Do not let the previous test's lingering tooltip cross the divider.
+        move_cursor 732 673
+        sleep .1
         grim "detail-$scale-$order.png"
         kill "$pid"; wait "$pid" || true
         pid=

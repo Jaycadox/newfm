@@ -1407,7 +1407,14 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Input::new(&self.input).appearance(false))
     }
-    fn item(&self, i: usize, j: usize, width: f32, entity: WeakEntity<Self>, w: &Window) -> Div {
+    fn item(
+        &self,
+        i: usize,
+        j: usize,
+        width: f32,
+        entity: WeakEntity<Self>,
+        w: &Window,
+    ) -> AnyElement {
         let t = self.display_tab(i);
         let e = t.entry(j);
         let drafting = t.draft.is_some();
@@ -1444,7 +1451,7 @@ impl Browser {
                     .child(self.name_editor(entity))
                     .child(hint)
             }
-            return editor;
+            return editor.into_any_element();
         }
         let filename = if let Some(index) = edit {
             batch_target(&e.path, e.dir, index, &self.query)
@@ -1465,7 +1472,7 @@ impl Browser {
             w.request_animation_frame();
             Some(elapsed)
         });
-        let filename = if creating {
+        let editor = if creating {
             let view = entity.clone();
             let font_size = dp(self.file_font_size(i));
             let height = font_size * 1.5;
@@ -1507,18 +1514,11 @@ impl Browser {
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(slot.child(input));
-            field
+            Some(field)
         } else {
-            div()
-                .truncate()
-                .when(executable, |d| {
-                    d.when(self.fonts().interface.is_empty(), |d| {
-                        d.font_family(executable_font(w))
-                    })
-                    .font_weight(FontWeight::BOLD)
-                })
-                .child(filename)
+            None
         };
+        let filename = detail::single_line(filename);
         let git = t.git.as_ref().and_then(|g| g.files.get(&e.path)).copied();
         let scale = t.scale();
         let mut cell = div()
@@ -1570,12 +1570,9 @@ impl Browser {
         let source = entity.clone();
         let click = entity.clone();
         let right = entity.clone();
-        let wrapper = div()
-            .flex()
-            .min_w_0()
-            .h_full()
-            .flex_1()
-            .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
+        // Reuse the cell's hitbox for selection, menu and activation.
+        let interactive = move |d: Stateful<Div>| {
+            d.on_mouse_down(MouseButton::Left, move |ev, w, cx| {
                 cx.stop_propagation();
                 let _ = entity.update(cx, |s, cx| {
                     s.arm_marquee(i, ev, w);
@@ -1634,7 +1631,8 @@ impl Browser {
                     }
                     s.context(ev.position, None, w, cx)
                 });
-            });
+            })
+        };
         if !drafting && self.settings.archives_as_folders && archives::folder_format(e) {
             let path = e.path.clone();
             cell = cell.on_mouse_down(MouseButton::Middle, move |_, w, cx| {
@@ -1802,6 +1800,17 @@ impl Browser {
             })
         };
         let content = if t.grid {
+            let filename = editor.unwrap_or_else(|| {
+                div()
+                    .truncate()
+                    .when(executable, |d| {
+                        d.when(self.fonts().interface.is_empty(), |d| {
+                            d.font_family(executable_font(w))
+                        })
+                        .font_weight(FontWeight::BOLD)
+                    })
+                    .child(filename)
+            });
             cell.flex()
                 .flex_col()
                 .items_center()
@@ -1884,6 +1893,16 @@ impl Browser {
                     c.show = c.field == Field::Name;
                 }
             }
+            let filename = if let Some(input) = editor {
+                input.min_w_0().into_any_element()
+            } else {
+                detail::Name {
+                    text: filename.into(),
+                    bold: executable,
+                    fallback: executable && self.fonts().interface.is_empty(),
+                }
+                .into_any_element()
+            };
             let mut line = cell.flex().items_center().px(dp(10.));
             let mut name = Some(
                 row()
@@ -1904,7 +1923,7 @@ impl Browser {
                                     .flex_shrink_0()
                                     .map(show_icon),
                             )
-                            .child(filename.min_w_0()),
+                            .child(filename),
                         "drag-name",
                     ))
                     .when(execute.is_some(), |d| d.child(div().flex_1()))
@@ -1971,9 +1990,9 @@ impl Browser {
         };
         // Draft indices belong to the projected directory, never the live tab.
         if drafting {
-            return content;
+            return content.into_any_element();
         }
-        wrapper.child(
+        interactive(
             content
                 .when(pinned && t.grid, |d| {
                     d.relative()
@@ -2138,6 +2157,7 @@ impl Browser {
                     });
                 }),
         )
+        .into_any_element()
     }
     fn folder_grip(
         &self,
@@ -2347,7 +2367,7 @@ impl Browser {
                                     cells = cells.child(if j < end {
                                         s.item(i, j, width, entity.clone(), w)
                                     } else {
-                                        div().flex_1()
+                                        div().flex_1().into_any_element()
                                     })
                                 }
                                 cells
