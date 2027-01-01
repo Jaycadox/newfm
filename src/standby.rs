@@ -17,7 +17,8 @@ use std::{
 
 pub(crate) const IDLE: Duration = Duration::from_secs(180);
 fn endpoint() -> Option<SocketAddr> {
-    activation::endpoint(&crate::worker::running())
+    let program = crate::worker::image_file().unwrap_or_else(crate::worker::running);
+    activation::endpoint_for(&program)
 }
 
 fn receive(stream: &UnixStream) -> io::Result<activation::Request> {

@@ -698,7 +698,11 @@ pub(crate) fn updated_portable(executable: &Path) -> Result<()> {
         return Ok(());
     };
     if plan.mode == Mode::Enabled && same_build(executable, &plan.exe) {
-        plan.revision = revision(&plan.exe)?;
+        let current = revision(&plan.exe)?;
+        if plan.revision == current {
+            return Ok(());
+        }
+        plan.revision = current;
         save(&plan)?;
         signal(b"refresh");
     }

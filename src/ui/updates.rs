@@ -228,6 +228,16 @@ impl Browser {
         let window = w.window_handle();
         cx.spawn(async move |view, cx| {
             let prepared = work.await;
+            #[cfg(feature = "ui-test")]
+            if idle
+                && prepared.is_ok()
+                && std::env::var_os("NEWFM_TEST_RELEASE")
+                    .is_some_and(|d| PathBuf::from(d).join("delay-switch").is_file())
+            {
+                // Simulate a slow verification with time for actual input.
+                eprintln!("NewFM test update staged");
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
             let _ = window.update(cx, |_, w, cx| {
                 let _ = view.update(cx, |b, cx| {
                     b.updates.busy = false;
@@ -299,24 +309,25 @@ impl Browser {
             "Applying update…"
         });
         #[cfg(feature = "live-update")]
-        let display = if snapshot.single_window() && crate::runtime::available() {
-            let (tx, rx) = async_channel::bounded::<crate::runtime::Swap>(1);
-            let handle = w.window_handle();
-            cx.spawn(async move |_, cx| {
-                if let Ok(swap) = rx.recv().await {
-                    let _ = handle.update(cx, |_, w, cx| swap.attach(w, cx));
-                }
-            })
-            .detach();
-            Some(tx)
-        } else {
-            None
-        };
+        let display =
+            if prepared.can_retain() && snapshot.single_window() && crate::runtime::available() {
+                let (tx, rx) = async_channel::bounded::<crate::runtime::Swap>(1);
+                let handle = w.window_handle();
+                cx.spawn(async move |_, cx| {
+                    if let Ok(swap) = rx.recv().await {
+                        let _ = handle.update(cx, |_, w, cx| swap.attach(w, cx));
+                    }
+                })
+                .detach();
+                Some(tx)
+            } else {
+                None
+            };
         let work = cx.background_executor().spawn(async move {
             let bytes = serde_json::to_vec(&snapshot)?;
             prepared.replace(
-                &bytes,
-                &snapshot.terminals.handles,
+                bytes,
+                snapshot.terminals.handles,
                 #[cfg(feature = "live-update")]
                 display,
             )
@@ -418,7 +429,7 @@ impl Browser {
                 let other = source.registered.is_some();
                 let confirm = other && u.confirm_replace;
                 let label = if confirm {
-                    "Replace & restart"
+                    "Replace now"
                 } else if other {
                     "Replace install…"
                 } else {
@@ -426,11 +437,11 @@ impl Browser {
                 };
                 let install_tip = if let Some(path) = &source.registered {
                     format!(
-                        "Another copy is installed at {}. Replace it with this build and reopen this workspace. Running windows stay open.",
+                        "Another copy is installed at {}. Replace it with this build and keep this workspace open. Other windows stay open.",
                         path.display()
                     )
                 } else {
-                    "Copy NewFM to your account, add a desktop entry and reopen this workspace. The portable copy stays in place.".to_owned()
+                    "Copy NewFM to your account, add a desktop entry and continue in this workspace. The portable copy stays in place.".to_owned()
                 };
                 if confirm {
                     about = about.child(

@@ -306,11 +306,7 @@ fn apply_closed(item: Release, source: &Source) -> Result<bool> {
         files.rollback()?;
         return Err(e);
     }
-    let executable = files.executable.clone();
     files.commit();
-    if !source.installed {
-        crate::service::updated_portable(&executable)?;
-    }
     Ok(true)
 }
 

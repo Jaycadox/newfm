@@ -34,7 +34,9 @@ impl Expected {
 const WRONG_RELEASE: u8 = 0x51;
 const UNKNOWN_WORKSPACE: u8 = 0x52;
 #[cfg(feature = "live-update")]
-const LIVE: &[u8] = b"\x01display-v1";
+const MODULE: &[u8] = b"\x01module-v1";
+#[cfg(feature = "live-update")]
+const ACTIVATE: &[u8] = b"\x01activate-v1";
 
 #[derive(Serialize, Deserialize)]
 struct Expected {
@@ -123,7 +125,7 @@ const STAGED: &[u8] = b"\x01staged-v1";
 pub(crate) struct Prepared {
     socket: UnixStream,
     #[cfg(feature = "live-update")]
-    revision: String,
+    module: Option<crate::runtime::Module>,
 }
 
 pub(crate) fn prepare(action: &Action, ticket: &Ticket, live: bool) -> Result<Prepared> {
@@ -132,23 +134,42 @@ pub(crate) fn prepare(action: &Action, ticket: &Ticket, live: bool) -> Result<Pr
     send(&mut socket, &serde_json::to_vec(&(action, ticket, live))?)?;
     socket.set_read_timeout(Some(Duration::from_secs(180)))?;
     let message = read(&mut socket, 8192).context("The installer stopped unexpectedly")?;
+    #[cfg(feature = "live-update")]
+    if let Some(runtime) = message.strip_prefix(MODULE) {
+        ensure!(live, "Unexpected display handoff");
+        let files = handles::receive(&socket, 2)?;
+        let revision = match action {
+            Action::Install => REVISION.to_owned(),
+            Action::Apply(item) => item.revision.clone(),
+        };
+        let module = if crate::runtime::compatibility().is_some_and(|id| id == runtime) {
+            crate::runtime::Module::load(files, revision)
+                .map_err(|err| eprintln!("NewFM display handoff: {err:#}"))
+                .ok()
+        } else {
+            None
+        };
+        return Ok(Prepared { socket, module });
+    }
     ensure!(message == STAGED, "{}", String::from_utf8_lossy(&message));
     Ok(Prepared {
         socket,
         #[cfg(feature = "live-update")]
-        revision: match action {
-            Action::Install => REVISION.to_owned(),
-            Action::Apply(item) => item.revision.clone(),
-        },
+        module: None,
     })
 }
 
 impl Prepared {
+    #[cfg(feature = "live-update")]
+    pub(crate) fn can_retain(&self) -> bool {
+        self.module.is_some()
+    }
+
     /// Returns true only after the original display accepted the update.
     pub(crate) fn replace(
         self,
-        state: &[u8],
-        handles: &[OwnedFd],
+        state: Vec<u8>,
+        handles: Vec<OwnedFd>,
         #[cfg(feature = "live-update")] display: Option<
             async_channel::Sender<crate::runtime::Swap>,
         >,
@@ -157,22 +178,24 @@ impl Prepared {
         #[cfg(not(feature = "live-update"))]
         let retain = false;
         #[cfg(feature = "live-update")]
-        let retain = display.is_some();
+        let retain = display.is_some() && self.module.is_some();
         send(&mut socket, &serde_json::to_vec(&(handles.len(), retain))?)?;
-        send(&mut socket, state)?;
-        handles::send(&socket, handles)?;
+        send(&mut socket, &state)?;
+        handles::send(&socket, &handles)?;
         let message = read(&mut socket, 8192).context("The installer stopped unexpectedly")?;
         let retained = false;
         #[cfg(feature = "live-update")]
-        let (message, retained) = if let Some(runtime) = message.strip_prefix(LIVE) {
-            let display = display.as_ref().context("Unexpected display handoff")?;
-            let files = handles::receive(&socket, 2)?;
-            let ok = crate::runtime::compatibility().is_some_and(|id| id == runtime)
-                && crate::runtime::Swap::deliver(display, files, self.revision, state, handles)
-                    .unwrap_or_else(|err| {
-                        eprintln!("NewFM display handoff: {err:#}");
-                        false
-                    });
+        let (message, retained) = if message == ACTIVATE {
+            let (module, display) = self
+                .module
+                .zip(display)
+                .context("Unexpected display handoff")?;
+            let ok = module
+                .deliver(&display, state, handles)
+                .unwrap_or_else(|err| {
+                    eprintln!("NewFM display handoff: {err:#}");
+                    false
+                });
             socket.write_all(&[if ok { ACK_WORKSPACE } else { UNKNOWN_WORKSPACE }])?;
             (read(&mut socket, 8192)?, ok)
         } else {
@@ -188,8 +211,19 @@ fn serve(socket: &mut UnixStream) -> Result<()> {
         serde_json::from_slice(&read(socket, 4096)?)?;
     let staged = install::stage(&action, Some(&ticket))?;
     #[cfg(feature = "live-update")]
-    let files = if _live { staged.module().ok() } else { None };
-    send(socket, STAGED)?;
+    let offered = if _live && let Ok(files) = staged.module() {
+        let fingerprint = crate::runtime::compatibility().context("No display runtime")?;
+        send(socket, &[MODULE, &fingerprint].concat())?;
+        handles::send(socket, &files)?;
+        true
+    } else {
+        false
+    };
+    #[cfg(not(feature = "live-update"))]
+    let offered = false;
+    if !offered {
+        send(socket, STAGED)?;
+    }
     let (count, _retain): (usize, bool) = serde_json::from_slice(&read(socket, 128)?)?;
     let state = read(socket, MAX_STATE)?;
     ensure!(!state.is_empty(), "The update needs a workspace");
@@ -200,7 +234,7 @@ fn serve(socket: &mut UnixStream) -> Result<()> {
         &state,
         &handles,
         #[cfg(feature = "live-update")]
-        files.filter(|_| _retain).map(|files| (socket, files)),
+        (offered && _retain).then_some(socket),
     )
 }
 
@@ -257,7 +291,7 @@ fn activate(
     mut staged: install::Pending,
     state: &[u8],
     handles: &[OwnedFd],
-    #[cfg(feature = "live-update")] proposal: Option<(&mut UnixStream, [OwnedFd; 2])>,
+    #[cfg(feature = "live-update")] proposal: Option<&mut UnixStream>,
 ) -> Result<()> {
     let expected = Expected {
         format: staged.format,
@@ -269,10 +303,8 @@ fn activate(
     let result = (|| -> Result<()> {
         staged.activate()?;
         #[cfg(feature = "live-update")]
-        if let Some((socket, files)) = proposal {
-            let fingerprint = crate::runtime::compatibility().context("No display runtime")?;
-            send(socket, &[LIVE, &fingerprint].concat())?;
-            handles::send(socket, &files)?;
+        if let Some(socket) = proposal {
+            send(socket, ACTIVATE)?;
             let mut reply = [0];
             socket
                 .read_exact(&mut reply)

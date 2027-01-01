@@ -102,47 +102,50 @@ pub(crate) fn proposal(program: File, format: update::Format) -> Result<[OwnedFd
 type FirstFrame = mpsc::Receiver<()>;
 type Decision = mpsc::Receiver<Option<FirstFrame>>;
 
-/// All Rust objects accessed by the two sides at once are owned by the
-/// exact same loaded display library. Browser, editor and terminal state
-/// always cross as the existing versioned workspace and OS descriptors.
-pub(crate) struct Swap {
+/// Resolve imports and locate the versioned entry point while the old UI
+/// is still accepting input. The installer sends only the verified staged
+/// inode. Nothing can call attach until it also confirms the atomic switch.
+pub(crate) struct Module {
     library: libloading::Library,
-    module: File,
+    file: File,
     program: File,
+    entry: newfm_display::Attach,
     revision: String,
-    workspace: Vec<u8>,
-    terminals: Vec<OwnedFd>,
-    ready: mpsc::SyncSender<Decision>,
 }
 
-impl Swap {
-    pub(crate) fn deliver(
-        sender: &async_channel::Sender<Self>,
-        files: Vec<OwnedFd>,
-        revision: String,
-        workspace: &[u8],
-        terminals: &[OwnedFd],
-    ) -> Result<bool> {
-        let [module, program]: [OwnedFd; 2] = files
+impl Module {
+    pub(crate) fn load(files: Vec<OwnedFd>, revision: String) -> Result<Self> {
+        let [file, program]: [OwnedFd; 2] = files
             .try_into()
             .map_err(|_| anyhow::anyhow!("Incomplete display handoff"))?;
-        let module = File::from(module);
-        ensure!(bundle::immutable(&module), "Unsealed application module");
-        let library = bundle::load(&module)?;
-        let terminals = terminals
-            .iter()
-            .map(OwnedFd::try_clone)
-            .collect::<std::io::Result<_>>()?;
+        let file = File::from(file);
+        ensure!(bundle::immutable(&file), "Unsealed application module");
+        let library = bundle::load(&file)?;
+        // SAFETY: the two sides matched the exact display runtime. Keep
+        // the library and file alive for the lifetime of the entry point.
+        let entry = unsafe { *library.get::<newfm_display::Attach>(b"newfm_attach_v1")? };
+        Ok(Self {
+            library,
+            file,
+            program: program.into(),
+            entry,
+            revision,
+        })
+    }
+
+    pub(crate) fn deliver(
+        self,
+        sender: &async_channel::Sender<Swap>,
+        workspace: Vec<u8>,
+        terminals: Vec<OwnedFd>,
+    ) -> Result<bool> {
         let (ready, claim) = mpsc::sync_channel(0);
         sender
-            .send_blocking(Self {
-                module,
-                program: program.into(),
-                library,
+            .send_blocking(Swap {
+                module: self,
+                workspace,
                 terminals,
                 ready,
-                revision,
-                workspace: workspace.to_vec(),
             })
             .map_err(|_| anyhow::anyhow!("The window closed during the update"))?;
         // Rendezvous before mutating the window. A queued attach can
@@ -158,7 +161,19 @@ impl Swap {
         let _ = frame.recv_timeout(Duration::from_millis(750));
         Ok(true)
     }
+}
 
+/// All Rust objects accessed by the two sides at once are owned by the
+/// exact same loaded display library. Browser, editor and terminal state
+/// always cross as the existing versioned workspace and OS descriptors.
+pub(crate) struct Swap {
+    module: Module,
+    workspace: Vec<u8>,
+    terminals: Vec<OwnedFd>,
+    ready: mpsc::SyncSender<Decision>,
+}
+
+impl Swap {
     pub(crate) fn attach(self, w: &mut gpui::Window, cx: &mut gpui::App) {
         let (reply, answer) = mpsc::channel();
         if self.ready.send(answer).is_err() {
@@ -175,7 +190,7 @@ impl Swap {
         // A discarded task or asynchronous callback may still point into
         // either version. dlclose is unsafe here. A bounded number of
         // generations stays mapped until the process exits.
-        std::mem::forget((self.library, self.module));
+        std::mem::forget((self.module.library, self.module.file));
         update::automatic::release();
         newfm_display::replaced();
         let (presented, frame) = mpsc::channel();
@@ -193,26 +208,20 @@ impl Swap {
 
     fn try_attach(&self, w: &mut gpui::Window, cx: &mut gpui::App) -> Result<bool> {
         let host = HOST.get().context("Missing host")?;
-        // SAFETY: only the shared, byte-matched display runtime defines
-        // Display and Attach. The borrow ends synchronously on return.
-        let attach = unsafe {
-            self.library
-                .get::<newfm_display::Attach>(b"newfm_attach_v1")?
-        };
         // Application-defined GPUI globals may have different layouts in
         // a new build, even if their Rust type names are identical.
         crate::apps::Icon::release_cache(cx);
-        Ok(attach(&mut newfm_display::Display {
+        Ok((self.module.entry)(&mut newfm_display::Display {
             window: w,
             app: cx,
             workspace: &self.workspace,
             terminals: &self.terminals,
-            executable: &self.program,
+            executable: &self.module.program,
             compatibility: host.compatibility,
             publish: host.publish,
-            module: &self.module,
-            revision: &self.revision,
-            installing: self.revision == update::REVISION,
+            module: &self.module.file,
+            revision: &self.module.revision,
+            installing: self.module.revision == update::REVISION,
         }))
     }
 }

@@ -27,13 +27,18 @@ pub(super) fn last_check(status: &automatic::Status) -> String {
 }
 
 fn elapsed() -> Duration {
+    let idle = LAST_INPUT.get().elapsed();
+    // Tests move the idle clock forward without suppressing real input.
     #[cfg(feature = "ui-test")]
     if std::env::var_os("NEWFM_TEST_RELEASE")
-        .is_some_and(|d| PathBuf::from(d).join("idle-24h").is_file())
+        .and_then(|d| PathBuf::from(d).join("idle-24h").metadata().ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age <= idle)
     {
         return automatic::IDLE;
     }
-    LAST_INPUT.get().elapsed()
+    idle
 }
 
 pub(super) fn observe(root: Div) -> Div {
@@ -164,23 +169,16 @@ impl Browser {
 
     pub(super) fn safe_to_restart(&self, policy: Policy, cx: &mut Context<Self>) -> bool {
         policy.may_restart(elapsed())
-            && !(self.dialog.is_some_and(|d| d != Cmd::Settings)
-                || self.context_menu.is_some()
-                || self.properties.is_some()
-                || self.editor.is_some()
-                || self.editor_blocks_auto_update(cx)
-                || self.prewarm.busy
-                || self.busy
-                || self.pending.is_some()
-                || self.creation.is_some()
-                || self.transfer.is_some()
-                || self.tools.busy()
-                || self.archives.panel.is_some()
-                || self.panes.iter().flat_map(|p| &p.tabs).any(|tab| {
-                    tab.access == admin::Access::Requesting
-                        || self.archives.find(&tab.path).is_some()
-                })
-                || self.tools.has_sheet())
+            && self.dialog.is_none_or(|d| d == Cmd::Settings)
+            && self.context_menu.is_none()
+            && self.properties.is_none()
+            && Session::check_ready(self).is_ok()
+            && !self.editor_blocks_auto_update(cx)
+            && !self
+                .panes
+                .iter()
+                .flat_map(|p| &p.tabs)
+                .any(|tab| tab.access == admin::Access::Requesting)
     }
 
     fn change_updates(&mut self, edit: impl FnOnce(&mut Policy), cx: &mut Context<Self>) {

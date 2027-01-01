@@ -167,6 +167,12 @@ pub fn session_value(key: &str) -> Option<std::ffi::OsString> {
 const HANDSHAKE: Duration = Duration::from_millis(300);
 
 pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
+    endpoint_for(image_file().as_deref().unwrap_or(exe))
+}
+
+/// A retained window can keep resources from its original AppImage
+/// mount after the active installation moved to another path.
+pub fn endpoint_for(program: &Path) -> Option<SocketAddr> {
     if allow_fixed_disks()
         || ["NEWFM_NO_STANDBY", "WAYLAND_SOCKET", "GPUI_HEADLESS"]
             .iter()
@@ -182,8 +188,7 @@ pub fn endpoint(exe: &Path) -> Option<SocketAddr> {
         PathBuf::from(format!("/tmp/.X11-unix/X{number}"))
     };
     let mut digest = blake3::Hasher::new();
-    let image = image_file();
-    let binary = fs::metadata(image.as_deref().unwrap_or(exe)).ok()?;
+    let binary = fs::metadata(program).ok()?;
     let display = fs::metadata(display).ok()?;
     // The compositor may adjust X socket permissions while clients connect.
     // A chmod changes ctime but does not replace the display.

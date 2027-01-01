@@ -216,29 +216,33 @@ impl Session {
     pub(crate) fn single_window(&self) -> bool {
         self.windows.len() == 1
     }
-    pub(super) fn capture(b: &Browser, w: &Window, cx: &mut Context<Browser>) -> Result<Self> {
+    pub(super) fn check_ready(b: &Browser) -> Result<()> {
         ensure!(
             !b.busy && b.transfer.is_none() && !b.tools.busy() && !b.prewarm.busy,
             "Wait for the current operation to finish"
         );
         ensure!(
             b.editor.is_none(),
-            "Finish editing the image before restarting"
+            "Finish editing the image before switching versions"
         );
         ensure!(
             b.creation.is_none()
                 && b.pending.is_none()
                 && b.archives.panel.is_none()
                 && !b.tools.has_sheet(),
-            "Finish the open action before restarting"
+            "Finish the open action before switching versions"
         );
         ensure!(
             !b.panes
                 .iter()
                 .flat_map(|p| &p.tabs)
                 .any(|t| b.archives.find(&t.path).is_some()),
-            "Leave open archives before restarting"
+            "Leave open archives before switching versions"
         );
+        Ok(())
+    }
+    pub(super) fn capture(b: &Browser, w: &Window, cx: &mut Context<Browser>) -> Result<Self> {
+        Self::check_ready(b)?;
         let current = w.window_handle().window_id();
         let mut ids = vec![b.workspace.main];
         ids.extend(

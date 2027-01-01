@@ -348,6 +348,10 @@ impl Pending {
                     .stderr(std::process::Stdio::null());
                 let _ = crate::helper::status(&mut cmd, 3);
             }
+        } else if let Err(e) = crate::service::updated_portable(&self.executable) {
+            // A manual update can run with standby disabled in the UI.
+            // Refresh an existing subscription from the committed files.
+            eprintln!("Could not refresh the NewFM background service: {e:#}");
         }
     }
 }

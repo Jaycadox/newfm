@@ -119,6 +119,18 @@ rm -f "$XDG_CACHE_HOME"/newfm/updates/*.json
 open_auto
 wait_auto ready
 cmp "$app" "$portable"
+# The user returns while verification is running. Keep the verified file
+# and the old window, then try again after another full idle period.
+touch "$NEWFM_TEST_RELEASE/delay-switch" "$NEWFM_TEST_RELEASE/idle-24h"
+wait_auto grep -q 'NewFM test update staged' auto.log
+wtype -k Shift_L -s 80 -k Down -s 120
+sleep 1.3
+visible "$pid"
+cmp "$app" "$portable"
+ready
+test "$(grep -c 'NewFM test update staged' auto.log)" = 1
+rm "$NEWFM_TEST_RELEASE/delay-switch"
+echo "Input during staging deferred the idle update"
 touch "$NEWFM_TEST_RELEASE/idle-24h"
 wait_auto latest
 if [[ ${NEWFM_TEST_LIVE:-} != 1 ]]; then wait "$pid"; fi
