@@ -190,6 +190,7 @@ impl Memory {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Gpu {
+    pub card: u32,
     pub name: String,
     pub percent: Option<f32>,
     pub vram: u64,

@@ -90,7 +90,31 @@ assert not selected("tasks-collapse.png",1)
 PY
 click_at 326 52
 sleep 1.7
+# Inspect a previous CPU sample while paused. Crossing an empty margin
+# removes the readout without restarting or changing the sample.
+click_at 1288 51
+sleep .35
 grim task-graphs.png
+move_cursor 724 188
+sleep .25
+grim task-probe.png
+move_cursor 460 47
+sleep .25
+grim task-probe-left.png
+python - <<'PY'
+from PIL import Image, ImageChops
+def plot(name):
+    return Image.open(name + ".png").convert("RGB").crop((215,142,770,231))
+a=plot("task-graphs")
+b=plot("task-probe")
+c=plot("task-probe-left")
+changed=ImageChops.difference(a,b).getbbox()
+assert changed and changed[2]-changed[0]>60 and changed[3]-changed[1]>65, changed
+assert ImageChops.difference(a,c).getbbox() is None
+PY
+click_at 1288 51
+task_keys -d 10 'pressure'
+grim task-pressure.png
 click_at 402 52
 sleep .35
 grim task-disks.png

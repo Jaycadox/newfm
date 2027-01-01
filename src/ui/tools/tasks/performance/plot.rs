@@ -1,0 +1,263 @@
+//! A chart owns its sample positions. Pointer movement only redraws when
+//! it crosses a sample, and never changes the polling rate or selection.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum Metric {
+    Percent,
+    Cpu,
+    Process,
+    Bytes,
+    Throughput,
+    Pressure,
+}
+
+pub(super) type Sample = (Instant, (f32, f32));
+const SECONDARY: u32 = 0xea7c79;
+
+impl Metric {
+    fn scale(self, samples: &[Sample]) -> f32 {
+        let minimum = match self {
+            Self::Throughput | Self::Bytes => 1024.,
+            Self::Process => 100.,
+            Self::Pressure => 1.,
+            _ => return 100.,
+        };
+        let max = samples
+            .iter()
+            .map(|(_, (a, b))| a.max(*b))
+            .fold(minimum, f32::max);
+        if matches!(self, Self::Pressure) {
+            (max * 1.1).min(100.)
+        } else {
+            max * 1.1
+        }
+    }
+    fn label(self, (a, b): (f32, f32), compact: bool) -> String {
+        match self {
+            Self::Cpu if !compact => format!("{a:.1}%  ·  Kernel {b:.1}%"),
+            Self::Pressure if b > 0. && !compact => format!("{a:.2}%  ·  Full {b:.2}%"),
+            Self::Pressure => format!("{a:.2}%"),
+            Self::Bytes => bytes(a as u64),
+            Self::Throughput if compact => format!("{}/s", bytes((a + b) as u64)),
+            Self::Throughput => format!("↓ {}/s  ↑ {}/s", bytes(a as u64), bytes(b as u64)),
+            _ => format!("{a:.1}%"),
+        }
+    }
+}
+
+fn position(i: usize, n: usize) -> f32 {
+    1. - (n - 1 - i) as f32 / (n.max(24) - 1) as f32
+}
+
+fn sample_at(x: f32, n: usize) -> Option<usize> {
+    if n == 0 || !(0.0..=1.0).contains(&x) {
+        return None;
+    }
+    let back = ((1. - x) * (n.max(24) - 1) as f32).round() as usize;
+    n.checked_sub(back + 1)
+}
+
+fn probe(
+    b: Bounds<Pixels>,
+    hit: Hitbox,
+    samples: &[Sample],
+    metric: Metric,
+    peak: f32,
+    color: u32,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let count = samples.len();
+    if count == 0 || !b.intersects(&w.content_mask().bounds) {
+        return;
+    }
+    let closest =
+        move |x: Pixels| sample_at(f32::from(x - b.left()) / f32::from(b.size.width), count);
+    let selected = if hit.is_hovered(w) {
+        closest(w.mouse_position().x)
+    } else {
+        None
+    };
+    w.on_mouse_event(move |ev: &MouseMoveEvent, phase, w, _| {
+        if phase == DispatchPhase::Bubble && (selected.is_some() || hit.is_hovered(w)) {
+            let next = if hit.is_hovered(w) {
+                closest(ev.position.x)
+            } else {
+                None
+            };
+            if selected != next {
+                w.refresh()
+            }
+        }
+    });
+    let Some(i) = selected else { return };
+    let (at, values) = samples[i];
+    let elapsed = samples[count - 1]
+        .0
+        .saturating_duration_since(at)
+        .as_secs_f32();
+    let x = (b.left() + b.size.width * position(i, count))
+        .round()
+        .min(b.right() - px(1.));
+    let p = palette();
+    w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
+        w.paint_quad(fill(
+            Bounds::new(point(x, b.top()), size(px(1.), b.size.height)),
+            rgb(p.text).opacity(0.65),
+        ));
+        for (value, ink) in [(values.0, color), (values.1, SECONDARY)] {
+            if ink == SECONDARY && value <= 0. {
+                continue;
+            }
+            let y = b.bottom() - px(1.) - (b.size.height - px(2.)) * (value / peak).clamp(0., 1.);
+            let dot = Bounds::new(point(x - dp(2.5), y - dp(2.5)), size(dp(5.), dp(5.)));
+            w.paint_quad(fill(dot, rgb(ink)).corner_radii(dp(2.5)));
+        }
+        let style = w.text_style();
+        let label = |text: String, w: &mut Window| {
+            let mut run = style.to_run(text.len());
+            run.color = rgb(p.text).into();
+            w.text_system()
+                .shape_line(text.into(), text_dp(11.), &[run], None)
+        };
+        let offset = if i + 1 == count {
+            "Latest".to_string()
+        } else {
+            format!("−{elapsed:.1} s")
+        };
+        let mut line = label(format!("{offset}  ·  {}", metric.label(values, false)), w);
+        if line.width() + dp(14.) > b.size.width {
+            line = label(format!("{offset}  ·  {}", metric.label(values, true)), w);
+        }
+        if line.width() + dp(14.) > b.size.width {
+            line = label(metric.label(values, true), w);
+        }
+        let extent = line.width() + dp(10.);
+        let h = (text_dp(11.) + dp(7.)).min(b.size.height);
+        let left = if x + dp(6.) + extent < b.right() {
+            x + dp(6.)
+        } else {
+            (x - extent - dp(6.)).max(b.left() + dp(2.))
+        };
+        let origin = point(left, b.top() + dp(2.));
+        w.paint_quad(
+            fill(
+                Bounds::new(origin, size(extent, h)),
+                rgb(p.bg).opacity(0.94),
+            )
+            .corner_radii(dp(3.)),
+        );
+        let _ = line.paint(
+            origin + point(dp(5.), px(0.)),
+            h,
+            TextAlign::Left,
+            None,
+            w,
+            cx,
+        );
+    });
+}
+
+pub(super) fn series(
+    caption: String,
+    detail: String,
+    color: u32,
+    height: f32,
+    metric: Metric,
+    points: Vec<Sample>,
+) -> Div {
+    let peak = metric.scale(&points);
+    let guide = palette().line;
+    let bg = palette().bar;
+    let plot = canvas(
+        |b, w, _| w.insert_hitbox(b, HitboxBehavior::Normal),
+        move |b, hit, w, cx| {
+            let wpx = f32::from(b.size.width);
+            let hpx = f32::from(b.size.height);
+            if wpx < 2. || hpx < 2. {
+                return;
+            }
+            let point_at = |x: f32, y: f32| b.origin + point(px(x * wpx), px(y * (hpx - 2.) + 1.));
+            let mut lines = PathBuilder::stroke(px(1.));
+            for i in 1..if hpx > 44. { 4 } else { 1 } {
+                let y = i as f32 / 4.;
+                lines.move_to(point_at(0., y));
+                lines.line_to(point_at(1., y))
+            }
+            for i in 1..8 {
+                let x = i as f32 / 8.;
+                lines.move_to(point_at(x, 0.));
+                lines.line_to(point_at(x, 1.))
+            }
+            if let Ok(path) = lines.build() {
+                w.paint_path(path, rgb(guide).opacity(0.55))
+            }
+            for index in 0..2 {
+                if index == 1 && !points.iter().any(|(_, (_, v))| *v > 0.) {
+                    continue;
+                }
+                let mut curve = PathBuilder::stroke(px(if index == 0 { 1.65 } else { 1.1 }));
+                let mut area = PathBuilder::fill();
+                for (i, (_, (a, b))) in points.iter().enumerate() {
+                    let val = if index == 0 { a } else { b };
+                    let x = position(i, points.len());
+                    let at = point_at(x, 1. - (val / peak).clamp(0., 1.));
+                    if i == 0 {
+                        curve.move_to(at);
+                        area.move_to(point_at(x, 1.))
+                    } else {
+                        curve.line_to(at)
+                    }
+                    area.line_to(at)
+                }
+                if let [(_, (a, b))] = points.as_slice() {
+                    let value = if index == 0 { a } else { b };
+                    let at = point_at(1., 1. - (value / peak).clamp(0., 1.));
+                    w.paint_quad(fill(
+                        Bounds::new(at - point(dp(3.), dp(1.)), size(dp(3.), dp(2.))),
+                        rgb(if index == 0 { color } else { SECONDARY }),
+                    ));
+                } else if points.len() > 1 {
+                    area.line_to(point_at(1., 1.));
+                    area.close();
+                    if index == 0
+                        && let Ok(path) = area.build()
+                    {
+                        w.paint_path(path, rgb(color).opacity(0.14))
+                    }
+                    if let Ok(path) = curve.build() {
+                        w.paint_path(path, rgb(if index == 0 { color } else { SECONDARY }))
+                    }
+                }
+            }
+            probe(b, hit, &points, metric, peak, color, w, cx);
+        },
+    )
+    .w_full()
+    .h(dp(height))
+    .bg(rgb(bg));
+    col()
+        .min_w_0()
+        .flex_1()
+        .child(
+            row()
+                .h(dp(24.))
+                .gap_1()
+                .child(div().flex_1().truncate().child(caption))
+                .child(small(detail).text_color(rgb(color))),
+        )
+        .child(plot)
+}
+
+#[::core::prelude::v1::test]
+fn coordinates_match_only_actual_measurements() {
+    assert_eq!(sample_at(0.5, 0), None);
+    assert_eq!(sample_at(0., 12), None);
+    for n in [1, 2, 23, 24, 25, 90] {
+        for i in 0..n {
+            assert_eq!(sample_at(position(i, n), n), Some(i));
+        }
+        assert_eq!(sample_at(1., n), Some(n - 1));
+    }
+}

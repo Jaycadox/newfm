@@ -214,6 +214,7 @@ pub(super) fn devices(mut tasks: Option<&mut super::gpu::Report>) -> Vec<Gpu> {
             _ => "GPU",
         };
         let mut gpu = Gpu {
+            card: card[4..].parse().unwrap_or_default(),
             name: format!("{card} · {vendor}"),
             ..Default::default()
         };

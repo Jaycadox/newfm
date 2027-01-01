@@ -1,5 +1,7 @@
 use super::*;
+mod plot;
 use crate::monitor::{Pressure, Traffic};
+use plot::Metric;
 use std::collections::BTreeMap;
 const MAX: usize = 90;
 const CPU: u32 = 0x5aacf0;
@@ -7,13 +9,14 @@ const MEM: u32 = 0xbb87ec;
 const IO: u32 = 0x50bf93;
 const NET: u32 = 0xe2a251;
 struct Tick {
+    at: Instant,
     cpu: (f32, f32),
     cores: Vec<(u32, f32, f32)>,
     pressure: [Option<Pressure>; 3],
     memory: f32,
     disks: Rates,
     net: Rates,
-    gpu: Vec<f32>,
+    gpu: Vec<(u32, f32)>,
     disk_total: [u64; 2],
     net_total: [u64; 2],
 }
@@ -34,14 +37,14 @@ fn rates<'a>(values: impl Iterator<Item = (&'a String, &'a Traffic)>) -> (Rates,
     (series, total)
 }
 impl Tick {
-    fn core(&self, at: usize, number: u32) -> (f32, f32) {
+    fn core(&self, at: usize, number: u32) -> Option<(f32, f32)> {
         let item = self.cores.get(at).filter(|p| p.0 == number).or_else(|| {
             self.cores
                 .binary_search_by_key(&number, |p| p.0)
                 .ok()
                 .map(|i| &self.cores[i])
         });
-        item.map(|v| (v.1, v.2)).unwrap_or_default()
+        item.map(|v| (v.1, v.2))
     }
 }
 #[derive(Default)]
@@ -55,6 +58,7 @@ impl History {
         let (net, net_total) = rates(s.net.iter().map(|(n, d)| (n, &d.traffic)));
         let cpu = s.cpus.first().copied().unwrap_or_default();
         self.0.push_back(Tick {
+            at: s.at.unwrap_or_else(Instant::now),
             cpu: (cpu.busy, cpu.system),
             cores: s
                 .cpus
@@ -72,124 +76,28 @@ impl History {
             gpu: s
                 .gpus
                 .iter()
-                .map(|g| g.percent.unwrap_or_default())
+                .filter_map(|g| Some((g.card, g.percent?)))
                 .collect(),
         })
     }
-    fn chart(
+    fn chart<V: Into<Option<(f32, f32)>>>(
         &self,
         caption: String,
         detail: String,
         color: u32,
         height: f32,
-        auto: bool,
-        values: impl Fn(&Tick) -> (f32, f32),
+        metric: Metric,
+        values: impl Fn(&Tick) -> V,
     ) -> Div {
-        let points = self.0.iter().map(values).collect::<Vec<_>>();
-        Self::series(
-            caption,
-            detail,
-            color,
-            height,
-            if auto { 1024. } else { 0. },
-            points,
-        )
-    }
-    fn series(
-        caption: String,
-        detail: String,
-        color: u32,
-        height: f32,
-        minimum: f32,
-        mut points: Vec<(f32, f32)>,
-    ) -> Div {
-        // Show the first measurement without fabricating past samples.
-        if points.len() == 1 {
-            points.push(points[0]);
+        // An unsampled metric is unknown. Don't draw a fictitious drop to
+        // zero when a card sleeps or when the user changes monitoring pages.
+        let mut points = Vec::with_capacity(self.0.len());
+        for t in self.0.iter().rev() {
+            let Some(value) = values(t).into() else { break };
+            points.push((t.at, value));
         }
-        let peak = if minimum > 0. {
-            points
-                .iter()
-                .map(|(a, b)| a.max(*b))
-                .fold(minimum, f32::max)
-                * 1.1
-        } else {
-            100.
-        };
-        let guide = palette().line;
-        let bg = palette().bar;
-        let plot = canvas(
-            |_, _, _| (),
-            move |b, _, w, _| {
-                let wpx = f32::from(b.size.width);
-                let hpx = f32::from(b.size.height);
-                if wpx < 2. || hpx < 2. {
-                    return;
-                }
-                let point_at =
-                    |x: f32, y: f32| b.origin + point(px(x * wpx), px(y * (hpx - 2.) + 1.));
-                let mut lines = PathBuilder::stroke(px(1.));
-                for i in 1..if hpx > 44. { 4 } else { 1 } {
-                    let y = i as f32 / 4.;
-                    lines.move_to(point_at(0., y));
-                    lines.line_to(point_at(1., y))
-                }
-                for i in 1..8 {
-                    let x = i as f32 / 8.;
-                    lines.move_to(point_at(x, 0.));
-                    lines.line_to(point_at(x, 1.))
-                }
-                if let Ok(path) = lines.build() {
-                    w.paint_path(path, rgb(guide).opacity(0.55))
-                }
-                for index in 0..2 {
-                    if index == 1 && !points.iter().any(|(_, v)| *v > 0.) {
-                        continue;
-                    }
-                    let mut curve = PathBuilder::stroke(px(if index == 0 { 1.65 } else { 1.1 }));
-                    let mut area = PathBuilder::fill();
-                    let count = (points.len().max(24) - 1) as f32;
-                    for (i, (a, b)) in points.iter().enumerate() {
-                        let val = if index == 0 { a } else { b };
-                        let x = 1. - (points.len() - 1 - i) as f32 / count;
-                        let at = point_at(x, 1. - (val / peak).clamp(0., 1.));
-                        if i == 0 {
-                            curve.move_to(at);
-                            area.move_to(point_at(x, 1.))
-                        } else {
-                            curve.line_to(at)
-                        }
-                        area.line_to(at)
-                    }
-                    if points.len() > 1 {
-                        area.line_to(point_at(1., 1.));
-                        area.close();
-                        if index == 0
-                            && let Ok(path) = area.build()
-                        {
-                            w.paint_path(path, rgb(color).opacity(0.14))
-                        }
-                        if let Ok(path) = curve.build() {
-                            w.paint_path(path, rgb(if index == 0 { color } else { 0xea7c79 }))
-                        }
-                    }
-                }
-            },
-        )
-        .w_full()
-        .h(dp(height))
-        .bg(rgb(bg));
-        col()
-            .min_w_0()
-            .flex_1()
-            .child(
-                row()
-                    .h(dp(24.))
-                    .gap_1()
-                    .child(div().flex_1().truncate().child(caption))
-                    .child(small(detail).text_color(rgb(color))),
-            )
-            .child(plot)
+        points.reverse();
+        plot::series(caption, detail, color, height, metric, points)
     }
     pub(super) fn io(&self, name: &str, busy: Option<f32>, t: &Traffic) -> Div {
         let disk = busy.is_some();
@@ -201,14 +109,14 @@ impl History {
             format!("↓ {}/s  ↑ {}/s", bytes(t.rx), bytes(t.tx)),
             if disk { IO } else { NET },
             72.,
-            true,
+            Metric::Throughput,
             |p| {
                 let v = if disk {
                     p.disks.get(name)
                 } else {
                     p.net.get(name)
                 };
-                v.copied().unwrap_or_default()
+                v.copied()
             },
         )
     }
@@ -261,7 +169,7 @@ impl Browser {
                 format!("{:.1}%", last.cpu.0),
                 CPU,
                 29.,
-                false,
+                Metric::Percent,
                 |t| (t.cpu.0, 0.),
             ),
         );
@@ -273,7 +181,7 @@ impl Browser {
                 format!("{:.1}%", last.memory),
                 MEM,
                 29.,
-                false,
+                Metric::Percent,
                 |t| (t.memory, 0.),
             ),
         );
@@ -281,9 +189,14 @@ impl Browser {
             add(
                 "history-disk",
                 View::Storage,
-                hist.chart("Disk".into(), label(last.disk_total), IO, 29., true, |t| {
-                    (t.disk_total[0] as f32, t.disk_total[1] as f32)
-                }),
+                hist.chart(
+                    "Disk".into(),
+                    label(last.disk_total),
+                    IO,
+                    29.,
+                    Metric::Throughput,
+                    |t| (t.disk_total[0] as f32, t.disk_total[1] as f32),
+                ),
             );
             add(
                 "history-net",
@@ -293,7 +206,7 @@ impl Browser {
                     label(last.net_total),
                     NET,
                     29.,
-                    true,
+                    Metric::Throughput,
                     |t| (t.net_total[0] as f32, t.net_total[1] as f32),
                 ),
             );
@@ -336,7 +249,7 @@ impl Browser {
                 format!("{:.1}%  ·  Kernel {:.1}%", cpu.busy, cpu.system),
                 CPU,
                 100.,
-                false,
+                Metric::Cpu,
                 |t| t.cpu,
             ))
         }
@@ -351,7 +264,7 @@ impl Browser {
                 ),
                 MEM,
                 100.,
-                false,
+                Metric::Percent,
                 |t| (t.memory, 0.),
             ))
         }
@@ -376,7 +289,9 @@ impl Browser {
                     } else {
                         format!("{:.0}%", c.busy)
                     };
-                    Some(hist.chart(label, detail, CPU, 58., false, |t| t.core(i - 1, number)))
+                    Some(hist.chart(label, detail, CPU, 58., Metric::Cpu, |t| {
+                        t.core(i - 1, number)
+                    }))
                 })
                 .collect::<Vec<_>>();
             if !tiles.is_empty() {
@@ -386,9 +301,8 @@ impl Browser {
         let gpus = snap
             .gpus
             .iter()
-            .enumerate()
-            .filter(|(_, g)| matches(&format!("GPU {}", g.name)))
-            .map(|(i, g)| {
+            .filter(|g| matches(&format!("GPU {}", g.name)))
+            .map(|g| {
                 let mut info = String::new();
                 if let Some(n) = g.temp {
                     info.push_str(&format!("  ·  {n:.0} °C"))
@@ -409,8 +323,13 @@ impl Browser {
                                 .unwrap_or_else(|| "—".into()),
                             IO,
                             72.,
-                            false,
-                            |t| (t.gpu.get(i).copied().unwrap_or(0.), 0.),
+                            Metric::Percent,
+                            |t| {
+                                t.gpu
+                                    .iter()
+                                    .find(|(id, _)| *id == g.card)
+                                    .map(|(_, v)| (*v, 0.))
+                            },
                         ),
                     )
                     .child(small(info.trim_start_matches("  ·  ").to_string()))
@@ -432,12 +351,14 @@ impl Browser {
                 } else {
                     format!("{:.2}%", p.some)
                 };
-                Some(
-                    hist.chart((*name).into(), detail, [CPU, MEM, IO][i], 58., false, |t| {
-                        let p = t.pressure[i].unwrap_or_default();
-                        (p.some, p.full.unwrap_or_default())
-                    }),
-                )
+                Some(hist.chart(
+                    (*name).into(),
+                    detail,
+                    [CPU, MEM, IO][i],
+                    58.,
+                    Metric::Pressure,
+                    |t| t.pressure[i].map(|p| (p.some, p.full.unwrap_or_default())),
+                ))
             })
             .collect::<Vec<_>>();
         if !stalls.is_empty() {
@@ -483,6 +404,7 @@ impl Browser {
 }
 
 struct ProcessPoint {
+    at: Instant,
     cpu: f32,
     rss: u64,
     io: Option<Traffic>,
@@ -512,6 +434,7 @@ impl Activity {
             self.points.pop_front();
         }
         self.points.push_back(ProcessPoint {
+            at: s.at.unwrap_or_else(Instant::now),
             cpu: p.cpu,
             rss: p.mem,
             io: p.io,
@@ -522,21 +445,24 @@ impl Activity {
             return div();
         };
         let mut row = row().px_2().gap_3().flex_shrink_0();
-        row = row.child(History::series(
+        row = row.child(plot::series(
             "CPU".into(),
             format!("{:.1}%", last.cpu),
             CPU,
             height,
-            100.,
-            self.points.iter().map(|v| (v.cpu, 0.)).collect(),
+            Metric::Process,
+            self.points.iter().map(|v| (v.at, (v.cpu, 0.))).collect(),
         ));
-        row = row.child(History::series(
+        row = row.child(plot::series(
             "Resident".into(),
             bytes(last.rss),
             MEM,
             height,
-            1024.,
-            self.points.iter().map(|v| (v.rss as f32, 0.)).collect(),
+            Metric::Bytes,
+            self.points
+                .iter()
+                .map(|v| (v.at, (v.rss as f32, 0.)))
+                .collect(),
         ));
         if let Some(io) = last.io
             && width >= 610.
@@ -546,15 +472,20 @@ impl Activity {
             } else {
                 format!("{}/s", bytes(io.rx.saturating_add(io.tx)))
             };
-            row = row.child(History::series(
+            row = row.child(plot::series(
                 "Disk".into(),
                 detail,
                 IO,
                 height,
-                1024.,
+                Metric::Throughput,
                 self.points
                     .iter()
-                    .map(|v| v.io.map(|t| (t.rx as f32, t.tx as f32)).unwrap_or_default())
+                    .map(|v| {
+                        (
+                            v.at,
+                            v.io.map(|t| (t.rx as f32, t.tx as f32)).unwrap_or_default(),
+                        )
+                    })
                     .collect(),
             ));
         }
