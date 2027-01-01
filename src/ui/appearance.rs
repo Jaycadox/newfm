@@ -17,6 +17,13 @@ pub(super) struct PaletteColors {
     pub light: bool,
 }
 
+impl PaletteColors {
+    /// Preserve black gutters on OLED while making chart extents legible
+    /// even before enough samples have arrived to draw the first line.
+    pub(super) fn plot(self) -> u32 {
+        if self.bar == 0 { 0x111113 } else { self.bar }
+    }
+}
 const fn scheme(
     name: &'static str,
     [bg, side, bar, hover, line, soft, text, accent]: [u32; 8],

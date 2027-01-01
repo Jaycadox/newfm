@@ -6941,7 +6941,7 @@ impl Browser {
                     )
                     .w_full()
                     .h(dp(45.))
-                    .bg(rgb(palette().bg)),
+                    .bg(rgb(palette().plot())),
                 )
                 .child(small(detail).text_color(rgb(palette().text)));
         }

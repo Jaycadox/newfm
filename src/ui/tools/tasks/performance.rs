@@ -64,7 +64,6 @@ impl History {
                 .cpus
                 .iter()
                 .skip(1)
-                .take(256)
                 .filter_map(|c| Some((c.number?, c.busy, c.system)))
                 .collect(),
             pressure: s.pressure,
@@ -121,17 +120,45 @@ impl History {
         )
     }
 }
+// Prefer a regular grid, including when filtering or hotplugging CPUs.
+// For prime counts, avoid degrading into one enormous vertical list.
+// Every row always consumes the full width without placeholder elements.
+fn rows(n: usize, available: usize) -> impl Iterator<Item = usize> {
+    let max = available.min(n).max(1);
+    let lines = (max.div_ceil(2).max(2)..=max)
+        .rev()
+        .find(|&cols| n.is_multiple_of(cols))
+        .map_or_else(|| n.div_ceil(max), |cols| n / cols);
+    (0..lines).map(move |i| n / lines + usize::from(i < n % lines))
+}
 pub(super) fn grid(items: Vec<Div>, count: usize) -> Div {
     let mut wrap = col().gap_2().flex_shrink_0();
     let mut it = items.into_iter();
-    while it.len() > 0 {
-        let mut line = row().gap_2().items_start().flex_shrink_0();
-        for _ in 0..count.max(1) {
-            line = line.child(it.next().unwrap_or_else(|| div().flex_1()))
-        }
-        wrap = wrap.child(line)
+    for n in rows(it.len(), count) {
+        wrap = wrap.child(
+            row()
+                .gap_2()
+                .items_start()
+                .flex_shrink_0()
+                .children(it.by_ref().take(n)),
+        );
     }
     wrap
+}
+#[::core::prelude::v1::test]
+fn layouts_cover_all_logical_cpus_without_empty_cells() {
+    assert_eq!(rows(16, 10).collect::<Vec<_>>(), [8, 8]);
+    assert_eq!(rows(16, 6).collect::<Vec<_>>(), [4, 4, 4, 4]);
+    assert_eq!(rows(12, 8).collect::<Vec<_>>(), [6, 6]);
+    assert_eq!(rows(13, 6).collect::<Vec<_>>(), [5, 4, 4]);
+    for n in 0..=512 {
+        for cap in 1..=18 {
+            let layout = rows(n, cap).collect::<Vec<_>>();
+            assert_eq!(layout.iter().sum::<usize>(), n);
+            assert!(layout.iter().all(|k| (1..=cap).contains(k)));
+            assert!(layout.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 1));
+        }
+    }
 }
 impl Browser {
     pub(super) fn task_overview(&self, width: f32, cx: &Context<Self>) -> Div {
@@ -272,19 +299,22 @@ impl Browser {
             body = body.child(grid(charts, cols))
         }
         if v.core_grid {
+            let columns = ((width - 16.) / 139.).clamp(1., 16.) as usize;
+            let tile_width = (width - 16.) / columns as f32;
             let tiles = snap
                 .cpus
                 .iter()
                 .enumerate()
                 .skip(1)
-                .take(256)
                 .filter_map(|(i, c)| {
                     let number = c.number?;
                     let label = format!("CPU {number}");
                     if !matches(&label) {
                         return None;
                     }
-                    let detail = if let Some(&mhz) = snap.speeds.get(i - 1).filter(|&&v| v > 0) {
+                    let detail = if tile_width >= 164.
+                        && let Some(&mhz) = snap.speeds.get(i - 1).filter(|&&v| v > 0)
+                    {
                         format!("{:.1} GHz  ·  {:.0}%", mhz as f32 / 1000., c.busy)
                     } else {
                         format!("{:.0}%", c.busy)
@@ -295,7 +325,7 @@ impl Browser {
                 })
                 .collect::<Vec<_>>();
             if !tiles.is_empty() {
-                body = body.child(grid(tiles, ((width / 166.) as usize).clamp(1, 12)))
+                body = body.child(grid(tiles, columns))
             }
         }
         let gpus = snap

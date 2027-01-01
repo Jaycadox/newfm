@@ -168,8 +168,9 @@ pub(super) fn series(
     points: Vec<Sample>,
 ) -> Div {
     let peak = metric.scale(&points);
-    let guide = palette().line;
-    let bg = palette().bar;
+    let p = palette();
+    let guide = rgb(p.line).opacity(if p.bar == 0 { 0.76 } else { 0.55 });
+    let bg = p.plot();
     let plot = canvas(
         |b, w, _| w.insert_hitbox(b, HitboxBehavior::Normal),
         move |b, hit, w, cx| {
@@ -191,7 +192,7 @@ pub(super) fn series(
                 lines.line_to(point_at(x, 1.))
             }
             if let Ok(path) = lines.build() {
-                w.paint_path(path, rgb(guide).opacity(0.55))
+                w.paint_path(path, guide)
             }
             for index in 0..2 {
                 if index == 1 && !points.iter().any(|(_, (_, v))| *v > 0.) {
