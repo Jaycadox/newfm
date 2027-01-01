@@ -14,8 +14,47 @@ use std::{
     os::{fd::AsRawFd, unix::fs::FileTypeExt},
 };
 
+// A partition table can be rewritten without a replug or diskseq change.
+// Sysfs start/size are always in 512-byte sectors, including on 4Kn media.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Layout {
+    start: u64,
+    sectors: u64,
+    part_id: String,
+    part_type: String,
+    table_id: String,
+    table_type: String,
+}
+impl Layout {
+    fn read(path: &Path, data: &str, partition: bool) -> Result<Self> {
+        let sectors = read(path, "size")
+            .parse::<u64>()
+            .context("Missing device capacity")?;
+        let start = if partition {
+            let start = read(path, "start")
+                .parse::<u64>()
+                .context("Missing partition offset")?;
+            ensure!(
+                sectors > 0 && start.checked_add(sectors).is_some(),
+                "Invalid partition geometry"
+            );
+            start
+        } else {
+            0
+        };
+        Ok(Self {
+            start,
+            sectors,
+            part_id: property(data, "ID_PART_ENTRY_UUID").into(),
+            part_type: property(data, "ID_PART_ENTRY_TYPE").into(),
+            table_id: property(data, "ID_PART_TABLE_UUID").into(),
+            table_type: property(data, "ID_PART_TABLE_TYPE").into(),
+        })
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Node {
+    layout: Layout,
     name: String,
     number: u64,
     fs: String,
@@ -133,7 +172,7 @@ fn property<'a>(record: &'a str, key: &str) -> &'a str {
         .map(|(_, v)| v)
         .unwrap_or("")
 }
-fn node(path: &Path, reserved: &guards::Reserved) -> Result<(Node, String)> {
+fn node(path: &Path, reserved: &guards::Reserved, partition: bool) -> Result<(Node, String)> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -157,6 +196,7 @@ fn node(path: &Path, reserved: &guards::Reserved) -> Result<(Node, String)> {
     let data = fs::read_to_string(format!("/run/udev/data/b{dev}")).unwrap_or_default();
     Ok((
         Node {
+            layout: Layout::read(path, &data, partition)?,
             configured: reserved.contains(&name, &data),
             known: data.lines().any(|s| s.starts_with("E:")),
             name,
@@ -259,12 +299,13 @@ impl Device {
         );
         let sector = read(&sys, "queue/logical_block_size").parse()?;
         ensure!(matches!(sector, 512 | 2048 | 4096), "Unknown sector size");
-        let (disk, data) = node(&sys, &live.reserved)?;
-        let mut nodes = vec![disk];
-        let size = read(&sys, "size")
-            .parse::<u64>()?
+        let (disk, data) = node(&sys, &live.reserved, false)?;
+        let size = disk
+            .layout
+            .sectors
             .checked_mul(512)
             .context("Invalid capacity")?;
+        let mut nodes = vec![disk];
         let kind = if optical {
             ensure!(
                 read(&sys, "device/type") == "5"
@@ -289,7 +330,13 @@ impl Device {
             for entry in fs::read_dir(&sys)? {
                 let p = entry?.path();
                 if p.join("partition").is_file() {
-                    nodes.push(node(&p, &live.reserved)?.0)
+                    let partition = node(&p, &live.reserved, true)?.0;
+                    ensure!(
+                        partition.layout.start + partition.layout.sectors
+                            <= nodes[0].layout.sectors,
+                        "Partition exceeds disk capacity"
+                    );
+                    nodes.push(partition)
                 }
             }
             nodes[1..].sort_by(|a, b| a.name.cmp(&b.name));
@@ -329,6 +376,25 @@ impl Device {
             reason(size, kind, removable || sd, protected)
         };
         let mounts = live.check(&nodes)?;
+        for n in &nodes {
+            // A btrfs member can be active even when mountinfo names
+            // another member and reports an anonymous device number.
+            if n.fs == "btrfs"
+                && n.uuid.len() == 36
+                && n.uuid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            {
+                let devices = Path::new("/sys/fs/btrfs")
+                    .join(n.uuid.to_ascii_lowercase())
+                    .join("devices");
+                if devices.try_exists()? {
+                    ensure!(
+                        mounts.iter().any(|(name, _)| name == &n.name)
+                            && fs::read_dir(devices)?.count() == 1,
+                        "Active multi-device or system Btrfs volume"
+                    );
+                }
+            }
+        }
         ensure!(
             warning.is_empty() || (allow && mounts.is_empty()),
             "Restricted drive"
@@ -377,6 +443,15 @@ impl Device {
                 optical: false,
                 mounts: vec![("test-usb1".into(), "/run/media/test/Photos".into())],
                 nodes: vec![Node {
+                    layout: Layout {
+                        start: if crate::files::home().join("repartition").exists() {
+                            4096
+                        } else {
+                            2048
+                        },
+                        sectors: 32768,
+                        ..Default::default()
+                    },
                     name: "test-usb1".into(),
                     number: 0,
                     fs: "vfat".into(),
@@ -532,13 +607,34 @@ impl Device {
         );
         // Query the open *descriptor*, independent of the name in /dev.
         ensure!(
-            ioctl_u64(&f, 0x80081272)? == self.size && ioctl_u64(&f, 0x80081280)? == self.seq,
+            ioctl_u64(&f, BLKGETSIZE64)? == self.size
+                && ioctl_u64(&f, BLKGETDISKSEQ)? == self.seq
+                && u64::from(ioctl_u32(&f, BLKSSZGET)?) == self.sector
+                && ioctl_u32(&f, BLKROGET)? == 0,
             "Disk changed during authorization"
         );
         self.recheck()?;
         Ok(f)
     }
+    pub(super) fn check_disc(&self, file: &File) -> Result<()> {
+        let meta = file.metadata()?;
+        ensure!(
+            self.optical
+                && meta.file_type().is_block_device()
+                && meta.rdev() == self.nodes[0].number
+                && self.sys == Path::new("/sys/block").join(&self.name).canonicalize()?,
+            "Optical drive changed"
+        );
+        Ok(())
+    }
     pub(super) fn rescan(&self) -> Result<()> {
+        // The newly written partition map is expected to differ. Only
+        // request a rescan if the kernel still identifies the same disk.
+        ensure!(
+            self.sys == Path::new("/sys/block").join(&self.name).canonicalize()?
+                && read(&self.sys, "diskseq").parse::<u64>()? == self.seq,
+            "Drive was replaced"
+        );
         let (bus, path) = connection(&self.name)?;
         let opts = HashMap::<String, Variant>::new();
         bus.call_sync(
@@ -563,7 +659,27 @@ fn connection(name: &str) -> Result<(gio::DBusConnection, String)> {
         format!("/org/freedesktop/UDisks2/block_devices/{name}"),
     ))
 }
+const BLKGETSIZE64: libc::c_ulong = 0x80081272;
+const BLKGETDISKSEQ: libc::c_ulong = 0x80081280;
+const BLKSSZGET: libc::c_ulong = 0x1268;
+const BLKROGET: libc::c_ulong = 0x125e;
+fn ioctl_u32(file: &File, request: libc::c_ulong) -> Result<u32> {
+    let mut n = 0u32;
+    // SAFETY: BLKSSZGET and BLKROGET write one int to the supplied pointer.
+    ensure!(
+        matches!(request, BLKSSZGET | BLKROGET),
+        "Unknown geometry query"
+    );
+    if unsafe { libc::ioctl(file.as_raw_fd(), request, &mut n) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(n)
+}
 fn ioctl_u64(file: &File, request: libc::c_ulong) -> Result<u64> {
+    ensure!(
+        matches!(request, BLKGETSIZE64 | BLKGETDISKSEQ),
+        "Unknown geometry query"
+    );
     let mut n = 0u64;
     // SAFETY: both BLKGETSIZE64 and BLKGETDISKSEQ return a single u64.
     if unsafe { libc::ioctl(file.as_raw_fd(), request, &mut n) } < 0 {
@@ -574,6 +690,28 @@ fn ioctl_u64(file: &File, request: libc::c_ulong) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn geometry_changes_require_a_new_review() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        fs::write(path.join("size"), "100000")?;
+        fs::write(path.join("start"), "2048")?;
+        let data = "E:ID_PART_ENTRY_UUID=one\nE:ID_PART_ENTRY_TYPE=0xc\nE:ID_PART_TABLE_UUID=42";
+        let before = Layout::read(path, data, true)?;
+        for (field, new) in [("one", "other"), ("0xc", "0x7"), ("42", "84")] {
+            assert_ne!(before, Layout::read(path, &data.replace(field, new), true)?);
+        }
+        fs::write(path.join("start"), "4096")?;
+        assert_ne!(before, Layout::read(path, data, true)?);
+        fs::write(path.join("start"), "2048")?;
+        fs::write(path.join("size"), "99999")?;
+        assert_ne!(before, Layout::read(path, data, true)?);
+        fs::write(path.join("size"), u64::MAX.to_string())?;
+        assert!(Layout::read(path, data, true).is_err());
+        fs::remove_file(path.join("start"))?;
+        assert!(Layout::read(path, data, true).is_err());
+        Ok(())
+    }
     #[test]
     fn filters_and_gates() {
         for bad in [
@@ -610,6 +748,7 @@ mod tests {
     #[test]
     fn live_system_disks_are_never_targets() {
         let node = Node {
+            layout: Default::default(),
             name: "sdb5".into(),
             number: number("8:21").unwrap(),
             label: String::new(),

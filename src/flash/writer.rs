@@ -145,9 +145,10 @@ pub(super) fn copy(
 pub(super) fn burn(
     file: &mut File,
     device: &Device,
-    len: u64,
+    ready: &Stamp,
     progress: &Progress,
 ) -> Result<blake3::Hash> {
+    let len = ready.size;
     ensure!(
         device.optical && len.is_multiple_of(2048),
         "Expected an ISO with complete 2048-byte sectors"
@@ -167,6 +168,7 @@ pub(super) fn burn(
     ])
     .stdin(file.try_clone()?);
     device.recheck()?;
+    ensure!(stamp(file)? == *ready, "Source changed before recording");
     progress.check()?;
     // libburn checks available capacity and closes the session. Interrupting
     // it can leave a write-once disc unusable. Never pass blank/format options.
@@ -181,9 +183,10 @@ pub(super) fn burn(
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(device.path())?;
+    device.check_disc(&disc)?;
     ensure!(
-        disc.metadata()?.file_type().is_block_device(),
-        "Disc no longer present"
+        stamp(file)? == *ready,
+        "Source changed during recording · check the disc before use"
     );
     ensure!(
         digest(&mut disc, len, 2048, progress, true)? == expected,

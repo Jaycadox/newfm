@@ -292,6 +292,9 @@ impl Request {
             File::open(dir)?.sync_all()?;
             return Ok(verified(len, hash, "", progress));
         }
+        // Preserve the inspection identity across checksum review and
+        // unmount. Only our private staging image may replace that identity.
+        let mut ready = self.source.id.clone();
         if self.options.windows || self.source.compression.is_some() {
             let stage = scratch()?;
             let root = stage.path();
@@ -319,8 +322,9 @@ impl Request {
             file = staging;
             file.sync_all()?;
             file.rewind()?;
+            ready = stamp(&file)?;
         }
-        let ready = stamp(&file)?;
+        ensure!(stamp(&file)? == ready, "Source changed before writing");
         let len = ready.size;
         ensure!(len >= 512, "Image has no complete sector");
         progress.check()?;
@@ -342,7 +346,7 @@ impl Request {
             Target::Drive(d, _) => {
                 d.accepts(&file)?;
                 if d.optical {
-                    writer::burn(&mut file, &d, len, progress)?
+                    writer::burn(&mut file, &d, &ready, progress)?
                 } else {
                     ensure!(
                         len.next_multiple_of(d.sector) <= d.size,

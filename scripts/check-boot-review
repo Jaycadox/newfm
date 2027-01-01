@@ -23,6 +23,15 @@ grim flash-valid.png
 touch "$HOME/replug"
 sleep 3.7
 grim flash-replaced.png
+# Re-select the replacement. Keep the same drive identity and size,
+# but change its partition offset as a partition editor could do.
+click_at 411 175
+click_at 1305 828
+boot_keys -d 20 "ERASE test-usb"
+grim flash-confirm-again.png
+touch "$HOME/repartition"
+sleep 3.7
+grim flash-repartition.png
 cat boot-device.log
 # The final destructive action is never clicked. Reusing a device name with
 # another sequence number must revoke confirmation even though its size matches.
@@ -32,9 +41,11 @@ def reds(name,box):
     rgb=Image.open('flash-'+name+'.png').convert('RGB').crop(box)
     return sum(n for n,(r,g,b) in rgb.getcolors(1<<20) if r>150 and r>g+60 and r>b+60)
 button=(1230,804,1358,848)
-for name in ['review','invalid','replaced']:
+for name in ['review','invalid','replaced','repartition']:
     assert reds(name,button)<6,name
-assert reds("valid",button)>25
-assert reds("replaced",(200,758,235,804))>8
+for name in ['valid','confirm-again']:
+    assert reds(name,button)>25, name
+for name in ['replaced','repartition']:
+    assert reds(name,(200,758,235,804))>8, name
 PY
 )
