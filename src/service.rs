@@ -1,6 +1,10 @@
 //! User-only prewarming. The subscription is independent of appearance presets.
 //! Only an actual browser launch (or explicit enable) renews the seven-day lease.
-use crate::{activation, files::config};
+use crate::{
+    activation,
+    files::config,
+    update::{registered_command, same},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -136,16 +140,21 @@ pub fn active() -> bool {
         .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 fn manager_command(program: &str, args: &[&str]) -> Result<()> {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("Could not run {program}"))?;
+    let (status, _, error) = crate::helper::capture(
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+        Duration::from_secs(12),
+        16 << 10,
+    )
+    .with_context(|| format!("Could not run {program}"))?;
     ensure!(
-        out.status.success(),
+        status.success(),
         "{program} {}: {}",
         args.join(" "),
-        String::from_utf8_lossy(&out.stderr).trim()
+        String::from_utf8_lossy(&error).trim()
     );
     Ok(())
 }
@@ -192,6 +201,47 @@ pub fn executable() -> Result<PathBuf> {
     Ok(exe)
 }
 
+/// An account has one login subscription and one shared catalogue. A local
+/// checkout or portable copy must never steal a managed login command.
+fn owner(caller: &Path, previous: &Path, registered: Option<PathBuf>) -> PathBuf {
+    if let Some(path) = registered {
+        return path;
+    }
+    // A distro package can coexist with a development build as well.
+    let packaged = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        ["/usr", "/opt", "/nix/store", "/app", "/bin"]
+            .iter()
+            .any(|p| path.starts_with(p))
+            && fs::metadata(path).is_ok_and(|m| m.is_file() && m.uid() == 0)
+    };
+    if !packaged(caller) && packaged(previous) {
+        previous.to_owned()
+    } else {
+        caller.to_owned()
+    }
+}
+fn same_build(a: &Path, b: &Path) -> bool {
+    fn application(exe: &Path) -> PathBuf {
+        if exe.file_name().is_some_and(|name| name == "newfm-launch") {
+            exe.with_file_name("newfm")
+        } else {
+            exe.to_owned()
+        }
+    }
+    a == b || same(&application(a), &application(b))
+}
+
+/// Only the subscribed build gets the permanent renderer. A different copy
+/// uses the ordinary three-minute fast startup window and its own endpoint.
+pub fn serves(exe: &Path) -> bool {
+    load().ok().flatten().is_some_and(|p| {
+        p.mode == Mode::Enabled
+            && same_build(exe, &p.exe)
+            && revision(&p.exe).is_ok_and(|r| r == p.revision)
+    })
+}
+
 fn revision(path: &Path) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
     let f = fs::metadata(path)?;
@@ -226,7 +276,7 @@ pub fn host_command(exe: &Path) -> Command {
     }
     cmd
 }
-fn quote(path: &Path, desktop: bool) -> Result<String> {
+pub(crate) fn quote(path: &Path, desktop: bool) -> Result<String> {
     let path = path
         .to_str()
         .context("The installation path must be UTF-8")?;
@@ -528,6 +578,8 @@ fn supervise() -> Result<()> {
     let mut retry = 0;
     let mut loaded = None;
     let mut catalog = crate::catalog::Maintenance::default();
+    let running = executable().ok().and_then(|exe| revision(&exe).ok());
+    let mut attempted = None;
     loop {
         if expire()? {
             break;
@@ -537,6 +589,17 @@ fn supervise() -> Result<()> {
         // An atomic package upgrade can happen during standby. Release only
         // the parked renderer, even if the old binary is already unlinked.
         let current = revision(&plan.exe).ok();
+        // Re-exec the supervisor in its existing service scope after a
+        // confirmed owner change. CLOEXEC closes the parked renderer's pipe.
+        // Activated windows no longer watch it and keep all their terminals.
+        if current.as_ref() == Some(&plan.revision) && running != current && attempted != current {
+            use std::os::unix::process::CommandExt;
+            attempted = current.clone();
+            let error = host_command(&plan.exe).arg("--prewarm-service").exec();
+            // If the new executable vanished, keep supervising and retry
+            // when a different revision arrives.
+            eprintln!("NewFM background service could not switch builds: {error}");
+        }
         if loaded != current {
             pipe = None;
             loaded = current;
@@ -616,6 +679,41 @@ pub fn dispatch(arg: &std::ffi::OsStr) -> Option<Result<()>> {
     })())
 }
 
+/// Keep existing login files pointing at the committed installation even
+/// for --install-only. Do not enable, start or renew an inactive subscription.
+pub fn retarget(installed: &Path) -> Result<()> {
+    if !state().exists() {
+        return Ok(());
+    }
+    let _lock = lock()?;
+    let Some(mut plan) = load()? else {
+        return Ok(());
+    };
+    if plan.mode != Mode::Enabled || now().saturating_sub(plan.last_open) >= WEEK {
+        return Ok(());
+    }
+    if plan.bind(installed.to_owned(), false)? {
+        save(&plan)?;
+        signal(b"refresh");
+    }
+    Ok(())
+}
+
+impl Plan {
+    fn bind(&mut self, exe: PathBuf, wake: bool) -> Result<bool> {
+        let revision = revision(&exe)?;
+        let rewrite =
+            wake || self.exe != exe || !unit(self.manager).is_file() || !login_file().is_file();
+        let changed = rewrite || self.revision != revision;
+        self.exe = exe;
+        self.revision = revision;
+        if rewrite {
+            self.enable()?;
+        }
+        Ok(changed)
+    }
+}
+
 // Only an automatic seven-day suspension is undone by opening a window.
 pub fn opened() -> Result<()> {
     if !state().exists() {
@@ -629,17 +727,10 @@ pub fn opened() -> Result<()> {
         return Ok(());
     }
     let wake = plan.opened(now());
-    let exe = executable()?;
-    let revision = revision(&exe)?;
-    let changed = plan.exe != exe
-        || plan.revision != revision
-        || !unit(plan.manager).is_file()
-        || !login_file().is_file();
-    if wake || changed {
-        plan.exe = exe;
-        plan.revision = revision;
-        plan.enable()?;
-    }
+    let caller = executable()?;
+    let exe = owner(&caller, &plan.exe, registered_command());
+    let owns_display = same_build(&caller, &exe);
+    let changed = plan.bind(exe, wake)?;
     save(&plan)?;
     if wake || !active() {
         plan.start()?;
@@ -647,8 +738,10 @@ pub fn opened() -> Result<()> {
         if changed || meter::missing_reader() {
             signal(b"meter");
         }
-        let session_changed = capture_display()?;
-        if changed || session_changed || crate::standby::managed() {
+        // A developer shell can have a different GPU, PATH, compositor and
+        // font configuration. Keep the installed renderer on its session.
+        let session_changed = owns_display && capture_display()?;
+        if changed || session_changed || (owns_display && crate::standby::managed()) {
             // Refill a consumed slot, or switch to a new build. The previous
             // window has stopped listening to the pipe and stays interactive.
             signal(b"refresh");
@@ -670,6 +763,7 @@ pub struct Panel {
     pub busy: bool,
     pub enabled: bool,
     pub power: meter::Status,
+    pub other_copy: Option<PathBuf>,
     pub error: Option<String>,
 }
 fn change(action: Action) -> Result<()> {
@@ -701,13 +795,17 @@ fn change(action: Action) -> Result<()> {
     };
     match action {
         Action::Enable => {
-            plan.exe = executable()?;
+            plan.exe = owner(&executable()?, &plan.exe, registered_command());
             plan.revision = revision(&plan.exe)?;
             plan.last_open = now();
             plan.enable()?;
             plan.mode = Mode::Enabled;
             save(&plan)?;
+            let was_active = active();
             plan.start()?;
+            if was_active {
+                signal(b"refresh");
+            }
         }
         Action::Disable => {
             let was_enabled = plan.mode == Mode::Enabled;
@@ -757,6 +855,11 @@ pub fn update(action: Action) -> Panel {
     Panel {
         busy: false,
         power: meter::status(),
+        other_copy: plan
+            .as_ref()
+            .filter(|p| p.mode != Mode::Disabled)
+            .filter(|p| executable().is_ok_and(|ours| !same_build(&ours, &p.exe)))
+            .map(|p| p.exe.clone()),
         enabled: plan.is_some_and(|p| p.mode != Mode::Disabled),
         error,
     }

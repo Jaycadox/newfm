@@ -9,7 +9,9 @@ job=$(ssh "$host" 'mkdir -p ~/.cache/newfm-build && mktemp -d ~/.cache/newfm-bui
 [[ $job =~ ^/[a-zA-Z0-9_./-]+/.cache/newfm-build/job\.[[:alnum:]]+$ ]] || exit 1
 trap 'ssh "$host" "rm -rf -- $job"' EXIT
 rsync -az Cargo.toml Cargo.lock rust-toolchain.toml build.rs src assets examples scripts vendor "$host:$job/"
-ssh "$host" "cd $job && bash -s -- $mode" <<'REMOTE'
+rev=$(git rev-parse --verify HEAD 2>/dev/null || true)
+[[ $rev =~ ^[0-9a-f]{40}$ ]] || rev=""
+ssh "$host" "cd $job && NEWFM_BUILD_REVISION='$rev' bash -s -- $mode" <<'REMOTE'
 set -euo pipefail
 exec 9>../lock
 flock 9
@@ -40,8 +42,10 @@ cargo build --profile "$profile" --locked
 cp "$CARGO_TARGET_DIR/$profile/newfm" newfm
 cp "$CARGO_TARGET_DIR/$profile/newfm-launch" newfm-launch
 if [[ $1 == smoke ]]; then
-  cargo build --release --locked --features ui-test
-  scripts/smoke "$CARGO_TARGET_DIR/$profile/newfm" || touch smoke-failed
+  # Give the isolated release fixture a real older binary with a distinct
+  # revision. Its replacement is the production build above, unchanged.
+  NEWFM_BUILD_REVISION=0000000000000000000000000000000000000000 cargo build --release --locked --features ui-test
+  scripts/smoke "$CARGO_TARGET_DIR/$profile/newfm" "$PWD/newfm" || touch smoke-failed
 fi
 REMOTE
 profile=release

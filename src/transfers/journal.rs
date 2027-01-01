@@ -94,7 +94,13 @@ pub(super) struct Journal {
     pub job: Job,
 }
 impl Journal {
-    pub fn create(id: &str, request: &Request) -> Result<Self> {
+    pub fn begin(
+        id: &str,
+        origin: Tool,
+        title: &str,
+        runtime: bool,
+        update: Option<crate::update::Release>,
+    ) -> Result<Self> {
         ensure!(valid(id), "Invalid job");
         let path = directory()?.join(format!("{id}.json"));
         let lock = lock_file(&path.with_extension("lock"), true)?;
@@ -104,13 +110,14 @@ impl Journal {
             _owner: lock,
             job: Job {
                 id: id.into(),
-                origin: request.origin,
-                title: clean(&request.title, 150),
-                runtime: request.runtime.is_some(),
+                origin,
+                title: clean(title, 150),
+                runtime,
+                update,
                 started: now(),
                 updated: now(),
                 state: State::Active,
-                stage: if request.runtime.is_some() {
+                stage: if runtime {
                     "Preparing runtime"
                 } else {
                     "Starting"
@@ -181,7 +188,7 @@ pub(crate) fn answer(id: &str, nonce: String, answer: Answer) -> Result<()> {
     write_json(&path.with_extension("reply"), &Reply { nonce, answer })
 }
 fn remove(path: &Path) {
-    for ext in ["json", "reply", "lock"] {
+    for ext in ["json", "reply", "lock", "cancel"] {
         let _ = fs::remove_file(path.with_extension(ext));
     }
 }
@@ -209,7 +216,12 @@ fn read_job(path: &Path, id: &str, now: u64) -> Option<Job> {
             }
             if job.state == State::Active {
                 job.state = State::Interrupted;
-                job.stage = "Worker stopped · Check the installed state before retrying".into();
+                job.stage = if job.update.is_some() {
+                    "Download interrupted · Retry in Settings"
+                } else {
+                    "Worker stopped · Check the installed state before retrying"
+                }
+                .into();
                 job.question = None;
                 job.percent = None;
                 job.rate = None;
@@ -278,6 +290,7 @@ mod tests {
             origin: Tool::Software,
             title: "Upgrade".into(),
             runtime: false,
+            update: None,
             started: 1,
             updated: 1,
             state: State::Active,

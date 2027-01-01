@@ -3,7 +3,7 @@ mod menu;
 mod table;
 use crate::units::{self, Action, Manager, Unit};
 use table::Field;
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Filter {
     #[default]
     All,
@@ -13,7 +13,7 @@ enum Filter {
 }
 // Scope is part of service identity. Names alone can refer to both a
 // per-user unit and a privileged system service on the same host.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Key {
     manager: Manager,
     name: String,
@@ -853,6 +853,7 @@ impl Browser {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Bookmark {
     selected: Option<Key>,
     filter: Filter,
@@ -872,13 +873,18 @@ impl ServicesView {
             && query == format!("scope:{} {}", manager.name().to_ascii_lowercase(), name)
     }
     pub(super) fn bookmark(&mut self) -> Bookmark {
+        let saved = self.saved();
+        self.trail.clear();
+        saved
+    }
+    pub(super) fn saved(&self) -> Bookmark {
         Bookmark {
             selected: self.selected.clone(),
             filter: self.filter,
             sort: self.sort,
             reverse: self.reverse,
             logs: self.logs,
-            trail: std::mem::take(&mut self.trail),
+            trail: self.trail.clone(),
         }
     }
 }

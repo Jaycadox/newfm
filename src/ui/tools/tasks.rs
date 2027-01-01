@@ -816,3 +816,50 @@ impl Browser {
         // Its deltas use this snapshot rather than lifetime averages.
     }
 }
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Resume {
+    page: View,
+    sort: Order,
+    reverse: bool,
+    group: Grouping,
+    selected: Option<Identity>,
+    specs: bool,
+    interval: u64,
+    core_grid: bool,
+}
+impl Monitor {
+    pub(super) fn saved(&self) -> Resume {
+        Resume {
+            page: self.page,
+            sort: self.sort,
+            reverse: self.reverse,
+            group: self.group,
+            selected: self.selected,
+            specs: self.specs,
+            interval: self.interval,
+            core_grid: self.core_grid,
+        }
+    }
+}
+impl Browser {
+    pub(super) fn resume_tasks(
+        &mut self,
+        pos: Resume,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.task_page(pos.page, w, cx);
+        let v = &mut self.tools.tasks;
+        v.group = pos.group;
+        v.sort = pos.sort;
+        v.reverse = pos.reverse;
+        v.interval = pos.interval.clamp(100, 60000);
+        v.core_grid = pos.core_grid;
+        v.specs = pos.specs;
+        v.wanted = pos.selected.map(|id| (id.pid, Some(id.start)));
+        self.set_tool_input(Tasks, text, w, cx);
+        self.task_filter(cx);
+    }
+}

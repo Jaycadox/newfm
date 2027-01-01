@@ -46,6 +46,7 @@ mod transfers;
 mod typefaces;
 mod ui;
 mod units;
+mod update;
 mod video;
 mod worker;
 mod xdnd;
@@ -89,6 +90,7 @@ struct Tab {
     id: u64,
     draft: Option<Entry>,
     created: Option<PathBuf>,
+    resuming: Option<Box<ui::updates::Position>>,
     folder_height: f32,
     folder_share: f32,
     git: Option<Arc<git::Repo>>,
@@ -129,6 +131,7 @@ impl Tab {
             path,
             draft: None,
             created: None,
+            resuming: None,
             grid,
             zoom: [1.; 2],
             folder_share: DEFAULT_FOLDER_SHARE,
@@ -284,6 +287,7 @@ struct Browser {
     doctor: Vec<doctor::Check>,
     doctor_task: Option<Task<()>>,
     prewarm: service::Panel,
+    updates: ui::updates::State,
     workspace: ui::workspace::Workspace,
     xdnd: Option<xdnd::Export>,
     window_drag: Option<Point<Pixels>>,
@@ -404,6 +408,9 @@ fn watch_dirs() -> (
 }
 impl Browser {
     fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.updates.switching {
+            return false;
+        }
         if self.code_guard(cx) {
             return false;
         }
@@ -431,7 +438,12 @@ impl Browser {
             }
         }
     }
-    fn new(launch: startup::Launch, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        launch: startup::Launch,
+        resume: Option<ui::updates::Session>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let startup::Launch {
             tool,
             mut settings,
@@ -651,6 +663,7 @@ impl Browser {
             doctor: vec![],
             doctor_task: None,
             prewarm: Default::default(),
+            updates: Default::default(),
             workspace: ui::workspace::Workspace::new(w),
             xdnd: None,
             window_drag: None,
@@ -729,7 +742,11 @@ impl Browser {
             serial: 0,
             watch,
         };
-        if standby::available() && !cfg!(feature = "ui-test") {
+        if resume.is_none()
+            && !update::handoff::restoring()
+            && standby::available()
+            && !cfg!(feature = "ui-test")
+        {
             cx.background_executor()
                 .spawn(async {
                     if let Err(e) = service::opened() {
@@ -747,6 +764,9 @@ impl Browser {
         sidebar.attach(&mut b, cx);
         b.watch_transfers(cx);
         b.refresh_steam(cx);
+        if let Some(snapshot) = resume {
+            snapshot.restore(&mut b, w, cx);
+        }
         for (i, scan) in scans.into_iter().enumerate() {
             b.load_access(Some(i), true, false, Some(scan), cx)
         }
@@ -944,6 +964,9 @@ impl Browser {
                     t.anchor = t.cursor.unwrap_or(0);
                     t.data = data.clone();
                     t.ids = ids;
+                    if let Some(position) = t.resuming.take() {
+                        position.apply(t);
+                    }
                     t.select_on_entry();
                     if !t.filter.is_empty() && t.cursor.is_none() && !t.ids.is_empty() {
                         t.pick(0, false, false)
@@ -1003,6 +1026,9 @@ impl Browser {
             && let Ok(result) = job.result.try_recv()
         {
             let result = result.map(|(data, mut ids)| {
+                if !filter.is_empty() {
+                    ids = project_view(pins.archives, &data, hidden, &filter, sort, reverse);
+                }
                 pins.arrange(&data, &mut ids);
                 (data, Arc::new(ids))
             });
@@ -1025,6 +1051,9 @@ impl Browser {
                     let _ = first.try_send((entries.clone(), project_visible(&entries)));
                 }
                 let (data, mut ids) = job.result.recv().await??;
+                if !filter.is_empty() {
+                    ids = project_view(pins.archives, &data, hidden, &filter, sort, reverse);
+                }
                 pins.arrange(&data, &mut ids);
                 return Ok((data, Arc::new(ids)));
             }
@@ -1290,15 +1319,72 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
+    // The AppImage path can be replaced while a window is open. Remember the
+    // original file before handing control to the UI. Native builds can rely
+    // on /proc/self/exe instead and do no extra disk I/O during startup.
+    if std::env::var_os("APPIMAGE").is_some() {
+        update::target();
+    }
+    if let Some(mode) = std::env::args_os().nth(1) {
+        if mode == "--version" || mode == "-V" {
+            println!(
+                "NewFM {} {}",
+                env!("CARGO_PKG_VERSION"),
+                env!("NEWFM_REVISION")
+            );
+            return;
+        }
+        if mode == "--install" || mode == "--newfm-install-worker" {
+            let result = if mode == "--install" {
+                update::handoff::run(&update::Action::Install, None, &[])
+            } else {
+                update::handoff::worker()
+            };
+            if let Err(e) = result {
+                eprintln!("NewFM: {e:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if mode == "--install-only" {
+            match update::install_only() {
+                Ok(path) => println!("Installed NewFM at {}", path.display()),
+                Err(e) => {
+                    eprintln!("NewFM: {e:#}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        if mode == "--check-for-updates" {
+            match update::check(update::Format::current()) {
+                Ok(Some(item)) => println!(
+                    "NewFM {} · {} · {} · Download in Settings",
+                    item.short(),
+                    item.format.name(),
+                    files::bytes(item.size)
+                ),
+                Ok(None) => println!("NewFM is up to date"),
+                Err(e) => {
+                    eprintln!("NewFM: {e:#}");
+                    std::process::exit(1)
+                }
+            }
+            return;
+        }
+        if mode == "--newfm-component" {
+            println!("NewFM application v1 {}", env!("NEWFM_REVISION"));
+            return;
+        }
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == meter_reader::ARG)
     {
         std::process::exit(if meter_reader::run().is_ok() { 0 } else { 1 });
     }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--newfm-transfer")
+    if let Some(mode) = std::env::args_os().nth(1)
+        && (mode == "--newfm-transfer" || mode == "--newfm-download")
     {
         let Some(id) = std::env::args_os()
             .nth(2)
@@ -1306,7 +1392,7 @@ fn main() {
         else {
             std::process::exit(2)
         };
-        std::process::exit(transfers::supervise(&id).unwrap_or(1));
+        std::process::exit(transfers::supervise(&id, mode == "--newfm-download").unwrap_or(1));
     }
     if std::env::args_os()
         .nth(1)
@@ -1369,14 +1455,50 @@ fn main() {
         return;
     }
     let start = Instant::now();
-    let request = activation::Request::current();
+    let resume = if update::handoff::restoring() {
+        match update::handoff::Resume::receive() {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("NewFM restart: {e:#}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    let session = if let Some(saved) = resume.as_ref().filter(|r| !r.data.is_empty()) {
+        match ui::updates::Session::decode(&saved.data) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                saved.incompatible();
+                eprintln!("NewFM workspace: {e:#}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    let request = if resume.is_some() {
+        activation::Request {
+            tool: None,
+            paths: session
+                .as_ref()
+                .map(|s| s.paths())
+                .unwrap_or_else(|| vec![files::home()]),
+        }
+    } else {
+        activation::Request::current()
+    };
     let standby = std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--prewarm" || arg == "--standby" || arg == "--managed-standby");
     if !standby::available() && standby {
         return;
     }
-    if !standby && activation::activate(std::path::Path::new("/proc/self/exe"), &request) {
+    if !standby
+        && resume.is_none()
+        && activation::activate(std::path::Path::new("/proc/self/exe"), &request)
+    {
         return;
     }
     let launch = (!standby).then(|| startup::Launch::start(request, false));
@@ -1401,14 +1523,19 @@ fn main() {
 
             let bounds = Bounds::centered(None, size(px(1220.), px(790.)), cx);
             let options = WindowOptions {
-                show: !standby,
+                show: !standby && resume.is_none(),
                 window_background: launch
                     .as_ref()
                     .map(|l| l.settings.effects.window())
                     .unwrap_or_default(),
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("newfm".into()),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(
+                    session
+                        .as_ref()
+                        .map(|s| s.bounds())
+                        .unwrap_or(WindowBounds::Windowed(bounds)),
+                ),
                 window_min_size: Some(size(px(520.), px(380.))),
                 ..Default::default()
             };
@@ -1440,7 +1567,10 @@ fn main() {
                 }
                 on_open(w, cx);
                 standby::rearm(launch.settings.fast_reopen);
-                let browser = cx.new(|cx| Browser::new(launch, w, cx));
+                let browser = cx.new(|cx| Browser::new(launch, session, w, cx));
+                if let Some(resume) = resume {
+                    ui::updates::reveal(resume, &browser, w);
+                }
                 let view = browser.downgrade();
                 w.on_window_should_close(cx, move |_, cx| {
                     view.update(cx, |s, cx| s.can_close(cx)).unwrap_or(true)

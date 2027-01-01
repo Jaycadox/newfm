@@ -22,16 +22,20 @@ jobs:
             pkg-config libglib2.0-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libssl-dev \
             build-essential nasm meson ninja-build python3-jinja2 libass-dev libdav1d-dev libopus-dev \
             libpipewire-0.3-dev libpulse-dev libasound2-dev libdrm-dev libvulkan-dev libva-dev libffmpeg-nvenc-dev \
-            libarchive-dev liblzma-dev zlib1g-dev patchelf squashfs-tools desktop-file-utils \
+            libarchive-dev liblzma-dev zlib1g-dev patchelf squashfs-tools zstd desktop-file-utils \
             fonts-inter fonts-dejavu-core fontconfig xdg-utils libglib2.0-bin \
             git coreutils util-linux mount udisks2 imagemagick libheif-plugin-libde265 \
             ffmpegthumbnailer ffmpeg poppler-utils libpoppler-glib-dev libmpv2
           pkg-config --modversion glib-2.0 gobject-2.0 gio-2.0
+      - name: Verify the README installer against local fixtures
+        run: packaging/check-command
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: appimage-dist
       - run: cargo build --locked --profile dist
+      - name: Package native binaries and checksum
+        run: packaging/native
       - name: Build local playback libraries and retain matching source packages
         run: |
           mkdir -p dist "$RUNNER_TEMP/media-sources"

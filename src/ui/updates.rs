@@ -1,0 +1,480 @@
+//! Manual actions only. Opening Settings inspects local installation and
+//! cached download state. Network work is always started by a click.
+use super::*;
+use crate::{
+    transfers::{self, Job},
+    update::{self, Action, Format, Release, Source},
+};
+mod session;
+pub(crate) use session::{Position, Session};
+pub(super) use session::{offset, scroll};
+
+#[derive(Default)]
+pub(crate) struct State {
+    source: Option<Source>,
+    offer: Option<Release>,
+    confirm_replace: bool,
+    verified: bool,
+    job: Option<Job>,
+    waiting: Option<String>,
+    busy: bool,
+    inspecting: bool,
+    pub(crate) switching: bool,
+    note: String,
+    error: bool,
+}
+impl State {
+    fn notice(&mut self, text: impl Into<String>) {
+        self.error = false;
+        self.note = text.into();
+    }
+    fn failed(&mut self, error: impl std::fmt::Display) {
+        self.busy = false;
+        self.switching = false;
+        self.error = true;
+        self.note = error.to_string();
+    }
+}
+impl Browser {
+    pub(crate) fn inspect_installation(&mut self, cx: &mut Context<Self>) {
+        if self.updates.inspecting || self.updates.busy {
+            return;
+        }
+        self.updates.inspecting = true;
+        self.updates.confirm_replace = false;
+        let job = cx.background_executor().spawn(async {
+            let source = Source::detect()?;
+            let ready = update::cached(source.format);
+            Ok::<_, anyhow::Error>((source, ready))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            let _ = view.update(cx, |s, cx| {
+                let u = &mut s.updates;
+                u.inspecting = false;
+                match result {
+                    Ok((source, ready)) => {
+                        u.source = Some(source);
+                        if !u.busy && u.job.is_none() && (u.offer.is_none() || u.verified) {
+                            u.verified = ready.is_some();
+                            if ready.is_some() || !u.error {
+                                u.offer = ready;
+                            }
+                        }
+                    }
+                    Err(e) => u.failed(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        let u = &mut self.updates;
+        if u.busy || u.job.is_some() {
+            return;
+        }
+        u.busy = true;
+        u.notice("Checking GitHub…");
+        let work = cx.background_executor().spawn(async {
+            let format = Format::current();
+            let release = update::check(format)?;
+            let ready = release.is_some() && release == update::cached(format);
+            Ok::<_, anyhow::Error>((release, ready))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |s, cx| {
+                let u = &mut s.updates;
+                u.busy = false;
+                match result {
+                    Ok((item, ready)) => {
+                        u.notice(if item.is_none() { "Up to date" } else { "" });
+                        u.offer = item;
+                        u.verified = ready;
+                    }
+                    Err(e) => u.failed(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn start_download(&mut self, cx: &mut Context<Self>) {
+        let u = &mut self.updates;
+        let Some(item) = u.offer.clone() else { return };
+        if u.busy || u.job.is_some() {
+            return;
+        }
+        u.busy = true;
+        u.notice("Connecting to GitHub…");
+        let work = cx.background_executor().spawn(async move {
+            let id = transfers::submit_update(&item)?;
+            Ok::<_, anyhow::Error>((id, transfers::list()?))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |s, cx| {
+                s.updates.busy = false;
+                match result {
+                    Ok((id, jobs)) => {
+                        s.updates.waiting = Some(id);
+                        s.observe_update_jobs(&jobs);
+                    }
+                    Err(e) => s.updates.failed(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    pub(super) fn observe_update_jobs(&mut self, jobs: &[Job]) {
+        let u = &mut self.updates;
+        if u.switching {
+            return;
+        }
+        let job = jobs.iter().find(|j| {
+            j.update
+                .as_ref()
+                .is_some_and(|r| r.for_this_copy() && r.format == Format::current())
+                && (j.active() || u.waiting.as_ref() == Some(&j.id))
+        });
+        let Some(j) = job else { return };
+        u.offer = j.update.clone();
+        u.verified = false;
+        if j.active() {
+            u.waiting = Some(j.id.clone());
+            u.job = Some(j.clone());
+            u.notice("");
+        } else {
+            u.waiting = None;
+            u.job = None;
+            u.busy = false;
+            match j.state {
+                transfers::State::Completed => {
+                    u.verified = true;
+                    u.notice("")
+                }
+                transfers::State::Cancelled => u.notice("Download cancelled"),
+                _ => u.failed(&j.stage),
+            }
+        }
+    }
+    pub(super) fn cancel_update(&mut self, id: String, cx: &mut Context<Self>) {
+        let work = cx
+            .background_executor()
+            .spawn(async move { update::cancel(&id) });
+        cx.spawn(async move |view, cx| {
+            if let Err(e) = work.await {
+                let _ = view.update(cx, |b, cx| {
+                    b.updates.failed(e);
+                    cx.notify()
+                });
+            }
+        })
+        .detach();
+    }
+    fn restart_install(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.updates.busy || self.updates.switching || self.updates.job.is_some() {
+            return;
+        }
+        let Some(ticket) = self.updates.source.as_ref().map(|s| s.ticket.clone()) else {
+            return;
+        };
+        let snapshot = match Session::capture(self, w, cx) {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.updates.failed(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.updates.confirm_replace = false;
+        self.motion.stop();
+        self.updates.switching = true;
+        self.updates.notice(if matches!(action, Action::Install) {
+            "Installing NewFM…"
+        } else {
+            "Applying update…"
+        });
+        let work = cx.background_executor().spawn(async move {
+            let bytes = serde_json::to_vec(&snapshot)?;
+            update::handoff::replace(&action, &ticket, &bytes)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |s, cx| match result {
+                Ok(()) => {
+                    standby::rearm(false);
+                    cx.quit();
+                }
+                Err(e) => {
+                    s.updates.failed(format!("{e:#}"));
+                    s.inspect_installation(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+
+    pub(super) fn install_overlay(&self, root: Div) -> Div {
+        if !self.updates.switching {
+            return root;
+        }
+        root.child(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(if palette().light {
+                    0xeeeeee47
+                } else {
+                    0x0505064c
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation()),
+        )
+    }
+
+    pub(super) fn update_controls(&self, cx: &Context<Self>) -> Div {
+        let u = &self.updates;
+        let source = u.source.as_ref();
+        let installed = source.is_some_and(|s| s.installed);
+        let format = source.map_or("NewFM", |s| s.format.name());
+        let busy = u.busy || u.switching || u.job.is_some();
+        let dim = busy || source.is_none();
+        let version = update::REVISION
+            .get(..8)
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+
+        let subtitle = if source.is_none() {
+            version.to_owned()
+        } else if installed {
+            format!("{format} · {version}")
+        } else {
+            format!("Portable · {format} · {version}")
+        };
+        let action = |id: &'static str, text: &'static str| {
+            button(id)
+                .w_auto()
+                .min_w(dp(96.))
+                .px_2()
+                .text_size(text_dp(12.))
+                .child(text)
+        };
+        let mut about = row()
+            .h(dp(38.))
+            .px_2()
+            .gap_2()
+            .child(icon("package-variant-closed", 16., palette().soft))
+            .child(marked("NewFM", &self.query, false))
+            .child(small(subtitle).flex_1().min_w_0());
+        if let Some(source) = source {
+            let tip = source.path.display().to_string();
+            if installed {
+                about = about.child(
+                    row()
+                        .id("newfm-location")
+                        .gap_1()
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                        })
+                        .child(icon("check", 14., self.accent()))
+                        .child(small("Installed")),
+                );
+            } else {
+                let other = source.registered.is_some();
+                let confirm = other && u.confirm_replace;
+                let label = if confirm {
+                    "Replace & restart"
+                } else if other {
+                    "Replace install…"
+                } else {
+                    "Install"
+                };
+                let install_tip = if let Some(path) = &source.registered {
+                    format!(
+                        "Another copy is installed at {}. Replace it with this build and reopen this workspace. Running windows stay open.",
+                        path.display()
+                    )
+                } else {
+                    "Copy NewFM to your account, add a desktop entry and reopen this workspace. The portable copy stays in place.".to_owned()
+                };
+                if confirm {
+                    about = about.child(
+                        button("cancel-replace")
+                            .w_auto()
+                            .px_2()
+                            .child("Cancel")
+                            .on_release(cx.listener(|s, _, _, cx| {
+                                s.updates.confirm_replace = false;
+                                cx.notify();
+                            })),
+                    );
+                }
+                about = about.child(
+                    action("install-newfm", label)
+                        .when(dim, |d| d.opacity(0.5))
+                        .when(confirm, |d| d.bg(self.tint()))
+                        .when(!dim, |d| {
+                            d.on_release(cx.listener(move |s, _, w, cx| {
+                                if other && !confirm {
+                                    s.updates.confirm_replace = true;
+                                    cx.notify();
+                                } else {
+                                    s.restart_install(Action::Install, w, cx)
+                                }
+                            }))
+                        })
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(install_tip.clone()).build(w, cx)
+                        }),
+                );
+            }
+        }
+        let mut line = row()
+            .relative()
+            .h(dp(38.))
+            .px_2()
+            .gap_2()
+            .child(icon("download", 16., palette().soft))
+            .child(marked("Updates", &self.query, false));
+        if let Some(job) = &u.job {
+            let id = job.id.clone();
+            let label = match &job.rate {
+                Some(speed) => format!("{} · {}", job.stage, speed),
+                None => job.stage.clone(),
+            };
+            line =
+                line.child(small(label).flex_1().min_w_0().truncate())
+                    .when_some(job.percent, |d, n| d.child(small(format!("{n}%"))))
+                    .child(action("cancel-newfm", "Cancel").on_release(
+                        cx.listener(move |s, _, _, cx| s.cancel_update(id.clone(), cx)),
+                    ));
+        } else if u.busy || u.switching {
+            line = line.child(small(u.note.clone()).flex_1());
+        } else if let Some(r) = &u.offer {
+            let apply = u.verified;
+            let can = source.is_some_and(|s| s.writable);
+            let details = if !can {
+                "Install a user copy to update".into()
+            } else if apply {
+                format!("{} · SHA-256 verified", r.short())
+            } else if !u.note.is_empty() && !u.error {
+                u.note.clone()
+            } else {
+                format!("{} · {}", r.short(), bytes(r.size))
+            };
+            let release = r.clone();
+            line = line.child(small(details).flex_1()).child(
+                button("check-newfm-again")
+                    .child(icon("refresh-cw", 14., palette().soft))
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Check for updates again")
+                            .build(w, cx)
+                    })
+                    .on_release(cx.listener(|s, _, _, cx| s.check_updates(cx))),
+            );
+            if can {
+                line = line.child(
+                    action(
+                        "download-newfm",
+                        if apply { "Apply & restart" } else { "Download" },
+                    )
+                    .bg(self.tint())
+                    .on_release(cx.listener(move |s, _, w, cx| {
+                        if apply {
+                            s.restart_install(Action::Apply(release.clone()), w, cx)
+                        } else {
+                            s.start_download(cx)
+                        }
+                    })),
+                );
+            }
+        } else {
+            line = line
+                .child(
+                    small(
+                        if u.error {
+                            ""
+                        } else if u.note.is_empty() {
+                            "Manual"
+                        } else {
+                            &u.note
+                        }
+                        .to_owned(),
+                    )
+                    .flex_1(),
+                )
+                .child(
+                    action("check-newfm", "Check for updates")
+                        .bg(self.tint())
+                        .when(dim, |d| d.opacity(0.5))
+                        .when(!dim, |d| {
+                            d.on_release(cx.listener(|s, _, _, cx| s.check_updates(cx)))
+                        }),
+                );
+        }
+        col()
+            .flex_shrink_0()
+            .child(about)
+            .child(
+                line.when_some(u.job.as_ref().and_then(|j| j.percent), |d, n| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(dp(32.))
+                            .right_2()
+                            .child(meter(n as f32 / 100., self.accent(), 3.)),
+                    )
+                }),
+            )
+            .when(u.error, |d| {
+                d.child(
+                    div()
+                        .pl(dp(32.))
+                        .pr_2()
+                        .pb_2()
+                        .text_size(text_dp(11.))
+                        .text_color(rgb(if palette().light { 0xb62020 } else { 0xff9585 }))
+                        .child(u.note.clone()),
+                )
+            })
+    }
+}
+
+pub(crate) fn reveal(resume: update::handoff::Resume, browser: &Entity<Browser>, w: &mut Window) {
+    let view = browser.downgrade();
+    w.on_next_frame(move |w, cx| {
+        let _ = view.update(cx, |b, cx| {
+            if !resume.data.is_empty() && !resume.installed {
+                b.updates.notice("Updated");
+            }
+            cx.notify();
+        });
+        w.activate_window();
+        w.refresh();
+        w.on_next_frame(move |_, cx| {
+            if !resume.ready() {
+                standby::rearm(false);
+                cx.quit();
+                return;
+            }
+            if standby::available() && !cfg!(feature = "ui-test") {
+                cx.background_executor()
+                    .spawn(async {
+                        if let Err(e) = service::opened() {
+                            eprintln!("NewFM background service: {e:#}")
+                        }
+                    })
+                    .detach();
+            }
+        });
+    });
+}

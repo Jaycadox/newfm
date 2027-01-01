@@ -27,7 +27,7 @@ mod fds;
 pub mod open_files;
 pub use connections::Socket;
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Page {
     #[default]
     Processes,

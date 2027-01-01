@@ -1,0 +1,123 @@
+# Launch a real, unprivileged desktop supervisor. The profile and all
+# executables belong to this test. Never talk to the host service manager.
+(
+set -euo pipefail
+fixture=$(mktemp -d "$PWD/two-copies.XXXXXXXX")
+export HOME="$fixture/Home" XDG_CONFIG_HOME="$fixture/config" XDG_CACHE_HOME="$fixture/cache"
+export XDG_DATA_HOME="$fixture/Local data" XDG_RUNTIME_DIR="$fixture/runtime"
+export WAYLAND_DISPLAY="$tmp/wayland-1" NEWFM_INDEX_ROOT=@home NEWFM_TIMING=1
+unset NEWFM_NO_STANDBY NEWFM_LAUNCHER APPDIR APPIMAGE
+mkdir -m700 -p "$HOME"/{Local,Installed} "$XDG_CONFIG_HOME/newfm" "$XDG_RUNTIME_DIR" "$fixture/portable" "$fixture/dev-tools"
+cp --reflink=auto "$(dirname "$production")"/{newfm,newfm-launch} "$fixture/portable/"
+local_app="$fixture/portable/newfm"
+launch="$fixture/portable/newfm-launch"
+installed="$XDG_DATA_HOME/newfm/application"
+bin="$HOME/.local/bin/newfm"
+plan="$XDG_CONFIG_HOME/newfm/prewarm.json"
+login="$XDG_CONFIG_HOME/autostart/newfm-prewarm.desktop"
+live="$XDG_RUNTIME_DIR/newfm-prewarm"
+echo '{"setup_dismissed":true,"system_index":false,"fast_reopen":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+printf '{"manager":"Desktop","mode":"Enabled","exe":"%s","last_open":%d}' "$launch" "$(date +%s)" >"$plan"
+log="$fixture/supervisor.log"
+supervisor=''
+# Record only processes launched by this fixture, including adopted windows.
+declare -a owned=()
+finish_coexist(){
+    for p in "$supervisor" "${owned[@]}"; do
+        if [[ "$p" =~ ^[0-9]+$ && $(readlink "/proc/$p/exe" || :) == "$fixture/"* ]]; then
+            kill "$p" 2>/dev/null || true
+        fi
+    done
+    wait || true
+    rm -rf -- "$fixture"
+}
+trap finish_coexist EXIT
+check_coexist(){
+    for _ in {1..150}; do if "$@"; then return 0; fi; sleep .05; done
+    cat "$log" "$plan" >&2
+    echo "Failed waiting for $*" >&2
+    exit 1
+}
+standbys(){ [[ $(grep -c 'standby ready' "$log" || :) -ge "$1" ]]; }
+exe_is(){ [[ /proc/$1/exe -ef $2 ]]; }
+same_owner(){
+    python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["exe"]==sys.argv[2]' "$plan" "$installed/newfm-launch"
+    grep -Fq "$installed/newfm-launch" "$login"
+}
+child(){
+    local p
+    for p in $(cat "/proc/$supervisor/task/$supervisor/children"); do
+        if [[ /proc/$p/exe -ef $1 && $p != ${first:-} ]]; then echo "$p"; return 0; fi
+    done
+    return 1
+}
+"$launch" --prewarm-service >"$log" 2>&1 &
+supervisor=$!
+check_coexist standbys 1
+old=$(child "$local_app")
+owned+=("$old")
+timeout 4s "$launch" "$HOME/Local"
+check_coexist standbys 2
+test -s "$login"
+"$launch" --install-only
+check_coexist exe_is "$supervisor" "$installed/newfm"
+check_coexist standbys 3
+same_owner
+first=$(child "$installed/newfm")
+owned+=("$first")
+timeout 4s "$bin" "$HOME/Installed" >"$fixture/first-installed.log" 2>&1
+check_coexist exe_is "$supervisor" "$installed/newfm"
+check_coexist standbys 4
+same_owner
+test /proc/"$old"/exe -ef "$local_app"
+test /proc/"$first"/exe -ef "$installed/newfm"
+parked=$(child "$installed/newfm")
+cp "$live/session.json" "$fixture/expected-session"
+cp "$login" "$fixture/expected-login"
+# An alternate PATH and even a rebuilt launcher must not replace the
+# installed binary, environment or the already-warm installed renderer.
+dev_path="$fixture/dev-tools:$PATH"
+PATH="$dev_path" "$launch" "$HOME/Local" >"$fixture/dev.log" 2>&1 &
+dev=$!
+owned+=("$dev")
+check_coexist grep -q 'first frame' "$fixture/dev.log"
+sleep .4
+same_owner
+cmp "$live/session.json" "$fixture/expected-session"
+cmp "$login" "$fixture/expected-login"
+test "$parked" = "$(child "$installed/newfm")"
+# Closing only the local window leaves its own temporary warm renderer.
+swaymsg "[pid=$dev] kill" >/dev/null
+wait "$dev"
+sleep .8
+timeout 4s env PATH="$dev_path" "$launch" "$HOME/Local"
+visible_local(){
+local_again=$(swaymsg -t get_tree -r | python3 -c 'import sys,json,os
+def walk(v):
+    if v.get("pid") and v["pid"] != int(sys.argv[1]) and os.path.realpath("/proc/%s/exe"%v["pid"]) == sys.argv[2]:
+        print(v["pid"])
+    for n in v["nodes"]+v.get("floating_nodes",[]):walk(n)
+walk(json.load(sys.stdin))' "$old" "$local_app")
+test -n "$local_again"
+}
+check_coexist visible_local
+owned+=("$local_again" "$parked")
+timeout 4s "$bin" "$HOME/Installed"
+check_coexist standbys 5
+# Replace the registered binaries and launch again. The supervisor keeps
+# its PID. Every existing browser (even an unlinked one) must survive.
+previous_inode=$(stat -Lc '%d:%i' "$installed/newfm")
+"$launch" --install-only
+test "$previous_inode" != "$(stat -Lc '%d:%i' "$installed/newfm")"
+check_coexist exe_is "$supervisor" "$installed/newfm"
+check_coexist standbys 6
+owned+=("$(child "$installed/newfm")")
+timeout 4s "$bin" "$HOME/Installed" >"$fixture/upgraded.log" 2>&1
+check_coexist exe_is "$supervisor" "$installed/newfm"
+check_coexist standbys 7
+same_owner
+test /proc/"$local_again"/exe -ef "$local_app"
+test /proc/"$old"/exe -ef "$local_app"
+for p in "$parked" "$first"; do test "$previous_inode" = "$(stat -Lc '%d:%i' "/proc/$p/exe")"; done
+echo "Installed and local windows, service ownership, renderer isolation and live upgrades passed"
+)

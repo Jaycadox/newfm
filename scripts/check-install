@@ -1,0 +1,94 @@
+# Run inside the smoke compositor. These copies, settings and desktop entries
+# live entirely below the disposable profile, including paths with spaces.
+(
+set -euo pipefail
+export HOME="$tmp/installer/User Home" XDG_DATA_HOME="$tmp/installer/x data" XDG_CONFIG_HOME="$tmp/installer/config"
+export XDG_CACHE_HOME="$tmp/installer/cache" XDG_RUNTIME_DIR="$tmp/installer/run" WAYLAND_DISPLAY="$tmp/wayland-1"
+export NEWFM_TIMING=1 NEWFM_NO_STANDBY=1 NEWFM_INDEX_ROOT=@home
+unset APPDIR APPIMAGE NEWFM_LAUNCHER
+mkdir -m700 -p "$HOME"/{First,Second} "$XDG_CONFIG_HOME/newfm" "$XDG_RUNTIME_DIR"
+printf 'hello\n' >"$HOME/First/just-one.md"
+printf 'other\n' >"$HOME/Second/other.txt"
+echo '{"setup_dismissed":true,"fast_reopen":false}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+bin="$HOME/.local/bin/newfm"
+appdir="$XDG_DATA_HOME/newfm/application"
+desktop="$XDG_DATA_HOME/applications/newfm.desktop"
+icon="$XDG_DATA_HOME/icons/hicolor/scalable/apps/newfm.svg"
+live_install(){
+    swaymsg -t get_tree -r | python3 -c 'import os,sys,json
+def visit(x):
+    if x.get("pid") and x.get("app_id")=="newfm":
+        yield x["pid"]
+    for n in x["nodes"]+x.get("floating_nodes",[]):yield from visit(n)
+ids=list(visit(json.load(sys.stdin)))
+if len(ids)!=1 or not os.path.samefile("/proc/%s/exe"%ids[0],sys.argv[1]):sys.exit(1)
+print(ids[0])' "$appdir/newfm"
+}
+wait_install(){
+    for _ in {1..120}; do
+        if replacement=$(live_install); then sleep .3; return 0; fi
+        sleep .06
+    done
+    cat install.log >&2
+    exit 1
+}
+stop_install(){
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    if [[ $replacement =~ ^[0-9]+$ && /proc/$replacement/exe -ef $appdir/newfm ]]; then
+        kill "$replacement" 2>/dev/null || true
+    fi
+}
+replacement='' pid=''
+trap stop_install EXIT
+"$app" "$HOME/First" "$HOME/Second" >install.log 2>&1 &
+pid=$!
+sleep 1
+wtype -k Shift_L -s 120 -M ctrl -k comma -m ctrl -s 200 -d 15 'install' -s 400
+grim install-options.png
+click_at 894 424
+grim install-work.png
+wait_install
+test "$pid" != "$replacement"
+wait "$pid"
+pid=''
+move_cursor 10 10
+sleep .2
+grim install-end.png
+test -x "$bin"
+test -f "$icon"
+test -f "$appdir/install-v1.json"
+desktop-file-validate "$desktop"
+cmp "$app" "$appdir/newfm"
+cmp "$(dirname "$app")/newfm-launch" "$appdir/newfm-launch"
+test "$("$app" --version)" = "$("$bin" --version)"
+# The settings filter should be restored and usable in the replacement.
+python3 - <<'PY'
+from PIL import Image,ImageChops
+a,b=[Image.open('install-'+name+'.png').convert('RGB') for name in ('options','end')]
+assert not ImageChops.difference(a.crop((408,366,570,390)),b.crop((408,366,570,390))).getbbox()
+PY
+wtype -k Shift_L -s 100 -k Escape -s 250
+grim install-session.png
+for pair in '330 First/just-one.md' '922 Second/other.txt'; do
+    read -r x path <<<"$pair"
+    click_at "$x" 78
+    wtype -k Shift_L -s 65 -M ctrl -M shift -k c -m shift -m ctrl -s 120
+    test "$(wl-paste -n)" = "$HOME/$path"
+done
+stop_install
+replacement=''
+# CLI --install launches an installed window even when its source is in a
+# throwaway directory. The command can return once the window is ready.
+timeout 10s "$app" --install
+wait_install
+stop_install
+replacement=''
+rm -- "$icon"
+"$bin" --install-only
+test -f "$icon"
+printf 'custom entry\n' >"$desktop"
+if "$app" --install-only; then exit 1; fi
+grep -qx 'custom entry' "$desktop"
+cmp "$app" "$appdir/newfm"
+echo 'Desktop validation, split session handoff, command-line install and conflict checks passed'
+)

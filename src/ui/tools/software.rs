@@ -980,3 +980,22 @@ impl Browser {
         }
     }
 }
+
+impl Store {
+    pub(super) fn saved_section(&self) -> Section {
+        self.section
+    }
+}
+impl Browser {
+    pub(super) fn resume_packages(
+        &mut self,
+        section: Section,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools.software.section = section;
+        self.set_tool_input(Software, text, w, cx);
+        self.filter_packages(cx);
+    }
+}

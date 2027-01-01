@@ -1,0 +1,166 @@
+# Exercise the manual UI and real detached workers against two builds with
+# different revision IDs. Only the old ui-test build has a fixture provider.
+(
+set -euo pipefail
+dir="$tmp/manual-update"
+export HOME="$dir/Person" XDG_DATA_HOME="$dir/Data" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache"
+export XDG_RUNTIME_DIR="$dir/runtime" WAYLAND_DISPLAY="$tmp/wayland-1" NEWFM_INDEX_ROOT=@home
+export NEWFM_NO_STANDBY=1 NEWFM_TEST_RELEASE="$dir/release" NEWFM_TIMING=1
+unset APPDIR APPIMAGE NEWFM_LAUNCHER
+mkdir -m700 -p "$HOME"/{First,Second} "$XDG_CONFIG_HOME/newfm" "$XDG_RUNTIME_DIR" "$NEWFM_TEST_RELEASE" "$dir/portable" "$dir/another"
+printf 'text\n' >"$HOME/First/file.rs"
+printf 'video\n' >"$HOME/Second/file.txt"
+echo '{"setup_dismissed":true,"fast_reopen":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+portable="$dir/portable/newfm"
+registered="$XDG_DATA_HOME/newfm/application/newfm"
+for copy in portable another; do cp --reflink=auto "$(dirname "$app")"/{newfm,newfm-launch} "$dir/$copy/"; done
+asset=NewFM-x86_64.tar.zst
+archive="$NEWFM_TEST_RELEASE/$asset"
+revision=$("$production" --version | awk '{print $3}')
+test "$revision" != "$("$app" --version | awk '{print $3}')"
+tar -C "$(dirname "$production")" --format=ustar -cf - newfm newfm-launch | zstd -q -1 -o "$archive"
+release_info(){
+    python3 - "$archive" "$1" <<'PY'
+import hashlib,json,pathlib,sys
+f=pathlib.Path(sys.argv[1])
+asset=dict(name=f.name,digest="sha256:"+hashlib.sha256(f.read_bytes()).hexdigest(),state="uploaded",size=f.stat().st_size)
+(f.parent/"preview.json").write_text(json.dumps(dict(tag_name="preview",draft=False,body="Built from "+sys.argv[2]+". Test fixture",assets=[asset])))
+PY
+}
+release_info "$revision"
+old_hash=$(sha256sum "$portable" | cut -f1 -d' ')
+verify_old(){
+    test "$(sha256sum "$1" | cut -f1 -d' ')" = "$old_hash"
+}
+pid='' next=''
+stop_window(){
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pid=''; fi
+    if [[ $next =~ ^[0-9]+$ && $(readlink "/proc/$next/exe" || :) == "$dir/"* ]]; then
+        kill "$next" 2>/dev/null || true
+    fi
+    next=''
+}
+trap stop_window EXIT
+open_settings(){
+    "$1" "$HOME/First" "$HOME/Second" >>update.log 2>&1 &
+    pid=$!
+    sleep .9
+    wtype -k Shift_L -s 110 -M ctrl -k comma -m ctrl -s 210 -d 8 'install' -s 400
+}
+updated_window(){
+    next=$(swaymsg -t get_tree -r | python3 -c 'import json,os,sys
+def windows(v):
+    if v.get("pid") and v.get("app_id")=="newfm":yield v["pid"]
+    for n in v["nodes"]+v.get("floating_nodes",[]):yield from windows(n)
+ids=list(windows(json.load(sys.stdin)))
+if len(ids)!=1 or ids[0]==int(sys.argv[1]) or not os.path.samefile("/proc/%s/exe"%ids[0],sys.argv[2]):sys.exit(1)
+print(ids[0])' "$pid" "$1")
+}
+until_success(){
+    for _ in {1..140};do if "$@" >/dev/null 2>&1; then return 0; fi; sleep .06; done
+    grim update-failure.png
+    cat update.log >&2
+    echo "Did not see $*" >&2
+    exit 1
+}
+check_ready(){ grep -qs '"ready":true' "$XDG_CACHE_HOME"/newfm/updates/*/*.json; }
+check_active(){ grep -qs '"state":"Active"' "$XDG_RUNTIME_DIR"/newfm-jobs-*/*.json; }
+check_cancelled(){ grep -qs '"state":"Cancelled"' "$XDG_RUNTIME_DIR"/newfm-jobs-*/*.json; }
+press_update(){ click_at 895 464; }
+finish_update(){
+    until_success updated_window "$1"
+    wait "$pid"
+    pid=''
+    cmp "$production" "$1"
+    cmp "$(dirname "$production")/newfm-launch" "$(dirname "$1")/newfm-launch"
+    test "$("$1" --version)" = "$("$production" --version)"
+    ! check_ready || exit 1
+    move_cursor 52 10
+    sleep .35
+    grim "update-$2.png"
+    stop_window
+}
+open_settings "$portable"
+test ! -d "$XDG_CACHE_HOME/newfm/updates"
+press_update
+sleep .25
+grim update-offer.png
+verify_old "$portable"
+press_update
+until_success check_active
+sleep .25
+grim update-progress.png
+press_update
+until_success check_cancelled
+sleep .35
+verify_old "$portable"
+grim update-cancelled.png
+# The worker, progress and a verified download survive the browser.
+press_update
+until_success check_active
+stop_window
+open_settings "$portable"
+until_success check_ready
+sleep .4
+grim update-verified.png
+verify_old "$portable"
+# A file changed after download must not be run.
+printf 'damage' | dd of="$(echo "$XDG_CACHE_HOME"/newfm/updates/*/*.part)" conv=notrunc status=none
+press_update
+sleep .8
+grim update-integrity.png
+kill -0 "$pid"
+verify_old "$portable"
+! check_ready || exit 1
+click_at 895 451
+until_success check_ready
+sleep .4
+# The identical second build must not see this offer or activate it.
+stop_window
+open_settings "$dir/another/newfm"
+grim update-second-copy.png
+press_update
+sleep .45
+verify_old "$dir/another/newfm"
+kill -0 "$pid"
+check_ready
+stop_window
+open_settings "$portable"
+press_update
+finish_update "$portable" portable
+# A valid download with an unexpected revision must fail the replacement
+# handshake. Both binaries and the existing window are restored in place.
+release_info 1111111111111111111111111111111111111111
+rejected="$dir/another/newfm"
+open_settings "$rejected"
+press_update
+sleep .25
+press_update
+until_success check_ready
+sleep .4
+inode=$(stat -Lc '%d:%i' "$rejected")
+press_update
+sleep 1.3
+grim update-rollback.png
+kill -0 "$pid"
+test "$inode" = "$(stat -Lc '%d:%i' "$rejected")"
+verify_old "$rejected"
+cmp "$(dirname "$app")/newfm-launch" "$dir/another/newfm-launch"
+stop_window
+! check_ready || exit 1
+release_info "$revision"
+# The same update on an installed copy replaces the registered pair.
+"$dir/another/newfm" --install-only
+open_settings "$HOME/.local/bin/newfm"
+press_update
+sleep .3
+press_update
+until_success check_ready
+sleep .4
+press_update
+finish_update "$registered" installed
+test "$("$HOME/.local/bin/newfm" --version)" = "$("$production" --version)"
+verify_old "$dir/another/newfm"
+desktop-file-validate "$XDG_DATA_HOME/applications/newfm.desktop"
+echo 'Cancellation, detached download, re-verification and separate portable and installed updates passed'
+)

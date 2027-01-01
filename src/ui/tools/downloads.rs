@@ -18,7 +18,7 @@ impl Downloads {
     pub(super) fn current(&self, k: Kind) -> Option<&Job> {
         self.jobs
             .iter()
-            .find(|job| job.active() && !job.runtime && job.origin == k)
+            .find(|job| job.active() && !job.runtime && job.update.is_none() && job.origin == k)
     }
     fn wake(&self) {
         if let Some(tx) = &self.refresh {
@@ -95,11 +95,13 @@ impl Browser {
             }
         }))
     }
-    fn downloads_changed(&mut self, jobs: Vec<Job>, cx: &mut Context<Self>) {
+    fn downloads_changed(&mut self, mut jobs: Vec<Job>, cx: &mut Context<Self>) {
+        jobs.retain(|j| j.update.as_ref().is_none_or(|r| r.for_this_copy()));
+        self.observe_update_jobs(&jobs);
         let state = &mut self.tools.downloads;
         let mut finished = vec![];
         for job in &jobs {
-            if job.active() || job.runtime {
+            if job.active() || job.runtime || job.update.is_some() {
                 continue;
             }
             let submitted = state.submitted.remove(&job.id);
@@ -305,6 +307,14 @@ impl Browser {
                                 .child(j.title.clone()),
                         )
                         .when_some(j.percent, |d, pct| d.child(small(format!("{pct}%"))))
+                        .when(j.active() && j.update.is_some(), |d| {
+                            let id = id.clone();
+                            d.child(
+                                glyph(("cancel-update", i), "x", "Cancel download").on_release(
+                                    cx.listener(move |s, _, _, cx| s.cancel_update(id.clone(), cx)),
+                                ),
+                            )
+                        })
                         .when(!j.active(), |d| {
                             d.child(glyph(("clear-job", i), "x", "Dismiss").on_activate(
                                 cx.listener(move |s, _, _, cx| {
@@ -403,6 +413,8 @@ fn symbol(j: &Job) -> &'static str {
         "alert"
     } else if j.state == State::Completed {
         "check"
+    } else if j.update.is_some() {
+        "download"
     } else if j.origin == Services {
         "server"
     } else if j.origin == Software && !j.stage.starts_with("Downloading") {

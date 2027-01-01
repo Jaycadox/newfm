@@ -1,0 +1,257 @@
+//! Prepare each file on the destination filesystem. Keep old inodes alive
+//! through the new window's first draw. No running executable is truncated.
+use super::*;
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Stamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    time: i64,
+    nanos: i64,
+    mode: u32,
+}
+fn identity(m: &fs::Metadata) -> Stamp {
+    Stamp {
+        dev: m.dev(),
+        ino: m.ino(),
+        size: m.len(),
+        time: m.mtime(),
+        nanos: m.mtime_nsec(),
+        mode: m.mode(),
+    }
+}
+pub(super) fn stamp(path: &Path) -> Result<Option<Stamp>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        (meta.is_file() || meta.is_symlink()) && meta.uid() == rustix::process::geteuid().as_raw(),
+        "Not a user-owned file · {}",
+        path.display()
+    );
+    Ok(Some(identity(&meta)))
+}
+/// Guard against an update made from a second window, an interrupted
+/// install, or another program appearing in the chosen location.
+fn unchanged(path: &Path, expected: Option<Stamp>) -> Result<()> {
+    ensure!(
+        stamp(path)? == expected,
+        "File changed or already exists · {}",
+        path.display()
+    );
+    Ok(())
+}
+fn rename(a: &Path, b: &Path, exchange: bool) -> Result<()> {
+    let flags = if exchange {
+        RenameFlags::EXCHANGE
+    } else {
+        RenameFlags::NOREPLACE
+    };
+    renameat_with(CWD, a, CWD, b, flags)
+        .with_context(|| format!("Could not safely replace {}", b.display()))
+}
+struct Change {
+    target: PathBuf,
+    previous: Option<Stamp>,
+    stage: tempfile::TempDir,
+    next: Option<Stamp>,
+    swapped: bool,
+}
+impl Change {
+    fn create(target: &Path, previous: Option<Stamp>) -> Result<Self> {
+        unchanged(target, previous)?;
+        let dir = target.parent().context("Missing install directory")?;
+        fs::create_dir_all(dir)?;
+        let stage = tempfile::Builder::new()
+            .prefix(".newfm-install-")
+            .tempdir_in(dir)
+            .with_context(|| format!("Cannot write to {}", dir.display()))?;
+        Ok(Self {
+            target: target.to_owned(),
+            previous,
+            stage,
+            next: None,
+            swapped: false,
+        })
+    }
+    fn temp(&self) -> PathBuf {
+        self.stage.path().join("payload")
+    }
+    fn switch(&mut self) -> Result<()> {
+        let from = self.temp();
+        unchanged(&self.target, self.previous)?;
+        unchanged(&from, self.next)?;
+        if self.next.is_some() {
+            rename(&from, &self.target, self.previous.is_some())?;
+        } else {
+            rename(&self.target, &from, false)?;
+        }
+        self.swapped = true;
+        // Check the exchanged inode as well. A concurrent change between
+        // stat and rename must be put back, never silently discarded.
+        unchanged(&from, self.previous)?;
+        unchanged(&self.target, self.next)?;
+        self.sync()
+    }
+    fn sync(&self) -> Result<()> {
+        File::open(self.stage.path())?.sync_all()?;
+        File::open(self.target.parent().unwrap())?.sync_all()?;
+        Ok(())
+    }
+    fn undo(&mut self) -> Result<()> {
+        if self.swapped {
+            unchanged(&self.target, self.next)?;
+            if self.previous.is_some() {
+                rename(&self.temp(), &self.target, self.next.is_some())?;
+            } else {
+                rename(&self.target, &self.temp(), false)?;
+            }
+            self.swapped = false;
+            self.sync()?;
+        }
+        Ok(())
+    }
+}
+#[derive(Default)]
+pub(super) struct Transaction {
+    changes: Vec<Change>,
+}
+impl Transaction {
+    pub fn copy(
+        &mut self,
+        target: &Path,
+        expected: Option<Stamp>,
+        mut data: impl Read,
+        bytes: u64,
+        mode: u32,
+    ) -> Result<PathBuf> {
+        ensure!(bytes > 0 && bytes <= MAX_ASSET, "Invalid component size");
+        let mut change = Change::create(target, expected)?;
+        let temp = change.temp();
+        let mut out = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)?;
+        let copied = io::copy(&mut data.by_ref().take(bytes + 1), &mut out)?;
+        ensure!(
+            copied == bytes,
+            "Incomplete component · {}",
+            target.display()
+        );
+        out.set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
+        out.sync_all()?;
+        change.next = Some(identity(&out.metadata()?));
+        self.changes.push(change);
+        Ok(temp)
+    }
+    pub fn bytes(&mut self, path: &Path, expected: Option<Stamp>, data: &[u8]) -> Result<()> {
+        self.copy(path, expected, data, data.len() as u64, 0o644)
+            .map(drop)
+    }
+    pub fn link(&mut self, path: &Path, expected: Option<Stamp>, target: &Path) -> Result<()> {
+        let mut change = Change::create(path, expected)?;
+        symlink(target, change.temp())?;
+        change.next = stamp(&change.temp())?;
+        self.changes.push(change);
+        Ok(())
+    }
+    pub fn remove(&mut self, path: &Path, expected: Stamp) -> Result<()> {
+        self.changes.push(Change::create(path, Some(expected))?);
+        Ok(())
+    }
+    pub fn activate(&mut self) -> Result<()> {
+        for change in &mut self.changes {
+            change.switch()?;
+        }
+        Ok(())
+    }
+    pub fn commit(mut self) {
+        for action in &mut self.changes {
+            action.swapped = false;
+        }
+    }
+    pub fn rollback(&mut self) -> Result<()> {
+        let mut kept = vec![];
+        for mut change in self.changes.drain(..).rev() {
+            if change.undo().is_err() {
+                kept.push(change.stage.keep().display().to_string());
+            }
+        }
+        ensure!(
+            kept.is_empty(),
+            "Could not restore every file. Backups remain in {}",
+            kept.join(", ")
+        );
+        Ok(())
+    }
+}
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        if let Err(e) = self.rollback() {
+            eprintln!("NewFM: {e:#}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn handoff_failure_restores_files_and_links_and_keeps_running_inode() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("app");
+        let obsolete = dir.path().join("old");
+        let link = dir.path().join("command");
+        fs::write(&exe, "old binary")?;
+        fs::write(&obsolete, "guard")?;
+        let mut open = File::open(&exe)?;
+        for apply in [false, true] {
+            let mut tx = Transaction::default();
+            tx.bytes(&exe, stamp(&exe)?, b"replacement")?;
+            tx.link(&link, None, &exe)?;
+            tx.remove(&obsolete, stamp(&obsolete)?.unwrap())?;
+            tx.activate()?;
+            assert_eq!(fs::read(&link)?, b"replacement");
+            assert!(!obsolete.exists());
+            if apply {
+                tx.commit()
+            } else {
+                drop(tx);
+                assert_eq!(fs::read(&exe)?, b"old binary");
+                assert!(fs::symlink_metadata(&link).is_err());
+                assert_eq!(fs::read(&obsolete)?, b"guard");
+            }
+        }
+        let mut data = String::new();
+        open.read_to_string(&mut data)?;
+        assert_eq!(data, "old binary");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        Ok(())
+    }
+    #[test]
+    fn changes_during_staging_abort_and_restore_previous_operations() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        fs::write(&a, b"old")?;
+        let mut tx = Transaction::default();
+        tx.bytes(&a, stamp(&a)?, b"new")?;
+        tx.bytes(&b, None, b"proposed")?;
+        fs::write(&b, b"mine")?;
+        assert!(tx.activate().is_err());
+        drop(tx);
+        assert_eq!(fs::read(a)?, b"old");
+        assert_eq!(fs::read(b)?, b"mine");
+        Ok(())
+    }
+}

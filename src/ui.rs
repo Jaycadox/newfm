@@ -19,6 +19,7 @@ pub(crate) mod property_panel;
 mod setup;
 mod specimen;
 pub(crate) mod tools;
+pub(crate) mod updates;
 pub(crate) mod workspace;
 use super::*;
 use crate::layout::Item;
@@ -2860,7 +2861,8 @@ impl Render for Browser {
             root = root.child(self.overlay(a, w, cx))
         }
         let root = self.code_prompt(root, w, cx);
-        self.with_prompts(chrome::decorate(drag::platform(root, w, cx), w, cx), cx)
+        let root = self.with_prompts(chrome::decorate(drag::platform(root, w, cx), w, cx), cx);
+        self.install_overlay(root)
     }
 }
 fn key_label(a: Cmd) -> String {
@@ -3033,7 +3035,14 @@ impl Browser {
         let mut body = col()
             .flex_shrink_0()
             .child(line)
-            .child(small("Pauses after 7 days unused.").pl(dp(32.)).pb_2());
+            .child(if let Some(path) = &p.other_copy {
+                let tip = format!("{} owns the login service. This copy warms separately for three minutes. Disabling the service applies to the whole account.", path.display());
+                div().id("prewarm-owner").pl(dp(32.)).pb_2()
+                    .tooltip(move |w,cx| gpui::component::tooltip::Tooltip::new(tip.clone()).build(w,cx))
+                    .child(small("Shared with the installed copy · Pauses after 7 days unused.")).into_any_element()
+            } else {
+                small("Pauses after 7 days unused.").pl(dp(32.)).pb_2().into_any_element()
+            });
         use service::meter::Status;
         if p.power != Status::Unavailable {
             let granted = p.power.granted();
@@ -3659,6 +3668,9 @@ impl Browser {
                 .contains(&query)
         {
             startup.add(self.service_controls(cx));
+        }
+        if "install installation portable newfm native appimage user application desktop integration check for updates github version download apply update restart".contains(&query){
+            support.add(self.update_controls(cx));
         }
         if "quick setup checklist first launch getting started places onboarding".contains(&query) {
             support.add(self.setup_setting(cx));

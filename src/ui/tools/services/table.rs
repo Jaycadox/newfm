@@ -1,7 +1,7 @@
 use super::*;
 use std::cmp::Ordering;
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Field {
     #[default]
     Name,

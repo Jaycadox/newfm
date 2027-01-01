@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use std::{
     cmp::Reverse, collections::BinaryHeap, ffi::OsStr, os::unix::ffi::OsStrExt, sync::OnceLock,
 };
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Sort {
     #[default]
     Relevance,
@@ -51,7 +51,7 @@ impl Results {
         self.ids.iter().position(|&i| i == id)
     }
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Query {
     pub text: String,
     pub parent: usize,

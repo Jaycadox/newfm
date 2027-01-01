@@ -45,6 +45,13 @@ fn main() -> std::io::Result<()> {
     {
         return meter_reader::run();
     }
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--newfm-component")
+    {
+        println!("NewFM launcher v1 {}", env!("NEWFM_REVISION"));
+        return Ok(());
+    }
     let exe = env::current_exe()?.with_file_name("newfm");
     if prefer_integrated() {
         // SAFETY: this launcher is single-threaded until exec.

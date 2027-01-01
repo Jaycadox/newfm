@@ -2,7 +2,7 @@
 use crate::ui::appearance::units;
 pub const PLACES_WIDTH: f32 = 196.;
 pub const RAIL_WIDTH: f32 = 32.;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Item {
     Files(usize),
     Shell(usize),
@@ -108,7 +108,7 @@ impl Rect {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Node {
     Tabs(Vec<Item>, Item, bool),
     Split {

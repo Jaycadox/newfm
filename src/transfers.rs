@@ -34,6 +34,8 @@ pub(crate) struct Job {
     pub origin: Tool,
     pub title: String,
     pub runtime: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<crate::update::Release>,
     pub started: u64,
     pub updated: u64,
     pub state: State,
@@ -101,17 +103,23 @@ pub(crate) fn submit(
     plan: Plan,
     runtime: Option<Console>,
 ) -> Result<(String, Link)> {
-    let id = journal::nonce()?;
     let data = serde_json::to_vec(&Request {
         origin,
         title,
         plan,
         runtime,
     })?;
+    send_request("--newfm-transfer", &data)
+}
+pub(crate) fn submit_update(release: &crate::update::Release) -> Result<String> {
+    ensure!(release.for_this_copy(), "Invalid release for this copy");
+    Ok(send_request("--newfm-download", &serde_json::to_vec(release)?)?.0)
+}
+fn send_request(mode: &str, data: &[u8]) -> Result<(String, Link)> {
+    let id = journal::nonce()?;
     ensure!(data.len() <= LIMIT, "Installer request too large");
     let (mut local, remote) = UnixStream::pair()?;
-    let mut worker =
-        crate::worker::spawn("--newfm-transfer", &id, Stdio::from(OwnedFd::from(remote)))?;
+    let mut worker = crate::worker::spawn(mode, &id, Stdio::from(OwnedFd::from(remote)))?;
     std::thread::Builder::new()
         .name("transfer-wait".into())
         .spawn(move || {
@@ -120,7 +128,7 @@ pub(crate) fn submit(
     let timeout = Some(Duration::from_secs(10));
     local.set_write_timeout(timeout)?;
     local.set_read_timeout(timeout)?;
-    send_packet(&mut local, &data)?;
+    send_packet(&mut local, data)?;
     let mut ack = [0];
     local
         .read_exact(&mut ack)
@@ -129,13 +137,47 @@ pub(crate) fn submit(
     local.set_read_timeout(None)?;
     Ok((id, Link(local)))
 }
-pub(crate) fn supervise(id: &str) -> Result<i32> {
+pub(crate) fn supervise(id: &str, updating: bool) -> Result<i32> {
     ensure!(journal::valid(id));
     let mut socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     let peer = rustix::net::sockopt::socket_peercred(&socket)?;
     ensure!(peer.uid == rustix::process::geteuid());
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let request: Request = serde_json::from_slice(&packet(&mut socket)?)?;
+    let data = packet(&mut socket)?;
+    if updating {
+        let release: crate::update::Release = serde_json::from_slice(&data)?;
+        ensure!(release.for_this_copy(), "Invalid release for this copy");
+        let mut journal = journal::Journal::begin(
+            id,
+            Tool::Software,
+            "NewFM update",
+            false,
+            Some(release.clone()),
+        )?;
+        let _ = socket.write_all(&[1]);
+        drop(socket);
+        let result = crate::update::download(&release, id, |stage, percent, rate| {
+            journal.job.stage = stage;
+            journal.job.percent = percent;
+            journal.job.rate = rate;
+            journal.publish()
+        });
+        return Ok(match result {
+            Ok(true) => {
+                journal.finish(State::Completed, "Verified · Apply in Settings");
+                0
+            }
+            Ok(false) => {
+                journal.finish(State::Cancelled, "Download cancelled");
+                0
+            }
+            Err(e) => {
+                journal.finish(State::Failed, &clean(&format!("{e:#}"), 260));
+                1
+            }
+        });
+    }
+    let request: Request = serde_json::from_slice(&data)?;
     ensure!(matches!(
         request.origin,
         Tool::Software | Tool::Services | Tool::Windows
@@ -144,7 +186,13 @@ pub(crate) fn supervise(id: &str) -> Result<i32> {
     ensure!(request.runtime.is_none() || request.origin == Tool::Windows);
     socket.set_read_timeout(None)?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut journal = journal::Journal::create(id, &request)?;
+    let mut journal = journal::Journal::begin(
+        id,
+        request.origin,
+        &request.title,
+        request.runtime.is_some(),
+        None,
+    )?;
     // A lost UI after submission never cancels a confirmed transaction.
     let _ = socket.write_all(&[1]);
     let result = process::run(request, &mut journal, &mut socket);

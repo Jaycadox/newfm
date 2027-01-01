@@ -29,6 +29,13 @@ pub(crate) fn spawn(
         .stdin(input)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    independent(&mut cmd);
+    Ok(cmd.spawn()?)
+}
+
+/// Do not let a one-line installer, terminal, or another launcher's session
+/// keep a running window tied to its terminal or inherited descriptors.
+pub(crate) fn independent(cmd: &mut Command) {
     // SAFETY: only async-signal-safe syscalls between fork and exec. Keep
     // Rust's exec failure pipe operational until exec closes it.
     unsafe {
@@ -45,5 +52,4 @@ pub(crate) fn spawn(
             Ok(())
         });
     }
-    Ok(cmd.spawn()?)
 }

@@ -2,6 +2,24 @@
 
 A native Linux file manager built with Rust, GPUI Fast and GPUI Kit. The interface supports tiled and detached panels on Wayland and X11.
 
+## Install for your account
+
+On x86-64 Linux, run this from your desktop session. It downloads the latest [GitHub preview](https://github.com/Jaycadox/newfm/releases/tag/preview), verifies the AppImage against its published SHA-256, installs it and opens NewFM. It needs Bash, curl and coreutils. No sudo is required.
+
+```sh
+bash -c 'set -euo pipefail; d=$(mktemp -d "$HOME/.newfm.XXXXXXXX"); clean(){ rm -rf -- "$d"; }; trap clean EXIT; cd "$d"; n=NewFM-x86_64.AppImage; u=https://github.com/Jaycadox/newfm/releases/download/preview/$n; curl -q -fL --fail-early --proto "=https" --retry 3 --progress-bar -O "$u.sha256" -O "$u"; read -r hash file < "$n.sha256"; [[ $file == "$n" && $hash =~ ^[a-f0-9]{64}$ ]]; printf "%s  %s\n" "$hash" "$n" | sha256sum -c -; chmod 700 "$n"; "./$n" --install'
+```
+
+Already running a portable build? Open **Settings** with **Ctrl+,**, search for **install** and choose **Install**. NewFM copies your AppImage or native binaries to `$XDG_DATA_HOME/newfm/application` (normally `~/.local/share/newfm/application`), adds `~/.local/bin/newfm`, an application menu entry and an icon, then reopens your workspace. Your portable copy stays where it was. Use `--install-only` for the same installation without opening a window.
+
+### Manual updates
+
+In **Settings → Updates**, choose **Check for updates**, **Download**, then **Apply & restart**. NewFM checks GitHub only on request. Download progress also appears in **Downloads & activity**. You can close the window during a download or cancel it. NewFM verifies GitHub’s SHA-256 on completion and again before installing. This checks file integrity and relies on GitHub for the published digest.
+
+Updates keep the same format. Portable builds update in place, and the installed copy updates in its own directory. Use your package manager for a system-owned executable. Each copy has its own update queue. To update the installed copy while developing, open it from the application menu or run `~/.local/bin/newfm`. Launch your checkout with `./newfm`.
+
+The current window stays dimmed until the replacement opens. NewFM transfers the workspace directly over a local socket and rolls back if the replacement fails to open. Finish active file operations and edits, leave open archives and close terminal sessions before restarting. Other windows and detached downloads keep running.
+
 ## Try the AppImage
 
 Download [NewFM-x86_64.AppImage](https://github.com/Jaycadox/newfm/releases/download/preview/NewFM-x86_64.AppImage) from the [rolling preview](https://github.com/Jaycadox/newfm/releases/tag/preview). In the download directory, run
@@ -12,6 +30,8 @@ chmod +x NewFM-x86_64.AppImage
 ```
 
 On systems without FUSE, run `./NewFM-x86_64.AppImage --appimage-extract-and-run`. The build targets x86-64 Linux with glibc 2.39 or newer (Ubuntu 24.04 or equivalent). It includes Inter and DejaVu fonts, Git, the preview and playback tools, GIO, xdg-open and storage utilities. Your desktop provides the graphics driver, default applications, shell, terminal and services such as UDisks and GVfs.
+
+For a smaller native download, use [NewFM-x86_64.tar.zst](https://github.com/Jaycadox/newfm/releases/download/preview/NewFM-x86_64.tar.zst) and its matching checksum. Keep both binaries together and start `newfm-launch`. This build uses the libraries and utilities on your system. Run `newfm --version` to see the build revision or `newfm --check-for-updates` to check without downloading.
 
 Each push produces an [Actions artifact](https://github.com/Jaycadox/newfm/actions/workflows/appimage.yml). Successful main builds update the preview. Download the matching checksum alongside the AppImage and run `sha256sum -c NewFM-x86_64.AppImage.sha256` to verify it.
 
@@ -188,7 +208,7 @@ Choose **Settings → Background service → Enable** to prepare the first windo
 
 After seven days without opening a window the service disables itself. The next normal launch restores it. Logging in and preparing an offscreen renderer do not reset this timer. The service uses memory and can keep a discrete GPU awake.
 
-NewFM selects a systemd user unit, OpenRC user service or private runit supervisor, with XDG desktop autostart as a fallback. OpenRC needs user-mode support. The runit and desktop options need a session that processes XDG autostart entries. NewFM keeps the subscription in `$XDG_CONFIG_HOME/newfm/prewarm.json` and writes session launch data under `$XDG_RUNTIME_DIR/newfm-prewarm`. The login target follows the last native executable or AppImage you open. AppImage mounts are temporary, so the service records the outer package path. Replacing a version can require one fresh launch.
+NewFM selects a systemd user unit, OpenRC user service or private runit supervisor, with XDG desktop autostart as a fallback. OpenRC needs user-mode support. The runit and desktop options need a session that processes XDG autostart entries. NewFM keeps the subscription in `$XDG_CONFIG_HOME/newfm/prewarm.json` and writes session launch data under `$XDG_RUNTIME_DIR/newfm-prewarm`. The installed copy owns the login service. Running a local build alongside it keeps the same login command, display and GPU settings. The local build can keep a separate renderer for three minutes. Both share your preferences and file index. Without an installation, the service follows the portable build you open and records the outer AppImage path. A replacement switches the service to the new binaries while existing windows stay open.
 
 For manual session prewarming, run `./newfm --prewarm`. Set `NEWFM_NO_STANDBY=1` for a standalone launch without renderer handoff.
 

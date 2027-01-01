@@ -16,7 +16,9 @@ mod plans;
 mod updates;
 pub use catalog::{details, load};
 pub use plans::{action_plan, local_backend, local_plan, review_plan};
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default, Hash)]
+#[derive(
+    Debug, PartialEq, Eq, Clone, Copy, Default, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Source {
     #[default]
     Pacman,
@@ -261,7 +263,7 @@ pub struct Inventory {
     pub cards: appstream::Matches,
     pub note: String,
 }
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Section {
     #[default]
     All,

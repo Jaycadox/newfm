@@ -1222,6 +1222,7 @@ impl Browser {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Bookmark {
     scope: PathBuf,
     query: Query,
@@ -1233,6 +1234,13 @@ impl Report {
     }
     pub(super) fn at_scope(&self, path: &std::path::Path) -> bool {
         self.scope() == path
+    }
+    pub(super) fn saved(&self) -> Bookmark {
+        Bookmark {
+            scope: self.scope(),
+            query: self.q.clone(),
+            expanded: self.expanded.clone(),
+        }
     }
     pub(super) fn bookmark(&mut self) -> Bookmark {
         Bookmark {

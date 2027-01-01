@@ -8,7 +8,9 @@ use rustix::process::{self, Pid, PidfdFlags, Signal};
 pub use services::Service;
 use std::{cmp::Ordering, collections::HashSet, os::unix::fs::MetadataExt};
 pub use threads::Threads;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub struct Identity {
     pub pid: u32,
     pub start: u64,
@@ -204,7 +206,7 @@ pub fn scan(
     result
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ProcessOrder {
     Name,
     Pid,
@@ -289,7 +291,7 @@ impl Row {
         }
     }
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Grouping {
     #[default]
     Flat,

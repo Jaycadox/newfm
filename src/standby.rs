@@ -54,14 +54,17 @@ pub fn rearm(enabled: bool) {
 }
 
 pub fn prepare() {
-    if !REARM.load(std::sync::atomic::Ordering::Relaxed)
-        || cfg!(feature = "ui-test")
-        || !available()
-        || service::active()
-    {
+    if cfg!(feature = "ui-test") || !available() {
+        return;
+    }
+    let subscribed = service::active();
+    if !subscribed && !REARM.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     if let Ok(exe) = service::executable() {
+        if subscribed && service::serves(&exe) {
+            return;
+        }
         let _ = service::host_command(&exe)
             .arg(if persistent() {
                 "--prewarm"
@@ -258,7 +261,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
                 return;
             };
             let _ = handle.update(cx, |_, w, cx| {
-                let browser = cx.new(|cx| Browser::new(launch, w, cx));
+                let browser = cx.new(|cx| Browser::new(launch, None, w, cx));
                 if env::var_os("NEWFM_TIMING").is_some() {
                     let b = browser.read(cx);
                     let ready = b.panes.iter().all(|p| !p.tab().loading);

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Run the exact README command with local assets, including failure paths.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+line=$(grep -m1 '^bash -c .*NewFM-x86_64.AppImage' README.md)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME="$tmp/Home Dir" XDG_CACHE_HOME="$tmp/cache" XDG_RUNTIME_DIR="$tmp/runtime"
+export XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/share" NEWFM_INDEX_ROOT=@home
+mkdir -p "$HOME" "$tmp/bin" "$XDG_RUNTIME_DIR"
+export PATH="$tmp/bin:$PATH"
+cat > "$tmp/bin/curl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+n=NewFM-x86_64.AppImage
+root=https://github.com/Jaycadox/newfm/releases/download/preview
+[[ "$*" == *"-O $root/$n.sha256 -O $root/$n" ]]
+cat >"$n" <<'APP'
+#!/bin/sh
+test "$1" = --install || exit 2
+touch "$HOME/launched"
+APP
+sha256sum "$n" > "$n.sha256"
+case "$scenario" in
+    bad) echo "unexpected" >> "$n";;
+    name) cp "$n" other; sha256sum other > "$n.sha256";;
+    fail) exit 22;;
+esac
+SH
+chmod 700 "$tmp/bin/curl"
+for scenario in bad name fail; do
+    export scenario
+    if bash -c "$line" >/dev/null 2>&1; then exit 1; fi
+    test ! -e "$HOME/launched"
+done
+export scenario=good
+bash -c "$line"
+test -f "$HOME/launched"
+if compgen -G "$HOME/.newfm.*" >/dev/null; then exit 1; fi
+echo 'README installer verified'

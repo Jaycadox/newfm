@@ -853,6 +853,7 @@ impl Browser {
             self.refresh_doctor(cx);
         }
         if a == Settings {
+            self.inspect_installation(cx);
             self.watch_index_size(cx);
         }
         if a == Settings && standby::available() {
@@ -1772,6 +1773,11 @@ impl Browser {
         cx.notify()
     }
     pub fn key(&mut self, e: &KeystrokeEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.updates.switching {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;

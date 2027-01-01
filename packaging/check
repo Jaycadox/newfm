@@ -3,6 +3,18 @@ set -euo pipefail
 cd "$2"
 "$1" --appimage-extract-and-run --syntax-licenses > notices
 test -s notices
+# Test the same installation on a runner without a fuse mount. Isolate the
+# profile, verify the outer AppImage and leave the host desktop untouched.
+(
+    export HOME="$PWD/test home" XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/test data"
+    export XDG_RUNTIME_DIR="$PWD/runtime" XDG_CACHE_HOME="$PWD/cache" NEWFM_INDEX_ROOT=@home NEWFM_NO_STANDBY=1
+    mkdir -m700 -p "$HOME" "$XDG_RUNTIME_DIR"
+    "$1" --appimage-extract-and-run --install-only
+    cmp "$1" "$HOME/.local/bin/newfm"
+    desktop-file-validate "$XDG_DATA_HOME/applications/newfm.desktop"
+    test -f "$XDG_DATA_HOME/icons/hicolor/scalable/apps/newfm.svg"
+    test "$("$HOME/.local/bin/newfm" --appimage-extract-and-run --version)" = "$("$1" --appimage-extract-and-run --version)"
+)
 "$1" --appimage-extract >/dev/null
 root=$PWD/squashfs-root/usr
 export FONTCONFIG_FILE="$root/share/fonts.conf"

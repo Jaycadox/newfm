@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 pub struct Workspace {
     pub main: WindowId,
-    roots: HashMap<WindowId, Node>,
+    pub(super) roots: HashMap<WindowId, Node>,
     groups: HashMap<WindowId, Vec<Group>>,
     strips: HashMap<WindowId, Vec<ScrollHandle>>,
     moving: Option<(Item, Point<Pixels>, bool)>,
@@ -20,7 +20,7 @@ pub struct Workspace {
     last_shell: Option<usize>,
     places_strip: ScrollHandle,
     preview_strip: ScrollHandle,
-    places_folded: bool,
+    pub(super) places_folded: bool,
 }
 impl Workspace {
     pub fn new(w: &Window) -> Self {

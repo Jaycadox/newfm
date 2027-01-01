@@ -6,6 +6,8 @@ mod boot;
 mod downloads;
 mod export;
 mod navigation;
+mod resume;
+pub(super) use resume::SavedTool;
 mod picker;
 use navigation::Link;
 mod search;

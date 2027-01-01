@@ -1,0 +1,275 @@
+//! Manual updates for the NewFM rolling release. GitHub publishes the
+//! commit and each asset's SHA-256. Never accept a path, program, command
+//! or download URL from a release, settings file or saved job.
+mod download;
+pub mod handoff;
+mod install;
+mod transaction;
+pub(crate) use install::{Action, Source, Ticket, registered_command, same};
+pub fn install_only() -> Result<PathBuf> {
+    let mut files = install::stage(&Action::Install, None)?;
+    let program = files.executable.clone();
+    files.activate()?;
+    files.commit();
+    Ok(program)
+}
+pub(crate) use download::{cached, cancel, download, verified};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub const REVISION: &str = env!("NEWFM_REVISION");
+pub const MAX_ASSET: u64 = 512 << 20;
+
+/// Keep updates local to the executable the user actually checked. AppImage
+/// mount names are ephemeral, so use the outer file. Rebuilding a checkout
+/// or replacing a file invalidates any old windows' cached offers.
+fn identity(path: &Path) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(path)?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(path.as_os_str().as_encoded_bytes());
+    hash.update(&m.dev().to_le_bytes());
+    hash.update(&m.ino().to_le_bytes());
+    hash.update(&m.len().to_le_bytes());
+    hash.update(&m.mtime().to_le_bytes());
+    hash.update(&m.mtime_nsec().to_le_bytes());
+    hash.update(REVISION.as_bytes());
+    Ok(hash.finalize().to_hex()[..32].to_owned())
+}
+pub(crate) fn target() -> &'static str {
+    static TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TARGET.get_or_init(|| {
+        let path = crate::activation::image_file()
+            .and_then(|p| p.canonicalize().ok())
+            .or_else(|| std::env::current_exe().ok());
+        path.and_then(|p| identity(&p).ok()).unwrap_or_default()
+    })
+}
+
+const API: &str = "https://api.github.com/repos/Jaycadox/newfm";
+const ASSETS: &str = "https://github.com/Jaycadox/newfm/releases/download/preview";
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Format {
+    Native,
+    AppImage,
+}
+impl Format {
+    fn asset(self) -> &'static str {
+        match self {
+            Self::Native => "NewFM-x86_64.tar.zst",
+            Self::AppImage => "NewFM-x86_64.AppImage",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Native => "Native",
+            Self::AppImage => "AppImage",
+        }
+    }
+    pub fn current() -> Self {
+        if crate::activation::image_file().is_some() {
+            Self::AppImage
+        } else {
+            Self::Native
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Release {
+    pub format: Format,
+    pub revision: String,
+    pub size: u64,
+    sha256: String,
+    target: String,
+}
+fn hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+impl Release {
+    pub fn valid(&self) -> bool {
+        hex(&self.revision, 40)
+            && hex(&self.sha256, 64)
+            && hex(&self.target, 32)
+            && (1..=MAX_ASSET).contains(&self.size)
+    }
+    pub fn for_this_copy(&self) -> bool {
+        self.valid() && self.target == target()
+    }
+    pub fn short(&self) -> &str {
+        self.revision.get(..8).unwrap_or("unknown")
+    }
+    fn parse(bytes: &[u8], format: Format) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Entry {
+            name: String,
+            digest: Option<String>,
+            state: String,
+            size: u64,
+        }
+        #[derive(Deserialize)]
+        struct Metadata {
+            tag_name: String,
+            draft: bool,
+            body: String,
+            assets: Vec<Entry>,
+        }
+        let body: Metadata = serde_json::from_slice(bytes).context("Invalid GitHub release")?;
+        ensure!(
+            body.tag_name == "preview" && !body.draft,
+            "Unexpected release channel"
+        );
+        let revision = body
+            .body
+            .strip_prefix("Built from ")
+            .and_then(|s| s.split_once('.'))
+            .map(|p| p.0)
+            .filter(|s| hex(s, 40))
+            .context("Missing release revision")?;
+        let mut matches = body.assets.into_iter().filter(|a| a.name == format.asset());
+        let asset = matches
+            .next()
+            .with_context(|| format!("No {} build in this release yet", format.name()))?;
+        ensure!(
+            matches.next().is_none() && asset.state == "uploaded",
+            "Release is being published. Check again in a minute."
+        );
+        let digest = asset
+            .digest
+            .as_deref()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .context("GitHub has no SHA-256 for this file")?;
+        let item = Self {
+            format,
+            revision: revision.to_ascii_lowercase(),
+            size: asset.size,
+            sha256: digest.to_ascii_lowercase(),
+            target: target().to_owned(),
+        };
+        ensure!(item.valid(), "Invalid release hash or size");
+        Ok(item)
+    }
+}
+
+fn client(seconds: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent(concat!("NewFM/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .max_redirects(5)
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_per_read(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(seconds)))
+        .build()
+        .into()
+}
+fn metadata(url: &str) -> Result<Vec<u8>> {
+    const LIMIT: u64 = 1024 * 1024;
+    let mut data = Vec::new();
+    let mut response = client(20)
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(403 | 429) => {
+                anyhow::anyhow!("GitHub’s request limit was reached. Try again later.")
+            }
+            _ => anyhow::anyhow!("Could not check GitHub · {e}"),
+        })?;
+    response
+        .body_mut()
+        .as_reader()
+        .take(LIMIT + 1)
+        .read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= LIMIT, "Release metadata is too large");
+    Ok(data)
+}
+/// No background timer or launch hook calls this. A manual check is the
+/// only way to ask the network which release to offer.
+pub fn check(format: Format) -> Result<Option<Release>> {
+    ensure!(
+        cfg!(all(target_arch = "x86_64", target_os = "linux")),
+        "The rolling preview requires x86-64 Linux"
+    );
+    #[cfg(feature = "ui-test")]
+    if let Some(dir) = fixture() {
+        let update = Release::parse(&fs::read(dir.join("preview.json"))?, format)?;
+        return Ok((update.revision != REVISION).then_some(update));
+    }
+    let item = Release::parse(&metadata(&format!("{API}/releases/tags/preview"))?, format)?;
+    if item.revision == REVISION {
+        return Ok(None);
+    }
+    // A local build of main can be ahead of CI. Don't offer a downgrade
+    // while its release is still being built. Never send a local ref or
+    // a machine-specific identifier. Both values are full Git revisions.
+    if hex(REVISION, 40) {
+        #[derive(Deserialize)]
+        struct Comparison {
+            status: String,
+        }
+        let bytes = metadata(&format!(
+            "{API}/compare/{REVISION}...{}?per_page=1&page=2",
+            item.revision
+        ))?;
+        match serde_json::from_slice::<Comparison>(&bytes)?
+            .status
+            .as_str()
+        {
+            "behind" | "identical" => return Ok(None),
+            "ahead" => {}
+            _ => bail!("The local build and release have different histories"),
+        }
+    }
+    Ok(Some(item))
+}
+
+#[cfg(feature = "ui-test")]
+fn fixture() -> Option<PathBuf> {
+    std::env::var_os("NEWFM_TEST_RELEASE").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn release() -> serde_json::Value {
+        serde_json::json!({"tag_name":"preview","draft":false,"body":format!("Built from {}. [Source]","a".repeat(40)),
+          "assets":[{"name":"NewFM-x86_64.tar.zst","state":"uploaded","size":632,"digest":format!("sha256:{}","b".repeat(64))},
+            {"name":"NewFM-x86_64.AppImage","state":"uploaded","size":1123,"digest":format!("sha256:{}","c".repeat(64))}]})
+    }
+    #[test]
+    fn correct_format_and_integrity_data_are_required() {
+        let data = release();
+        for (flavor, n) in [(Format::Native, 632), (Format::AppImage, 1123)] {
+            assert_eq!(
+                Release::parse(&serde_json::to_vec(&data).unwrap(), flavor)
+                    .unwrap()
+                    .size,
+                n
+            );
+        }
+        for (path, change) in [
+            ("/draft", serde_json::json!(true)),
+            ("/tag_name", serde_json::json!("fork")),
+            ("/body", serde_json::json!("Built from ../fake.")),
+            ("/assets/0/digest", serde_json::Value::Null),
+            ("/assets/0/name", serde_json::json!("native.tar.zst")),
+            ("/assets/0/size", serde_json::json!(MAX_ASSET + 1)),
+            ("/assets/0/state", serde_json::json!("open")),
+            ("/assets/0/digest", serde_json::json!("sha256:ab")),
+        ] {
+            let mut bad = data.clone();
+            *bad.pointer_mut(path).unwrap() = change;
+            assert!(
+                Release::parse(&serde_json::to_vec(&bad).unwrap(), Format::Native).is_err(),
+                "{path}"
+            );
+        }
+    }
+}
