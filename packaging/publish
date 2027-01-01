@@ -13,8 +13,9 @@ from pathlib import Path
 NATIVE = "NewFM-x86_64.tar.zst"
 IMAGE = "NewFM-x86_64.AppImage"
 BUNDLE = "NewFM-x86_64.updates"
+MANIFEST = BUNDLE + ".json"
 REQUIRED = {NATIVE, IMAGE, NATIVE + ".sha256", IMAGE + ".sha256", "NewFM-media-source.tar"}
-STABLE = REQUIRED | {BUNDLE}
+STABLE = REQUIRED | {BUNDLE, MANIFEST}
 MAX_BUNDLE = 384 << 20
 EDGE = re.compile(r"NewFM-update-v1-(native|appimage)-([0-9a-f]{40})-([0-9a-f]{40})\.zst")
 # GitHub can cache the public asset list midway through a swap. Keep both
@@ -45,6 +46,40 @@ def digest(path):
 
 def matches(asset, expected):
     return asset and asset["state"] == "uploaded" and asset.get("digest") == expected
+
+
+def ancestry(current):
+    # The checkout includes commit objects only for recent history. A hash
+    # listed here is an ancestor even if the local build skipped many previews.
+    commits = subprocess.check_output(
+        ["git", "rev-list", "--max-count=513", current], text=True, timeout=15
+    ).splitlines()
+    if (not commits or commits[0] != current or len(commits) > 513
+            or not all(re.fullmatch("[0-9a-f]{40}", c) for c in commits)):
+        raise ValueError("Invalid release history")
+    return commits[1:]
+
+
+def manifest(folder, files, current, notes, repo):
+    # Serve the same release description and SHA-256 values from GitHub's
+    # release CDN, without consuming API quota or requiring a user token.
+    entries = [
+        {"name": name, "size": (folder / name).stat().st_size,
+         "state": "uploaded", "digest": files[name]}
+        for name in (IMAGE, NATIVE, BUNDLE) if name in files
+    ]
+    data = {
+        "version": 1,
+        "repository": repo,
+        "ancestors": ancestry(current),
+        "release": {"tag_name": "preview", "draft": False, "body": notes, "assets": entries},
+    }
+    encoded = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode()
+    if len(encoded) > 96 << 10:
+        raise ValueError("Oversized release manifest")
+    path = folder / MANIFEST
+    path.write_bytes(encoded)
+    files[MANIFEST] = digest(path)
 
 
 def assets(release):
@@ -187,7 +222,11 @@ def replace(release, folder, files, current, notes):
         rename(ready[staged[name]], name)
 
     try:
-        parallel(swap, staged)
+        # Commit the public manifest only once every asset it describes
+        # is live. During the short swap, older manifests remain hash-safe.
+        parallel(swap, [name for name in staged if name != MANIFEST])
+        if MANIFEST in staged:
+            swap(MANIFEST)
         final = assets(preview())
         if not all(matches(final.get(n), sha) for n, sha in files.items()):
             raise ValueError("Published files do not match the verified build")
@@ -242,6 +281,7 @@ def upload(folder, current, index):
              "Linux x86-64. Make the AppImage executable to run it. "
              "For an existing installation, open **Settings → Updates**."
              f"\n\n<!-- newfm-v1 {image} {native} -->{index}")
+    manifest(folder, files, current, notes, repo)
     try:
         release = preview()
     except subprocess.CalledProcessError:

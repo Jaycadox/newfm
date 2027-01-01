@@ -16,6 +16,7 @@ publisher = runpy.run_path(str(Path(__file__).with_name("publish")))
 publish = publisher["publish"]
 stable = publisher["STABLE"]
 bundle = publisher["BUNDLE"]
+manifest = publisher["MANIFEST"]
 image = publisher["IMAGE"]
 native = publisher["NATIVE"]
 
@@ -26,6 +27,32 @@ def rev(i):
 
 def edge(i, j, fmt="native"):
     return f"NewFM-update-v1-{fmt}-{rev(i)}-{rev(j)}.zst"
+
+
+def check_manifest(folder):
+    history = [rev(i) for i in range(512, -1, -1)]
+    files = {}
+    for name in (image, native):
+        (folder / name).write_bytes(name.encode())
+        files[name] = publisher["digest"](folder / name)
+    with patch("subprocess.check_output", return_value="\n".join(history)) as git:
+        publisher["manifest"](folder, files, history[0], "No patches yet", "test/newfm")
+        git.assert_called_once_with(["git", "rev-list", "--max-count=513", history[0]],
+                                    text=True, timeout=15)
+    info = json.loads((folder / manifest).read_bytes())
+    assert files[manifest] == publisher["digest"](folder / manifest)
+    assert info["ancestors"] == history[1:]
+    assert {entry["name"] for entry in info["release"]["assets"]} == {image, native}
+    for entry in info["release"]["assets"]:
+        assert entry["size"] == (folder / entry["name"]).stat().st_size
+        assert entry["digest"] == files[entry["name"]]
+    for bad in ([], history[1:], [history[0], "invalid"], [*history, rev(513)]):
+        with patch("subprocess.check_output", return_value="\n".join(bad)):
+            try:
+                publisher["ancestry"](history[0])
+            except ValueError:
+                continue
+            raise AssertionError("Accepted invalid release ancestry")
 
 
 def check_bundle(folder):
@@ -85,6 +112,7 @@ def check_replacement(folder, failure):
         rows[100+i] = {"name": edge(i, i+1), "id": 100+i, "state": "uploaded", "digest": "old"}
     before = copy.deepcopy(rows)
     uploaded = {}
+    manifests = []
     deletions = []
 
     def api(path, *args):
@@ -104,9 +132,13 @@ def check_replacement(folder, failure):
                 raise subprocess.TimeoutExpired("remove", 45)
             return
         name = args[-1].removeprefix("name=")
+        if name == manifest and key not in before:
+            visible = {row["name"]: row["digest"] for row in rows.values()}
+            assert all(visible[entry["name"]] == entry["digest"]
+                       for entry in manifests[0]["release"]["assets"])
         if name not in stable:
             assert name.startswith((bundle + ".retired-", bundle + ".staged-")) and name > max(stable)
-        if failure == "rename" and name == image and key not in before:
+        if key not in before and (failure, name) in (("rename", image), ("manifest", manifest)):
             raise ValueError(failure)
         assert name not in {a["name"] for a in rows.values()}
         rows[key]["name"] = name
@@ -121,6 +153,8 @@ def check_replacement(folder, failure):
                 assert path.name.startswith(prefix) and not path.name.endswith(".tar")
                 assert path.name > max(stable)
                 uploaded[path.name.removeprefix(prefix)] = digest(path)
+                if path.name == prefix + manifest:
+                    manifests.append(json.loads(path.read_bytes()))
                 assert all(rows[i] == asset for i, asset in before.items())
                 key = max(rows) + 1
                 rows[key] = {"id": key, "state": "uploaded", "name": path.name,
@@ -135,9 +169,9 @@ def check_replacement(folder, failure):
             if failure == "lost-reply":
                 raise ValueError(failure)
 
-    rollback = failure in ("notes", "upload", "rename", "digest")
+    rollback = failure in ("notes", "upload", "rename", "manifest", "digest")
     with (contextlib.redirect_stdout(io.StringIO()) as output,
-          patch.dict(publish.__globals__, api=api, run=run),
+          patch.dict(publish.__globals__, api=api, run=run, ancestry=lambda _: [rev(1)]),
           patch("time.sleep") as wait,
           patch.dict(os.environ, GITHUB_SHA=rev(2), GH_REPO="test/newfm")):
         try:
@@ -155,14 +189,24 @@ def check_replacement(folder, failure):
         assert body.startswith(f"Built from {rev(2)}.")
         assert {a["name"] for a in rows.values()} == stable
         assert uploaded[bundle] == digest(folder / edge(1, 2))
+        assert len(manifests) == 1
+        info = manifests[0]
+        assert info["version"] == 1 and info["repository"] == "test/newfm"
+        assert info["ancestors"] == [rev(1)]
+        assert info["release"]["body"] == body.replace("\r\n", "\n")
+        assert {entry["name"] for entry in info["release"]["assets"]} == {native, image, bundle}
         assert "Download AppImage" in body and "newfm-bundle-v2" in body
-        assert all(a["digest"] == (uploaded[bundle] if a["name"] == bundle else digest(folder / a["name"]))
+        assert all(a["digest"] == (uploaded[a["name"]] if a["name"] in (bundle, manifest)
+                                    else digest(folder / a["name"]))
                    for a in rows.values())
 
 
 with tempfile.TemporaryDirectory() as directory:
     check_bundle(Path(directory))
-for failure in ("upload", "rename", "notes", "digest", "lost-reply", "interrupted-delete", "lost-delete", None):
+with tempfile.TemporaryDirectory() as directory:
+    check_manifest(Path(directory))
+for failure in ("upload", "rename", "manifest", "notes", "digest",
+                "lost-reply", "interrupted-delete", "lost-delete", None):
     with tempfile.TemporaryDirectory() as directory:
         check_replacement(Path(directory), failure)
-print("Release staging, rollback, digest, lost response and ten-version retention passed")
+print("Release manifest, staging, rollback, digest, lost response and ten-version retention passed")

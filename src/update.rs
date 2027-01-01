@@ -2,6 +2,7 @@
 //! commit and each asset's SHA-256. Never accept a path, program, command
 //! or download URL from a release, settings file or saved job.
 mod blocks;
+mod channel;
 mod download;
 pub mod handoff;
 mod install;
@@ -101,6 +102,13 @@ impl Format {
     }
 }
 #[derive(Deserialize)]
+struct Metadata {
+    tag_name: String,
+    draft: bool,
+    body: String,
+    assets: Vec<Asset>,
+}
+#[derive(Deserialize)]
 struct Asset {
     name: String,
     digest: Option<String>,
@@ -147,14 +155,10 @@ impl Release {
         self.revision.get(..8).unwrap_or("unknown")
     }
     fn parse(bytes: &[u8], format: Format) -> Result<Self> {
-        #[derive(Deserialize)]
-        struct Metadata {
-            tag_name: String,
-            draft: bool,
-            body: String,
-            assets: Vec<Asset>,
-        }
         let body: Metadata = serde_json::from_slice(bytes).context("Invalid GitHub release")?;
+        Self::from_metadata(body, format)
+    }
+    fn from_metadata(body: Metadata, format: Format) -> Result<Self> {
         ensure!(
             body.tag_name == "preview" && !body.draft,
             "Unexpected release channel"
@@ -181,22 +185,23 @@ impl Release {
             .context("GitHub has no SHA-256 for this file")?;
         // GitHub switches asset names and the release description in
         // separate requests. Never pair a new file with an old revision.
-        if let Some(marker) = body
+        let mut markers = body
             .body
             .lines()
-            .find_map(|l| l.strip_prefix("<!-- newfm-v1 "))
-        {
+            .filter_map(|l| l.strip_prefix("<!-- newfm-v1 "));
+        if let Some(marker) = markers.next() {
             let pair = marker.strip_suffix(" -->").and_then(|s| s.split_once(' '));
             ensure!(
-                pair.is_some_and(|(app, native)| {
-                    hex(app, 64)
-                        && hex(native, 64)
-                        && digest.eq_ignore_ascii_case(if format == Format::AppImage {
-                            app
-                        } else {
-                            native
-                        })
-                }),
+                markers.next().is_none()
+                    && pair.is_some_and(|(app, native)| {
+                        hex(app, 64)
+                            && hex(native, 64)
+                            && digest.eq_ignore_ascii_case(if format == Format::AppImage {
+                                app
+                            } else {
+                                native
+                            })
+                    }),
                 "Release is being published. Check again in a minute."
             );
         }
@@ -233,28 +238,6 @@ fn client(seconds: u64) -> ureq::Agent {
         .build()
         .into()
 }
-fn metadata(url: &str) -> Result<Vec<u8>> {
-    const LIMIT: u64 = 1024 * 1024;
-    let mut data = Vec::new();
-    let mut response = client(20)
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(403 | 429) => {
-                anyhow::anyhow!("GitHub’s request limit was reached. Try again later.")
-            }
-            _ => anyhow::anyhow!("Could not check GitHub · {e}"),
-        })?;
-    response
-        .body_mut()
-        .as_reader()
-        .take(LIMIT + 1)
-        .read_to_end(&mut data)?;
-    ensure!(data.len() as u64 <= LIMIT, "Release metadata is too large");
-    Ok(data)
-}
 /// No background timer or launch hook calls this. A manual check is the
 /// only way to ask the network which release to offer.
 pub fn check(format: Format) -> Result<Option<Release>> {
@@ -267,31 +250,9 @@ pub fn check(format: Format) -> Result<Option<Release>> {
         let update = Release::parse(&fs::read(dir.join("preview.json"))?, format)?;
         return Ok((update.revision != REVISION).then_some(update));
     }
-    let mut item = Release::parse(&metadata(&format!("{API}/releases/tags/preview"))?, format)?;
-    if item.revision == REVISION {
+    let Some(mut item) = channel::latest(format, REVISION, channel::fetch)? else {
         return Ok(None);
-    }
-    // A local build of main can be ahead of CI. Don't offer a downgrade
-    // while its release is still being built. Never send a local ref or
-    // a machine-specific identifier. Both values are full Git revisions.
-    if hex(REVISION, 40) {
-        #[derive(Deserialize)]
-        struct Comparison {
-            status: String,
-        }
-        let bytes = metadata(&format!(
-            "{API}/compare/{REVISION}...{}?per_page=1&page=2",
-            item.revision
-        ))?;
-        match serde_json::from_slice::<Comparison>(&bytes)?
-            .status
-            .as_str()
-        {
-            "behind" | "identical" => return Ok(None),
-            "ahead" => {}
-            _ => bail!("The local build and release have different histories"),
-        }
-    }
+    };
     // The same commit can produce different bytes on a developer machine.
     // Don't quote a patch size or fetch a patch when we already know it
     // cannot be applied. A matching build still needs all integrity checks.
@@ -327,7 +288,7 @@ mod tests {
         drop(inherited);
         Ok(())
     }
-    fn release() -> serde_json::Value {
+    pub(super) fn release() -> serde_json::Value {
         serde_json::json!({"tag_name":"preview","draft":false,"body":format!("Built from {}. [Source]","a".repeat(40)),
           "assets":[{"name":"NewFM-x86_64.tar.zst","state":"uploaded","size":632,"digest":format!("sha256:{}","b".repeat(64))},
             {"name":"NewFM-x86_64.AppImage","state":"uploaded","size":1123,"digest":format!("sha256:{}","c".repeat(64))}]})
