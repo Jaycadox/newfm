@@ -144,7 +144,7 @@ impl Catalog {
             let id = i;
             let row = &self.rows[id];
             i = if !q.recursive && row.dir() {
-                row.end as usize
+                row.end()
             } else {
                 id + 1
             };
@@ -211,7 +211,7 @@ impl Catalog {
         let Some(parent) = self.rows.get(q.parent) else {
             return Results::default();
         };
-        let end = parent.end as usize;
+        let end = parent.end();
         let first = q.parent + 1;
         if first >= end || !live() {
             return Results::default();
@@ -320,9 +320,9 @@ mod tests {
         for name in ["café.png", "kitten.JPG", ".JPG", "dog.jpg.txt", "photojpeg"] {
             c.push(1, name.as_bytes(), 500, 4096, false);
         }
-        c.rows[1].end = c.rows.len() as u32;
+        c.rows[1].extent = c.rows.len() as u32;
         c.push(0, b"test.jpg", 200, 512, false);
-        c.rows[0].end = c.rows.len() as u32;
+        c.rows[0].extent = c.rows.len() as u32;
         let ids = |text: &str| {
             c.query(
                 &Query {
@@ -363,11 +363,11 @@ mod tests {
         ] {
             c.push(1, name.as_bytes(), 1536, 4096, false);
         }
-        c.rows[1].end = c.rows.len() as u32;
+        c.rows[1].extent = c.rows.len() as u32;
         c.push(0, b"spring concert.jpg", 0, 0, false);
         c.push(0, b"folder.jpg", 0, 0, true);
         c.push(0, b"broken\xff.JPG", 0, 0, false);
-        c.rows[0].end = c.rows.len() as u32;
+        c.rows[0].extent = c.rows.len() as u32;
         let ids = |text: &str| {
             let mut out = c
                 .query(
@@ -416,7 +416,7 @@ mod tests {
         for i in 0..101_101 {
             c.push(0, format!("cat-{i}.jpg").as_bytes(), i * 9876543, 0, false);
         }
-        c.rows[0].end = c.rows.len() as u32;
+        c.rows[0].extent = c.rows.len() as u32;
         for sort in [Sort::Relevance, Sort::Largest, Sort::Smallest, Sort::Name] {
             let mut q = Query {
                 sort,

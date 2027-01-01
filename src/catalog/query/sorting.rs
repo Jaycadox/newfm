@@ -120,7 +120,7 @@ fn packed_order_matches_raw_names_and_exact_sizes() {
         };
         c.push(0, &name, size, size / 4096, false);
     }
-    c.rows[0].end = c.rows.len() as u32;
+    c.rows[0].extent = c.rows.len() as u32;
     for (sort, disk) in [
         (Sort::Name, false),
         (Sort::Largest, false),

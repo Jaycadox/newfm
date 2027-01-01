@@ -62,17 +62,17 @@ fn fixture() -> Catalog {
                 dir_size += size;
                 dir_disk += disk;
             }
-            c.rows[dir].end = c.rows.len() as u32;
+            c.rows[dir].extent = c.rows.len() as u32;
             c.rows[dir].store_size(dir_size, dir_disk, &mut c.large);
             group_size += dir_size;
             group_disk += dir_disk;
         }
-        c.rows[group].end = c.rows.len() as u32;
+        c.rows[group].extent = c.rows.len() as u32;
         c.rows[group].store_size(group_size, group_disk, &mut c.large);
         logical += group_size;
         allocated += group_disk;
     }
-    c.rows[0].end = c.rows.len() as u32;
+    c.rows[0].extent = c.rows.len() as u32;
     c.rows[0].store_size(logical, allocated, &mut c.large);
     c.rows.shrink_to_fit();
     c.names.shrink_to_fit();
@@ -86,15 +86,22 @@ fn catalog_cost() -> Result<()> {
     let start = Instant::now();
     c.write(&mut packed)?;
     let written = start.elapsed();
-    let start = Instant::now();
+    let mut times = Vec::new();
+    for _ in 0..7 {
+        let start = Instant::now();
+        let restored = Catalog::read(&packed[..], &c.root)?;
+        times.push(start.elapsed());
+        assert_eq!(restored.rows.len(), c.rows.len());
+    }
+    times.sort();
     let restored = Catalog::read(&packed[..], &c.root)?;
     eprintln!(
-        "{} items, {} bytes RAM, {} compressed, save {:.2?}, load {:.2?}",
+        "{} items, {} bytes RAM, {} compressed, save {:.2?}, median load {:.2?}",
         c.rows.len() - 1,
         c.memory(),
         packed.len(),
         written,
-        start.elapsed()
+        times[3]
     );
     assert_eq!(c.rows.len(), restored.rows.len());
     drop(c);
@@ -163,7 +170,7 @@ fn live_merge_cost() -> Result<()> {
     for i in 0..300_000 {
         before.push(0, format!("file-{i:07}.rs").as_bytes(), 20, 4096, false);
     }
-    before.rows[0].end = before.rows.len() as u32;
+    before.rows[0].extent = before.rows.len() as u32;
     let mut changes = changes::Changes::default();
     changes.mark(Path::new("new"), false);
     for mode in ["ordered", "adjacent swaps", "shuffled"] {

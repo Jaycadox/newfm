@@ -18,44 +18,75 @@ const MAX_NAMES: usize = 192 << 20;
 const MAX_ROWS: usize = 5_000_000;
 const DEPTH: usize = 256;
 const LIMIT: usize = 10_000;
-// All index IDs are below 2^31. This bit records hard links in the branch.
+// A row number fits below the three flags in parent.
 const LINKED: u32 = 1 << 31;
+const DIRECTORY: u32 = 1 << 30;
+const INDIRECT: u32 = 1 << 29;
+const FLAGS: u32 = LINKED | DIRECTORY | INDIRECT;
+const _: () = assert!(MAX_ROWS < INDIRECT as usize);
 mod changes;
 pub mod live;
 use changes::{Reuse, Visit};
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Record {
-    // A packed pair for common sizes, or an index into the overflow vector.
-    // Only a file or directory with a size >= 4 GiB needs another 16 bytes.
-    size: u32,
-    disk: u32,
     parent: u32,
     start: u32,
-    end: u32,
     mask: u32,
+    // Files use both words for sizes. Directories need one for the end of
+    // their subtree. Large or nonstandard values use a pair of exact u64s.
+    size: u32,
+    extent: u32,
 }
+const DIR_BITS: u32 = 21;
+const DIR_LIMIT: u64 = 1 << DIR_BITS;
+const BLOCK: u64 = 4096;
 impl Record {
     fn parent_id(&self) -> u32 {
-        self.parent & !LINKED
+        self.parent & !FLAGS
     }
     fn linked(&self) -> bool {
         self.parent & LINKED != 0
     }
     pub fn dir(&self) -> bool {
-        self.end != 0
+        self.parent & DIRECTORY != 0
+    }
+    fn end(&self) -> usize {
+        if self.dir() { self.extent as usize } else { 0 }
     }
     pub fn count(&self, id: usize) -> usize {
-        (self.end as usize).saturating_sub(id + 1)
+        self.end().saturating_sub(id + 1)
     }
     fn store_size(&mut self, size: u64, disk: u64, large: &mut Vec<(u64, u64)>) {
-        if size < u32::MAX as u64 && disk <= u32::MAX as u64 {
+        // During a scan a directory starts with its own allocation. Its
+        // final totals replace those values after its children are visited.
+        if self.parent & INDIRECT != 0 {
+            large[self.size as usize] = (size, disk);
+        } else if !self.dir() && size <= u32::MAX as u64 && disk <= u32::MAX as u64 {
             self.size = size as u32;
-            self.disk = disk as u32;
+            self.extent = disk as u32;
+        } else if self.dir()
+            && size < DIR_LIMIT
+            && disk.is_multiple_of(BLOCK)
+            && disk / BLOCK < 1 << (32 - DIR_BITS)
+        {
+            self.size = size as u32 | ((disk / BLOCK) as u32) << DIR_BITS;
         } else {
-            self.size = u32::MAX;
-            self.disk = large.len() as u32;
+            self.parent |= INDIRECT;
+            self.size = large.len() as u32;
             large.push((size, disk));
+        }
+    }
+    fn sizes(&self, large: &[(u64, u64)]) -> (u64, u64) {
+        if self.parent & (DIRECTORY | INDIRECT) == 0 {
+            (self.size as u64, self.extent as u64)
+        } else if self.parent & INDIRECT != 0 {
+            large[self.size as usize]
+        } else {
+            (
+                self.size as u64 & (DIR_LIMIT - 1),
+                (self.size >> DIR_BITS) as u64 * BLOCK,
+            )
         }
     }
 }
@@ -79,10 +110,9 @@ impl Catalog {
         let i = self.rows.len();
         let mut row = Record {
             size: 0,
-            disk: 0,
-            parent: parent as u32,
+            parent: parent as u32 | if dir { DIRECTORY } else { 0 },
             start: self.names.len() as u32,
-            end: if dir { (i + 1) as u32 } else { 0 },
+            extent: if dir { (i + 1) as u32 } else { 0 },
             mask: mask(name),
         };
         row.store_size(size, disk, &mut self.large);
@@ -114,12 +144,7 @@ impl Catalog {
         self.rows[id].parent_id() as usize
     }
     fn sizes(&self, id: usize) -> (u64, u64) {
-        let r = &self.rows[id];
-        if r.size == u32::MAX {
-            self.large[r.disk as usize]
-        } else {
-            (r.size as u64, r.disk as u64)
-        }
+        self.rows[id].sizes(&self.large)
     }
     pub fn bytes(&self, id: usize, disk: bool) -> u64 {
         let (s, d) = self.sizes(id);
@@ -177,6 +202,7 @@ impl Catalog {
         ensure!(live(), "Scan stopped");
         scan.data.rows.shrink_to_fit();
         scan.data.names.shrink_to_fit();
+        scan.data.large.shrink_to_fit();
         Ok(scan.data)
     }
 }
@@ -307,7 +333,7 @@ impl Scan<'_> {
         if reuse.is_some_and(|p| p.lost_links()) {
             self.link_change = true;
         }
-        self.data.rows[parent].end = self.data.rows.len() as u32;
+        self.data.rows[parent].extent = self.data.rows.len() as u32;
         self.data.rows[parent].store_size(total, allocated, &mut self.data.large);
         Ok(())
     }
@@ -378,6 +404,37 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, symlink};
     #[test]
+    fn compact_rows_preserve_both_sizes_flags_and_subtree_boundaries() {
+        assert_eq!(std::mem::size_of::<Record>(), 20);
+        let max_file = u32::MAX as u64;
+        let dir_disk_limit = BLOCK << (32 - DIR_BITS);
+        for (dir, size, disk, indirect) in [
+            (false, max_file, max_file, false),
+            (false, max_file + 1, 0, true),
+            (false, 0, max_file + 1, true),
+            (true, DIR_LIMIT - 1, dir_disk_limit - BLOCK, false),
+            (true, DIR_LIMIT, 0, true),
+            (true, 0, dir_disk_limit, true),
+            (true, 512, 512, true),
+        ] {
+            let mut c = Catalog::default();
+            let id = c.push(MAX_ROWS - 1, b"fixture", size, disk, dir);
+            let r = &mut c.rows[id];
+            r.parent |= LINKED;
+            assert_eq!(r.parent_id(), (MAX_ROWS - 1) as u32);
+            assert_eq!(r.dir(), dir);
+            assert_eq!(r.end(), usize::from(dir));
+            assert_eq!(r.sizes(&c.large), (size, disk));
+            assert_eq!(c.large.len(), usize::from(indirect));
+            r.store_size(u64::MAX, u64::MAX - 1, &mut c.large);
+            assert_eq!(r.sizes(&c.large), (u64::MAX, u64::MAX - 1));
+            assert_eq!(c.large.len(), 1);
+            assert_eq!(r.end(), usize::from(dir));
+            assert!(r.linked());
+            assert_eq!(r.parent_id(), (MAX_ROWS - 1) as u32);
+        }
+    }
+    #[test]
     fn preorder_totals_filters_and_roundtrip() -> Result<()> {
         let d = tempfile::tempdir()?;
         let root = d.path();
@@ -426,7 +483,7 @@ mod tests {
         };
         index.push(0, b"", 0, 0, true);
         index.push(0, b"../escape", 0, 0, false);
-        index.rows[0].end = 2;
+        index.rows[0].extent = 2;
         let mut bytes = vec![];
         index.write(&mut bytes)?;
         assert!(Catalog::read(&bytes[..], Path::new("/")).is_err());

@@ -156,7 +156,7 @@ impl Listener {
                 }
             }
             let mut child = id + 1;
-            while child < index.rows[id].end as usize && queue.len() < self.limit {
+            while child < index.rows[id].end() && queue.len() < self.limit {
                 if index.rows[child].dir() && eligible(index.name(child)) {
                     queue.push_back(child);
                 }

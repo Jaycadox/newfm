@@ -41,7 +41,7 @@ impl<'a> Reuse<'a> {
             before,
             edits,
             cursor: parent + 1,
-            end: before.rows[parent].end as usize,
+            end: before.rows[parent].end(),
             displaced: HashMap::new(),
         }
     }
@@ -147,13 +147,13 @@ pub(super) enum Visit<'a> {
 }
 impl Catalog {
     pub(super) fn after(&self, id: usize) -> usize {
-        (self.rows[id].end as usize).max(id + 1)
+        self.rows[id].end().max(id + 1)
     }
     pub fn locate(&self, path: &Path) -> Option<usize> {
         let mut parent = 0;
         for component in path.strip_prefix(&self.root).ok()?.iter() {
             let mut i = parent + 1;
-            let end = self.rows[parent].end as usize;
+            let end = self.rows[parent].end();
             while i < end && self.name(i) != component {
                 i = self.after(i)
             }
@@ -200,6 +200,7 @@ impl Catalog {
         ensure!(!scan.data.truncated, "Index limit reached");
         scan.data.rows.shrink_to_fit();
         scan.data.names.shrink_to_fit();
+        scan.data.large.shrink_to_fit();
         Ok(scan.data)
     }
 }
@@ -229,13 +230,13 @@ impl Scan<'_> {
             } else {
                 r.parent_id().wrapping_add(shift)
             };
-            next.parent = p | (r.parent & LINKED);
+            next.parent = p | (r.parent & FLAGS);
             if r.dir() {
-                next.end = r.end.wrapping_add(shift)
+                next.extent = r.extent.wrapping_add(shift)
             }
-            if r.size == u32::MAX {
-                let (size, disk) = old.sizes(id + i);
-                next.store_size(size, disk, &mut self.data.large)
+            if r.parent & INDIRECT != 0 {
+                next.size = self.data.large.len() as u32;
+                self.data.large.push(old.large[r.size as usize]);
             }
             self.data.rows.push(next);
         }
@@ -257,7 +258,7 @@ mod tests {
         for i in 0..100 {
             before.push(0, format!("item-{i}").as_bytes(), 1, 0, false);
         }
-        before.rows[0].end = 101;
+        before.rows[0].extent = 101;
         before.rows[61].parent |= LINKED;
         let changes = Changes::default();
         let mut reader = Reuse::new(&before, 0, &changes);

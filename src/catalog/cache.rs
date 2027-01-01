@@ -98,7 +98,7 @@ impl Catalog {
                 w.write_all(&disk.to_le_bytes())?
             }
             if r.dir() {
-                w.write_all(&r.end.to_le_bytes())?
+                w.write_all(&r.extent.to_le_bytes())?
             }
         }
         w.write_all(&self.names)?;
@@ -180,13 +180,11 @@ impl Catalog {
                 stack.push((id as u32, end as usize));
             }
             let mut row = Record {
-                parent: if flags & LINKS != 0 {
-                    parent | LINKED
-                } else {
-                    parent
-                },
+                parent: parent
+                    | if flags & LINKS != 0 { LINKED } else { 0 }
+                    | if flags & DIR != 0 { DIRECTORY } else { 0 },
                 start: start as u32,
-                end,
+                extent: end,
                 ..Default::default()
             };
             row.store_size(size, disk, &mut large);
@@ -210,6 +208,7 @@ impl Catalog {
             });
             rows[i].mask = mask(name);
         }
+        large.shrink_to_fit();
         Ok(Self {
             rows,
             names,
@@ -255,8 +254,8 @@ mod tests {
                 false,
             );
         }
-        c.rows[d].end = c.rows.len() as u32;
-        c.rows[0].end = c.rows[d].end;
+        c.rows[d].extent = c.rows.len() as u32;
+        c.rows[0].extent = c.rows[d].extent;
         let packed = |c: &Catalog| -> Result<Vec<u8>> {
             let mut out = vec![];
             c.write(&mut out)?;
@@ -268,9 +267,9 @@ mod tests {
             assert_eq!(decoded.sizes(i), c.sizes(i));
             assert_eq!(decoded.path(i), c.path(i));
         }
-        c.rows[d].end += 1;
+        c.rows[d].extent += 1;
         assert!(Catalog::read(&packed(&c)?[..], &c.root).is_err());
-        c.rows[d].end = d as u32;
+        c.rows[d].extent = d as u32;
         assert!(Catalog::read(&packed(&c)?[..], &c.root).is_err());
         Ok(())
     }

@@ -120,7 +120,7 @@ mod tests {
         for n in 0..40_000u64 {
             c.push(0, n.to_string().as_bytes(), n * n * n, n % 11 * 4096, false);
         }
-        c.rows[0].end = c.rows.len() as u32;
+        c.rows[0].extent = c.rows.len() as u32;
         for sort in [Sort::Largest, Sort::Smallest] {
             for disk in [false, true] {
                 let q = Query {
@@ -145,11 +145,11 @@ mod tests {
         c.push(0, b"media", 40, 0, true);
         c.push(1, b"image", 10, 0, false);
         c.push(1, b"clip", 30, 0, false);
-        c.rows[1].end = 4;
+        c.rows[1].extent = 4;
         for i in 0..30 {
             c.push(0, i.to_string().as_bytes(), i, 0, false);
         }
-        c.rows[0].end = c.rows.len() as u32;
+        c.rows[0].extent = c.rows.len() as u32;
         let q = Query {
             sort: Sort::Largest,
             ..Default::default()
