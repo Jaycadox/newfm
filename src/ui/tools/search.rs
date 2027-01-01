@@ -6,6 +6,13 @@ mod space_map;
 use crate::catalog::{self, Catalog, Query, Results, Sort as Order};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+struct Snapshot {
+    index: Arc<Catalog>,
+    status: String,
+    watch_since: Option<std::time::SystemTime>,
+    save: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Report {
     root: PathBuf,
@@ -148,25 +155,24 @@ impl Browser {
             if save
                 && local
                 && !refresh
-                && let Some(age) = catalog::age()
-                && age.as_secs() < 6 * 3600
-                && let Ok(c) = Catalog::load()
+                && let Ok((c, since)) = Catalog::load()
             {
-                return Ok(Some((
-                    Arc::new(c),
-                    format!("Cached · {} min old", age.as_secs() / 60),
-                    now.checked_sub(age),
-                )));
+                let age = since.elapsed().unwrap_or_default();
+                return Ok(Some(Snapshot {
+                    index: Arc::new(c),
+                    status: format!("Cached · {} min old", age.as_secs() / 60),
+                    watch_since: Some(since),
+                    save: false,
+                }));
             }
             let index = Catalog::scan(&root, &progress, || live.strong_count() > 0)?;
-            let mut status = format!("Scanned in {:.2} s", start.elapsed().as_secs_f32());
-            if save
-                && local
-                && let Err(e) = index.save()
-            {
-                status = format!("Cache unavailable · {e}")
-            }
-            Ok(Some((Arc::new(index), status, local.then_some(now))))
+            let status = format!("Scanned in {:.2} s", start.elapsed().as_secs_f32());
+            Ok(Some(Snapshot {
+                index: Arc::new(index),
+                status,
+                watch_since: local.then_some(now),
+                save: local && save,
+            }))
         });
         let poll = ticket.clone();
         cx.spawn(async move |this, cx| {
@@ -199,13 +205,13 @@ impl Browser {
             };
             let mut feed = None;
             let mut watch = None;
-            if let Ok(Some((index, _, Some(since)))) = &result
-                && !index.truncated
+            if let Ok(Some(snapshot)) = &result
+                && let Some(since) = snapshot.watch_since
+                && !snapshot.index.truncated
+                && let Ok((handle, rx)) = catalog::live::follow(snapshot.index.clone(), since)
             {
-                if let Ok((handle, rx)) = catalog::live::follow(index.clone(), *since) {
-                    watch = Some(handle);
-                    feed = Some(rx);
-                }
+                watch = Some(handle);
+                feed = Some(rx);
             }
             let _ = this.update(cx, |s, cx| {
                 for key in [Search, Usage] {
@@ -217,10 +223,10 @@ impl Browser {
                     }
                     r.progress = None;
                     match &result {
-                        Ok(Some((index, status, _))) => {
-                            r.status = status.clone();
+                        Ok(Some(snapshot)) => {
+                            r.status = snapshot.status.clone();
                             r.watch = watch.clone();
-                            r.next = Some(index.clone());
+                            r.next = Some(snapshot.index.clone());
                             s.query_index(key, cx);
                         }
                         Ok(None) => r.warning = true,
@@ -231,7 +237,34 @@ impl Browser {
             });
             drop(watch);
             drop(active);
-            drop(result);
+            // Publish the first query and attach watches before compressing
+            // a potentially large snapshot. Never hold up live updates on I/O.
+            if let Some(Snapshot {
+                index,
+                watch_since: Some(since),
+                save: true,
+                ..
+            }) = result.ok().flatten()
+            {
+                let saving = ticket.clone();
+                let target = this.clone();
+                let job = cx
+                    .background_executor()
+                    .spawn(async move { index.save(since) });
+                cx.spawn(async move |cx| {
+                    if let Err(e) = job.await {
+                        let _ = target.update(cx, |s, cx| {
+                            for page in s.tools.pages.values_mut() {
+                                if saving.ptr_eq(&Arc::downgrade(&page.report.ticket)) {
+                                    page.report.status = format!("Cache unavailable · {e}");
+                                }
+                            }
+                            cx.notify()
+                        });
+                    }
+                })
+                .detach();
+            }
             let Some(rx) = feed else { return };
             while let Ok(availability) = rx.recv().await {
                 let Some(active) = ticket.upgrade() else {

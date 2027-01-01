@@ -346,7 +346,7 @@ pub use tree::Area;
 
 mod cache;
 use cache::enabled;
-pub use cache::{age, forget};
+pub use cache::forget;
 
 // Called by the already running supervisor. Recheck preferences at most once
 // per minute, coalesce requests and release every page once the snapshot lands.
@@ -365,10 +365,7 @@ impl Maintenance {
             return;
         }
         self.last = Some(Instant::now());
-        if !enabled()
-            || !cache::available()
-            || age().is_some_and(|d| d < Duration::from_secs(6 * 3600))
-        {
+        if !enabled() || !cache::available() || cache::fresh() {
             return;
         }
         self.worker = std::thread::Builder::new()
@@ -384,6 +381,7 @@ impl Maintenance {
                 let last = Instant::now();
                 let live = std::cell::Cell::new(last);
                 let progress = AtomicUsize::default();
+                let started = std::time::SystemTime::now();
                 if let Ok(c) = Catalog::scan(&home(), &progress, || {
                     let last = live.get();
                     if last.elapsed() < Duration::from_secs(1) {
@@ -392,7 +390,7 @@ impl Maintenance {
                     live.set(Instant::now());
                     enabled()
                 }) {
-                    let _ = c.save();
+                    let _ = c.save(started);
                 }
             })
             .ok();

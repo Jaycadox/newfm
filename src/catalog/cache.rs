@@ -1,4 +1,5 @@
 use super::*;
+use std::{os::unix::fs::MetadataExt, time::SystemTime};
 
 const DIR: u8 = 0x80;
 const EXTRA: u8 = 0x40;
@@ -33,16 +34,19 @@ pub fn forget() {
     let _ = fs::remove_file(cache());
     remove_old();
 }
-pub fn age() -> Option<Duration> {
-    if !available() {
-        return None;
-    }
-    let meta = fs::symlink_metadata(cache()).ok()?;
-    meta.is_file().then_some(())?;
-    meta.modified().ok()?.elapsed().ok()
+fn fresh_since(meta: &fs::Metadata) -> Option<SystemTime> {
+    let since = meta.modified().ok()?;
+    (meta.is_file()
+        && meta.mode() & 0o077 == 0
+        && meta.uid() == rustix::process::geteuid().as_raw()
+        && since.elapsed().ok()? < Duration::from_secs(6 * 3600))
+    .then_some(since)
+}
+pub(super) fn fresh() -> bool {
+    fs::symlink_metadata(cache()).is_ok_and(|m| fresh_since(&m).is_some())
 }
 impl Catalog {
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&self, started: SystemTime) -> Result<()> {
         if self.root != home() || !enabled() {
             return Ok(());
         }
@@ -52,7 +56,18 @@ impl Catalog {
         fs::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         self.write(file.as_file_mut())?;
+        // Watchers need to reconcile changes *during* a long scan, so the
+        // file timestamp represents when enumeration began, not publication.
+        file.as_file().set_modified(started)?;
         if enabled() {
+            // A slower scan from the background service may finish last.
+            if fs::symlink_metadata(&path)
+                .ok()
+                .and_then(|m| fresh_since(&m))
+                .is_some_and(|current| current > started)
+            {
+                return Ok(());
+            }
             file.persist(&path)?;
             remove_old();
             if !enabled() {
@@ -107,7 +122,7 @@ impl Catalog {
         stream.finish()?;
         Ok(())
     }
-    pub fn load() -> Result<Self> {
+    pub fn load() -> Result<(Self, SystemTime)> {
         ensure!(available());
         let fd = rfs::openat2(
             rfs::CWD,
@@ -117,8 +132,8 @@ impl Catalog {
             ResolveFlags::NO_SYMLINKS,
         )?;
         let file = fs::File::from(fd);
-        ensure!(file.metadata()?.is_file());
-        Self::read(file, &home())
+        let since = fresh_since(&file.metadata()?).context("Stale Home index")?;
+        Ok((Self::read(file, &home())?, since))
     }
     pub(super) fn read(input: impl Read, root: &Path) -> Result<Self> {
         let mut stream = zstd::stream::Decoder::new(input)?;
@@ -195,18 +210,18 @@ impl Catalog {
         let mut names = vec![0; bytes];
         r.read_exact(&mut names)?;
         ensure!(r.read(&mut [0])? == 0);
-        for i in 0..count {
-            let name = names
-                .get(rows[i].start as usize..rows.get(i + 1).map_or(bytes, |r| r.start as usize))
-                .context("Invalid name")?;
-            ensure!(if i == 0 {
-                name.is_empty()
-            } else {
-                !name.is_empty()
-                    && !matches!(name, b"." | b"..")
-                    && !name.iter().any(|&b| b == 0 || b == b'/')
-            });
-            rows[i].mask = mask(name);
+        // Lengths, offsets and the empty root have already been validated.
+        // Scan separators once using memchr's vector path, even for non-UTF-8.
+        ensure!(
+            memchr::memchr2(b'/', 0, &names).is_none(),
+            "Invalid path component"
+        );
+        if count >= 64 * 1024
+            && let Some(pool) = query::pool()
+        {
+            pool.install(|| index_names(&mut rows[1..], &names, bytes, true))?;
+        } else {
+            index_names(&mut rows[1..], &names, bytes, false)?;
         }
         large.shrink_to_fit();
         Ok(Self {
@@ -220,9 +235,85 @@ impl Catalog {
     }
 }
 
+// Walk backwards so each chunk needs only its end offset. Small snapshots
+// run inline and never initialize the query pool.
+fn index_names(rows: &mut [Record], names: &[u8], mut end: usize, parallel: bool) -> Result<()> {
+    if parallel && rows.len() > 32 * 1024 {
+        let (a, b) = rows.split_at_mut(rows.len() / 2);
+        let mid = b[0].start as usize;
+        let (left, right) = rayon::join(
+            || index_names(a, names, mid, true),
+            || index_names(b, names, end, true),
+        );
+        left?;
+        return right;
+    }
+    for row in rows.iter_mut().rev() {
+        let start = row.start as usize;
+        let name = &names[start..end];
+        ensure!(!matches!(name, b"." | b".."), "Invalid path component");
+        row.mask = mask(name);
+        end = start;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_private_recent_regular_snapshots_are_usable() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::NamedTempFile::new()?;
+        let file = temp.as_file();
+        let now = SystemTime::now();
+        file.set_modified(now - Duration::from_secs(6 * 3600))?;
+        assert!(fresh_since(&file.metadata()?).is_none());
+        file.set_modified(now - Duration::from_secs(60))?;
+        assert!(fresh_since(&file.metadata()?).is_some());
+        file.set_permissions(fs::Permissions::from_mode(0o644))?;
+        assert!(fresh_since(&file.metadata()?).is_none());
+        assert!(fresh_since(&tempfile::tempdir()?.path().metadata()?).is_none());
+        Ok(())
+    }
+    #[test]
+    fn validate_names_on_both_sides_of_parallel_boundaries() -> Result<()> {
+        let mut c = Catalog {
+            root: "/names".into(),
+            ..Default::default()
+        };
+        c.push(0, b"", 0, 0, true);
+        for i in 0..65_536 {
+            let name = if i % 17 == 0 { b"\xffz" } else { b"xY" };
+            c.push(0, name, 0, 0, false);
+        }
+        c.rows[0].extent = c.rows.len() as u32;
+        let roundtrip = |c: &Catalog| -> Result<Catalog> {
+            let mut encoded = vec![];
+            c.write(&mut encoded)?;
+            Catalog::read(&encoded[..], &c.root)
+        };
+        let decoded = roundtrip(&c)?;
+        assert!(
+            c.rows
+                .iter()
+                .zip(&decoded.rows)
+                .all(|(x, y)| x.mask == y.mask)
+        );
+        for (i, invalid) in [
+            (0, b".."),
+            (32_767, b"\xff/"),
+            (32_768, b".."),
+            (65_535, b"\x00a"),
+        ] {
+            let part = 2 * i..2 * i + 2;
+            c.names[part.clone()].copy_from_slice(invalid);
+            assert!(roundtrip(&c).is_err());
+            c.names[part].copy_from_slice(b"ok");
+        }
+        Ok(())
+    }
+
     #[test]
     fn exact_sizes_invalid_spans_and_long_names() -> Result<()> {
         let mut c = Catalog {
