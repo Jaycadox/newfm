@@ -2,6 +2,7 @@
 //! never a configured polling interval, and never add subdomains to packages.
 //! No periodic task may request authentication. Optional access holds just
 //! read streams for the discovered package counters while Performance is open.
+//! An optional background grant is sampled only by an active monitor.
 use super::*;
 use gio::{Cancellable, prelude::*};
 use std::{
@@ -72,6 +73,34 @@ fn energy_devices(root: &Path) -> Vec<Meter> {
         }
     }
     by_package.into_values().map(|(_, v)| v).collect()
+}
+
+fn ids(meters: &[Meter]) -> Option<Vec<&str>> {
+    let root = Path::new("/sys/class/powercap");
+    #[cfg(feature = "ui-test")]
+    let injected = std::env::var_os("NEWFM_TEST_POWERCAP");
+    #[cfg(feature = "ui-test")]
+    let root = injected.as_deref().map(Path::new).unwrap_or(root);
+    meters
+        .iter()
+        .map(|m| {
+            let path = m.path.strip_prefix(root).ok()?;
+            let id = path.parent()?.to_str()?;
+            (path.file_name()? == "energy_uj" && crate::meter_reader::valid_id(id)).then_some(id)
+        })
+        .collect()
+}
+
+pub(crate) fn restricted_ids() -> Vec<String> {
+    // Respect a readable hwmon alternative and never ask for permissions
+    // when the account can already see all packages.
+    if let Source::Energy(meters) = detect()
+        && meters.iter().any(|m| number(&m.path).is_none())
+        && let Some(keys) = ids(&meters)
+    {
+        return keys.into_iter().map(String::from).collect();
+    }
+    Vec::new()
 }
 
 fn hwmon(root: &Path) -> Option<Source> {
@@ -216,18 +245,25 @@ impl Power {
                 let old = previous.filter(|p| p.source.as_ref() == Some(&source));
                 let reading = if let Some(access) = access.filter(|a| a.source == source) {
                     access.read()
-                } else if !refresh && old.is_some_and(|p| p.restricted) {
-                    None
                 } else {
-                    meters
-                        .iter()
-                        .map(|m| number(&m.path))
-                        .collect::<Option<Vec<_>>>()
+                    let direct = if !refresh && old.is_some_and(|p| p.restricted) {
+                        None
+                    } else {
+                        meters
+                            .iter()
+                            .map(|m| number(&m.path))
+                            .collect::<Option<Vec<_>>>()
+                    };
+                    // A one-off prepared process snapshot never activates
+                    // the reader. Only live sampling can need a second value.
+                    direct.or_else(|| {
+                        previous?;
+                        crate::service::meter::sample(&ids(meters)?)
+                    })
                 };
                 let Some(current) = reading else {
-                    out.restricted = meters
-                        .iter()
-                        .all(|m| m.path.starts_with("/sys/class/powercap") && m.path.is_file());
+                    out.restricted =
+                        meters.iter().all(|m| m.path.is_file()) && ids(meters).is_some();
                     return out;
                 };
                 let now = Instant::now();

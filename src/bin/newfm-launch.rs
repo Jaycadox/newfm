@@ -1,6 +1,8 @@
 //! Keep repeat launches independent of relocations in the full GUI binary.
 #[path = "../activation.rs"]
 mod activation;
+#[path = "../meter_reader.rs"]
+mod meter_reader;
 use std::{env, fs, os::unix::process::CommandExt, path::Path, process::Command};
 
 fn prefer_integrated() -> bool {
@@ -37,6 +39,12 @@ fn prefer_integrated() -> bool {
 }
 
 fn main() -> std::io::Result<()> {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == meter_reader::ARG)
+    {
+        return meter_reader::run();
+    }
     let exe = env::current_exe()?.with_file_name("newfm");
     if prefer_integrated() {
         // SAFETY: this launcher is single-threaded until exec.

@@ -21,6 +21,7 @@ mod icons;
 mod job;
 mod layout;
 mod media;
+mod meter_reader;
 mod model;
 mod monitor;
 mod motion;
@@ -1289,6 +1290,12 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == meter_reader::ARG)
+    {
+        std::process::exit(if meter_reader::run().is_ok() { 0 } else { 1 });
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--newfm-transfer")

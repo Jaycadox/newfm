@@ -30,7 +30,7 @@ stamp_sources() {
 stamp_sources renderer vendor/gpui-fast-wgpu/src/gpui_renderer_wgpu.rs vendor/gpui-fast-wgpu
 stamp_sources platform vendor/gpui-fast-linux/src/gpui_platform_linux.rs vendor/gpui-fast-linux
 stamp_sources build build.rs build.rs Cargo.toml
-stamp_sources launcher src/bin/newfm-launch.rs src/bin src/activation.rs Cargo.toml
+stamp_sources launcher src/bin/newfm-launch.rs src/bin src/activation.rs src/meter_reader.rs Cargo.toml
 stamp_sources app src/main.rs src assets Cargo.toml Cargo.lock
 for example in examples/*.rs; do stamp_sources "${example##*/}" "$example" "$example"; done
 profile=release

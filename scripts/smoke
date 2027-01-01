@@ -659,6 +659,7 @@ source scripts/check-task-hover
 source scripts/check-task-menus
 source scripts/check-task-batch
 source scripts/check-power
+source scripts/check-meter
 source scripts/check-file-users
 source scripts/check-openrc
 source scripts/check-services

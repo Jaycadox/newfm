@@ -12,6 +12,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod meter;
+
 const WEEK: u64 = 7 * 24 * 3600;
 const NAME: &str = "newfm-prewarm";
 const MARK: &str = "# Managed by NewFM";
@@ -466,6 +468,7 @@ fn expire() -> Result<bool> {
     if plan.expire(now()) {
         save(&plan)?;
         let _ = fs::remove_file(runtime().join("session.json"));
+        meter::unpublish();
         plan.disable(true)?;
     }
     Ok(plan.mode != Mode::Enabled)
@@ -517,6 +520,9 @@ fn supervise() -> Result<()> {
     let socket = runtime().join("control");
     let _ = fs::remove_file(&socket);
     let control = UnixDatagram::bind(&socket)?;
+    // A temporary AppImage mount lives as long as the supervisor. Use that
+    // executable for socket activation even after the granting window exits.
+    meter::refresh();
     let mut pipe = None;
     let mut generation = 0u64;
     let mut retry = 0;
@@ -571,6 +577,7 @@ fn supervise() -> Result<()> {
             Ok(n) => match &buf[..n] {
                 b"stop" => break,
                 b"catalog" => catalog.changed(),
+                b"meter" => meter::refresh(),
                 b"refresh" => {
                     pipe = None;
                     retry = 0;
@@ -637,6 +644,9 @@ pub fn opened() -> Result<()> {
     if wake || !active() {
         plan.start()?;
     } else {
+        if changed || meter::missing_reader() {
+            signal(b"meter");
+        }
         let session_changed = capture_display()?;
         if changed || session_changed || crate::standby::managed() {
             // Refill a consumed slot, or switch to a new build. The previous
@@ -652,16 +662,26 @@ pub enum Action {
     Inspect,
     Enable,
     Disable,
+    GrantPower,
+    RevokePower,
 }
 #[derive(Default)]
 pub struct Panel {
     pub busy: bool,
     pub enabled: bool,
+    pub power: meter::Status,
     pub error: Option<String>,
 }
 fn change(action: Action) -> Result<()> {
-    if action == Action::Inspect {
-        return Ok(());
+    match action {
+        Action::Inspect => return Ok(()),
+        Action::GrantPower | Action::RevokePower => {
+            // Never hold the browser's startup lock during authentication.
+            let result = meter::change(action == Action::GrantPower);
+            signal(b"meter");
+            return result;
+        }
+        _ => {}
     }
     let _lock = lock()?;
     let existing = load()?;
@@ -698,6 +718,7 @@ fn change(action: Action) -> Result<()> {
             } else if active() {
                 plan.stop(false)?;
             }
+            meter::unpublish();
             let _ = fs::remove_file(runtime().join("session.json"));
             if unit(plan.manager).try_exists()? {
                 managed(&unit(plan.manager), None, 0o600)?;
@@ -706,13 +727,13 @@ fn change(action: Action) -> Result<()> {
                 }
             }
         }
-        Action::Inspect => unreachable!(),
+        Action::Inspect | Action::GrantPower | Action::RevokePower => unreachable!(),
     }
     Ok(())
 }
 pub fn update(action: Action) -> Panel {
     let result = change(action).and_then(|_| {
-        if action == Action::Inspect {
+        if !matches!(action, Action::Enable | Action::Disable) {
             return Ok(());
         }
         let starting = action == Action::Enable;
@@ -735,6 +756,7 @@ pub fn update(action: Action) -> Panel {
     let plan = plan.unwrap_or_default();
     Panel {
         busy: false,
+        power: meter::status(),
         enabled: plan.is_some_and(|p| p.mode != Mode::Disabled),
         error,
     }

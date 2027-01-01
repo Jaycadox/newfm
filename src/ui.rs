@@ -3034,6 +3034,75 @@ impl Browser {
             .flex_shrink_0()
             .child(line)
             .child(small("Pauses after 7 days unused.").pl(dp(32.)).pb_2());
+        use service::meter::Status;
+        if p.power != Status::Unavailable {
+            let granted = p.power.granted();
+            let enabled = !p.busy && (granted || p.enabled);
+            let (label, action) = if granted {
+                ("Revoke", Action::RevokePower)
+            } else {
+                ("Grant…", Action::GrantPower)
+            };
+            let hint = match p.power {
+                Status::Repair => {
+                    "The CPU power reader needs repair. Revoke access and grant it again to use the current meters."
+                }
+                Status::Granted => {
+                    "This account has read-only CPU energy access. Revoke removes the power reader with administrator approval."
+                }
+                _ if !p.enabled => {
+                    "Enable the background service to read CPU power without repeated prompts."
+                }
+                _ => {
+                    "One administrator approval installs a read-only CPU energy reader for this Linux account. NewFM stays unprivileged."
+                }
+            };
+            let toggle = button("background-power")
+                .w_auto()
+                .min_w(dp(70.))
+                .px_2()
+                .child(label)
+                .when(granted, |d| {
+                    d.bg(rgba(0xe74c4226))
+                        .text_color(rgb(if palette().light { 0xb62020 } else { 0xff8982 }))
+                        .hover(|d| d.bg(rgba(0xe74c4240)))
+                })
+                .when(!granted && enabled, |d| d.bg(self.tint()))
+                .when(!enabled, |d| d.opacity(0.5).cursor_default())
+                .when(enabled, |d| {
+                    d.on_release(cx.listener(move |s, _, _, cx| s.service_action(action, cx)))
+                });
+            body = body.child(
+                row()
+                    .id("cpu-power-grant")
+                    .h(dp(36.))
+                    .flex_shrink_0()
+                    .pl(dp(32.))
+                    .pr_2()
+                    .gap_2()
+                    .child(icon(
+                        "shield-lock",
+                        15.,
+                        if p.power == Status::Repair {
+                            0xe8b16a
+                        } else {
+                            palette().soft
+                        },
+                    ))
+                    .child(div().flex_1().min_w_0().truncate().child(marked(
+                        "CPU power access",
+                        &self.query,
+                        false,
+                    )))
+                    .when(p.power == Status::Repair, |d| {
+                        d.child(small("Needs repair"))
+                    })
+                    .child(toggle)
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
+                    }),
+            );
+        }
         if let Some(e) = &p.error {
             body = body.child(
                 div()
@@ -3586,7 +3655,7 @@ impl Browser {
             ));
         }
         if standby::available()
-            && "background service prewarm at login user service startup fast startup fast reopening systemd runit openrc autostart"
+            && "background service prewarm at login user service startup fast startup fast reopening systemd runit openrc autostart hardware access administrator permission cpu power access energy power meter grant revoke"
                 .contains(&query)
         {
             startup.add(self.service_controls(cx));

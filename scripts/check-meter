@@ -1,0 +1,96 @@
+# No service manager, host counters or administrator rights. Pass real
+# activation descriptors to the tiny reader, then use the Settings control
+# to connect the Task Manager to that reader only for the granted interval.
+(
+unset NEWFM_NO_STANDBY
+export HOME="$tmp/meter-home" XDG_CONFIG_HOME="$tmp/meter-config" XDG_CACHE_HOME="$tmp/meter-cache"
+export NEWFM_TEST_METER=1 NEWFM_TEST_POWERCAP="$tmp/mock-powercap"
+api=$XDG_RUNTIME_DIR/newfm-prewarm
+marker=$api/fixture-power
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm" "$api"
+printf '{"manager":"Desktop","mode":"Enabled","exe":"%s","last_open":%d}' "$app" "$(date +%s)" >"$XDG_CONFIG_HOME/newfm/prewarm.json"
+printf '{"setup_dismissed":true,"fast_reopen":false,"click_on_down":true,"ui_theme":"OLED Black"}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+for meter in intel-rapl:0 amd-rapl:2; do
+    mkdir -p "$NEWFM_TEST_POWERCAP/$meter"
+    echo "package-$meter" >"$NEWFM_TEST_POWERCAP/$meter/name"
+    echo restricted >"$NEWFM_TEST_POWERCAP/$meter/energy_uj"
+done
+python - "$api" "$(dirname "$app")/newfm-launch" <<'PY' &
+import os, socket, sys, signal, time, fcntl
+from pathlib import Path
+api, exe = sys.argv[1:]
+os.chdir(api)
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.bind('fixture-reader')
+    sock.listen(8)
+    a,b=Path('first'),Path('second')
+    a.write_text('5\n')
+    b.write_text('9\n')
+    pid=os.fork()
+    if not pid:
+        # Deliberately shuffle the descriptors. Labels specify identity.
+        fds=[os.open(a,os.O_RDONLY),sock.fileno(),os.open(b,os.O_RDONLY)]
+        safe=[fcntl.fcntl(fd,fcntl.F_DUPFD_CLOEXEC,32) for fd in fds]
+        for i,fd in enumerate(safe):
+            os.dup2(fd,i+3,inheritable=True)
+        os.execve(exe,[exe,'--newfm-meter'],dict(os.environ,LISTEN_PID=str(os.getpid()),
+                  LISTEN_FDS='3',LISTEN_FDNAMES='intel-rapl_0:newfm-power:amd-rapl_2'))
+    def halt(_a,_b):
+        sys.exit()
+    signal.signal(signal.SIGTERM,halt)
+    try:
+        def sample():
+            with socket.socket(socket.AF_UNIX) as c:
+                c.settimeout(2)
+                c.connect('fixture-reader')
+                return c.makefile().read()
+        assert sample()=='intel-rapl:0 5\namd-rapl:2 9\n'
+        b.write_text('32\n')
+        assert sample()=='intel-rapl:0 5\namd-rapl:2 32\n'
+        Path('fixture-ready').touch()
+        start=time.monotonic()
+        # One fixed counter, one with a known slope of 6 watts.
+        while time.monotonic()-start<24:
+            a.write_text(str(int((time.monotonic()-start)*6000000))+'\n')
+            time.sleep(.04)
+    finally:
+        os.kill(pid,signal.SIGTERM)
+        os.waitpid(pid,0)
+PY
+sensor=$!
+"$app" --tasks >"$tmp/meter-log" 2>&1 &
+pid=$!
+trap 'kill "$pid" "$sensor" 2>/dev/null || true; wait "$sensor" 2>/dev/null || true' EXIT
+meter_settings(){
+    wtype -k Shift_L -s 80 -M ctrl -k comma -m ctrl -s 190 -d 10 'cpu power' -s 330
+}
+sleep 1.25
+test -f "$api/fixture-ready"
+meter_settings
+grim meter-grant.png
+# Even with mouse down enabled, a grant needs a full click.
+move_cursor 906 478
+echo '906 478 1' >&3
+sleep .18
+test ! -e "$marker"
+echo '906 478 0' >&3
+sleep .4
+test -s "$marker"
+grim meter-revoke.png
+wtype -k Shift_L -s 80 -k Escape -s 240
+click_at 347 53
+sleep 3.8
+grim meter-trace.png
+python - <<'PY'
+from PIL import Image
+im=Image.open('meter-trace.png').convert('RGB')
+assert sum(r>166 and 88<g<215 and b<137 and r>g+35
+           for r,g,b in im.crop((450,100,770,147)).getdata())>16
+PY
+meter_settings
+click_at 906 478
+sleep .35
+test ! -e "$marker"
+kill -0 "$pid"
+cat "$tmp/meter-log"
+)
