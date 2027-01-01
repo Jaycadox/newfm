@@ -212,6 +212,10 @@ pub(crate) struct Session {
     settings_y: f32,
 }
 impl Session {
+    #[cfg(feature = "live-update")]
+    pub(crate) fn single_window(&self) -> bool {
+        self.windows.len() == 1
+    }
     pub(super) fn capture(b: &Browser, w: &Window, cx: &mut Context<Browser>) -> Result<Self> {
         ensure!(
             !b.busy && b.transfer.is_none() && !b.tools.busy() && !b.prewarm.busy,

@@ -1,10 +1,10 @@
 use super::*;
 mod checks;
+use self::checks::Check;
 use crate::{
     flash::{Device, Image, Options, Request, Target},
     job::Progress,
 };
-use checks::Check;
 #[derive(Default)]
 pub(super) struct Studio {
     devices: Vec<Device>,

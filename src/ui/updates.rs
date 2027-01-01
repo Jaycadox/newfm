@@ -25,6 +25,7 @@ pub(crate) struct State {
     busy: bool,
     inspecting: bool,
     pub(crate) switching: bool,
+    dimmed: bool,
     note: String,
     error: bool,
 }
@@ -195,13 +196,77 @@ impl Browser {
         })
         .detach();
     }
-    fn restart_install(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+    fn restart_install(
+        &mut self,
+        action: Action,
+        idle: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.updates.busy || self.updates.switching || self.updates.job.is_some() {
             return;
         }
         let Some(ticket) = self.updates.source.as_ref().map(|s| s.ticket.clone()) else {
             return;
         };
+        self.updates.confirm_replace = false;
+        self.updates.busy = true;
+        let policy = self.updates.policy;
+        let installing = matches!(action, Action::Install);
+        self.updates.notice(if installing {
+            "Preparing installation…"
+        } else {
+            "Verifying update…"
+        });
+        #[cfg(not(feature = "live-update"))]
+        let live = false;
+        #[cfg(feature = "live-update")]
+        let live = crate::runtime::available() && self.workspace.roots.len() <= 1;
+        let work = cx
+            .background_executor()
+            .spawn(async move { update::handoff::prepare(&action, &ticket, live) });
+        let window = w.window_handle();
+        cx.spawn(async move |view, cx| {
+            let prepared = work.await;
+            let _ = window.update(cx, |_, w, cx| {
+                let _ = view.update(cx, |b, cx| {
+                    b.updates.busy = false;
+                    match prepared {
+                        Err(e) => {
+                            b.updates.failed(format!("{e:#}"));
+                            b.inspect_installation(cx);
+                        }
+                        Ok(_)
+                            if idle
+                                && (!b.safe_to_restart(policy, cx)
+                                    || update::automatic::preferences().ok() != Some(policy)
+                                    || !update::automatic::sole_browser()) =>
+                        {
+                            b.updates.notice("");
+                        }
+                        Ok(prepared) => {
+                            touched();
+                            b.finish_install(prepared, installing, w, cx);
+                        }
+                    }
+                    cx.notify()
+                });
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+
+    fn finish_install(
+        &mut self,
+        prepared: update::handoff::Prepared,
+        installing: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if std::env::var_os("NEWFM_TIMING").is_some() {
+            eprintln!("NewFM update capture");
+        }
         let snapshot = match Session::capture(self, w, cx) {
             Ok(snapshot) => snapshot,
             Err(e) => {
@@ -211,22 +276,56 @@ impl Browser {
                 return;
             }
         };
-        self.updates.confirm_replace = false;
         self.motion.stop();
         self.updates.switching = true;
-        self.updates.notice(if matches!(action, Action::Install) {
+        self.updates.dimmed = false;
+        // Flashing a scrim for a single frame is distracting. The input
+        // shield starts now, the tint only appears for slower restarts.
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(90))
+                .await;
+            let _ = view.update(cx, |b, cx| {
+                if b.updates.switching {
+                    b.updates.dimmed = true;
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+        self.updates.notice(if installing {
             "Installing NewFM…"
         } else {
             "Applying update…"
         });
+        #[cfg(feature = "live-update")]
+        let display = if snapshot.single_window() && crate::runtime::available() {
+            let (tx, rx) = async_channel::bounded::<crate::runtime::Swap>(1);
+            let handle = w.window_handle();
+            cx.spawn(async move |_, cx| {
+                if let Ok(swap) = rx.recv().await {
+                    let _ = handle.update(cx, |_, w, cx| swap.attach(w, cx));
+                }
+            })
+            .detach();
+            Some(tx)
+        } else {
+            None
+        };
         let work = cx.background_executor().spawn(async move {
             let bytes = serde_json::to_vec(&snapshot)?;
-            update::handoff::replace(&action, &ticket, &bytes, &snapshot.terminals.handles)
+            prepared.replace(
+                &bytes,
+                &snapshot.terminals.handles,
+                #[cfg(feature = "live-update")]
+                display,
+            )
         });
         cx.spawn(async move |view, cx| {
             let result = work.await;
             let _ = view.update(cx, |s, cx| match result {
-                Ok(()) => {
+                Ok(true) => {}
+                Ok(false) => {
                     standby::rearm(false);
                     cx.quit();
                 }
@@ -256,7 +355,9 @@ impl Browser {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(if palette().light {
+                .bg(rgba(if !self.updates.dimmed {
+                    0
+                } else if palette().light {
                     0xeeeeee47
                 } else {
                     0x0505064c
@@ -353,7 +454,7 @@ impl Browser {
                                     s.updates.confirm_replace = true;
                                     cx.notify();
                                 } else {
-                                    s.restart_install(Action::Install, w, cx)
+                                    s.restart_install(Action::Install, false, w, cx)
                                 }
                             }))
                         })
@@ -421,12 +522,12 @@ impl Browser {
                 line = line.child(
                     action(
                         "download-newfm",
-                        if apply { "Apply & restart" } else { "Download" },
+                        if apply { "Apply update" } else { "Download" },
                     )
                     .bg(self.tint())
                     .on_release(cx.listener(move |s, _, w, cx| {
                         if apply {
-                            s.restart_install(Action::Apply(release.clone()), w, cx)
+                            s.restart_install(Action::Apply(release.clone()), false, w, cx)
                         } else {
                             s.start_download(cx)
                         }
@@ -493,6 +594,34 @@ impl Browser {
     }
 }
 
+#[cfg(feature = "live-update")]
+pub(crate) fn resumed(view: WeakEntity<Browser>, installing: bool, cx: &mut App) {
+    cx.defer(move |cx| {
+        let _ = view.update(cx, |b, cx| {
+            b.updates
+                .notice(if installing { "Installed" } else { "Updated" });
+            cx.notify();
+        });
+        restored(view, cx);
+    });
+}
+
+fn restored(view: WeakEntity<Browser>, cx: &mut App) {
+    let _ = view.update(cx, |b, cx| {
+        b.dock.resume_readers();
+        cx.notify();
+    });
+    if standby::available() && !cfg!(feature = "ui-test") {
+        cx.background_executor()
+            .spawn(async {
+                if let Err(e) = service::opened() {
+                    eprintln!("NewFM background service: {e:#}")
+                }
+            })
+            .detach();
+    }
+}
+
 pub(crate) fn reveal(resume: update::handoff::Resume, browser: &Entity<Browser>, w: &mut Window) {
     let view = browser.downgrade();
     w.on_next_frame(move |w, cx| {
@@ -510,19 +639,7 @@ pub(crate) fn reveal(resume: update::handoff::Resume, browser: &Entity<Browser>,
                 cx.quit();
                 return;
             }
-            let _ = view.update(cx, |b, cx| {
-                b.dock.resume_readers();
-                cx.notify();
-            });
-            if standby::available() && !cfg!(feature = "ui-test") {
-                cx.background_executor()
-                    .spawn(async {
-                        if let Err(e) = service::opened() {
-                            eprintln!("NewFM background service: {e:#}")
-                        }
-                    })
-                    .detach();
-            }
+            restored(view, cx);
         });
     });
 }

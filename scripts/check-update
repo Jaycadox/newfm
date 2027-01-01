@@ -2,7 +2,7 @@
 # different revision IDs. Only the old ui-test build has a fixture provider.
 (
 set -euo pipefail
-dir="$tmp/manual-update"
+dir="$tmp/manual-update${NEWFM_TEST_LIVE:+-live}"
 export HOME="$dir/Person" XDG_DATA_HOME="$dir/Data" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache"
 export XDG_RUNTIME_DIR="$dir/runtime" WAYLAND_DISPLAY="$tmp/wayland-1" NEWFM_INDEX_ROOT=@home
 export NEWFM_NO_STANDBY=1 NEWFM_TEST_RELEASE="$dir/release" NEWFM_TIMING=1
@@ -45,6 +45,10 @@ open_settings(){
     "$1" "$HOME/First" "$HOME/Second" >>update.log 2>&1 &
     pid=$!
     sleep .9
+    if [[ ${NEWFM_TEST_LIVE:-} == 1 ]]; then
+        for _ in {1..80}; do window_id=$(window_ids); [[ -z $window_id ]] || break; sleep .05; done
+        test "${window_id%:*}" = "$pid"
+    fi
     if [[ -n ${2:-} ]]; then
         # Preserve both an active shell and unsent input through the
         # revision check, whether the transaction commits or rolls back.
@@ -61,7 +65,20 @@ confirm_shell(){
     wtype -k Shift_L -s 100 -k Return -s 260
     cmp "$HOME/$1-before" "$HOME/$1-after"
 }
+window_ids(){
+    swaymsg -t get_tree -r | python3 -c 'import json,sys
+def windows(v):
+    if v.get("pid") and v.get("app_id")=="newfm":print(str(v["pid"])+":"+str(v["id"]))
+    for n in v["nodes"]+v.get("floating_nodes",[]):windows(n)
+windows(json.load(sys.stdin))'
+}
 updated_window(){
+    if [[ ${NEWFM_TEST_LIVE:-} == 1 ]]; then
+        # The active module must carry the new revision in the original
+        # window. A preceding installation may have changed the path.
+        ! check_ready && [[ "$(window_ids)" == "$window_id" ]] && cmp -s "$1" "$production"
+        return
+    fi
     next=$(swaymsg -t get_tree -r | python3 -c 'import json,os,sys
 def windows(v):
     if v.get("pid") and v.get("app_id")=="newfm":yield v["pid"]
@@ -83,8 +100,10 @@ check_cancelled(){ grep -qs '"state":"Cancelled"' "$XDG_RUNTIME_DIR"/newfm-jobs-
 press_update(){ click_at 895 464; }
 finish_update(){
     until_success updated_window "$1"
-    wait "$pid"
-    pid=''
+    if [[ ${NEWFM_TEST_LIVE:-} != 1 ]]; then
+        wait "$pid"
+        pid=''
+    fi
     cmp "$production" "$1"
     cmp "$(dirname "$production")/newfm-launch" "$(dirname "$1")/newfm-launch"
     test "$("$1" --version)" = "$("$production" --version)"
@@ -165,12 +184,25 @@ confirm_shell rollback
 stop_window
 ! check_ready || exit 1
 release_info "$revision"
-# The same update on an installed copy replaces the registered pair.
-"$dir/another/newfm" --install-only
+# A retained installation must switch to its registered path. Remove
+# access to the original portable path before starting the second swap.
+if [[ ${NEWFM_TEST_LIVE:-} == 1 ]]; then
+    open_settings "$dir/another/newfm" installed
+    frames=$(grep -c 'NewFM update frame submitted' update.log || :)
+    click_at 895 424
+    installed_frame(){ [[ $(grep -c 'NewFM update frame submitted' update.log) -gt $frames ]]; }
+    until_success installed_frame
+    sleep .4
+    test "$(window_ids)" = "$window_id"
+    cmp "$dir/another/newfm" "$registered"
+    mv "$dir/another" "$dir/original"
+else
+    "$dir/another/newfm" --install-only
+    open_settings "$HOME/.local/bin/newfm" installed
+fi
 integration=("$HOME/.local/bin/newfm" "$XDG_DATA_HOME/applications/newfm.desktop"
              "$XDG_DATA_HOME/icons/hicolor/scalable/apps/newfm.svg")
 before=$(stat -c '%d:%i' "${integration[@]}")
-open_settings "$HOME/.local/bin/newfm" installed
 press_update
 sleep .3
 press_update
@@ -180,7 +212,12 @@ press_update
 finish_update "$registered" installed
 test "$before" = "$(stat -c '%d:%i' "${integration[@]}")"
 test "$("$HOME/.local/bin/newfm" --version)" = "$("$production" --version)"
-verify_old "$dir/another/newfm"
+if [[ ${NEWFM_TEST_LIVE:-} == 1 ]]; then
+    verify_old "$dir/original/newfm"
+    test "$(grep -c 'NewFM update frame submitted' update.log)" = "$((frames + 2))"
+else
+    verify_old "$dir/another/newfm"
+fi
 desktop-file-validate "$XDG_DATA_HOME/applications/newfm.desktop"
 echo 'Cancellation, detached download, re-verification and separate portable and installed updates passed'
 )

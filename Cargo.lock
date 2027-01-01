@@ -4941,6 +4941,7 @@ dependencies = [
  "memchr",
  "memmap2",
  "mesh-loader",
+ "newfm-display",
  "notify",
  "nucleo-matcher",
  "pelite",
@@ -4974,6 +4975,13 @@ dependencies = [
  "zeroize",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "newfm-display"
+version = "0.1.0"
+dependencies = [
+ "gpui-fast",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 # Two real terminal sessions, one command not yet submitted. Validate the
-# shell PID, PTY and process environment after the old browser has exited.
+# shell PID, PTY and process environment after switching to the installed build.
 (
 set -euo pipefail
 root="$tmp/handoff"
@@ -46,21 +46,8 @@ tty_keys -M ctrl -k comma -m ctrl -s 230 -d 10 'install'
 sleep .3
 grim restart-terminals-settings.png
 click_at 895 424
-for _ in {1..120}; do kill -0 "$pid" 2>/dev/null || break; sleep .05; done
-if kill -0 "$pid" 2>/dev/null; then
-    grim restart-terminals-failed.png
-    cat terminal-handoff.log
-    exit 1
-fi
-wait "$pid"
-pid=''
-sleep .4
-next=$(swaymsg -t get_tree -r | python3 -c 'import sys,json
-def visit(v):
-    if v.get("app_id")=="newfm": print(v["pid"])
-    for n in v["nodes"]+v.get("floating_nodes",[]):visit(n)
-visit(json.load(sys.stdin))')
-test /proc/"$next"/exe -ef "$XDG_DATA_HOME/newfm/application/newfm"
+source scripts/check-session
+wait_installed_window terminal-handoff.log restart-terminals-failed.png
 tty_keys -k Escape
 grim restart-terminals-after.png
 test ! -e "$HOME/after-right"
@@ -71,5 +58,5 @@ test "$(head -1 "$HOME/before-left")" = "$(cat "$HOME/finished")"
 click_at 410 711
 tty_keys -d 6 'sh ~/identity after-left' -k Return
 cmp "$HOME/before-left" "$HOME/after-left"
-echo 'Both shells, PTYs, environment and pending input survived a window restart'
+echo 'Both shells, PTYs, environment and pending input survived installation'
 )

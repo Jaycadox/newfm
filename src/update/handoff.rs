@@ -33,6 +33,8 @@ impl Expected {
 }
 const WRONG_RELEASE: u8 = 0x51;
 const UNKNOWN_WORKSPACE: u8 = 0x52;
+#[cfg(feature = "live-update")]
+const LIVE: &[u8] = b"\x01display-v1";
 
 #[derive(Serialize, Deserialize)]
 struct Expected {
@@ -113,33 +115,113 @@ impl Resume {
     }
 }
 
-/// Run on a background executor. The old UI remains usable on failure.
-pub fn replace(action: &Action, ticket: &Ticket, state: &[u8], handles: &[OwnedFd]) -> Result<()> {
+const STAGED: &[u8] = b"\x01staged-v1";
+
+/// The worker owns the installation lock, rollback and temporary files.
+/// Closing the socket before supplying a workspace discards the staged
+/// files. No browser input or terminal output is paused while staging.
+pub(crate) struct Prepared {
+    socket: UnixStream,
+    #[cfg(feature = "live-update")]
+    revision: String,
+}
+
+pub(crate) fn prepare(action: &Action, ticket: &Ticket, live: bool) -> Result<Prepared> {
     let (mut socket, input) = parent()?;
-    let mut worker = crate::worker::spawn("--newfm-install-worker", "v1", input)?;
-    let result = (|| {
-        send(
-            &mut socket,
-            &serde_json::to_vec(&(action, ticket, handles.len()))?,
-        )?;
+    crate::worker::submit("--newfm-install-worker", "stage-v1", input)?;
+    send(&mut socket, &serde_json::to_vec(&(action, ticket, live))?)?;
+    socket.set_read_timeout(Some(Duration::from_secs(180)))?;
+    let message = read(&mut socket, 8192).context("The installer stopped unexpectedly")?;
+    ensure!(message == STAGED, "{}", String::from_utf8_lossy(&message));
+    Ok(Prepared {
+        socket,
+        #[cfg(feature = "live-update")]
+        revision: match action {
+            Action::Install => REVISION.to_owned(),
+            Action::Apply(item) => item.revision.clone(),
+        },
+    })
+}
+
+impl Prepared {
+    /// Returns true only after the original display accepted the update.
+    pub(crate) fn replace(
+        self,
+        state: &[u8],
+        handles: &[OwnedFd],
+        #[cfg(feature = "live-update")] display: Option<
+            async_channel::Sender<crate::runtime::Swap>,
+        >,
+    ) -> Result<bool> {
+        let mut socket = self.socket;
+        #[cfg(not(feature = "live-update"))]
+        let retain = false;
+        #[cfg(feature = "live-update")]
+        let retain = display.is_some();
+        send(&mut socket, &serde_json::to_vec(&(handles.len(), retain))?)?;
         send(&mut socket, state)?;
         handles::send(&socket, handles)?;
-        socket.set_read_timeout(Some(Duration::from_secs(180)))?;
         let message = read(&mut socket, 8192).context("The installer stopped unexpectedly")?;
+        let retained = false;
+        #[cfg(feature = "live-update")]
+        let (message, retained) = if let Some(runtime) = message.strip_prefix(LIVE) {
+            let display = display.as_ref().context("Unexpected display handoff")?;
+            let files = handles::receive(&socket, 2)?;
+            let ok = crate::runtime::compatibility().is_some_and(|id| id == runtime)
+                && crate::runtime::Swap::deliver(display, files, self.revision, state, handles)
+                    .unwrap_or_else(|err| {
+                        eprintln!("NewFM display handoff: {err:#}");
+                        false
+                    });
+            socket.write_all(&[if ok { ACK_WORKSPACE } else { UNKNOWN_WORKSPACE }])?;
+            (read(&mut socket, 8192)?, ok)
+        } else {
+            (message, retained)
+        };
         ensure!(message.is_empty(), "{}", String::from_utf8_lossy(&message));
-        Ok(())
-    })();
-    drop(socket);
-    let _ = worker.wait();
-    result
+        Ok(retained)
+    }
 }
+
+fn serve(socket: &mut UnixStream) -> Result<()> {
+    let (action, ticket, _live): (Action, Ticket, bool) =
+        serde_json::from_slice(&read(socket, 4096)?)?;
+    let staged = install::stage(&action, Some(&ticket))?;
+    #[cfg(feature = "live-update")]
+    let files = if _live { staged.module().ok() } else { None };
+    send(socket, STAGED)?;
+    let (count, _retain): (usize, bool) = serde_json::from_slice(&read(socket, 128)?)?;
+    let state = read(socket, MAX_STATE)?;
+    ensure!(!state.is_empty(), "The update needs a workspace");
+    let handles = handles::receive(socket, count)?;
+    activate(
+        &action,
+        staged,
+        &state,
+        &handles,
+        #[cfg(feature = "live-update")]
+        files.filter(|_| _retain).map(|files| (socket, files)),
+    )
+}
+
+fn installation_error(error: anyhow::Error) -> anyhow::Error {
+    match error
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::raw_os_error)
+    {
+        Some(libc::EDQUOT) => {
+            anyhow::anyhow!("Your storage quota is full. Free some space and try again.")
+        }
+        Some(libc::ENOSPC) => anyhow::anyhow!(
+            "There isn’t enough space for the new version. Free some space and try again."
+        ),
+        _ => error,
+    }
+}
+
 pub fn worker() -> Result<()> {
     let mut socket = connection()?;
-    let (action, ticket, count): (Action, Ticket, usize) =
-        serde_json::from_slice(&read(&mut socket, 4096)?)?;
-    let state = read(&mut socket, MAX_STATE)?;
-    let handles = handles::receive(&socket, count)?;
-    let result = run(&action, Some(&ticket), &state, &handles);
+    let result = serve(&mut socket).map_err(installation_error);
     if let Err(e) = &result {
         let _ = send(
             &mut socket,
@@ -160,7 +242,23 @@ pub fn run(
     state: &[u8],
     handles: &[OwnedFd],
 ) -> Result<()> {
-    let mut staged = install::stage(action, ticket)?;
+    activate(
+        action,
+        install::stage(action, ticket)?,
+        state,
+        handles,
+        #[cfg(feature = "live-update")]
+        None,
+    )
+}
+
+fn activate(
+    action: &Action,
+    mut staged: install::Pending,
+    state: &[u8],
+    handles: &[OwnedFd],
+    #[cfg(feature = "live-update")] proposal: Option<(&mut UnixStream, [OwnedFd; 2])>,
+) -> Result<()> {
     let expected = Expected {
         format: staged.format,
         revision: staged.revision.clone(),
@@ -170,6 +268,21 @@ pub fn run(
     };
     let result = (|| -> Result<()> {
         staged.activate()?;
+        #[cfg(feature = "live-update")]
+        if let Some((socket, files)) = proposal {
+            let fingerprint = crate::runtime::compatibility().context("No display runtime")?;
+            send(socket, &[LIVE, &fingerprint].concat())?;
+            handles::send(socket, &files)?;
+            let mut reply = [0];
+            socket
+                .read_exact(&mut reply)
+                .context("The display stopped before confirming the update")?;
+            match reply[0] {
+                ACK_WORKSPACE => return Ok(()),
+                UNKNOWN_WORKSPACE => {} // Keep the rollback and ordinary process fallback.
+                _ => bail!("Unexpected display acknowledgement"),
+            }
+        }
         let (mut socket, input) = parent()?;
         let mut cmd = crate::service::host_command(&staged.executable);
         cmd.arg("--newfm-restore-v1")
@@ -238,6 +351,19 @@ pub(crate) fn restoring() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_quota_and_disk_limits_through_nested_context() {
+        for (code, hint) in [(libc::EDQUOT, "quota"), (libc::ENOSPC, "space")] {
+            let error = anyhow::Error::new(io::Error::from_raw_os_error(code)).context("staging");
+            assert!(installation_error(error).to_string().contains(hint));
+        }
+        let unrelated = anyhow::anyhow!("Unexpected receipt");
+        assert_eq!(
+            installation_error(unrelated).to_string(),
+            "Unexpected receipt"
+        );
+    }
 
     #[test]
     fn recognise_older_workspaces_without_losing_new_state() {

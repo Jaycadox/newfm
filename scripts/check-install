@@ -47,10 +47,25 @@ wtype -k Shift_L -s 120 -M ctrl -k comma -m ctrl -s 200 -d 15 'install' -s 400
 grim install-options.png
 click_at 894 424
 grim install-work.png
-wait_install
-test "$pid" != "$replacement"
-wait "$pid"
-pid=''
+if [[ ${NEWFM_TEST_LIVE:-} == 1 ]]; then
+    for _ in {1..120}; do
+        [[ -x $bin && -s $appdir/install-v1.json ]] && break
+        sleep .06
+    done
+    sleep .25
+    test -x "$bin"
+    kill -0 "$pid"
+    swaymsg -t get_tree -r | python3 -c 'import json,sys
+def visit(c):
+    if c.get("app_id")=="newfm":yield c.get("pid")
+    for v in c["nodes"]+c.get("floating_nodes",[]):yield from visit(v)
+assert list(visit(json.load(sys.stdin)))==[int(sys.argv[1])]' "$pid"
+else
+    wait_install
+    test "$pid" != "$replacement"
+    wait "$pid"
+    pid=''
+fi
 move_cursor 10 10
 sleep .2
 grim install-end.png
@@ -76,6 +91,7 @@ for pair in '330 First/just-one.md' '922 Second/other.txt'; do
     test "$(wl-paste -n)" = "$HOME/$path"
 done
 stop_install
+pid=''
 replacement=''
 # CLI --install launches an installed window even when its source is in a
 # throwaway directory. The command can return once the window is ready.

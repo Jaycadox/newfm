@@ -38,6 +38,37 @@ pub fn limits(cmd: &mut Command, memory: u64, cpu: Option<u64>, file_size: Optio
     }
 }
 
+/// Native release helpers normally share sealed modules. With no listener
+/// (for example when a window exits during spawn) the loader must still
+/// be able to populate its anonymous files. Drop the file-size limit to
+/// zero before inspecting a preview path, including in this fallback.
+pub(crate) fn preview(memory: u64, cpu: Option<u64>) -> Command {
+    let mut command = crate::worker::command();
+    let limit = Some(0);
+    #[cfg(feature = "live-update")]
+    let limit = if crate::runtime::compatibility().is_some() {
+        command.env("NEWFM_RESTRICT_PREVIEW_IO", "1");
+        None
+    } else {
+        limit
+    };
+    limits(&mut command, memory, cpu, limit);
+    command
+}
+#[cfg(feature = "live-update")]
+pub(crate) fn protect_preview() -> io::Result<()> {
+    if std::env::var_os("NEWFM_RESTRICT_PREVIEW_IO").is_some() {
+        process::setrlimit(
+            Resource::Fsize,
+            Rlimit {
+                current: Some(0),
+                maximum: Some(0),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 fn remaining(deadline: Instant) -> io::Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())

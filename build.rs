@@ -45,6 +45,7 @@ fn main() {
     }
     if glibc_version().is_some_and(|v| v >= (2, 36)) {
         println!("cargo:rustc-link-arg-bin=newfm=-Wl,-z,pack-relative-relocs");
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,pack-relative-relocs");
     }
 }
 

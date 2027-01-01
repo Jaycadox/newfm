@@ -153,7 +153,10 @@ pub enum Smoothing {
 
 impl Smoothing {
     pub fn apply(self, cx: &mut gpui::App) {
-        gpui_renderer_wgpu::set_lcd_override(match self {
+        let set = gpui_renderer_wgpu::set_lcd_override;
+        #[cfg(feature = "live-update")]
+        let set = newfm_display::renderer().map_or(set as fn(_), |r| r.lcd);
+        set(match self {
             Self::Rgb => Some(false),
             Self::Bgr => Some(true),
             _ => None,

@@ -10,15 +10,15 @@ On x86-64 Linux, run this from your desktop session. It downloads the latest [Gi
 bash -c 'set -euo pipefail; d=$(mktemp -d "$HOME/.newfm.XXXXXXXX"); clean(){ rm -rf -- "$d"; }; trap clean EXIT; cd "$d"; n=NewFM-x86_64.AppImage; u=https://github.com/Jaycadox/newfm/releases/download/preview/$n; for i in 1 2; do curl -q -fL --fail-early --proto "=https" --retry 3 --retry-all-errors --progress-bar -O "$u.sha256" -O "$u"; read -r hash file < "$n.sha256"; [[ $file == "$n" && $hash =~ ^[a-f0-9]{64}$ ]]; if printf "%s  %s\n" "$hash" "$n" | sha256sum -c -; then chmod 700 "$n"; "./$n" --install; exit; fi; done; exit 1'
 ```
 
-Already running a portable build? Open **Settings** with **Ctrl+,**, search for **install** and choose **Install**. NewFM copies your AppImage or native binaries to `$XDG_DATA_HOME/newfm/application` (normally `~/.local/share/newfm/application`), adds `~/.local/bin/newfm`, an application menu entry and an icon, then reopens your workspace. Your portable copy stays where it was. Use `--install-only` for the same installation without opening a window.
+Already running a portable build? Open **Settings** with **Ctrl+,**, search for **install** and choose **Install**. NewFM copies your AppImage or native binaries to `$XDG_DATA_HOME/newfm/application` (normally `~/.local/share/newfm/application`), adds `~/.local/bin/newfm`, an application menu entry and an icon, then continues with your workspace open. Your portable copy stays where it was. Use `--install-only` for the same installation without opening a window.
 
 ### Updates
 
-In **Settings → Updates**, choose **Check for updates**, **Download**, then **Apply & restart**. The default for **Auto updates** is **Never**, so NewFM only checks when you ask. Manual checks and installation remain available in every mode.
+In **Settings → Updates**, choose **Check for updates**, **Download**, then **Apply update**. The default for **Auto updates** is **Never**, so NewFM only checks when you ask. Manual checks and installation remain available in every mode.
 
 - **Download** checks on your schedule and keeps the verified update ready for you to apply.
 - **Download & apply** also installs after the last window of this copy closes. It can finish a download and install while closed. A failed launch check rolls back the replacement.
-- **Apply updates when inactive** is an additional opt-in for **Download & apply**. It allows an open window to restart after 24 hours without keyboard or pointer input. NewFM waits for other instances of this copy to close, unsaved edits to be saved and active file operations to finish.
+- **Apply updates when inactive** is an additional opt-in for **Download & apply**. It allows an open window to update after 24 hours without keyboard or pointer input. NewFM waits for other instances of this copy to close, unsaved edits to be saved and active file operations to finish.
 
 Choose checks every hour, day, three days, week or calendar month. While the app is open it handles its own schedule. The optional **Background service** can check for its subscribed copy while the app is closed. Without it, overdue checks run when you next open NewFM. Each installation or portable path has separate preferences, so enabling updates for an installed build leaves your checkout alone.
 
@@ -32,7 +32,11 @@ NewFM chooses the smallest available path and requests only those byte ranges, u
 
 Updates keep the same format. Portable builds update in place, and the installed copy updates in its own directory. Use your package manager for a system-owned executable. Each copy has its own update queue. To update the installed copy while developing, open it from the application menu or run `~/.local/bin/newfm`. Launch your checkout with `./newfm`.
 
-The current window stays dimmed until the replacement opens. NewFM transfers the workspace directly over a local socket and rolls back if the replacement fails to open. Running terminals keep their shells, working directories and pending input. NewFM transfers open terminal connections without replaying commands. The handoff supports up to 64 terminals and 12 MiB of terminal display data. A transferred local program shows “finished” on exit if its exit code is unavailable. Other windows and detached downloads keep running.
+You can keep working during verification and staging. Compatible releases keep the existing window, graphics device and compositor connection. NewFM swaps the application code and restores the workspace in that same window. This works with the background service off. The window dims only if the switch takes more than 90 ms.
+
+When the display runtime or shared resources change, when you have detached panels open, or after two in-place switches in one process, NewFM opens a replacement window. It uses a private socket to transfer the workspace and rolls back if the new window fails to open. This path also covers standalone development builds. The two-switch limit bounds the memory used by older code that may still have active callbacks.
+
+Running terminals keep their shells, working directories and pending input. NewFM transfers open terminal connections without replaying commands. The handoff supports up to 64 terminals and 12 MiB of terminal display data. A transferred local program shows “finished” on exit if its exit code is unavailable. Other windows and detached downloads keep running.
 
 Unsaved text, selection, scroll position and Vim mode transfer with the window. The editor starts a new undo history. If the file changed on disk, use **Save As** to keep both versions. The whole workspace must fit in 16 MiB. If it’s too large, the original window stays open. Finish file operations and image edits and leave open archives before restarting.
 
@@ -61,7 +65,7 @@ CI builds Rust and the playback stack in parallel. It caches compiled crates sep
 
 The release builder checks each new patch by replaying it. It caches up to nine steps in each direction per format, capped at 64 MiB per direction. A cold build can recover earlier bases from verified artifacts of successful main builds. Missing historical builds, oversized patches and changes to the package layout can shorten the available history. The full AppImage and native archive remain available independently. To verify individual steps from the Actions artifact locally, run `target/dist/examples/update_delta verify OLD_FILE NEW_FILE PATCH_1 PATCH_2` after building the packer.
 
-The publisher combines the steps into one range-addressable asset. A hidden table in the release notes gives each step's format, revisions, length and SHA-256. NewFM checks that the table belongs to the published bundle before using it. The native archive and the main executable inside the AppImage use independent Zstandard frames at level 3 for quick reconstruction. The rest of the AppImage stays at level 18.
+The publisher combines the steps into one range-addressable asset. A hidden table in the release notes gives each step's format, revisions, length and SHA-256. NewFM checks that the table belongs to the published bundle before using it. The native archive and the application module inside the AppImage use independent Zstandard frames at level 3 for quick reconstruction. The rest of the AppImage stays at level 18.
 
 To rebuild the media libraries on a Noble builder with the workflow dependencies installed, extract that tar into an empty directory, run `dpkg-source -x` on each of the three `.dsc` files, then run `./media /absolute/path/to/prefix` there. After `packaging/rust`, run `packaging/build /absolute/path/to/prefix` in the NewFM checkout. Packaging checks library resolution, H.264 and AAC playback, thumbnail generation, waveform fallback and PDF linkage.
 
@@ -450,10 +454,14 @@ The inspector loads 228 syntax definitions on demand. For longer files it publis
 scripts/desktop build
 scripts/desktop test
 scripts/desktop smoke
-scripts/desktop dist                 # Optimized pair in target/dist/
+scripts/desktop dist                 # Optimized release pair in target/dist/
+scripts/desktop update-test          # Also build a matching older test UI in target/dist/fixture/
+scripts/desktop update-smoke         # Exercise retained and replacement windows on the builder
 ```
 
 The scripts sync a source snapshot to the SSH host `computer` (override with `NEWFM_BUILDER`). Each job uses its own temporary source directory and a locked Cargo target cache under `~/.cache/newfm-build`. The builder tracks source contents for the application, launcher and vendored crates so reverting to older files also invalidates affected builds. Successful builds return both the release executable and its small launcher. The builder and client need compatible Linux architectures and libraries.
+
+The distribution build embeds the display runtime and application module in the native executable. The AppImage mounts them as separate files. An in-place switch requires an exact match for the host, display runtime, Rust toolchain, dependency lockfile and shared resources. The native bootstrap can share read-only code pages between running instances. It checks the kernel seals and compares the contents with its own executable before loading them.
 
 The smoke suite starts an isolated Sway compositor with a temporary home and real Wayland keyboard and pointer events. It exercises the palette, path picker, inline creation and rename, transfers, batch rename, media fallback, fuzzy search, navigation history, terminal input and session restoration, touchpad momentum, zoom, syntax highlighting and divider alignment. Screenshots return to `target/`. The builder needs Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with JPEG 2000 support in Pillow, poppler-glib, LibreOffice, Bubblewrap, bsdtar and the media tools above. With MinGW installed the EXE test compiles a fixture with a known icon. The smoke build enables `ui-test` to inject pinch events at GPUI’s dispatch boundary. The executable copied back to the laptop is built separately without that feature.
 

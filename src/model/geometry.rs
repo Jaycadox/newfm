@@ -187,7 +187,7 @@ pub fn load(path: &Path, stamp: i64) -> Option<Arc<Mesh>> {
     {
         return Some(mesh.clone());
     }
-    let mut cmd = Command::new(std::env::current_exe().ok()?);
+    let mut cmd = crate::worker::command();
     crate::helper::limits(&mut cmd, 768 << 20, Some(12), None);
     let data = crate::helper::output(cmd.arg("--newfm-mesh").arg(path), 22, 36 * MAX_FACES)?;
     if data.is_empty() || !data.len().is_multiple_of(36) {

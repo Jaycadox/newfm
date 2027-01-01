@@ -33,21 +33,8 @@ grim draft-settings.png
 # An unrelated external writer changes the file after the user began editing.
 printf 'Changed elsewhere\n' >"$doc"
 click_at 895 424
-for _ in {1..140};do if ! kill -0 "$pid" 2>/dev/null; then break;fi; sleep .05;done
-if kill -0 "$pid" 2>/dev/null;then
-    grim draft-failed.png
-    cat doc-handoff.log
-    exit 1
-fi
-wait "$pid"
-pid=''
-sleep .4
-next=$(swaymsg -t get_tree -r | python3 -c 'import sys,json
-def visit(v):
-    if v.get("app_id")=="newfm":print(v["pid"])
-    for n in v["nodes"]+v.get("floating_nodes",[]):visit(n)
-visit(json.load(sys.stdin))')
-test /proc/"$next"/exe -ef "$installed"
+source scripts/check-session
+wait_installed_window doc-handoff.log draft-failed.png
 keys -k Escape
 grim draft-after.png
 # A printable key must replace the old selection in the original editor.
@@ -59,5 +46,5 @@ keys -M ctrl -k a -m ctrl -s 100 -d 8 "$HOME/recovered.txt" -k Return
 sleep .35
 printf 'In memory restored\r\nok' | cmp - "$HOME/recovered.txt"
 printf 'Changed elsewhere\n' | cmp - "$doc"
-echo 'Unsaved text, selection, CRLF and conflict detection survived restart'
+echo 'Unsaved text, selection, CRLF and conflict detection survived installation'
 )

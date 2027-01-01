@@ -259,7 +259,11 @@ fn publish() -> Result<()> {
     if id == 0 || runtime().join(READER) != location(id) {
         return Ok(());
     }
-    let exe = env::current_exe()?;
+    let exe = if crate::activation::image_file().is_some() {
+        env::current_exe()?
+    } else {
+        crate::worker::current_exe()?
+    };
     let small = exe.with_file_name("newfm-launch");
     let bin = if small.is_file() { small } else { exe };
     stage_reader(&runtime(), &bin)

@@ -249,8 +249,7 @@ pub fn icon(path: &Path, ext: &str) -> Option<image::RgbaImage> {
 // Limit the memory and lifetime of the filesystem index even on corrupt
 // packages. Symlinks resolve against archive nodes only, never host paths.
 fn native_icon(path: &Path) -> Option<image::RgbaImage> {
-    let mut cmd = Command::new(std::env::current_exe().ok()?);
-    crate::helper::limits(&mut cmd, 384 << 20, Some(4), Some(0));
+    let mut cmd = crate::helper::preview(384 << 20, Some(4));
     let bytes = crate::helper::output(cmd.arg("--newfm-package").arg(path), 5, 192 * 192 * 4 + 8)?;
     let w = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
     let h = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);

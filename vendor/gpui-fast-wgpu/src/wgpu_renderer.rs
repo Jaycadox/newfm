@@ -1270,6 +1270,9 @@ impl WgpuRenderer {
         }
 
         core.resources.queue.present(frame);
+        if let Some(callback) = crate::PRESENTED.take() {
+            callback();
+        }
         // NewFM measures submission, separately from GPUI's pre-draw callback.
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| {

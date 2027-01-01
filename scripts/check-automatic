@@ -121,10 +121,14 @@ wait_auto ready
 cmp "$app" "$portable"
 touch "$NEWFM_TEST_RELEASE/idle-24h"
 wait_auto latest
-wait "$pid"
+if [[ ${NEWFM_TEST_LIVE:-} != 1 ]]; then wait "$pid"; fi
 test "$(windows | wc -l)" = 1
 next=$(windows)
-test "$next" != "$pid"
+if [[ ${NEWFM_TEST_LIVE:-} == 1 ]]; then
+    test "$next" = "$pid"
+else
+    test "$next" != "$pid"
+fi
 sleep .4
 grim automatic-inactive.png
 wtype -k Shift_L -s 80 -M ctrl -M shift -k c -m shift -m ctrl -s 180

@@ -143,26 +143,7 @@ impl Browser {
                     .await;
                 let _ = handle.update(cx, |_, w, cx| {
                     let _ = view.update(cx, |b, cx| {
-                        if b.updates.generation != generation
-                            || !policy.may_restart(elapsed())
-                            || b.dialog.is_some_and(|d| d != Cmd::Settings)
-                            || b.context_menu.is_some()
-                            || b.properties.is_some()
-                            || b.editor.is_some()
-                            || b.editor_blocks_auto_update(cx)
-                            || b.prewarm.busy
-                            || b.busy
-                            || b.pending.is_some()
-                            || b.creation.is_some()
-                            || b.transfer.is_some()
-                            || b.tools.busy()
-                            || b.archives.panel.is_some()
-                            || b.panes.iter().flat_map(|p| &p.tabs).any(|tab| {
-                                tab.access == admin::Access::Requesting
-                                    || b.archives.find(&tab.path).is_some()
-                            })
-                            || b.tools.has_sheet()
-                        {
+                        if b.updates.generation != generation || !b.safe_to_restart(policy, cx) {
                             return;
                         }
                         if let (Some(source), Some(item)) = (source, b.updates.offer.clone())
@@ -171,15 +152,35 @@ impl Browser {
                             && automatic::preferences().ok() == Some(policy)
                             && automatic::sole_browser()
                         {
-                            touched();
                             b.updates.source = Some(source);
-                            b.restart_install(Action::Apply(item), w, cx);
+                            b.restart_install(Action::Apply(item), true, w, cx);
                         }
                     });
                 });
             }
         })
         .detach();
+    }
+
+    pub(super) fn safe_to_restart(&self, policy: Policy, cx: &mut Context<Self>) -> bool {
+        policy.may_restart(elapsed())
+            && !(self.dialog.is_some_and(|d| d != Cmd::Settings)
+                || self.context_menu.is_some()
+                || self.properties.is_some()
+                || self.editor.is_some()
+                || self.editor_blocks_auto_update(cx)
+                || self.prewarm.busy
+                || self.busy
+                || self.pending.is_some()
+                || self.creation.is_some()
+                || self.transfer.is_some()
+                || self.tools.busy()
+                || self.archives.panel.is_some()
+                || self.panes.iter().flat_map(|p| &p.tabs).any(|tab| {
+                    tab.access == admin::Access::Requesting
+                        || self.archives.find(&tab.path).is_some()
+                })
+                || self.tools.has_sheet())
     }
 
     fn change_updates(&mut self, edit: impl FnOnce(&mut Policy), cx: &mut Context<Self>) {

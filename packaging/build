@@ -15,6 +15,7 @@ cp packaging/{AppRun,newfm.desktop} "$app/"
 cp assets/icon.svg "$app/newfm.svg"
 ln -s newfm.svg "$app/.DirIcon"
 cp target/dist/{newfm,newfm-launch} packaging/{magick,lsblk} "$bin/"
+packaging/modules split "$app"
 cp /usr/bin/lsblk "$bin/lsblk.bin"
 cp -L "$media"/bin/{ffmpeg,ffprobe} "$bin/"
 cp -L "$media/lib/libmpv.so.2" "$lib/"
@@ -36,12 +37,13 @@ done
 LD_LIBRARY_PATH="$media/lib" python3 packaging/libraries.py "$app"
 # Noble sets a private RUNPATH that would bypass the bundled libpulsecommon.
 patchelf --remove-rpath "$lib/libpulse.so.0"
+packaging/modules finish "$app"
 
 # Static Type 2 runtime, followed by a single Zstandard-compressed SquashFS.
 packaging/runtime "$work/runtime"
 # Use the same codec and block size as the built-in update reader.
 test -s target/dist/update-codec.so
-SOURCE_DATE_EPOCH=0 NEWFM_PACK_PROGRAM="$bin/newfm" LD_PRELOAD="$PWD/target/dist/update-codec.so" \
+SOURCE_DATE_EPOCH=0 NEWFM_PACK_PROGRAM="$lib/newfm/app.so" LD_PRELOAD="$PWD/target/dist/update-codec.so" \
     mksquashfs "$app" "$work/rootfs" -noappend -all-root -comp zstd -Xcompression-level 18 -b 1M -no-progress
 name=NewFM-x86_64.AppImage
 cat "$work/runtime" "$work/rootfs" > "dist/$name"

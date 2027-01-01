@@ -184,12 +184,13 @@ fn managed(path: &Path, text: Option<&str>, mode: u32) -> Result<()> {
     Ok(())
 }
 pub fn executable() -> Result<PathBuf> {
-    let mut exe = env::current_exe()?;
-    if let Some(image) = activation::image_file() {
+    let mut exe = crate::worker::current_exe()?;
+    if let Some(image) = crate::worker::image_file() {
         exe = image;
-    } else if env::var_os("NEWFM_LAUNCHER")
-        .is_some_and(|v| Path::new(&v) == exe.with_file_name("newfm-launch"))
-        && exe.file_name().is_some_and(|v| v == "newfm")
+    } else if env::var_os("NEWFM_LAUNCHER").is_some_and(|v| {
+        Path::new(&v) == exe.with_file_name("newfm-launch")
+            || registered_command().as_ref() == Some(&exe.with_file_name("newfm-launch"))
+    }) && exe.file_name().is_some_and(|v| v == "newfm")
         && exe.with_file_name("newfm-launch").is_file()
     {
         exe = exe.with_file_name("newfm-launch");

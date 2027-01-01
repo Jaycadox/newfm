@@ -4,7 +4,7 @@ use image::RgbaImage;
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{LazyLock, mpsc},
     time::{Duration, Instant},
 };
@@ -41,8 +41,7 @@ impl Session {
         Self::start(key.clone(), true).or_else(|| Self::start(key, false))
     }
     fn start(key: (PathBuf, i64), native: bool) -> Option<Self> {
-        let mut command = Command::new(std::env::current_exe().ok()?);
-        crate::helper::limits(&mut command, 1024 << 20, None, Some(0));
+        let mut command = crate::helper::preview(1024 << 20, None);
         let child = command
             .arg(if native {
                 "--newfm-pdf"

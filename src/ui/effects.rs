@@ -195,7 +195,10 @@ pub(super) fn update(settings: Effects) {
     let v = settings.values();
     CURRENT.set(v);
     DEFAULT_SCRIM.set(settings.mode == Mode::Off);
-    gpui_renderer_wgpu::enable_backdrops(v.menu_blur > 0);
+    let enable = gpui_renderer_wgpu::enable_backdrops;
+    #[cfg(feature = "live-update")]
+    let enable = newfm_display::renderer().map_or(enable as fn(_), |r| r.backdrops);
+    enable(v.menu_blur > 0);
 }
 pub(super) fn translucent() -> bool {
     CURRENT.get().window() != WindowBackgroundAppearance::Opaque

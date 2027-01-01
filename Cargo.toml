@@ -4,10 +4,23 @@ version = "0.1.0"
 edition = "2024"
 default-run = "newfm"
 
+[lib]
+name = "newfm_ui"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[[bin]]
+name = "newfm-host"
+path = "src/bin/newfm-host.rs"
+required-features = ["live-update"]
+
 [features]
+live-update = ["dep:newfm-display"]
 ui-test=[]
 
 [dependencies]
+newfm-display = { path = "runtime", optional = true }
 gpui_renderer_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.25" }
 gpui = { package = "gpui-kit", version = "1.2", default-features = false, features = ["component","assets","gpui-fast","x11"] }
 anyhow = "1"

@@ -66,6 +66,15 @@ impl Default for RecentlyUsed {
     }
 }
 impl Icon {
+    #[cfg(feature = "live-update")]
+    pub(crate) fn release_cache(cx: &mut gpui::App) {
+        if cx.has_global::<RecentlyUsed>() {
+            let cache = cx.remove_global::<RecentlyUsed>().0;
+            for (key, _) in cache {
+                cx.remove_asset::<Artwork>(&key);
+            }
+        }
+    }
     pub fn windows(game: Option<(PathBuf, u32)>, program: Option<PathBuf>) -> Self {
         Self::Windows(Arc::new(WindowsArt { game, program }))
     }

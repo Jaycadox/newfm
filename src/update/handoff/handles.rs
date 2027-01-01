@@ -1,10 +1,14 @@
 //! Transfer open terminals through the same one-use socket as the workspace.
 //! The receiving binary gets CLOEXEC descriptors. Numeric FD and PID values
 //! from a serialized request are never used.
-use super::*;
+use anyhow::{Result, ensure};
 use rustix::net::{
     self, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags,
+};
+use std::os::{
+    fd::{AsFd, OwnedFd},
+    unix::net::UnixStream,
 };
 use std::{
     io::{IoSlice, IoSliceMut},
@@ -68,6 +72,7 @@ pub(super) fn receive(s: &UnixStream, count: usize) -> Result<Vec<OwnedFd>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     #[test]
     fn transfers_live_connections_and_checks_count() -> Result<()> {
         let (tx, rx) = UnixStream::pair()?;

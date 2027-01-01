@@ -113,7 +113,7 @@ fn key() -> Result<&'static str> {
     static LOCATION: OnceLock<Option<String>> = OnceLock::new();
     LOCATION
         .get_or_init(|| {
-            let exe = crate::activation::image_file().or_else(|| std::env::current_exe().ok())?;
+            let exe = crate::worker::image_file().or_else(|| crate::worker::current_exe().ok())?;
             let path = exe.canonicalize().ok()?;
             Some(blake3::hash(path.as_os_str().as_encoded_bytes()).to_hex()[..32].to_owned())
         })
@@ -216,13 +216,17 @@ pub(crate) fn sole_browser() -> bool {
     let alone = file.try_lock().is_ok();
     file.lock_shared().is_ok() && alone
 }
-pub(crate) fn closed() {
+pub(crate) fn release() -> bool {
     let Some(file) = VISIBLE.lock().unwrap().take() else {
-        return;
+        return false;
     };
     let _ = file.unlock();
-    drop(file);
-    if let Err(e) = wake(true) {
+    true
+}
+pub(crate) fn closed() {
+    if release()
+        && let Err(e) = wake(true)
+    {
         eprintln!("NewFM update on close: {e:#}");
     }
 }

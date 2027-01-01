@@ -2,7 +2,7 @@
 //! commit and each asset's SHA-256. Never accept a path, program, command
 //! or download URL from a release, settings file or saved job.
 pub(crate) mod automatic;
-mod blocks;
+pub(crate) mod blocks;
 mod channel;
 mod download;
 pub mod handoff;
@@ -67,9 +67,9 @@ fn identity(path: &Path) -> Result<String> {
 pub(crate) fn target() -> &'static str {
     static TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TARGET.get_or_init(|| {
-        let path = crate::activation::image_file()
+        let path = crate::worker::image_file()
             .and_then(|p| p.canonicalize().ok())
-            .or_else(|| std::env::current_exe().ok());
+            .or_else(|| crate::worker::current_exe().ok());
         path.and_then(|p| identity(&p).ok()).unwrap_or_default()
     })
 }

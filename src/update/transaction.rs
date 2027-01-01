@@ -127,6 +127,20 @@ pub(super) struct Transaction {
     retained: Vec<(PathBuf, Stamp)>,
 }
 impl Transaction {
+    #[cfg(feature = "live-update")]
+    pub(super) fn staged(&self, target: &Path) -> Result<File> {
+        let change = self
+            .changes
+            .iter()
+            .find(|c| c.target == target)
+            .context("Missing staged program")?;
+        let file = File::open(change.temp())?;
+        ensure!(
+            Some(identity(&file.metadata()?)) == change.next,
+            "Staged program changed"
+        );
+        Ok(file)
+    }
     /// Leave matching desktop integration in place. A second window
     /// changing any of these files still invalidates the transaction.
     pub fn retain(&mut self, target: &Path, expected: Stamp) {

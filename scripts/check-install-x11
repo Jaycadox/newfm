@@ -30,6 +30,17 @@ xdotool type --delay 15 'install'
 sleep .5
 eval "$(xdotool getwindowgeometry --shell "$window")"
 xdotool mousemove --window "$window" "$((WIDTH/2+214))" "$((HEIGHT/2))" click 1
+if [[ ${NEWFM_TEST_LIVE:-} == 1 ]];then
+    for _ in {1..120}; do
+        grep -qs 'NewFM update frame submitted' "$HOME/installer.log" && break
+        sleep .06
+    done
+    grep -q 'NewFM update frame submitted' "$HOME/installer.log"
+    test -x "$XDG_DATA_HOME/newfm/application/newfm"
+    test "$(xdotool search --onlyvisible --pid "$pid" | head -1)" = "$window"
+    echo "X11 installation preserved the process and window"
+    exit 0
+fi
 for _ in {1..90}; do
     kill -0 "$pid" 2>/dev/null || break
     sleep .08

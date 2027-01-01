@@ -31,6 +31,8 @@ mod prefetch;
 mod properties;
 mod recycle;
 mod runner;
+#[cfg(feature = "live-update")]
+mod runtime;
 mod safety;
 mod service;
 mod standby;
@@ -272,6 +274,7 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 }
 const PREVIEW: usize = usize::MAX;
 struct Browser {
+    _keys: gpui::Subscription,
     steam: Arc<steam::Steam>,
     steam_places: Option<Vec<(String, PathBuf)>>,
     steam_ticket: Arc<()>,
@@ -468,7 +471,7 @@ impl Browser {
         })
         .detach();
         let keys = cx.weak_entity();
-        cx.intercept_keystrokes(move |e, w, cx| {
+        let key_events = cx.intercept_keystrokes(move |e, w, cx| {
             ui::updates::touched();
             #[cfg(feature = "ui-test")]
             if e.keystroke.key == "f8" {
@@ -476,8 +479,7 @@ impl Browser {
                 return;
             }
             let _ = keys.update(cx, |s, cx| s.key(e, w, cx));
-        })
-        .detach();
+        });
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let input = cx.new(|cx| InputState::new(w, cx));
@@ -651,6 +653,7 @@ impl Browser {
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
             .collect();
         let mut b = Self {
+            _keys: key_events,
             steam: Arc::default(),
             steam_places: Some(Vec::new()),
             steam_ticket: Arc::new(()),
@@ -766,6 +769,8 @@ impl Browser {
             }
         }
         sidebar.attach(&mut b, cx);
+        #[cfg(feature = "live-update")]
+        runtime::on_close();
         b.schedule_updates(w, cx);
         b.watch_transfers(cx);
         b.refresh_steam(cx);
@@ -1323,6 +1328,11 @@ fn mono(w: &Window) -> &'static str {
         .unwrap_or("monospace")
     })
 }
+fn close_browser() {
+    update::automatic::closed();
+    standby::prepare();
+}
+
 fn main() {
     // The AppImage path can be replaced while a window is open. Remember the
     // original file before handing control to the UI. Native builds can rely
@@ -1420,6 +1430,10 @@ fn main() {
             Some("--newfm-pdf" | "--newfm-pdf-poppler" | "--newfm-package")
         )
     {
+        #[cfg(feature = "live-update")]
+        if helper::protect_preview().is_err() {
+            std::process::exit(1)
+        }
         let ok = std::env::args_os().nth(2).and_then(|path| {
             let path = std::path::Path::new(&path);
             match mode.to_str()? {
@@ -1430,6 +1444,8 @@ fn main() {
         });
         std::process::exit(if ok.is_some() { 0 } else { 1 });
     }
+    #[cfg(feature = "live-update")]
+    runtime::share_pages();
     if let Some(arg) = std::env::args_os().nth(1)
         && let Some(result) = service::dispatch(&arg)
     {
@@ -1555,8 +1571,10 @@ fn main() {
                 let main = w.window_handle().window_id();
                 cx.on_window_closed(move |cx, id| {
                     if id == main {
-                        update::automatic::closed();
-                        standby::prepare();
+                        #[cfg(feature = "live-update")]
+                        newfm_display::close();
+                        #[cfg(not(feature = "live-update"))]
+                        close_browser();
                         cx.quit()
                     }
                 })

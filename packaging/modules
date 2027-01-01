@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Pack the release host without changing the portable two-file interface.
+
+The AppImage builder unpacks these same libraries so the kernel can page
+them in directly from SquashFS. Compatibility is deliberately exact. A
+change to the runtime, shared resources or build ABI takes the restart path.
+"""
+import hashlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+FOOTER = struct.Struct("<8s3Q32s")
+MAGIC = b"NFMwin1\0"
+NAMES = ("std.so", "display.so", "app.so")
+
+
+def digest(parts):
+    h = hashlib.sha256()
+    for path in parts:
+        with path.open("rb") as f:
+            h.update(hashlib.file_digest(f, "sha256").digest())
+    return h
+
+
+def resources(h, root, skip=()):
+    for p in sorted(root.rglob("*")):
+        name = p.relative_to(root).as_posix()
+        if name in skip or p.is_dir():
+            continue
+        h.update(name.encode() + b"\0")
+        if p.is_symlink():
+            h.update(b"link\0" + bytes(p.readlink()) + b"\0")
+        else:
+            h.update(digest([p]).digest())
+
+
+def native(directory):
+    rust = Path(subprocess.check_output(["rustc", "--print", "target-libdir"], text=True).strip())
+    host = directory / "newfm-host"
+    (original,) = rust.glob("libstd-*.so")
+    # The toolchain ships its development symbols with libstd. Keep all
+    # dynamic exports but leave the debug information out of both packages.
+    with tempfile.TemporaryDirectory() as tmp:
+        std = Path(tmp) / "std.so"
+        subprocess.run(["objcopy", "--strip-unneeded", original, std], check=True)
+        pack(directory, host, std)
+
+
+def pack(directory, host, std):
+    display = directory / "libnewfm_display.so"
+    app = directory / "libnewfm_ui.so"
+    components = [std, display, app]
+    h = digest([host, std, display, Path("Cargo.lock"), Path("Cargo.toml"),
+                Path("runtime/Cargo.toml"), Path("rust-toolchain.toml")])
+    h.update(subprocess.check_output(["rustc", "-vV"]))
+    for tree in ["runtime/src", "vendor", "assets"]:
+        resources(h, Path(tree))
+    path = directory / "newfm"
+    temp = directory / "newfm.tmp"
+    with temp.open("wb") as dest:
+        for f in [host, *components]:
+            with f.open("rb") as src:
+                shutil.copyfileobj(src, dest, 1 << 20)
+        dest.write(FOOTER.pack(MAGIC, *(p.stat().st_size for p in components), h.digest()))
+    temp.chmod(0o755)
+    temp.replace(path)
+    print("NewFM display runtime", h.hexdigest())
+
+
+def split(root):
+    host = root / "usr/bin/newfm"
+    modules = root / "usr/lib/newfm"
+    modules.mkdir()
+    with host.open("r+b") as package:
+        end = package.seek(-FOOTER.size, 2)
+        magic, a, b, c, profile = FOOTER.unpack(package.read())
+        offset = end - a - b - c
+        if magic != MAGIC or min(a, b, c, offset) <= 0:
+            sys.exit("Invalid NewFM application bundle")
+        package.seek(offset)
+        for name, count in zip(NAMES, (a, b, c)):
+            (modules / name).write_bytes(package.read(count))
+        package.truncate(offset)
+        (modules / ".profile").write_bytes(profile)
+
+
+def finish(root):
+    profile = root / "usr/lib/newfm/.profile"
+    h = hashlib.sha256(profile.read_bytes())
+    profile.unlink()
+    resources(h, root, ("usr/bin/newfm-launch", "usr/lib/newfm/app.so"))
+    with (root / "usr/bin/newfm").open("ab") as host:
+        host.write(FOOTER.pack(MAGIC, 0, 0, 0, h.digest()))
+    print("NewFM AppImage display runtime", h.hexdigest())
+
+
+if __name__ == "__main__":
+    {"native": native, "split": split, "finish": finish}[sys.argv[1]](Path(sys.argv[2]))

@@ -21,7 +21,7 @@ pub const MAGIC: &[u8] = b"NFMupd1\0";
 const MAX_RUNS: usize = 1 << 21;
 
 // A zero offset means a native tar stream. For AppImages only the
-// compressed extent of usr/bin/newfm changes representation.
+// compressed extent of the application changes representation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
     pub offset: usize,
@@ -110,6 +110,24 @@ pub struct State {
     digest: [u8; 32],
     pub frames: Vec<Option<Frame>>,
 }
+pub(crate) fn squashfs(file: &File) -> Result<(usize, backhand::FilesystemReader<'static>)> {
+    let mut prefix = vec![];
+    file.take(4 << 20).read_to_end(&mut prefix)?;
+    let start = prefix
+        .windows(32)
+        .position(|p| {
+            &p[..4] == b"hsqs"
+                && p[28..32] == [4, 0, 0, 0]
+                && u32::from_le_bytes(p[12..16].try_into().unwrap()) as usize == BLOCK
+        })
+        .context("No Zstandard SquashFS payload")?;
+    let fs = backhand::FilesystemReader::from_reader_with_offset(
+        BufReader::new(file.try_clone()?),
+        start as u64,
+    )?;
+    Ok((start, fs))
+}
+
 impl State {
     // Hash the immutable bytes once, while preparing the installed copy
     // or checking a completed step. The next step reuses that same digest.
@@ -169,23 +187,14 @@ impl State {
     pub fn appimage(mut file: File) -> Result<Self> {
         let len = file.metadata()?.len() as usize;
         ensure!(len <= LIMIT);
-        let mut prefix = vec![];
-        (&file).take(4 << 20).read_to_end(&mut prefix)?;
-        let start = prefix
-            .windows(32)
-            .position(|p| {
-                &p[..4] == b"hsqs"
-                    && p[28..32] == [4, 0, 0, 0]
-                    && u32::from_le_bytes(p[12..16].try_into().unwrap()) as usize == BLOCK
-            })
-            .context("No Zstandard SquashFS payload")?;
-        let fs = backhand::FilesystemReader::from_reader_with_offset(
-            BufReader::new(file.try_clone()?),
-            start as u64,
-        )?;
+        let (start, fs) = squashfs(&file)?;
         let node = fs
             .files()
-            .find(|n| n.fullpath == Path::new("/usr/bin/newfm"))
+            .find(|n| n.fullpath == Path::new("/usr/lib/newfm/app.so"))
+            .or_else(|| {
+                fs.files()
+                    .find(|n| n.fullpath == Path::new("/usr/bin/newfm"))
+            })
             .context("Missing AppImage executable")?;
         let backhand::InnerNode::File(main) = &node.inner else {
             bail!("Missing AppImage executable")

@@ -17,7 +17,7 @@ use std::{
 
 pub(crate) const IDLE: Duration = Duration::from_secs(180);
 fn endpoint() -> Option<SocketAddr> {
-    activation::endpoint(std::path::Path::new("/proc/self/exe"))
+    activation::endpoint(&crate::worker::running())
 }
 
 fn receive(stream: &UnixStream) -> io::Result<activation::Request> {

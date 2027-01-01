@@ -19,3 +19,13 @@ pub use wgpu_context::*;
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 pub use wgpu_renderer::WgpuHeadlessRenderer;
 pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+
+thread_local! {
+    static PRESENTED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// A one-shot notification after a real surface is submitted. The renderer
+/// can skip a frame, for example while the compositor hides a window.
+pub fn after_next_present(callback: Box<dyn FnOnce()>) {
+    PRESENTED.set(Some(callback));
+}

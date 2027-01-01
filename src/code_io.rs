@@ -209,7 +209,7 @@ fn sudoedit(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")?;
     let helper = dir.path().join("editor");
-    std::os::unix::fs::symlink(std::env::current_exe()?, &helper)?;
+    std::os::unix::fs::symlink(crate::worker::current_exe()?, &helper)?;
     let data = dir.path().join("draft");
     fs::OpenOptions::new()
         .create_new(true)

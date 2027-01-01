@@ -63,12 +63,12 @@ fn launcher(path: &Path) -> bool {
 impl Source {
     pub fn detect() -> Result<Self> {
         let format = Format::current();
-        let path = match crate::activation::image_file() {
+        let path = match crate::worker::image_file() {
             Some(p) => p.canonicalize()?,
             None => {
-                let p = std::env::current_exe()?;
+                let p = crate::worker::current_exe()?;
                 ensure!(
-                    same(&p, Path::new("/proc/self/exe")),
+                    same(&p, &crate::worker::running()),
                     "The application has moved or was updated. Reopen NewFM."
                 );
                 p
@@ -299,6 +299,19 @@ pub struct Pending {
     download: Option<download::Verified>,
 }
 impl Pending {
+    #[cfg(feature = "live-update")]
+    pub(super) fn module(&self) -> Result<[std::os::fd::OwnedFd; 2]> {
+        let program = if self
+            .executable
+            .file_name()
+            .is_some_and(|name| name == LAUNCHER)
+        {
+            self.executable.with_file_name(APP)
+        } else {
+            self.executable.clone()
+        };
+        crate::runtime::proposal(self.changes.staged(&program)?, self.format)
+    }
     /// Failure before the new process acknowledges its first frame rolls
     /// back all replacements, including desktop registration changes.
     pub fn activate(&mut self) -> Result<()> {

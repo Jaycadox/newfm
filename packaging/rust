@@ -5,8 +5,10 @@ log=$(mktemp)
 trap 'rm -f -- "$log"' EXIT
 # Cargo disables even explicit incremental profile settings in CI. Limit
 # the override to this command so only NewFM opts in, via Cargo.toml.
-env -u CI -u CARGO_INCREMENTAL cargo build --locked --profile dist --bins \
+env -u CI -u CARGO_INCREMENTAL cargo build --locked --profile dist \
+    --features live-update --lib --bin newfm-host --bin newfm-launch \
     --example update_delta --timings --message-format=json-render-diagnostics > "$log"
+packaging/modules native target/dist
 # Use the exact zstd library selected this build, ignoring stale target
 # directories restored when building against an updated Cargo.lock.
 library=$(python3 - "$log" <<'PY'

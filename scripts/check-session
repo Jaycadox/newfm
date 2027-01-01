@@ -1,0 +1,32 @@
+# Shared by the draft and terminal checks in the isolated Sway session.
+# Both the installed process and a retained window must restore real input.
+wait_installed_window() {
+    local log=$1 screenshot=$2 target="$XDG_DATA_HOME/newfm/application/newfm"
+    for _ in {1..150}; do
+        if [[ ${NEWFM_TEST_LIVE:-} == 1 ]]; then
+            grep -qs 'NewFM update frame submitted' "$log" && break
+        else
+            kill -0 "$pid" 2>/dev/null || break
+        fi
+        sleep .05
+    done
+    next=$(swaymsg -t get_tree -r | python3 -c 'import sys,json
+def visit(v):
+    if v.get("app_id")=="newfm":print(v["pid"])
+    for n in v["nodes"]+v.get("floating_nodes",[]):visit(n)
+visit(json.load(sys.stdin))')
+    if [[ ${NEWFM_TEST_LIVE:-} == 1 ]];then
+        if [[ $next == "$pid" && -x $target ]] && grep -qs 'NewFM update frame submitted' "$log"; then
+            sleep .4
+            return
+        fi
+    elif [[ $next =~ ^[0-9]+$ && $next != "$pid" && /proc/$next/exe -ef $target ]] && ! kill -0 "$pid" 2>/dev/null; then
+        wait "$pid"
+        pid=''
+        sleep .4
+        return
+    fi
+    grim "$screenshot"
+    cat "$log" >&2
+    exit 1
+}

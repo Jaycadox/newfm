@@ -4,11 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 host=${NEWFM_BUILDER:-computer}
 mode=${1:-build}
-case $mode in build|test|smoke|dist) ;; *) echo "usage: $0 [build|test|smoke|dist]" >&2; exit 2;; esac
+case $mode in build|test|smoke|dist|update-test|update-smoke) ;; *) echo "usage: $0 [build|test|smoke|dist|update-test|update-smoke]" >&2; exit 2;; esac
 job=$(ssh "$host" 'mkdir -p ~/.cache/newfm-build && mktemp -d ~/.cache/newfm-build/job.XXXXXXXX')
 [[ $job =~ ^/[a-zA-Z0-9_./-]+/.cache/newfm-build/job\.[[:alnum:]]+$ ]] || exit 1
 trap 'ssh "$host" "rm -rf -- $job"' EXIT
-rsync -az Cargo.toml Cargo.lock rust-toolchain.toml build.rs src assets examples scripts vendor "$host:$job/"
+rsync -azR Cargo.toml Cargo.lock rust-toolchain.toml build.rs src runtime assets examples scripts vendor packaging/modules "$host:$job/"
 rev=$(git rev-parse --verify HEAD 2>/dev/null || true)
 [[ $rev =~ ^[0-9a-f]{40}$ ]] || rev=""
 history=$(git rev-list --max-count=33 "$rev" 2>/dev/null | paste -sd' ' - || true)
@@ -33,13 +33,47 @@ stamp_sources() {
 }
 stamp_sources renderer vendor/gpui-fast-wgpu/src/gpui_renderer_wgpu.rs vendor/gpui-fast-wgpu
 stamp_sources platform vendor/gpui-fast-linux/src/gpui_platform_linux.rs vendor/gpui-fast-linux
+stamp_sources display runtime/src/lib.rs runtime
 stamp_sources build build.rs build.rs Cargo.toml
 stamp_sources launcher src/bin/newfm-launch.rs src/bin src/activation.rs src/meter_reader.rs Cargo.toml
 stamp_sources app src/main.rs src assets Cargo.toml Cargo.lock
+stamp_sources app-library src/lib.rs src assets Cargo.toml Cargo.lock
+stamp_sources host src/bin/newfm-host.rs src/bin/newfm-host.rs src/runtime src/update/handoff/handles.rs Cargo.toml
 stamp_sources update-delta examples/update_delta/main.rs examples/update_delta src/update/blocks.rs
 for example in examples/*.rs; do stamp_sources "${example##*/}" "$example" "$example"; done
 profile=release
-if [[ $1 == dist ]]; then profile=dist; fi
+if [[ $1 == dist || $1 == update-* ]]; then
+  # Pack the exact same resident host as CI. Keep the target directory's
+  # ordinary newfm binary separate so Cargo's own cache stays valid.
+  # ui-test changes the UI's release provider. Compile the bootstrap once
+  # with production features, so both fixtures really use the same host.
+  cargo build --profile dist --locked --features live-update --bin newfm-host
+  package() {
+    local dest=$1 features=$2
+    cargo build --profile dist --locked --features "$features" --lib --bin newfm-launch
+    mkdir -p "$dest"
+    for file in newfm-host libnewfm_display.so libnewfm_ui.so; do
+      ln -s "$CARGO_TARGET_DIR/dist/$file" "$dest/$file"
+    done
+    cp "$CARGO_TARGET_DIR/dist/newfm-launch" "$dest/"
+    packaging/modules native "$dest"
+    "$dest/newfm" --version
+  }
+  if [[ $1 == update-* ]]; then
+    NEWFM_BUILD_REVISION=0000000000000000000000000000000000000000 package fixture live-update,ui-test
+    cargo test --profile dist --locked --features live-update --bin newfm-host
+    cargo build --profile dist --locked --example update_delta
+    cp "$CARGO_TARGET_DIR/dist/examples/update_delta" update_delta
+  fi
+  package . live-update
+  if [[ $1 == update-* ]]; then
+    cmp <(tail -c32 fixture/newfm) <(tail -c32 newfm)
+    if [[ $1 == update-smoke ]]; then
+      NEWFM_TEST_LIVE=1 scripts/smoke "$PWD/fixture/newfm" "$PWD/newfm" || touch smoke-failed
+    fi
+  fi
+  exit 0
+fi
 if [[ $1 == test || $1 == smoke ]]; then
   cargo test --release --locked
   cargo test --release --locked --example update_delta
@@ -56,7 +90,12 @@ if [[ $1 == smoke ]]; then
 fi
 REMOTE
 profile=release
-if [[ $mode == dist ]]; then profile=dist; fi
+if [[ $mode == dist || $mode == update-* ]]; then profile=dist; fi
+if [[ $mode == update-* ]]; then
+  mkdir -p target/dist/{fixture,examples}
+  rsync -az "$host:$job/fixture/newfm" "$host:$job/fixture/newfm-launch" target/dist/fixture/
+  rsync -az "$host:$job/update_delta" target/dist/examples/
+fi
 mkdir -p "target/$profile"
-if [[ $mode == smoke ]]; then rsync -az "$host:$job/*.png" target/; ssh "$host" "test ! -e $job/smoke-failed"; fi
+if [[ $mode == *smoke ]]; then rsync -az "$host:$job/*.png" target/; ssh "$host" "test ! -e $job/smoke-failed"; fi
 rsync -az "$host:$job/newfm" "$host:$job/newfm-launch" "target/$profile/"
