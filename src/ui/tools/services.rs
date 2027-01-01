@@ -138,7 +138,14 @@ impl Browser {
     pub(super) fn units_refresh(&mut self, cx: &mut Context<Self>) {
         self.units_read(units::Inventory::Refresh, cx)
     }
+    pub(super) fn apply_timings(&mut self) {
+        self.tools.timings.apply(&mut self.tools.services.entries);
+        if self.tools.pages.contains_key(&Services) {
+            self.units_project(false);
+        }
+    }
     fn units_read(&mut self, policy: units::Inventory, cx: &mut Context<Self>) {
+        self.load_timings(policy == units::Inventory::Refresh, cx);
         let v = &mut self.tools.services;
         v.query = Arc::new(());
         v.working = true;
@@ -170,8 +177,9 @@ impl Browser {
                     return;
                 }
                 match result {
-                    Ok((entries, levels)) => {
+                    Ok((mut entries, levels)) => {
                         let _ = view.update(cx, |s, cx| {
+                            s.tools.timings.apply(&mut entries);
                             let v = &mut s.tools.services;
                             if m == Manager::OpenRc {
                                 v.levels = levels;
@@ -668,9 +676,16 @@ impl Browser {
         } else {
             format!("{}  {}", unit.state, unit.sub)
         };
-        body = body
-            .child(info_pair("Status", status))
-            .child(info_pair("Startup", unit.startup.clone()));
+        body = body.child(info_pair("Status", status)).child(
+            info_pair("Startup", unit.startup.clone())
+                .when_some(unit.activation, |d, us| d.child(impact::badge(us)))
+                .id("activation-time")
+                .when(unit.activation.is_some(), |d| {
+                    d.tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new(impact::HINT).build(w, cx)
+                    })
+                }),
+        );
         let pending = |op: Action, level: Option<&str>| {
             v.pending
                 .as_ref()

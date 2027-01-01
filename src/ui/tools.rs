@@ -4,7 +4,8 @@ use crate::layout::Side;
 use std::collections::HashMap;
 mod boot;
 mod confirm;
-use confirm::{Armed,Stamp};
+mod impact;
+use confirm::{Armed, Stamp};
 mod downloads;
 mod export;
 mod navigation;
@@ -80,6 +81,7 @@ pub struct Tools {
     export: export::Export,
     tasks: tasks::Monitor,
     services: services::ServicesView,
+    timings: impact::Timings,
     software: software::Store,
     media: boot::Studio,
 }

@@ -14,6 +14,7 @@ pub(super) enum Field {
     Restarts,
     Uptime,
     Description,
+    Impact,
 }
 impl Field {
     fn title(self) -> &'static str {
@@ -22,6 +23,7 @@ impl Field {
             Self::Scope => "Scope",
             Self::State => "State",
             Self::Startup => "Startup",
+            Self::Impact => "Impact",
             Self::Pid => "PID",
             Self::Memory => "Memory",
             Self::Tasks => "Tasks",
@@ -33,12 +35,13 @@ impl Field {
     fn number(self) -> bool {
         matches!(
             self,
-            Self::Pid | Self::Memory | Self::Tasks | Self::Restarts | Self::Uptime
+            Self::Pid | Self::Memory | Self::Tasks | Self::Restarts | Self::Uptime | Self::Impact
         )
     }
     fn value(self, u: &Unit) -> Option<u64> {
         match self {
             Self::Pid => u.stats.pid.map(u64::from),
+            Self::Impact => u.activation,
             Self::Memory => u.stats.memory,
             Self::Tasks => u.stats.tasks,
             Self::Restarts => u.stats.restarts,
@@ -97,8 +100,9 @@ fn fields(width: f32) -> Vec<(Field, f32)> {
         (Field::Startup, 90., 438.),
         (Field::Pid, 67., 547.),
         (Field::Memory, 90., 665.),
-        (Field::Tasks, 57., 763.),
-        (Field::Uptime, 98., 945.),
+        (Field::Impact, 96., 754.),
+        (Field::Tasks, 57., 841.),
+        (Field::Uptime, 98., 1050.),
         (Field::Restarts, 77., 1230.),
     ] {
         if width >= min {
@@ -138,6 +142,11 @@ impl Browser {
                     .hover(|d| d.bg(rgb(palette().hover)))
                     .when(key == Field::Name, |d| d.pl(dp(10.)))
                     .when(key.number(), |d| d.justify_end())
+                    .when(key == Field::Impact, |d| {
+                        d.tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new(impact::HINT).build(w, cx)
+                        })
+                    })
                     .when(key == Field::Description, |d| d.pl_2())
                     .when(active, |d| {
                         d.child(icon(
@@ -213,6 +222,8 @@ impl Browser {
                         window,
                     ))
                     .when(width < 210., |d| d.child(small(unit.manager.name())));
+            } else if key == Field::Impact {
+                col = col.children(unit.activation.map(impact::badge));
             } else if key == Field::Pid
                 && let Some(pid) = unit.stats.pid
             {

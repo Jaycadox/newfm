@@ -63,7 +63,7 @@ Right-click a folder and choose **Disk usage** to start there. Expand the tree w
 | **Processes** | Select a process for its controls, files, threads and connections. Right-click a process or group to pause, end or force quit. Confirm on the same button within five seconds. Controls apply to your own processes. Click a service to manage it. |
 | **Performance** | Click a graph for counters or the computer name for specifications, sensors and volumes. Hover for an earlier sample. Pause freezes the most recent 90 samples. Drag the divider beside the process graphs to resize them. |
 | **Connections** | Local kernel socket data with process information where permitted. No DNS lookups. |
-| **Startup** | Manage XDG desktop entries for your account. Disabling a system entry creates a per-user override. |
+| **Startup** | Manage XDG desktop entries for your account. Disabling a system entry creates a per-user override. On systemd, the slowest service activations appear below. Click one to inspect it. |
 
 **What’s using this?** on a file, folder or mount finds your processes with open paths there. Enter jumps to the owner. Use **Open files** to inspect access modes and reveal paths. This check can miss other users, mappings and inaccessible file descriptors. Always unmount before disconnecting a drive.
 
@@ -82,7 +82,7 @@ Administrator approval installs a `newfm-power-UID` socket and service. Systemd 
 
 ## Service manager
 
-The list combines systemd, runit and OpenRC. User services appear first in blue. Select one to inspect its status, definition, logs and process where available. Right-click to review supported actions. Escape returns to the previous filter.
+The list combines systemd, runit and OpenRC. User services appear first in blue. Sort by **Impact** for measured activation time. Parallel starts can overlap. Entries without measured durations stay blank. Select one to inspect its status, definition, logs and process where available. Right-click to review supported actions. Escape returns to the previous filter.
 
 - **systemd** keeps starting a unit separate from enabling it at login or boot.
 - **OpenRC** shows the runlevels containing a service. Click one to change just that membership.

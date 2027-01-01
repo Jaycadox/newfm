@@ -211,6 +211,9 @@ impl Browser {
         cx.notify()
     }
     pub(super) fn poll_tasks(&mut self, cx: &mut Context<Self>) {
+        if self.tools.tasks.page == View::Startup && self.tools.tasks.manual {
+            self.load_timings(false, cx);
+        }
         let v = &mut self.tools.tasks;
         let fixed = v.files.is_some() || v.page == View::Startup;
         if (!v.manual && (fixed || v.pause || v.review.is_some())) || !v.timer.ready(Tasks, cx) {
@@ -501,7 +504,12 @@ impl Browser {
         let v = &mut self.tools.tasks;
         let len = v.rows.len();
         match key {
-            "f5" => v.request(),
+            "f5" => {
+                v.request();
+                if v.page == View::Startup {
+                    self.load_timings(true, cx);
+                }
+            }
             _ if v.files.is_some() => return self.open_files_key(key, w, cx),
             _ if v.drill.is_some() => return self.thread_key(key, cx),
             "escape" => self.tool_back(Tasks, w, cx),

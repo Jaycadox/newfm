@@ -1,4 +1,5 @@
 //! Service inventory. Enumeration never triggers privilege escalation.
+pub mod boot;
 mod installed;
 mod metrics;
 use crate::{
@@ -75,6 +76,7 @@ pub struct Unit {
     pub sub: String,
     pub startup: String,
     pub stats: Counters,
+    pub activation: Option<u64>,
     path: Option<PathBuf>,
     supervised_link: bool,
     pub runlevels: Vec<String>,
