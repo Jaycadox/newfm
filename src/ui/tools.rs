@@ -147,6 +147,9 @@ impl Tools {
             self.return_to = None
         }
         if k == Windows {
+            if let Some(ready) = self.wine.park() {
+                self.warm.wine.put(ready)
+            }
             self.wine = Default::default();
         }
     }

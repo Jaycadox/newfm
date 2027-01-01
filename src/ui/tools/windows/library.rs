@@ -19,7 +19,8 @@ enum Group {
 #[derive(Default)]
 pub(super) struct View {
     data: Arc<Vec<Record>>,
-    pending: Option<Arc<Vec<Record>>>,
+    inventory: Option<(Arc<Steam>, Instant, Table)>,
+    pending: Option<(Arc<Vec<Record>>, Arc<Steam>)>,
     order: Vec<usize>,
     group: Group,
     selected: Option<usize>,
@@ -241,14 +242,14 @@ impl Browser {
         let steam = self.steam.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { Arc::new(Record::collect(&steam, &runs)) });
+            .spawn(async move { (Arc::new(Record::collect(&steam, &runs)), steam) });
         cx.spawn(async move |view, cx| {
-            let records = task.await;
+            let (records, steam) = task.await;
             if ticket.strong_count() == 0 {
                 return;
             }
             let _ = view.update(cx, |s, cx| {
-                s.tools.wine.library.pending = Some(records);
+                s.tools.wine.library.pending = Some((records, steam));
                 s.order_library(true, cx)
             });
         })
@@ -260,7 +261,7 @@ impl Browser {
     }
     fn order_library(&mut self, preserve: bool, cx: &mut Context<Self>) {
         let v = &mut self.tools.wine.library;
-        let records = v.pending.as_ref().unwrap_or(&v.data).clone();
+        let records = v.pending.as_ref().map(|p| &p.0).unwrap_or(&v.data).clone();
         let group = v.group;
         let prefs = self.settings.library;
         let query = self.tools.pages[&Windows].text.trim().to_lowercase();
@@ -276,17 +277,7 @@ impl Browser {
                 return;
             }
             let task = cx.background_executor().spawn(async move {
-                let words = query.split_whitespace().collect::<Vec<_>>();
-                let mut ids = records
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, r)| {
-                        ((group == Group::All || group == r.group)
-                            && words.iter().all(|q| r.query.contains(q)))
-                        .then_some(i)
-                    })
-                    .collect::<Vec<_>>();
-                ids.sort_unstable_by(|&a, &b| records[a].compare(&records[b], prefs));
+                let ids = order(&records, group, &query, prefs);
                 (records, ids)
             });
             let (records, ids) = task.await;
@@ -304,7 +295,11 @@ impl Browser {
                             .position(|&j| records[j].group == r.group && records[j].path == r.path)
                     });
                 v.data = records;
-                v.pending = None;
+                if let Some((_, steam)) = v.pending.take() {
+                    v.inventory = Some((steam, Instant::now(), prefs));
+                } else if let Some((_, _, table)) = &mut v.inventory {
+                    *table = prefs;
+                }
                 v.order = ids;
                 v.selected = selected;
                 if let Some(i) = selected {
@@ -921,5 +916,143 @@ impl Browser {
                 )),
             ))
             .child(body)
+    }
+}
+
+fn order(records: &[Record], group: Group, query: &str, prefs: Table) -> Vec<usize> {
+    let words = query.split_whitespace().collect::<Vec<_>>();
+    let mut ids = records
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            ((group == Group::All || group == r.group) && words.iter().all(|q| r.query.contains(q)))
+                .then_some(i)
+        })
+        .collect::<Vec<_>>();
+    ids.sort_unstable_by(|&a, &b| records[a].compare(&records[b], prefs));
+
+    ids
+}
+
+/// This is only a display snapshot. Executable launches still read the
+/// program and current profile and resolve the requested runner.
+pub(in crate::ui::tools) struct Prepared {
+    steam: Arc<Steam>,
+    detected: Arc<Runtimes>,
+    data: Arc<Vec<Record>>,
+    order: Vec<usize>,
+    prefs: Table,
+    at: Instant,
+}
+impl Prepared {
+    pub(in crate::ui::tools) fn load(prefs: Table) -> Option<Self> {
+        let policy = crate::prefetch::Metadata::snapshot();
+        if !policy.directory(&home()) {
+            return None;
+        }
+        Some(Self::read(prefs, true))
+    }
+    fn read(prefs: Table, speculative: bool) -> Self {
+        let steam = Arc::new(crate::steam::discover(&[], true));
+        let detected = Arc::new(if speculative {
+            Runtimes::cached_inventory(&steam)
+        } else {
+            Runtimes::detect(&steam, None)
+        });
+        let data = Arc::new(Record::collect(&steam, &detected));
+        let order = order(&data, Group::All, "", prefs);
+        Self {
+            steam,
+            detected,
+            data,
+            order,
+            prefs,
+            at: Instant::now(),
+        }
+    }
+}
+impl Manager {
+    pub(in crate::ui::tools) fn visible_rows(&self) -> usize {
+        self.library.order.len()
+    }
+    pub(in crate::ui::tools) fn park(&mut self) -> Option<Prepared> {
+        let v = &mut self.library;
+        let (steam, at, prefs) = v.inventory.take()?;
+        Some(Prepared {
+            steam,
+            detected: self.detected.clone(),
+            data: v.data.clone(),
+            order: std::mem::take(&mut v.order),
+            prefs,
+            at,
+        })
+    }
+}
+impl Browser {
+    fn publish_library(&mut self, ready: Prepared, cx: &mut Context<Self>) {
+        self.steam_ticket = Arc::new(());
+        self.steam_places = None;
+        self.steam = ready.steam.clone();
+        let state = &mut self.tools.wine;
+        state.loading = false;
+        state.detected = ready.detected;
+        let v = &mut state.library;
+        if v.group == Group::All
+            && self.tools.pages[&Windows].text.is_empty()
+            && v.selected.is_none()
+        {
+            v.read = Arc::new(());
+            v.filter = Arc::new(());
+            v.pending = None;
+            v.inventory = Some((ready.steam, ready.at, self.settings.library));
+            v.data = ready.data;
+            v.order = if ready.prefs == self.settings.library && ready.order.len() == v.data.len() {
+                ready.order
+            } else {
+                order(&v.data, Group::All, "", self.settings.library)
+            };
+        } else {
+            v.pending = Some((ready.data, ready.steam));
+            self.order_library(true, cx);
+        }
+        cx.notify()
+    }
+    pub(super) fn open_library(&mut self, cx: &mut Context<Self>) {
+        self.tools.wine.start(None);
+        let mut flight = self.tools.warm.wine.join();
+        if let Some(ready) = flight.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let fresh = ready.at.elapsed() < Duration::from_secs(3);
+            self.publish_library(ready, cx);
+            if fresh {
+                return;
+            }
+            flight = None;
+        }
+        // Keep visible rows during revalidation. A fast click joins the
+        // single in-flight read instead of starting another manifest scan.
+        self.steam_ticket = Arc::new(());
+        let ticket = Arc::downgrade(&self.tools.wine.refresh);
+        let prefs = self.settings.library;
+        cx.spawn(async move |view, cx| {
+            let ready = if let Some(rx) = flight {
+                rx.recv().await.ok()
+            } else {
+                None
+            };
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let ready = if let Some(ready) = ready {
+                ready
+            } else {
+                cx.background_executor()
+                    .spawn(async move { Prepared::read(prefs, false) })
+                    .await
+            };
+            if ticket.strong_count() > 0 {
+                let _ = view.update(cx, |s, cx| s.publish_library(ready, cx));
+            }
+        })
+        .detach()
     }
 }

@@ -56,16 +56,29 @@ pub(crate) struct Warm {
     pub(super) index: Slot<search::Cached>,
     pub(super) processes: Slot<Arc<crate::monitor::Snapshot>>,
     pub(super) units: Slot<services::Prepared>,
+    pub(super) wine: Slot<windows::Prepared>,
 }
 impl Global for Warm {}
 
 impl Warm {
     pub(crate) fn standby(cx: &mut App) {
         let mut warm = Self::default();
-        warm.prime(true, &[], cx);
+        warm.prime(true, &[], Default::default(), cx);
         cx.set_global(warm)
     }
-    fn prime(&mut self, parked: bool, opened: &[Kind], cx: &App) {
+    fn prime(
+        &mut self,
+        parked: bool,
+        opened: &[Kind],
+        table: crate::steam::table::Table,
+        cx: &App,
+    ) {
+        if !opened.contains(&Windows) {
+            self.wine
+                .start(if parked { 335 } else { 120 }, cx, move || {
+                    windows::Prepared::load(table)
+                })
+        }
         if !parked && !opened.contains(&Tasks) {
             self.processes.start(35, cx, tasks::initial_sample)
         }
@@ -92,7 +105,7 @@ impl Browser {
         w.on_next_frame(move |_, cx| {
             let _ = view.update(cx, |s, cx| {
                 let opened = s.tools.pages.keys().copied().collect::<Vec<_>>();
-                s.tools.warm.prime(false, &opened, cx);
+                s.tools.warm.prime(false, &opened, s.settings.library, cx);
                 if !s.settings.system_index {
                     s.tools.warm.index.cancel();
                 }
@@ -111,6 +124,7 @@ impl Browser {
             Search | Usage => p.report.visible_rows(),
             Tasks => self.tools.tasks.visible_rows(),
             Services => self.tools.services.visible_rows(),
+            Windows => self.tools.wine.visible_rows(),
             _ => return,
         };
         eprintln!(

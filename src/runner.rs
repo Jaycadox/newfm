@@ -331,9 +331,19 @@ impl Runtimes {
         Ok(plan)
     }
     pub fn detect(s: &Steam, target: Option<&Path>) -> Self {
+        Self::inventory(s, target, false)
+    }
+    pub fn cached_inventory(s: &Steam) -> Self {
+        Self::inventory(s, None, true)
+    }
+    fn inventory(s: &Steam, target: Option<&Path>, speculative: bool) -> Self {
+        let policy = crate::prefetch::Metadata::snapshot();
         let mut runs = Self::base(target.and_then(|path| Program::inspect(path).ok()));
-        for file in fs::read_dir(profile_dir())
+        let profiles = profile_dir();
+        for file in (!speculative || policy.directory(&profiles))
+            .then(|| fs::read_dir(profiles))
             .into_iter()
+            .flatten()
             .flatten()
             .flatten()
             .take(512)
@@ -348,7 +358,6 @@ impl Runtimes {
                 runs.saved.insert(saved.path, saved.profile.engine);
             }
         }
-        let policy = crate::prefetch::Metadata::snapshot();
         if policy.directory(&home().join(".wine/drive_c")) {
             runs.prefixes.push(home().join(".wine"))
         }

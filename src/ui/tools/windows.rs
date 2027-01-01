@@ -3,6 +3,7 @@ mod launch;
 mod library;
 use crate::runner::{self, Engine, Gpu, Plan, Profile, Runtimes, Store, WineArch};
 use launch::{Environment, LaunchPage};
+pub(super) use library::Prepared;
 use std::path::Path;
 #[derive(Default)]
 pub(super) struct Manager {
@@ -80,6 +81,10 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if path.is_none() {
+            self.open_library(cx);
+            return;
+        }
         self.refresh_steam(cx);
         let state = &mut self.tools.wine;
         state.start(path.clone());
