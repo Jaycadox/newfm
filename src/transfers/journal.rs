@@ -289,7 +289,18 @@ mod tests {
         write_json(&path, &job).unwrap();
         assert_eq!(read_job(&path, &id, 2), Some(job));
         drop(f);
-        let stale = read_job(&path, &id, 3).unwrap();
+        // A parallel test may have forked just before drop. Its inherited
+        // descriptor is released at exec, as it is in a real worker exit.
+        let start = std::time::Instant::now();
+        let stale = loop {
+            let observed = read_job(&path, &id, 3).unwrap();
+            if observed.state != State::Active
+                || start.elapsed() >= std::time::Duration::from_secs(1)
+            {
+                break observed;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
         assert_eq!(stale.state, State::Interrupted);
         assert_eq!(stale.percent, None);
         assert_eq!(read_job(&path, &id, 4), Some(stale));
