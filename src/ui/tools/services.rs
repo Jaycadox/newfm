@@ -359,23 +359,27 @@ impl Browser {
         let mut top = bar();
         for &m in &v.managers {
             top = top.child(
-                action(("service-source", m as usize), m.name(), v.manager == m).on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        if m == s.tools.services.manager {
-                            return;
-                        }
-                        s.close_unit();
-                        let v = &mut s.tools.services;
-                        v.manager = m;
-                        v.sort = Field::Name;
-                        v.reverse = false;
-                        v.levels.clear();
-                        v.entries.clear();
-                        v.visible.clear();
-                        s.reset_tool_position(Services);
-                        s.units_refresh(false, cx)
-                    }),
-                ),
+                view_tab(
+                    ("service-source", m as usize),
+                    m.name(),
+                    "server",
+                    v.manager == m,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if m == s.tools.services.manager {
+                        return;
+                    }
+                    s.close_unit();
+                    let v = &mut s.tools.services;
+                    v.manager = m;
+                    v.sort = Field::Name;
+                    v.reverse = false;
+                    v.levels.clear();
+                    v.entries.clear();
+                    v.visible.clear();
+                    s.reset_tool_position(Services);
+                    s.units_refresh(false, cx)
+                })),
             );
         }
         top = top

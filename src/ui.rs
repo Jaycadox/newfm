@@ -153,6 +153,42 @@ fn footer() -> Div {
 fn col() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
+// All page selectors reserve the top edge while inactive. Focus, hover
+// and selection never change the position of the label or adjacent tabs.
+fn tab_surface(id: impl Into<ElementId>, active: bool, focused: bool) -> Stateful<Div> {
+    let p = palette();
+    row()
+        .id(id)
+        .h(dp(29.))
+        .min_w_0()
+        .rounded_t_md()
+        .cursor_pointer()
+        .gap_1()
+        .border_t_2()
+        .border_color(rgba(0x00000000))
+        .when(!active, |d| d.hover(|d| d.bg(rgb(p.hover))))
+        .when(active, |d| {
+            d.bg(effects::active_tab())
+                .border_color(rgb(if focused { p.accent } else { p.line }))
+        })
+}
+fn view_tab(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    symbol: &'static str,
+    active: bool,
+) -> Stateful<Div> {
+    let p = palette();
+    tab_surface(id, active, true)
+        .px_2()
+        .gap_1()
+        .text_size(text_dp(12.))
+        .text_color(rgb(if active { p.text } else { p.soft }))
+        .when(!symbol.is_empty(), |d| {
+            d.child(icon(symbol, 15., if active { p.accent } else { p.soft }))
+        })
+        .child(div().min_w_0().truncate().child(title.into()))
+}
 pub(crate) fn icon(name: &'static str, n: f32, c: u32) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))
@@ -710,90 +746,79 @@ impl Browser {
             .h(dp(29.));
         for (j, t) in pane.tabs.iter().enumerate() {
             let on = j == pane.current;
-            let tab = row()
-                .min_w_0()
-                .max_w(dp(if merged && on { 520. } else { 186. }))
-                .when(overflow, |d| {
-                    d.flex_shrink_0()
-                        .w(dp(if merged && on { 265. } else { 146. }))
-                })
-                .when(!overflow, |d| d.flex_1())
-                .when(merged && on && !overflow, |d| d.flex_basis(dp(300.)))
-                .h(dp(29.))
-                .gap_2()
-                .pl_3()
-                .pr_1()
-                .cursor_pointer()
-                .rounded_t_md()
-                .id((if i == 0 { "tab-l" } else { "tab-r" }, j))
-                .hover(|s| s.bg(rgb(palette().hover)))
-                .when(on, |r| {
-                    r.bg(effects::active_tab())
-                        .border_l_1()
-                        .border_t_1()
-                        .border_r_1()
-                        .border_color(rgb(palette().line))
-                })
-                .map(|d| {
-                    drag::target(
-                        d,
-                        cx.weak_entity(),
-                        Destination::Folder(t.path.clone()),
-                        self.tint(),
-                    )
-                })
-                .child(folder_for(&self.places, &self.mounts, &t.path, 16.))
-                .child(if merged && on {
-                    self.breadcrumb(
-                        i,
-                        if max == 1 || pane.tabs.len() == 1 {
-                            room - 655.
-                        } else {
-                            225.
-                        },
-                        cx,
-                    )
-                } else {
-                    div().flex_1().truncate().child(self.folder_label(&t.path))
-                })
-                .child(
-                    button("close-tab")
-                        .size(dp(22.))
-                        .child(icon("x", 13., palette().soft))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                s.active = i;
-                                s.panes[i].current = j;
-                                s.run(Close, w, cx)
-                            }),
-                        ),
+            let tab = tab_surface(
+                (if i == 0 { "tab-l" } else { "tab-r" }, j),
+                on,
+                i == self.active,
+            )
+            .max_w(dp(if merged { 520. } else { 186. }))
+            .when(overflow, |d| {
+                d.flex_shrink_0().w(dp(if merged { 265. } else { 146. }))
+            })
+            .when(!overflow, |d| d.flex_1())
+            .gap_2()
+            .pl_3()
+            .pr_1()
+            .map(|d| {
+                drag::target(
+                    d,
+                    cx.weak_entity(),
+                    Destination::Folder(t.path.clone()),
+                    self.tint(),
                 )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        s.active = i;
-                        s.focus.focus(w, cx);
-                        if s.panes[i].current != j {
+            })
+            .child(folder_for(&self.places, &self.mounts, &t.path, 16.))
+            .child(if merged && on {
+                self.breadcrumb(
+                    i,
+                    if max == 1 || pane.tabs.len() == 1 {
+                        room - 655.
+                    } else {
+                        225.
+                    },
+                    cx,
+                )
+            } else {
+                div().flex_1().truncate().child(self.folder_label(&t.path))
+            })
+            .child(
+                button("close-tab")
+                    .size(dp(22.))
+                    .child(icon("x", 13., palette().soft))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.active = i;
                             s.panes[i].current = j;
-                            s.load(i, true, cx)
-                        }
-                        s.workspace.begin(Item::Files(i), e.position);
-                        cx.notify()
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        s.active = i;
+                            s.run(Close, w, cx)
+                        }),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    s.active = i;
+                    s.focus.focus(w, cx);
+                    if s.panes[i].current != j {
                         s.panes[i].current = j;
-                        s.workspace.popup(Item::Files(i), e.position, w);
-                        cx.notify()
-                    }),
-                );
+                        s.load(i, true, cx)
+                    }
+                    s.workspace.begin(Item::Files(i), e.position);
+                    cx.notify()
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    s.active = i;
+                    s.panes[i].current = j;
+                    s.workspace.popup(Item::Files(i), e.position, w);
+                    cx.notify()
+                }),
+            );
             if overflow {
                 tabs = tabs.child(tab)
             } else {
@@ -5933,25 +5958,24 @@ impl Browser {
                         .enumerate()
                         .map(|(page, name)| {
                             let enabled = page != 1 || t.inspected().is_some();
-                            row()
-                                .id(("git-page", page))
-                                .px_2()
-                                .h_full()
-                                .cursor_pointer()
-                                .hover(|d| d.bg(rgb(palette().hover)))
-                                .when(self.git_page == page, |d| d.bg(self.tint()))
-                                .when(!enabled, |d| d.opacity(0.4))
-                                .child(name)
-                                .when(enabled, |d| {
-                                    d.on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, _, _, cx| {
-                                            s.git_page = page;
-                                            s.refresh_git(s.active, true, cx);
-                                            cx.notify()
-                                        }),
-                                    )
-                                })
+                            view_tab(
+                                ("git-page", page),
+                                name,
+                                ["source-commit", "file-text", "history", "source-branch"][page],
+                                self.git_page == page,
+                            )
+                            .h_full()
+                            .when(!enabled, |d| d.opacity(0.4))
+                            .when(enabled, |d| {
+                                d.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _, _, cx| {
+                                        s.git_page = page;
+                                        s.refresh_git(s.active, true, cx);
+                                        cx.notify()
+                                    }),
+                                )
+                            })
                         }),
                 ),
             );

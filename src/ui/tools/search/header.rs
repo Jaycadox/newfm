@@ -58,7 +58,16 @@ impl Browser {
                 "Find identical files on this SSD",
             ),
         };
-        action(("usage-option", i), title, on)
+        let control = match i {
+            0 | 1 => view_tab(
+                ("usage-option", i),
+                title,
+                if i == 0 { "folder-open" } else { "files" },
+                on,
+            ),
+            _ => action(("usage-option", i), title, on),
+        };
+        control
             .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(tip).build(w, cx))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.tools.focus(Usage, w, cx);
@@ -165,7 +174,7 @@ impl Browser {
         if r.duplicates.is_some() {
             header = header.child(self.usage_button(4, cx));
         } else if k == Usage {
-            if space > 460. {
+            if space > 488. {
                 header = header
                     .child(self.usage_button(0, cx))
                     .child(self.usage_button(1, cx));
@@ -173,7 +182,7 @@ impl Browser {
             if space > 610. {
                 header = header.child(self.usage_button(2, cx));
             }
-            if space > 830. {
+            if space > 855. {
                 header = header
                     .child(self.usage_button(3, cx))
                     .child(self.usage_button(4, cx));

@@ -903,26 +903,11 @@ impl Browser {
                 }
                 _ => name.clone(),
             };
-            let mut button_tab = row()
-                .id(("workspace-tab", k * 100000 + j))
+            let mut button_tab = tab_surface(("workspace-tab", k * 100000 + j), active, focused)
                 .w(dp(width))
                 .flex_shrink_0()
-                .h(dp(29.))
-                .rounded_t_md()
-                .gap_1()
                 .pl_2()
                 .pr_1()
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(palette().hover)))
-                .when(active, |d| {
-                    d.bg(effects::active_tab())
-                        .border_t_2()
-                        .border_color(rgb(if focused {
-                            self.accent()
-                        } else {
-                            palette().line
-                        }))
-                })
                 .tooltip(move |w, cx| {
                     gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                 })

@@ -52,17 +52,11 @@ impl Browser {
                 _ => palette().soft,
             };
             tabs = tabs.child(
-                row()
-                    .id(("shell-tab", id))
+                tab_surface(("shell-tab", id), active, true)
                     .flex_shrink_0()
                     .max_w(dp(242.))
-                    .h(dp(25.))
                     .pl_2()
                     .gap_2()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(palette().hover)))
-                    .when(active, |d| d.bg(self.tint()))
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                     })

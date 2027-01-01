@@ -228,28 +228,37 @@ impl Browser {
             }
             let schema = db.request.schema;
             let search = db.filter.is_some();
-            top = top
-                .child(
-                    button("filter-db")
-                        .size(dp(25.))
-                        .child(icon(
-                            "search",
-                            15.,
-                            if search { self.accent() } else { p.soft },
-                        ))
-                        .tooltip(|w, cx| {
-                            gpui::component::tooltip::Tooltip::new("Filter rows    Ctrl+F")
-                                .build(w, cx)
-                        })
-                        .on_click(cx.listener(move |s, _, w, cx| s.db_filter(!search, w, cx))),
-                )
-                .child(
-                    tools::action("schema-db", if schema { "Rows" } else { "Schema" }, schema)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.database.request.schema = !schema;
+            top = top.child(
+                button("filter-db")
+                    .size(dp(25.))
+                    .child(icon(
+                        "search",
+                        15.,
+                        if search { self.accent() } else { p.soft },
+                    ))
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new("Filter rows    Ctrl+F").build(w, cx)
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| s.db_filter(!search, w, cx))),
+            );
+            for (show_schema, title) in [(false, "Rows"), (true, "Schema")] {
+                top = top.child(
+                    view_tab(
+                        ("schema-db", show_schema as usize),
+                        title,
+                        "",
+                        schema == show_schema,
+                    )
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if s.database.request.schema != show_schema {
+                            s.database.request.schema = show_schema;
+                            s.database.picker = false;
                             s.database.load(cx)
-                        })),
+                        }
+                    })),
                 );
+            }
             if let Some((path, _)) = db
                 .key
                 .as_ref()

@@ -318,7 +318,7 @@ impl Browser {
                     ),
             );
         if let Some(info) = &p.info {
-            let mut tabs = line().gap_1();
+            let mut tabs = line().items_end().gap_1();
             for (index, (page, name)) in [
                 (Page::Access, "Access"),
                 (Page::Launch, "Launch"),
@@ -331,20 +331,24 @@ impl Browser {
                     continue;
                 }
                 tabs = tabs.child(
-                    command(("property-page", index), name)
-                        .when(p.page == page, |d| d.bg(self.tint()))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                s.focus.focus(w, cx);
-                                if let Some(p) = &mut s.properties {
-                                    p.page = page;
-                                    p.scroll = ScrollHandle::new();
-                                }
-                                s.identify_details(cx);
-                                cx.notify();
-                            }),
-                        ),
+                    view_tab(
+                        ("property-page", index),
+                        name,
+                        ["shield-lock", "rocket-launch", "file-text"][index],
+                        p.page == page,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| {
+                            s.focus.focus(w, cx);
+                            if let Some(p) = &mut s.properties {
+                                p.page = page;
+                                p.scroll = ScrollHandle::new();
+                            }
+                            s.identify_details(cx);
+                            cx.notify();
+                        }),
+                    ),
                 );
             }
             let edits = p.effective(cx);
@@ -357,7 +361,7 @@ impl Browser {
             };
             shell = shell.child(
                 tabs.child(div().flex_1())
-                    .child(small(mode).pr_2().font(self.fonts().mono_font(w))),
+                    .child(small(mode).pr_2().pb_1().font(self.fonts().mono_font(w))),
             );
             let mut body = col()
                 .id("property-body")
