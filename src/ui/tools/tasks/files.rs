@@ -12,7 +12,7 @@ enum Column {
 
 pub(super) struct FileView {
     pub scope: Scope,
-    previous: String,
+    pub(super) previous: String,
     data: OpenFiles,
     rows: Vec<usize>,
     selected: Option<usize>,
@@ -64,7 +64,7 @@ impl FileView {
 
 impl Browser {
     pub fn file_users(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_tool(Tasks, Side::Tab, None, w, cx);
+        self.prepare_tool(Tasks, Side::Tab, false, Link::FileUsers, w, cx);
         self.task_page(View::Processes, w, cx);
         self.inspect_files(Scope::Path(path), w, cx)
     }
@@ -110,6 +110,7 @@ impl Browser {
         self.tools.focus(Tasks, w, cx)
     }
     fn file_owner(&mut self, id: Identity, w: &mut Window, cx: &mut Context<Self>) {
+        self.record_tool(Tasks, Link::Process(id.pid), false, w, cx);
         self.task_page(View::Processes, w, cx);
         self.tools.tasks.group = Grouping::Flat;
         self.tools.tasks.wanted = Some((id.pid, Some(id.start)));

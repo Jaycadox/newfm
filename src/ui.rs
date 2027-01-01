@@ -797,10 +797,12 @@ impl Browser {
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
+                    let old = s.tab().id;
                     s.active = i;
                     s.focus.focus(w, cx);
                     if s.panes[i].current != j {
                         s.panes[i].current = j;
+                        s.remember_file_tab(old, false);
                         s.load(i, true, cx)
                     }
                     s.workspace.begin(Item::Files(i), e.position);

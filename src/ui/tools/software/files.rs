@@ -8,7 +8,7 @@ pub(super) struct FileView {
     position: usize,
     files: Arc<Manifest>,
     rows: Vec<files::Item>,
-    folder: String,
+    pub(super) folder: String,
     restore: Option<String>,
     standalone: bool,
     error: String,
@@ -64,7 +64,20 @@ impl Browser {
         } else {
             Side::Tab
         };
-        self.prepare_tool(Software, side, false, w, cx);
+        self.prepare_tool(
+            Software,
+            side,
+            false,
+            if self.tools.software.busy {
+                Link::Tab
+            } else {
+                Link::Package {
+                    manifest: service.is_some(),
+                }
+            },
+            w,
+            cx,
+        );
         if self.tools.software.busy {
             return;
         }
@@ -411,7 +424,7 @@ impl Browser {
             let p = format!("{}/", parent.to_string_lossy().trim_end_matches('/'));
             self.manifest_folder(p, Some(f.folder.clone()), w, cx)
         } else if f.standalone {
-            self.layout_close(Item::Tool(Software), w, cx);
+            self.tool_back(Software, w, cx);
         } else {
             self.leave_manifest(w, cx);
         }

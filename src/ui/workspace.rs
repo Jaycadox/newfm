@@ -334,7 +334,7 @@ impl Browser {
         if let Some(Node::Tabs(t, a, _)) = root.group(from) {
             let i = t.iter().position(|x| x == a).unwrap_or(0);
             let next = t[(i + if back { t.len() - 1 } else { 1 }) % t.len()];
-            self.layout_select(next, w, cx)
+            self.visit_tab(next, w, cx)
         }
     }
     pub fn layout_close(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
@@ -371,6 +371,7 @@ impl Browser {
                 for root in self.workspace.roots.values_mut() {
                     root.shift_files(i)
                 }
+                self.forget_tab(self.panes[i].tab().id);
                 self.panes.remove(i);
                 if let Some(Files(j)) = &mut next
                     && *j > i
@@ -934,7 +935,7 @@ impl Browser {
                     MouseButton::Left,
                     cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
-                        s.layout_select(tab, w, cx);
+                        s.visit_tab(tab, w, cx);
                         s.workspace.begin(tab, e.position)
                     }),
                 )
@@ -1245,7 +1246,7 @@ impl Browser {
                     .on_activate(cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.workspace.places_folded = false;
-                        s.layout_select(tab, w, cx)
+                        s.visit_tab(tab, w, cx)
                     })),
             );
         }

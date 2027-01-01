@@ -27,7 +27,7 @@ fn path_from_text(text: &str, current: &std::path::Path) -> Option<PathBuf> {
     clean.is_absolute().then_some(clean)
 }
 impl Report {
-    pub(super) fn scope(&self) -> PathBuf {
+    pub(in crate::ui::tools) fn scope(&self) -> PathBuf {
         if let Some(path) = &self.requested {
             return path.clone();
         }

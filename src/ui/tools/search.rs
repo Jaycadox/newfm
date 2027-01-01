@@ -739,7 +739,7 @@ impl Browser {
                     self.open_result(k, id, false, w, cx)
                 }
             }
-            "escape" => self.layout_close(Item::Tool(k), w, cx),
+            "escape" => self.tool_back(k, w, cx),
             "f5" => {
                 let root = r.root.clone();
                 self.scan_index(k, root, false, true, cx)
@@ -1164,5 +1164,41 @@ impl Browser {
                         )
                     }),
             )
+    }
+}
+
+pub(super) struct Bookmark {
+    scope: PathBuf,
+    query: Query,
+    expanded: std::collections::HashSet<PathBuf>,
+}
+impl Report {
+    pub(super) fn at_scope(&self, path: &std::path::Path) -> bool {
+        self.scope() == path
+    }
+    pub(super) fn bookmark(&mut self) -> Bookmark {
+        Bookmark {
+            scope: self.scope(),
+            query: self.q.clone(),
+            expanded: std::mem::take(&mut self.expanded),
+        }
+    }
+}
+impl Browser {
+    pub(super) fn restore_scope(
+        &mut self,
+        k: Kind,
+        saved: Bookmark,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_tool_input(k, text, w, cx);
+        let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
+        r.q = saved.query;
+        r.q.parent = 0;
+        r.expanded = saved.expanded;
+        r.keep_selection = true;
+        self.choose_scope(k, saved.scope, cx);
     }
 }

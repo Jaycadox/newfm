@@ -211,6 +211,49 @@ sleep .45
 grim service-roundtrip.png
 task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "scope:user worker.service"
+# A link includes the generated name and selection. A dependency inside
+# that link is still a separate step. No existing tab should be destroyed.
+task_keys -k Escape
+grim link-process-back.png
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "$worker"
+task_keys -k Escape
+grim link-service-back.png
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = worker
+# The next two Escapes dismiss a manual inspection and filter. The last
+# one closes the temporary Services tab and returns to the Startup view.
+task_keys -k Escape -s 170 -k Escape -s 170 -k Escape
+grim link-startup-back.png
+python - <<'PY'
+from PIL import Image, ImageChops
+def tabs(name):
+    return Image.open(name+".png").convert("RGB").crop((204,34,580,67))
+assert ImageChops.difference(tabs("link-startup-back"),tabs("task-startup")).getbbox() is None
+PY
+# Repeat with no existing Services tab when the task's service is opened.
+click_at 1337 51
+sleep .55
+task_keys -d 10 worker -s 230 -k Return -s 280
+click_at 932 228
+sleep .75
+move_cursor 620 18
+echo '620 18 9' >&3; sleep .1; echo '620 18 8' >&3; sleep .25
+grim task-no-services.png
+click_at 728 176
+sleep .4
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "scope:user worker.service"
+task_keys -k Escape
+grim task-service-closed.png
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "$worker"
+python - <<'PY'
+from PIL import Image, ImageChops
+def tabs(name):
+    return Image.open(name+".png").convert("RGB").crop((205,4,721,31))
+assert ImageChops.difference(tabs("task-service-closed"),tabs("task-startup")).getbbox() is None
+PY
 cat tasks.log
 grep -q '^--user show .*worker.service' "$HOME/units.log"
 kill -0 "$worker"

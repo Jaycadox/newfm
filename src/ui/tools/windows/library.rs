@@ -362,7 +362,7 @@ impl Browser {
         let n = v.order.len();
         match key {
             "f5" => self.windows_refresh(None, cx),
-            "escape" => self.layout_close(Item::Tool(Windows), w, cx),
+            "escape" => self.tool_back(Windows, w, cx),
             "up" | "down" | "pageup" | "pagedown" | "enter" if n > 0 => {
                 let pos = v.selected.unwrap_or(0);
                 let next = match key {

@@ -150,14 +150,17 @@ pub struct ActionMenu {
 
 impl Browser {
     pub fn new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let old = self.tab().id;
         if self.workspace.custom() {
             self.layout_file(Item::Files(self.active), path, Side::Tab, cx);
+            self.remember_file_tab(old, true);
             return;
         }
         let grid = self.settings.grid_for(&path);
         let pane = &mut self.panes[self.active];
         pane.tabs.push(Tab::new(path, grid));
         pane.current = pane.tabs.len() - 1;
+        self.remember_file_tab(old, true);
         self.load(self.active, true, cx)
     }
     // Explicit folder targets (places, crumbs, mounts…) never inherit file
@@ -1559,7 +1562,9 @@ impl Browser {
             }
             Split => {
                 if self.panes.len() == 2 {
-                    self.panes.remove(1 - idx);
+                    for t in self.panes.remove(1 - idx).tabs {
+                        self.forget_tab(t.id);
+                    }
                     self.active = 0;
                 } else {
                     self.panes.push(Pane::new(dir, grid));
@@ -1618,8 +1623,9 @@ impl Browser {
             Close => {
                 let pane = &mut self.panes[idx];
                 if pane.tabs.len() > 1 {
-                    pane.tabs.remove(pane.current);
+                    let closed = pane.tabs.remove(pane.current).id;
                     pane.current = pane.current.min(pane.tabs.len() - 1);
+                    self.forget_tab(closed);
                     self.load(idx, true, cx)
                 } else if self.panes.len() == 2 {
                     self.active = 1 - idx;
@@ -1630,7 +1636,9 @@ impl Browser {
             }
             Next => {
                 let pane = &mut self.panes[idx];
+                let old = pane.tab().id;
                 pane.current = (pane.current + 1) % pane.tabs.len();
+                self.remember_file_tab(old, false);
                 self.load(idx, true, cx)
             }
             Pin => {
@@ -2040,6 +2048,8 @@ impl Browser {
             } else if !self.tab().filter.is_empty() {
                 self.tab_mut().filter.clear();
                 self.reproject(cx)
+            } else if self.file_back(w, cx) {
+                w.prevent_default();
             } else if !self.tab().back.is_empty() {
                 self.run(Back, w, cx)
             } else {

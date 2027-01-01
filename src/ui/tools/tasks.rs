@@ -397,7 +397,7 @@ impl Browser {
         cx.notify()
     }
     pub(super) fn open_process(&mut self, pid: u32, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_tool(Tasks, Side::Tab, None, w, cx);
+        self.prepare_tool(Tasks, Side::Tab, false, Link::Process(pid), w, cx);
         self.task_page(View::Processes, w, cx);
         let v = &mut self.tools.tasks;
         v.group = Grouping::Flat;
@@ -487,7 +487,7 @@ impl Browser {
             "f5" => v.request(),
             _ if v.files.is_some() => return self.open_files_key(key, w, cx),
             _ if v.drill.is_some() => return self.thread_key(key, cx),
-            "escape" => self.layout_close(Item::Tool(Tasks), w, cx),
+            "escape" => self.tool_back(Tasks, w, cx),
             "up" | "down" | "pageup" | "pagedown" | "enter" | "left" | "right"
                 if v.page == View::Processes && !v.fresh && len > 0 && v.review.is_none() =>
             {
@@ -648,5 +648,102 @@ impl Browser {
             View::Startup => self.task_startup(width, &q, cx),
         };
         root.child(content.flex_1().min_h_0().overflow_hidden())
+    }
+}
+
+pub(super) struct Bookmark {
+    page: View,
+    sort: Order,
+    reverse: bool,
+    group: Grouping,
+    branches: monitor::Branches,
+    group_cursor: Option<Group>,
+    selected: Option<Identity>,
+    wanted: Option<(u32, Option<u64>)>,
+    service: Option<(Identity, monitor::Service)>,
+    metric: Option<performance::Focus>,
+    specs: bool,
+    facts: ScrollHandle,
+    connections: Option<(Identity, String)>,
+    files: Option<(monitor::open_files::Scope, String)>,
+    threads: Option<(Identity, String)>,
+}
+impl Monitor {
+    pub(super) fn at_process(&self, pid: u32, text: &str) -> bool {
+        self.page == View::Processes
+            && self.review.is_none()
+            && self.files.is_none()
+            && self.drill.is_none()
+            && self.group_cursor.is_none()
+            && self.selected.is_none_or(|id| id.pid == pid)
+            && text.strip_prefix("pid:").unwrap_or(text).parse::<u32>() == Ok(pid)
+    }
+    pub(super) fn at_file_users(&self, text: &str) -> bool {
+        self.review.is_none()
+            && text.is_empty()
+            && self
+                .files
+                .as_ref()
+                .is_some_and(|f| matches!(f.scope, monitor::open_files::Scope::Path(_)))
+    }
+    pub(super) fn bookmark(&mut self) -> Bookmark {
+        Bookmark {
+            page: self.page,
+            sort: self.sort,
+            reverse: self.reverse,
+            group: self.group,
+            branches: std::mem::take(&mut self.branches),
+            group_cursor: self.group_cursor.take(),
+            selected: self.selected,
+            wanted: self.wanted,
+            service: self.service.take(),
+            metric: self.metric.take(),
+            specs: self.specs,
+            facts: std::mem::take(&mut self.facts),
+            connections: self.connections_from.take(),
+            files: self
+                .files
+                .as_ref()
+                .map(|f| (f.scope.clone(), f.previous.clone())),
+            threads: self.drill.as_ref().map(|f| (f.owner, f.previous.clone())),
+        }
+    }
+}
+impl Browser {
+    pub(super) fn restore_tasks(
+        &mut self,
+        saved: Bookmark,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.task_page(saved.page, w, cx);
+        let v = &mut self.tools.tasks;
+        v.sort = saved.sort;
+        v.reverse = saved.reverse;
+        v.group = saved.group;
+        v.branches = saved.branches;
+        v.group_cursor = saved.group_cursor;
+        v.service = saved.service;
+        v.metric = saved.metric;
+        v.specs = saved.specs;
+        v.facts = saved.facts;
+        v.connections_from = saved.connections;
+        v.selected = saved
+            .selected
+            .filter(|id| v.sample.processes.get(&id.pid).is_some_and(|p| p.id == *id));
+        // A PID on its own is not enough to restore an inspector.
+        v.wanted = saved
+            .wanted
+            .or_else(|| saved.selected.map(|id| (id.pid, Some(id.start))));
+        v.filter(&text, self.settings.task_groups());
+        if let Some((scope, previous)) = saved.files {
+            self.set_tool_input(Tasks, previous, w, cx);
+            self.inspect_files(scope, w, cx);
+        } else if let Some((owner, previous)) = saved.threads {
+            self.set_tool_input(Tasks, previous, w, cx);
+            self.task_threads(owner, w, cx);
+        }
+        self.set_tool_input(Tasks, text, w, cx);
     }
 }

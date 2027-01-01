@@ -100,7 +100,14 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_tool(Services, Side::Tab, None, w, cx);
+        self.prepare_tool(
+            Services,
+            Side::Tab,
+            false,
+            Link::Service(manager, name.clone()),
+            w,
+            cx,
+        );
         self.close_unit();
         let key = Key { manager, name };
         self.tools.services.filter = Filter::All;
@@ -458,7 +465,7 @@ impl Browser {
                 self.inspect_service(name, true, cx)
             }
             "f5" => self.units_refresh(cx),
-            "escape" => self.layout_close(Item::Tool(Services), w, cx),
+            "escape" => self.tool_back(Services, w, cx),
             _ => return false,
         }
         true
@@ -835,5 +842,59 @@ impl Browser {
         }
         view = view.child(self.tool_scroll(Services, body, cx));
         view
+    }
+}
+
+pub(super) struct Bookmark {
+    selected: Option<Key>,
+    filter: Filter,
+    sort: Field,
+    reverse: bool,
+    logs: bool,
+    trail: Vec<(Key, Filter, String)>,
+}
+impl ServicesView {
+    pub(super) fn at_service(&self, manager: Manager, name: &str, query: &str) -> bool {
+        self.pending.is_none()
+            && self.trail.is_empty()
+            && self
+                .selected
+                .as_ref()
+                .is_none_or(|u| u.manager == manager && u.name == name)
+            && query == format!("scope:{} {}", manager.name().to_ascii_lowercase(), name)
+    }
+    pub(super) fn bookmark(&mut self) -> Bookmark {
+        Bookmark {
+            selected: self.selected.clone(),
+            filter: self.filter,
+            sort: self.sort,
+            reverse: self.reverse,
+            logs: self.logs,
+            trail: std::mem::take(&mut self.trail),
+        }
+    }
+}
+impl Browser {
+    pub(super) fn restore_services(
+        &mut self,
+        saved: Bookmark,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_unit();
+        self.set_tool_input(Services, text, w, cx);
+        let v = &mut self.tools.services;
+        v.filter = saved.filter;
+        v.sort = saved.sort;
+        v.reverse = saved.reverse;
+        v.trail = saved.trail;
+        v.logs = saved.logs;
+        if let Some(key) = saved.selected
+            && (v.working || v.find(key.manager, &key.name).is_some())
+        {
+            self.inspect_service(key, false, cx)
+        }
+        self.units_project(false);
     }
 }

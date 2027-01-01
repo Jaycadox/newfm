@@ -64,7 +64,7 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prepare_tool(Convert, Side::Tab, true, w, cx);
+        self.prepare_tool(Convert, Side::Tab, true, Link::Tab, w, cx);
         if self.tools.export.running.is_some() {
             return;
         }

@@ -5,7 +5,9 @@ use std::collections::HashMap;
 mod boot;
 mod downloads;
 mod export;
+mod navigation;
 mod picker;
+use navigation::Link;
 mod search;
 mod sheet;
 use picker::Pick;
@@ -59,6 +61,7 @@ impl Kind {
 }
 #[derive(Default)]
 pub struct Tools {
+    history: navigation::History,
     downloads: downloads::Downloads,
     retention: search::Storage,
     sheet: Option<sheet::Sheet>,
@@ -75,6 +78,7 @@ pub struct Tools {
     media: boot::Studio,
 }
 struct Page {
+    interaction: u64,
     input: Entity<InputState>,
     text: String,
     scroll: UniformListScrollHandle,
@@ -110,6 +114,7 @@ impl Tools {
             }
             self.export = Default::default()
         }
+        self.history.close(k);
         self.pages.remove(&k);
         if k == Media {
             self.media = Default::default()
@@ -128,6 +133,11 @@ impl Tools {
         }
         if k == Windows {
             self.wine = Default::default();
+        }
+    }
+    fn interact(&mut self, k: Kind) {
+        if let Some(p) = self.pages.get_mut(&k) {
+            p.interaction = p.interaction.wrapping_add(1);
         }
     }
     pub fn focused(&self, w: &Window, cx: &App) -> Option<Kind> {
@@ -241,10 +251,14 @@ impl Browser {
             return;
         }
         let contextual = k == Media || k == Windows && path.is_some();
-        let new = self.prepare_tool(k, side, contextual, w, cx);
+        let link = match (k, path.as_ref()) {
+            (Search | Usage, Some(path)) => Link::Scope(path.clone()),
+            (Software, Some(_)) if !self.tools.software.busy() => Link::Package { manifest: false },
+            _ => Link::Tab,
+        };
+        let new = self.prepare_tool(k, side, contextual, link, w, cx);
         match k {
             Media => self.media_open(path, w, cx),
-            Tasks if new => self.application_mode(),
             Services if new => self.units_refresh(cx),
             Software if new || path.is_some() => {
                 self.leave_manifest(w, cx);
@@ -263,6 +277,7 @@ impl Browser {
         k: Kind,
         side: Side,
         contextual: bool,
+        link: Link,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -272,9 +287,20 @@ impl Browser {
         if !contextual {
             self.customize(w);
         }
-        let target = Item::Files(self.local_pane(w));
+        let target = self
+            .tools
+            .focused(w, cx)
+            .map(Item::Tool)
+            .filter(|item| self.workspace.owner(*item) == Some(w.window_handle().window_id()))
+            .unwrap_or_else(|| Item::Files(self.local_pane(w)));
         let item = Item::Tool(k);
         let new = !self.tools.pages.contains_key(&k);
+        if !contextual {
+            self.record_tool(k, link, new, w, cx);
+        }
+        if new && k == Tasks {
+            self.application_mode();
+        }
         if new {
             let input = cx.new(|cx| InputState::new(w, cx).placeholder(k.placeholder()));
             cx.subscribe(&input, move |s, i, ev, cx| {
@@ -291,6 +317,7 @@ impl Browser {
                 if p.text == text {
                     return;
                 }
+                p.interaction = p.interaction.wrapping_add(1);
                 p.text = text;
                 p.selected = 0;
                 match k {
@@ -308,6 +335,7 @@ impl Browser {
             self.tools.pages.insert(
                 k,
                 Page {
+                    interaction: 0,
                     input,
                     text: String::new(),
                     scroll: UniformListScrollHandle::new(),
@@ -356,6 +384,20 @@ impl Browser {
             .any(|f| f.read(cx).focus_handle(cx).is_focused(w));
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        if matches!(
+            key,
+            "up" | "down"
+                | "pageup"
+                | "pagedown"
+                | "enter"
+                | "left"
+                | "right"
+                | "space"
+                | "backspace"
+                | "f5"
+        ) {
+            self.tools.interact(k);
+        }
         let in_contents = k == Search && self.tools.pages[&k].report.content_focus(w, cx);
         match key {
             "space"
@@ -417,6 +459,7 @@ impl Browser {
             "escape" if matches!(k, Search | Usage) && self.close_index_filters(k, cx) => {}
             "escape" if k == Search && self.close_contents(w, cx) => {}
             "escape" if k == Usage && self.close_duplicates(w, cx) => {}
+            "escape" if self.linked_back(k, w, cx) => {}
             "escape" if k == Software && self.manifest_back(w, cx) => {}
             "escape" if k == Software && self.software_escape(cx) => {}
             "escape" if k == Services && self.clear_unit_review(w, cx) => {}
@@ -504,6 +547,16 @@ impl Browser {
         div()
             .size_full()
             .overflow_hidden()
+            .capture_any_mouse_down(cx.listener(move |s, _, w, cx| {
+                // Nested buttons can stop the event, even on mouse-down.
+                // Record the actual source dock before those actions run.
+                if s.dialog.is_none() && s.tools.sheet.is_none() {
+                    s.tools.interact(k);
+                    if s.tools.focused(w, cx) != Some(k) {
+                        s.tools.focus(k, w, cx)
+                    }
+                }
+            }))
             .on_any_mouse_down(cx.listener(move |s, _, w, cx| {
                 // Allow child inputs to take focus first. A plain button should
                 // keep tool shortcuts active instead of focusing the file list.
@@ -529,9 +582,17 @@ impl Browser {
         } else {
             path.parent().unwrap_or(&path).to_owned()
         };
-        self.active = self.local_pane(w);
-        self.layout_select(Item::Files(self.active), w, cx);
-        self.go(target, true, cx);
+        if let Some(k) = self.tools.focused(w, cx)
+            && self.workspace.owner(Item::Tool(k)) == Some(w.window_handle().window_id())
+        {
+            self.layout_file(Item::Tool(k), target, Side::Tab, cx);
+            self.remember_result(k);
+            self.layout_select(Item::Files(self.active), w, cx);
+        } else {
+            self.active = self.local_pane(w);
+            self.layout_select(Item::Files(self.active), w, cx);
+            self.go(target, true, cx);
+        }
         if !dir {
             self.tab_mut().created = Some(path)
         }

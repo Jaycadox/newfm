@@ -358,7 +358,7 @@ impl Browser {
         let page = &self.tools.pages[&Software];
         let len = v.visible.len();
         match key {
-            "escape" => self.layout_close(Item::Tool(Software), w, cx),
+            "escape" => self.tool_back(Software, w, cx),
             "f5" if v.owner.is_some() => {
                 let path = v.owner.clone().unwrap();
                 self.tools.software.invalidate();
@@ -884,5 +884,73 @@ fn source_tone(source: Source) -> u32 {
         Snap => 0xa491e5,
         Brew | Portage | Nix | Guix => 0xce86aa,
         _ => palette().soft,
+    }
+}
+
+pub(super) struct Bookmark {
+    source: Source,
+    all: bool,
+    mode: Mode,
+    section: Section,
+    list: Arc<Inventory>,
+    visible: Vec<usize>,
+    selected: Option<usize>,
+    owner: Option<PathBuf>,
+    details: String,
+    reload: bool,
+}
+impl Store {
+    pub(super) fn busy(&self) -> bool {
+        self.busy
+    }
+    pub(super) fn at_owner(&self, manifest: bool, text: &str) -> bool {
+        self.review.is_none()
+            && self.owner.is_some()
+            && text.is_empty()
+            && self
+                .files
+                .as_ref()
+                .is_none_or(|f| manifest && f.folder == "/")
+    }
+    pub(super) fn bookmark(&mut self) -> Bookmark {
+        Bookmark {
+            source: self.source,
+            all: self.all_sources,
+            mode: self.mode,
+            section: self.section,
+            list: self.list.clone(),
+            visible: std::mem::take(&mut self.visible),
+            selected: self.selected,
+            owner: self.owner.clone(),
+            details: std::mem::take(&mut self.details),
+            reload: self.loading || self.filtering,
+        }
+    }
+}
+impl Browser {
+    pub(super) fn restore_packages(
+        &mut self,
+        saved: Bookmark,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_manifest(w, cx);
+        self.set_tool_input(Software, text, w, cx);
+        let v = &mut self.tools.software;
+        v.begin(false);
+        v.loading = false;
+        v.source = saved.source;
+        v.all_sources = saved.all;
+        v.mode = saved.mode;
+        v.section = saved.section;
+        v.list = saved.list;
+        v.visible = saved.visible;
+        v.selected = saved.selected;
+        v.owner = saved.owner;
+        v.details = saved.details;
+        if saved.reload {
+            self.packages_load(false, false, cx)
+        }
     }
 }

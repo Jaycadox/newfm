@@ -28,7 +28,17 @@ index_keys -k Return
 grim catalog-result.png
 index_keys -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"
-index_keys -M alt -k Left -m alt
+index_keys -k Escape
+grim catalog-back.png
+# Escape returned to the live query and selection, without reopening it.
+index_keys -M ctrl -k f -m ctrl -s 130 -M ctrl -k c -m ctrl
+test "$(wl-paste -n)" = "mgfb ext:txt"
+# Visit the folder tab, then return to the still populated Search tab.
+index_keys -M ctrl -k Tab -m ctrl
+grim catalog-folder-back.png
+index_keys -k Escape
+index_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"
 index_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
 grim catalog-usage.png
 click_at 746 52

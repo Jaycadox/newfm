@@ -196,6 +196,7 @@ impl Browser {
                     self.workspace.select(Item::Tool(k));
                     self.detach_tile(item, cx);
                 } else {
+                    self.remember_result(k);
                     self.layout_select(item, w, cx);
                 }
             }

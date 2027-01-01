@@ -85,6 +85,7 @@ struct FolderDrag {
     extent: f32,
 }
 struct Tab {
+    id: u64,
     draft: Option<Entry>,
     created: Option<PathBuf>,
     folder_height: f32,
@@ -120,7 +121,10 @@ struct Tab {
 }
 impl Tab {
     fn new(path: PathBuf, grid: bool) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TAB: AtomicU64 = AtomicU64::new(1);
         Self {
+            id: NEXT_TAB.fetch_add(1, Ordering::Relaxed),
             path,
             draft: None,
             created: None,
@@ -1082,6 +1086,7 @@ impl Browser {
             t.forward.clear()
         }
         let mut next = Tab::new(path, grid);
+        next.id = t.id;
         next.zoom = t.zoom;
         next.folder_share = t.folder_share;
         next.folder_height = t.folder_height;

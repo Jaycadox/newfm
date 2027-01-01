@@ -853,6 +853,7 @@ impl Browser {
                     let prior = if temporary { t.back.pop() } else { None };
                     let path = prior.as_ref().map_or_else(home, |v| v.path.clone());
                     let mut next = Tab::new(path.clone(), self.settings.grid_for(&path));
+                    next.id = t.id;
                     if let Some(v) = prior {
                         next.scroll = v.scroll;
                         next.file_scroll = v.file_scroll;

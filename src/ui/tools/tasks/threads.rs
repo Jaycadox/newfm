@@ -14,7 +14,7 @@ enum ThreadColumn {
 pub(super) struct ThreadView {
     pub owner: Identity,
     pub sample: Option<Arc<monitor::Threads>>,
-    previous: String,
+    pub(super) previous: String,
     rows: Vec<usize>,
     cursor: Option<Identity>,
     order: ThreadColumn,
