@@ -14,6 +14,24 @@ set -euo pipefail
 exec 9>../lock
 flock 9
 export CARGO_TARGET_DIR="$(dirname "$PWD")/target"
+# rsync preserves the client's mtimes. A checkout, revert or second client can
+# supply different contents older than a cached artifact. Give each source
+# group a builder-local clock, reused across profiles and failed/interrupted
+# jobs. Cargo compares the crate root with each artifact's own build time.
+mkdir -p "$CARGO_TARGET_DIR/sources"
+stamp_sources() {
+  local stamp="$CARGO_TARGET_DIR/sources/$1" entry=$2
+  shift 2
+  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "$@" | sha256sum > .digest
+  if ! cmp -s .digest "$stamp"; then mv .digest "$stamp"; fi
+  touch -r "$stamp" "$entry"
+}
+stamp_sources renderer vendor/gpui-fast-wgpu/src/gpui_renderer_wgpu.rs vendor/gpui-fast-wgpu
+stamp_sources platform vendor/gpui-fast-linux/src/gpui_platform_linux.rs vendor/gpui-fast-linux
+stamp_sources build build.rs build.rs Cargo.toml
+stamp_sources launcher src/bin/newfm-launch.rs src/bin src/activation.rs Cargo.toml
+stamp_sources app src/main.rs src assets Cargo.toml Cargo.lock
+for example in examples/*.rs; do stamp_sources "${example##*/}" "$example" "$example"; done
 profile=release
 if [[ $1 == dist ]]; then profile=dist; fi
 if [[ $1 == test || $1 == smoke ]]; then cargo test --release --locked; fi
