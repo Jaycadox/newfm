@@ -1,6 +1,6 @@
 //! Short-lived mount snapshot for a batch of metadata probes. Unlike
 //! speculative content indexing this also admits RAM-backed metadata.
-use super::rotational;
+use super::drives;
 use rustix::fs::{self as rfs, Mode, OFlags, ResolveFlags};
 use std::{
     cell::OnceCell,
@@ -12,6 +12,7 @@ struct Mount {
     root: PathBuf,
     device: String,
     kind: String,
+    source: String,
     local: OnceCell<bool>,
 }
 pub struct Metadata {
@@ -34,10 +35,12 @@ impl Metadata {
                     .replace("\\011", "\t")
                     .replace("\\012", "\n")
                     .replace("\\134", "\\");
+                let mut fs = right.split_ascii_whitespace();
                 Some(Mount {
                     root: PathBuf::from(root),
                     device,
-                    kind: right.split_whitespace().next()?.to_owned(),
+                    kind: fs.next()?.to_owned(),
+                    source: fs.next()?.to_owned(),
                     local: OnceCell::new(),
                 })
             })
@@ -56,7 +59,9 @@ impl Metadata {
         };
         *m.local.get_or_init(|| match m.kind.as_str() {
             "tmpfs" | "ramfs" => true,
-            "ext4" | "ext3" | "xfs" | "f2fs" | "btrfs" => rotational(&m.device) == Some(false),
+            "ext4" | "ext3" | "xfs" | "f2fs" | "btrfs" => {
+                drives::fast(&m.device, &m.kind, &m.source)
+            }
             _ => false,
         })
     }

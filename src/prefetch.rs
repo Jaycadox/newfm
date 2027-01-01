@@ -1,50 +1,17 @@
 //! Speculative work only. Demand reads never depend on this policy.
 use super::*;
 use std::path::Path;
+mod drives;
 mod metadata;
 pub use metadata::Metadata;
 
-fn rotational(dev: &str) -> Option<bool> {
-    let dev = fs::canonicalize(format!("/sys/dev/block/{dev}")).ok()?;
-    let disk = if dev.join("partition").exists() {
-        dev.parent()?
-    } else {
-        &dev
-    };
-    let name = disk.file_name()?.to_str()?;
-    if !["nvme", "sd", "mmcblk"].iter().any(|p| name.starts_with(p)) {
-        return None;
-    }
-    if disk.components().any(|c| {
-        let part = c.as_os_str().as_encoded_bytes();
-        // iSCSI LUNs and NVMe over Fabrics can report nonrotational
-        // queues even though waking them would involve network traffic.
-        part.starts_with(b"usb")
-            || part.starts_with(b"session")
-            || part.starts_with(b"nvme-fabrics")
-            || part == b"virtual"
-    }) || fs::read_to_string(disk.join("removable"))
-        .ok()
-        .is_some_and(|s| s.trim() == "1")
-    {
-        return None;
-    }
-    match fs::read_to_string(disk.join("queue/rotational"))
-        .ok()?
-        .trim()
-    {
-        "0" => Some(false),
-        "1" => Some(true),
-        _ => None,
-    }
-}
-fn mounts(info: &str, path: &Path, device: impl Fn(&str) -> Option<bool>) -> bool {
+fn mounts(info: &str, path: &Path, device: impl Fn(&str, &str, &str) -> bool) -> bool {
     local_mount(info, path, device, true)
 }
 fn local_mount(
     info: &str,
     path: &Path,
-    device: impl Fn(&str) -> Option<bool>,
+    device: impl Fn(&str, &str, &str) -> bool,
     avoid_children: bool,
 ) -> bool {
     let mut best = None;
@@ -69,10 +36,17 @@ fn local_mount(
                 .as_ref()
                 .is_none_or(|(n, _, _)| root.as_os_str().len() >= *n)
         {
-            best = Some((root.as_os_str().len(), dev, right.split_whitespace().next()));
+            best = Some((root.as_os_str().len(), dev, right));
         }
     }
-    matches!(best,Some((_,dev,Some("ext4"|"ext3"|"xfs"|"f2fs"|"btrfs"))) if device(dev)==Some(false))
+    let Some((_, dev, right)) = best else {
+        return false;
+    };
+    let mut fields = right.split_ascii_whitespace();
+    let Some(kind @ ("ext4" | "ext3" | "xfs" | "f2fs" | "btrfs")) = fields.next() else {
+        return false;
+    };
+    device(dev, kind, fields.next().unwrap_or_default())
 }
 pub fn local(path: &Path) -> bool {
     local_impl(path, true, false)
@@ -97,9 +71,9 @@ fn local_impl(path: &Path, avoid_children: bool, allow_missing: bool) -> bool {
         return false;
     };
     if !(if avoid_children {
-        mounts(&info, path, rotational)
+        mounts(&info, path, drives::fast)
     } else {
-        local_mount(&info, path, rotational, false)
+        local_mount(&info, path, drives::fast, false)
     }) {
         return false;
     }
@@ -396,11 +370,9 @@ mod tests {
     #[test]
     fn exclude_unknown_network_and_rotating_mounts() {
         let info = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 0:9 / /remote rw - nfs host:/ rw\n3 1 8:2 / /slow rw - xfs /dev/sdb1 rw";
-        assert!(mounts(info, Path::new("/home/a"), |_| Some(false)));
-        assert!(!mounts(info, Path::new("/remote/a"), |_| Some(false)));
-        assert!(!mounts(info, Path::new("/slow/a"), |dev| Some(
-            dev == "8:2"
-        )));
-        assert!(!mounts(info, Path::new("/home/a"), |_| None));
+        assert!(mounts(info, Path::new("/home/a"), |_, _, _| true));
+        assert!(!mounts(info, Path::new("/remote/a"), |_, _, _| true));
+        assert!(!mounts(info, Path::new("/slow/a"), |dev, _, _| dev != "8:2"));
+        assert!(!mounts(info, Path::new("/home/a"), |_, _, _| false));
     }
 }

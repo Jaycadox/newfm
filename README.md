@@ -70,7 +70,7 @@ You can bind these commands to global shortcuts in your desktop settings. Direct
 
 Click the path or press **Ctrl+L** in either tool to switch folders or choose a mount. Type an absolute path, a path relative to the current scope, or a Home path such as `~/Projects`. The query stays in place. Hover over a map block or row to highlight its counterpart.
 
-Both tools share one scan per root, including scans still in progress. Switching to an indexed subfolder reuses the existing snapshot. Scans skip nested mounts, avoid following symlinks and require confirmation on slow, remote, removable or unrecognized storage. The footer reports skipped items and memory limits.
+Both tools share one scan per root, including scans still in progress. Switching to an indexed subfolder reuses the existing snapshot. Scans skip nested mounts, avoid following symlinks and require confirmation on slow, remote, removable or unrecognized storage. For LUKS, LVM, supported software RAID and Btrfs layouts, automatic scans require every backing device to be identifiable as a local SSD. The footer reports skipped items and memory limits.
 
 On local SSDs, **Live** shows how many folders have inotify coverage. NewFM prioritizes shallower user folders, skips hidden and common build trees for live updates, and takes at most 8,192 watches or 1/32 of the user allowance. Closing the last tab releases them. Other folders and manually approved drives use snapshots. Press F5 to refresh everything, including changes made while NewFM was closed.
 
