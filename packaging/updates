@@ -4,13 +4,19 @@ import concurrent.futures
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
+from pathlib import Path
 
 FORMATS = {"appimage": "NewFM-x86_64.AppImage", "native": "NewFM-x86_64.tar.zst"}
 TOOL = "target/dist/examples/update_delta"
+STEPS = 10
+MAX_STEP = 48 << 20
+CACHE_BUDGET = 64 << 20  # Per format. The public chain works even without the cache.
 
 
 def fetch(previous):
@@ -32,7 +38,7 @@ def fetch(previous):
         path = previous / (name + ".part")
         subprocess.run(["curl", "-qfsSL", "--retry", "2", "--max-time", "45",
                         "--max-filesize", str(asset["size"]), "--proto", "=https",
-                        f"https://github.com/{repo}/releases/download/preview/{name}",
+                        f"https://github.com/{repo}/releases/download/preview/{name}?build={match[1]}",
                         "-o", path], check=True)
         with path.open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -41,15 +47,179 @@ def fetch(previous):
         path.rename(previous / name)
 
     (previous / "revision").write_text(match[1])
+    if "GITHUB_OUTPUT" in os.environ:
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            print(f"revision={match[1]}", file=f)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         for task in [pool.submit(download, name) for name in FORMATS.values()]:
             task.result()
+
+
+def seed(previous):
+    """Recover a cold cache from successful main builds, never from PRs."""
+    source = (previous / "revision").read_text()
+    repo = os.environ["GITHUB_REPOSITORY"]
+    route = f"repos/{repo}/actions"
+
+    def api(path):
+        return json.loads(subprocess.check_output(["gh", "api", f"{route}/{path}"], timeout=30))
+
+    runs = api("workflows/appimage.yml/runs?branch=main&status=success&per_page=30")
+    approved = {r["id"]: r["head_sha"] for r in runs["workflow_runs"]
+                if r["event"] in ("push", "workflow_dispatch") and r["conclusion"] == "success"
+                and r["head_branch"] == "main" and r["head_repository"]["full_name"] == repo}
+    artifacts = api("artifacts?name=NewFM-x86_64&per_page=30")["artifacts"]
+    older = {}
+    found = False
+    for asset in sorted(artifacts, key=lambda a: a["id"], reverse=True):
+        run = asset["workflow_run"]
+        sha = approved.get(run["id"])
+        if not sha or run["head_sha"] != sha or not re.fullmatch("[0-9a-f]{40}", sha):
+            continue
+        if sha == source:
+            found = True
+        elif (found and not asset["expired"] and asset["name"] == "NewFM-x86_64"
+              and 0 < asset["size_in_bytes"] <= 256 << 20
+              and re.fullmatch("sha256:[0-9a-f]{64}", asset.get("digest") or "")):
+            older.setdefault(sha, asset)
+            if len(older) == STEPS - 1:
+                break
+
+    def download(item):
+        sha, asset = item
+        with tempfile.TemporaryFile(dir=previous) as archive:
+            subprocess.run(["gh", "api", f"{route}/artifacts/{int(asset['id'])}/zip"],
+                           stdout=archive, timeout=90, check=True)
+            if archive.tell() != asset["size_in_bytes"]:
+                raise ValueError("Truncated Actions artifact")
+            archive.seek(0)
+            if "sha256:" + hashlib.file_digest(archive, "sha256").hexdigest() != asset["digest"]:
+                raise ValueError("Bad Actions artifact digest")
+            # Copy only the two fixed members, with size and checksum checks.
+            folder = previous / sha
+            folder.mkdir()
+            with zipfile.ZipFile(archive) as files:
+                for name in FORMATS.values():
+                    checksum = name + ".sha256"
+                    if (name not in files.namelist() or checksum not in files.namelist()
+                            or files.getinfo(checksum).file_size > 256
+                            or not 0 < files.getinfo(name).file_size <= 160 << 20):
+                        continue
+                    expected = files.read(checksum).split()
+                    with files.open(name) as src, (folder / name).open("w+b") as out:
+                        shutil.copyfileobj(src, out)
+                        out.seek(0)
+                        digest = hashlib.file_digest(out, "sha256").hexdigest().encode()
+                    if expected != [digest, name.encode()]:
+                        (folder / name).unlink()
+        return sha
+
+    ready = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        for task in [pool.submit(download, item) for item in older.items()]:
+            try:
+                ready.append(task.result())
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+                print(f"Skipping unavailable previous build ({exc})")
+    (previous / "bases").write_text("\n".join(ready))
+    print(f"Verified {len(ready)} earlier Actions artifacts for the update cache")
+
+
+def bases(cache, source, target):
+    """Walk only the reverse links rooted at the verified previous preview."""
+    seen = {source, target}
+    remaining = CACHE_BUDGET
+    for _ in range(STEPS - 1):
+        links = list(cache.glob(f"{source}-*.rev"))
+        if len(links) != 1:
+            return
+        link = links[0]
+        match = re.fullmatch(r"[0-9a-f]{40}-([0-9a-f]{40})\.rev", link.name)
+        if not match or match[1] in seen or link.is_symlink() or not link.is_file():
+            return
+        size = link.stat().st_size
+        if not 0 < size <= min(MAX_STEP, remaining):
+            return
+        remaining -= size
+        source = match[1]
+        seen.add(source)
+        yield link, source
+
+
+def prepare(kind, base, asset, source, target, work, tool=TOOL):
+    cache = Path(os.environ["RUNNER_TEMP"]) / "update-history" / kind
+    cache.mkdir(parents=True, exist_ok=True)
+    seed_list = base.parent / "bases"
+    if seed_list.is_file():
+        newer, current = base, source
+        budget = CACHE_BUDGET
+        for sha in seed_list.read_text().splitlines()[:STEPS - 1]:
+            if not re.fullmatch("[0-9a-f]{40}", sha) or sha in {source, target}:
+                continue
+            older_file = base.parent / sha / asset.name
+            if not older_file.is_file():
+                continue
+            link = cache / f"{current}-{sha}.rev"
+            result = subprocess.run([tool, "reverse", newer, older_file, link],
+                                    check=False, env=dict(os.environ, RAYON_NUM_THREADS="2"))
+            if result.returncode:
+                print(f"Skipping incompatible {kind} base {sha[:8]}")
+                continue
+            budget -= link.stat().st_size
+            if budget < 0:
+                link.unlink()
+                break
+            current, newer = sha, older_file
+    older = list(bases(cache, source, target))
+    reverse = work / f"{target}-{source}.rev"
+
+    def output(revision):
+        return work / f"NewFM-update-v1-{kind}-{revision}-{target}.zst"
+
+    args = [tool, "history", base, asset, output(source), reverse]
+    for link, revision in older:
+        args.extend((link, output(revision)))
+    subprocess.run(args, check=True, env=dict(os.environ, RAYON_NUM_THREADS="2"))
+
+    # Advance the private cache only through bases the packer replayed.
+    # One missing link invalidates everything behind it, never the full file.
+    keep = set()
+    budget = CACHE_BUDGET
+    for link, revision in [(reverse, source), *older]:
+        if (not link.is_file() or not output(revision).is_file()
+                or len(keep) == STEPS - 1 or link.stat().st_size > budget):
+            break
+        budget -= link.stat().st_size
+        keep.add(link.name)
+    for link in cache.glob("*.rev"):
+        if link.name not in keep:
+            link.unlink()
+    if reverse.name in keep:
+        reverse.replace(cache / reverse.name)
+
+    # Never upload a partial result or a patch larger than a full download.
+    full = asset.stat().st_size
+    for revision in [source, *(rev for _, rev in older)]:
+        patch = output(revision)
+        if not patch.is_file():
+            break
+        size = patch.stat().st_size
+        if 0 < size < full and size <= MAX_STEP:
+            shutil.copyfile(patch, asset.parent / patch.name)
+            line = (f"{kind} from `{revision[:8]}` saves {1 - size / full:.1%} "
+                    f"({size / 2**20:.2f} MiB download)")
+            print(line)
+            if "GITHUB_STEP_SUMMARY" in os.environ:
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                    print(f"- {line}", file=f)
 
 
 def build(previous):
     revision = previous / "revision"
     source = revision.read_text() if revision.exists() else ""
     target = os.environ["GITHUB_SHA"]
+    if not re.fullmatch("[0-9a-f]{40}", target):
+        raise ValueError("Missing commit ID")
     if not re.fullmatch("[0-9a-f]{40}", source) or source == target:
         print("No earlier release available to patch")
         return
@@ -59,23 +229,8 @@ def build(previous):
         if not base.is_file():
             print(f"::warning::Previous {kind} file not available for an update")
             return
-        asset = Path("dist") / name
-        dest = asset.parent / f"NewFM-update-v1-{kind}-{source}-{target}.zst"
-        # The builder only writes the patch after independently replaying
-        # it and comparing every byte against the final download.
-        subprocess.run([TOOL, "diff", base, asset, asset, dest], check=True,
-                       env=dict(os.environ, RAYON_NUM_THREADS="2"))
-        size = dest.stat().st_size
-        full = asset.stat().st_size
-        if size >= full or size > 48 << 20:
-            print(f"{kind} full download is preferable for this release")
-            dest.unlink()
-        else:
-            print(f"{kind} update saves {1 - size / full:.1%}")
-            if "GITHUB_STEP_SUMMARY" in os.environ:
-                with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-                    print(f"- {kind} from `{source[:8]}` saves {1 - size / full:.1%} "
-                          f"({size / 2**20:.2f} MiB download)", file=f)
+        with tempfile.TemporaryDirectory(dir=previous) as work:
+            prepare(kind, base, Path("dist") / name, source, target, Path(work))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         for task in [pool.submit(diff, *item) for item in FORMATS.items()]:
@@ -90,7 +245,12 @@ if __name__ == "__main__":
             fetch(folder)
         except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
             print(f"::warning::Skipping unavailable update base ({exc})")
+    elif command == "seed":
+        try:
+            seed(folder)
+        except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            print(f"::warning::No earlier update cache ({exc})")
     elif command == "build":
         build(folder)
     else:
-        sys.exit("Expected fetch or build")
+        sys.exit("Expected fetch, seed or build")

@@ -5,9 +5,9 @@ const PROBE: usize = 8;
 const SLOTS: usize = 1 << 23;
 const EMPTY: u32 = u32::MAX;
 
-fn hash(bytes: &[u8]) -> usize {
+fn hash(bytes: &[u8], slots: usize) -> usize {
     let word = u64::from_le_bytes(bytes[..PROBE].try_into().unwrap());
-    (word.wrapping_mul(0x9e3779b185ebca87) >> (64 - SLOTS.trailing_zeros())) as usize
+    (word.wrapping_mul(0x9e3779b185ebca87) >> (64 - slots.trailing_zeros())) as usize
 }
 
 // Score the surrounding code, including changes to individual operands.
@@ -16,12 +16,17 @@ fn score(a: &[u8], b: &[u8]) -> usize {
 }
 
 pub(super) fn encode(old: &[u8], new: &[u8]) -> Vec<u8> {
-    let mut table = vec![[EMPTY; 2]; SLOTS];
+    let slots = old
+        .len()
+        .div_ceil(STEP)
+        .next_power_of_two()
+        .clamp(1024, SLOTS);
+    let mut table = vec![[EMPTY; 2]; slots];
     for i in (0..=old.len().saturating_sub(PROBE)).step_by(STEP) {
         if old.len() < PROBE {
             break;
         }
-        let slot = &mut table[hash(&old[i..])];
+        let slot = &mut table[hash(&old[i..], slots)];
         if slot[0] != EMPTY && old[slot[0] as usize..].starts_with(&old[i..i + PROBE]) {
             continue;
         }
@@ -52,7 +57,7 @@ pub(super) fn encode(old: &[u8], new: &[u8]) -> Vec<u8> {
         let mut at = cursor;
         let mut source = 0;
         for next in cursor..(cursor + 96).min(new.len().saturating_sub(PROBE - 1)) {
-            for hit in table[hash(&new[next..])] {
+            for hit in table[hash(&new[next..], slots)] {
                 let pos = hit as usize;
                 if hit == EMPTY || old[pos..pos + PROBE] != new[next..next + PROBE] {
                     continue;

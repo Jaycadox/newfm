@@ -149,10 +149,75 @@ fn confirm(new: &State, asset: &Path) -> Result<()> {
     ensure!(file.0.read(&mut [0])? == 0, "Incomplete rebuilt release");
     Ok(())
 }
+
+// Keep only reverse deltas in the CI cache. Each one authenticates the
+// state it consumes and produces using the same bounded reader as NewFM.
+// Older downloads and their programs are never executed.
+fn history(base: &Path, asset: &Path, dest: &Path, reverse: &Path, pairs: &[&Path]) -> Result<()> {
+    ensure!(pairs.len().is_multiple_of(2) && pairs.len() <= 18);
+    let mut older = load(base)?;
+    let new = load(asset)?;
+    let latest = patch(&older, &new)?;
+    let mut check = replay(&older, &latest)?;
+    // Check the encoder once against the entire final artifact. Each
+    // shortcut replays to that exact uncompressed state. Every frame reuse
+    // hint is independently compared with the compressed target in patch().
+    check.frames.clear();
+    confirm(&check, asset)?;
+    drop(check);
+    fs::write(dest, &latest)?;
+
+    let undo = patch(&new, &older)?;
+    if undo.len() > 48 << 20 {
+        return Ok(());
+    }
+    ensure!(
+        replay(&new, &undo)?.bytes == older.bytes,
+        "Invalid history step"
+    );
+    fs::write(reverse, undo)?;
+    for pair in pairs.chunks_exact(2) {
+        let (step, out) = (pair[0], pair[1]);
+        let result = (|| -> Result<State> {
+            ensure!(step.metadata()?.len() <= 48 << 20, "Cache entry too large");
+            replay(&older, &fs::read(step)?)
+        })();
+        match result {
+            Ok(base) => older = base,
+            Err(err) => {
+                eprintln!("Discarding unavailable older patch bases ({err})");
+                break;
+            }
+        }
+        let delta = patch(&older, &new)?;
+        let rebuilt = replay(&older, &delta)?;
+        ensure!(
+            rebuilt.layout == new.layout && rebuilt.bytes == new.bytes,
+            "An older update did not reconstruct this release"
+        );
+        fs::write(out, delta)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let args = args.iter().map(Path::new).collect::<Vec<_>>();
     match args.as_slice() {
+        [mode, base, asset, dest, reverse, pairs @ ..] if *mode == Path::new("history") => {
+            history(base, asset, dest, reverse, pairs)
+        }
+        [mode, from, to, dest] if *mode == Path::new("reverse") => {
+            let (from, to) = (load(from)?, load(to)?);
+            let undo = patch(&from, &to)?;
+            ensure!(undo.len() <= 48 << 20, "History step is too large");
+            ensure!(
+                replay(&from, &undo)?.bytes == to.bytes,
+                "Invalid history step"
+            );
+            fs::write(dest, undo)?;
+            Ok(())
+        }
         [mode, dir, out] if *mode == Path::new("native") => {
             native(dir)?.write(File::create(out)?, |_, _| Ok(()))
         }

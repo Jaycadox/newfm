@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Exercise the full ten-version window on small, deterministic release files."""
+import hashlib
+import io
+import json
+import os
+import random
+import runpy
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+
+def rev(i):
+    return f"{i:040x}"
+
+
+def check_seed(folder, recipe):
+    """A missing cache must not admit unverified artifacts or arbitrary paths."""
+    previous = folder / "previous"
+    previous.mkdir()
+    (previous / "revision").write_text(rev(8))
+    repo = "test/newfm"
+    name = recipe["FORMATS"]["native"]
+    data = b"old native release"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(name, data)
+        archive.writestr(name + ".sha256", f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+        archive.writestr("../unexpected", "not included")
+        archive.writestr("NewFM-x86_64.AppImage", "missing checksum")
+    digest = "sha256:" + hashlib.sha256(buf.getvalue()).hexdigest()
+    runs, artifacts = [], []
+    for i in range(1, 10):
+        run = {"id": i, "head_sha": rev(i), "head_branch": "main", "head_repository": {"full_name": repo},
+                   "event": "push", "conclusion": "success"}
+        runs.append(run)
+        artifacts.append({"name": "NewFM-x86_64", "id": i, "workflow_run": run, "digest": digest,
+                              "size_in_bytes": buf.tell(), "expired": False})
+    runs[0]["head_repository"] = {"full_name": "other/fork"}
+    runs[1]["event"] = "pull_request"
+    runs[2]["conclusion"] = "failure"
+    artifacts[3]["expired"] = True
+    artifacts[4]["digest"] = "sha256:" + "0" * 64
+
+    def api(command, **_):
+        return json.dumps({"workflow_runs": runs} if "workflows/" in command[-1]
+                          else {"artifacts": artifacts})
+
+    def receive(command, stdout, **_):
+        assert command[-1].split("/")[-2] in ("5", "6", "7")
+        stdout.write(buf.getvalue())
+
+    with (patch.dict(os.environ, GITHUB_REPOSITORY=repo),
+          patch.object(subprocess, "check_output", api),
+          patch.object(subprocess, "run", receive)):
+        recipe["seed"](previous)
+    assert (previous / "bases").read_text().splitlines() == [rev(7), rev(6)]
+    assert list((previous / rev(7)).iterdir()) == [previous / rev(7) / name]
+    assert not (previous / "unexpected").exists()
+
+
+def check(folder, tool):
+    recipe = runpy.run_path(str(Path(__file__).with_name("updates")))
+    check_seed(folder, recipe)
+    kind = "native"
+    os.environ["RUNNER_TEMP"] = str(folder)
+    os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    os.environ["RAYON_NUM_THREADS"] = "2"
+    cache = folder / "update-history" / kind
+    cache.mkdir(parents=True)
+    dist = folder / "dist"
+    dist.mkdir()
+    base = folder / "source"
+    base.mkdir()
+    (base / "newfm-launch").write_bytes(b"launcher")
+    data = bytearray(random.Random(42).randbytes(64 << 10))
+    files = []
+    for i in range(12):
+        start = i * 512
+        data[start:start + 40] = rev(i).encode()
+        (base / "newfm").write_bytes(data)
+        asset = dist / f"{i}.tar.zst"
+        subprocess.run([tool, "native", base, asset], check=True)
+        if 0 < i < 10:
+            reverse = cache / f"{rev(i)}-{rev(i-1)}.rev"
+            subprocess.run([tool, "diff", asset, files[-1], files[-1], reverse],
+                           check=True, stderr=subprocess.PIPE)
+        files.append(asset)
+
+    def publish(i):
+        with tempfile.TemporaryDirectory(dir=folder) as work:
+            recipe["prepare"](kind, files[i-1], files[i], rev(i-1), rev(i), Path(work), tool)
+        return sorted(dist.glob(f"NewFM-update-v1-native-*-{rev(i)}.zst"))
+
+    steps = publish(10)
+    assert len(steps) == 10
+    for source, step in enumerate(steps):
+        subprocess.run([tool, "verify", files[source], files[10], step], check=True)
+    assert len(list(cache.iterdir())) == 9
+    assert not (cache / f"{rev(1)}-{rev(0)}.rev").exists()
+
+    # The two newer bases remain usable in spite of a broken third base.
+    (cache / f"{rev(9)}-{rev(8)}.rev").write_bytes(b"truncated")
+    steps = publish(11)
+    assert len(steps) == 2 and len(list(cache.iterdir())) == 2
+    subprocess.run([tool, "verify", files[9], files[11], steps[0]], check=True)
+    print("Ten direct updates verified, oldest base expired and corrupt cache recovered")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp), Path(sys.argv[1] if len(sys.argv) > 1 else "target/dist/examples/update_delta").resolve())
