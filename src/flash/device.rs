@@ -1,5 +1,6 @@
 //! Discover only physical, whole-device targets. The UI holds this specific
 //! snapshot, never an index into a list that can change under the pointer.
+mod guards;
 use super::*;
 use gio::{
     glib::{
@@ -21,6 +22,8 @@ struct Node {
     label: String,
     uuid: String,
     sensitive: bool,
+    configured: bool,
+    known: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -40,6 +43,7 @@ pub struct Device {
 struct Live {
     mounts: String,
     swaps: String,
+    reserved: guards::Reserved,
 }
 impl Live {
     fn read() -> Result<Self> {
@@ -52,7 +56,11 @@ impl Live {
                 && swaps.starts_with("Filename"),
             "Cannot verify system volumes"
         );
-        Ok(Self { mounts, swaps })
+        Ok(Self {
+            mounts,
+            swaps,
+            reserved: guards::Reserved::read(),
+        })
     }
     fn check(&self, nodes: &[Node]) -> Result<Vec<(String, PathBuf)>> {
         let mut found = vec![];
@@ -125,7 +133,7 @@ fn property<'a>(record: &'a str, key: &str) -> &'a str {
         .map(|(_, v)| v)
         .unwrap_or("")
 }
-fn node(path: &Path) -> Result<(Node, String)> {
+fn node(path: &Path, reserved: &guards::Reserved) -> Result<(Node, String)> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -149,6 +157,8 @@ fn node(path: &Path) -> Result<(Node, String)> {
     let data = fs::read_to_string(format!("/run/udev/data/b{dev}")).unwrap_or_default();
     Ok((
         Node {
+            configured: reserved.contains(&name, &data),
+            known: data.lines().any(|s| s.starts_with("E:")),
             name,
             number: id,
             fs: property(&data, "ID_FS_TYPE").into(),
@@ -249,7 +259,7 @@ impl Device {
         );
         let sector = read(&sys, "queue/logical_block_size").parse()?;
         ensure!(matches!(sector, 512 | 2048 | 4096), "Unknown sector size");
-        let (disk, data) = node(&sys)?;
+        let (disk, data) = node(&sys, &live.reserved)?;
         let mut nodes = vec![disk];
         let size = read(&sys, "size")
             .parse::<u64>()?
@@ -279,7 +289,7 @@ impl Device {
             for entry in fs::read_dir(&sys)? {
                 let p = entry?.path();
                 if p.join("partition").is_file() {
-                    nodes.push(node(&p)?.0)
+                    nodes.push(node(&p, &live.reserved)?.0)
                 }
             }
             nodes[1..].sort_by(|a, b| a.name.cmp(&b.name));
@@ -309,6 +319,12 @@ impl Device {
         });
         let warning = if optical {
             ""
+        } else if nodes.iter().any(|n| n.configured) {
+            "This drive is referenced in fstab or crypttab"
+        } else if nodes.iter().any(|n| !n.known) {
+            "Drive or partition information is incomplete"
+        } else if kind == "USB" && guards::bridge(&data) {
+            "USB storage bridge · may be an external SSD or hard drive"
         } else {
             reason(size, kind, removable || sd, protected)
         };
@@ -367,6 +383,8 @@ impl Device {
                     label: "PHOTOS".into(),
                     uuid: String::new(),
                     sensitive: false,
+                    configured: false,
+                    known: true,
                 }],
                 seq,
                 sys: PathBuf::new(),
@@ -598,11 +616,14 @@ mod tests {
             fs: "ext4".into(),
             uuid: String::new(),
             sensitive: false,
+            configured: false,
+            known: true,
         };
         let live = |p: &str, dev: &str, swap: &str| {
             Live {
                 mounts: format!("324 3 {dev} / {p} rw - ext4 /dev/sdb5 rw"),
                 swaps: format!("Filename\tType\n{swap} partition"),
+                reserved: Default::default(),
             }
             .check(std::slice::from_ref(&node))
         };
