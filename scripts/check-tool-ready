@@ -1,0 +1,110 @@
+# Six visible, populated first draws in a real window. Exercise both the
+# saved index alone and the supervisor's shared index + parked renderer.
+# All package and service commands below resolve to this fixture's shims.
+(
+fixture=$(mktemp -d "$PWD/tools-ready.XXXXXXXX")
+export HOME=$fixture/root/home/user NEWFM_INDEX_ROOT=$fixture/root
+export XDG_CONFIG_HOME=$fixture/config XDG_CACHE_HOME=$fixture/cache XDG_DATA_HOME=$fixture/share
+export NEWFM_TEST_WARM=1 NEWFM_TIMING=1
+export WAYLAND_DISPLAY="$tmp/wayland-1" XDG_RUNTIME_DIR=$fixture/runtime
+tools=$fixture/bin
+steam=$HOME/.local/share/Steam/steamapps
+mkdir -p "$HOME" "$tools" "$steam/common/Orbital" "$XDG_CONFIG_HOME/newfm" \
+    "$fixture/root/opt/demo" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+printf 'a file\n' > "$fixture/root/opt/demo/Hello"
+printf '"AppState" { "appid" "123" "name" "Orbital" "installdir" "Orbital" "SizeOnDisk" "98166784" }' >"$steam/appmanifest_123.acf"
+echo '{"setup_dismissed":true,"system_index":true,"fast_reopen":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+cat >"$tools/pacman" <<'SH'
+#!/bin/bash
+echo "$1" >>"$HOME/package-reads"
+case "$1" in
+  -Qs) printf 'local/sketch 2.8\n    Drawing tools\n' ;;
+  -Ss) printf 'extra/brushes 4.2\n    Artwork\n' ;;
+  *) echo "pacman $*" >>"$HOME/unexpected"; exit 1 ;;
+esac
+SH
+cat >"$tools/systemctl" <<'SH'
+#!/bin/bash
+if [[ -e "$HOME/offline" ]]; then
+    echo offline >>"$HOME/unit-reads"
+    /usr/bin/sleep .12
+    exit 1
+fi
+echo "$*" >>"$HOME/unit-reads"
+case "$*" in
+  *list-units) echo 'orbit.service loaded active running Flight' ;;
+  *list-unit-files) printf 'orbit.service enabled\ncomet.service disabled\n' ;;
+  *Id,MainPID*) printf 'Id=orbit.service\nMainPID=77\nTasksCurrent=5\nMemoryCurrent=2048\n' ;;
+  *) echo "systemctl $*" >>"$HOME/unexpected"; exit 1 ;;
+esac
+SH
+chmod 755 "$tools"/*
+pid='' supervisor=''
+ready_stop(){
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pid=''; fi
+    if [[ -n "$supervisor" ]]; then kill "$supervisor" 2>/dev/null || true; wait "$supervisor" 2>/dev/null || true; supervisor=''; fi
+}
+trap 'ready_stop; rm -rf -- "$fixture"' EXIT
+# Produce a checkpoint without leaving a worker around.
+PATH="$tools" NEWFM_NO_STANDBY=1 "$app" --search >ready-seed.log 2>&1 &
+pid=$!
+index=$XDG_CACHE_HOME/newfm/catalog/system-index.v3.zst
+for _ in {1..140}; do [[ -s "$index" ]] && break; sleep .05; done
+test -s "$index" || { cat ready-seed.log; exit 1; }
+ready_stop
+ready_menu() {
+    wtype -k Shift_L -s 55 -M ctrl -k p -m ctrl -s 100 -d 3 "$1" -s 100 -k Return -s 160
+}
+for mode in cold managed; do
+    log="ready-$mode.log"
+    rm -f -- "$HOME/package-reads" "$HOME/unit-reads" "$HOME/offline"
+    if [[ $mode == managed ]]; then
+        unset NEWFM_NO_STANDBY
+        printf '{"manager":"Desktop","mode":"Enabled","exe":"%s","last_open":%d}' "$app" "$(date +%s)" >"$XDG_CONFIG_HOME/newfm/prewarm.json"
+        PATH="$tools" "$app" --prewarm-service >"$log" 2>&1 &
+        supervisor=$!
+        for _ in {1..120};do [[ -s "$HOME/package-reads" ]] && grep -q 'standby ready' "$log" && break; sleep .05; done
+        grep -q 'standby ready' "$log" || { cat "$log"; exit 1; }
+        pid=$(awk '{print $1}' "/proc/$supervisor/task/$supervisor/children")
+        test -n "$pid"
+        sleep .2
+        timeout 4s env PATH="$tools" "$(dirname "$app")/newfm-launch" "$HOME" >>"$log" 2>&1
+        grep -q 'warm activation' "$log"
+    else
+        PATH="$tools" NEWFM_NO_STANDBY=1 "$app" "$HOME" >"$log" 2>&1 &
+        pid=$!
+    fi
+    sleep .9
+    test -s "$HOME/unit-reads" && test -s "$HOME/package-reads" || { cat "$log"; exit 1; }
+    # A failed live refresh must leave the previous generation visible.
+    touch "$HOME/offline"
+    for visit in 1 2; do
+        for name in 'system search' 'disk usage' 'proton' 'task manager' 'service manager' 'packages';do
+            ready_menu "$name"
+            if [[ $visit == 1 ]];then
+                grim "ready-$mode-$name.png"
+            fi
+            if [[ $name == 'service manager' && $visit == 1 ]]; then
+                sleep .85
+                grim "ready-$mode-offline.png"
+                grep -q offline "$HOME/unit-reads"
+            fi
+            wtype -k Shift_L -s 60 -M ctrl -k w -m ctrl -s 120
+        done
+    done
+    cat "$log"
+    test ! -f "$HOME/unexpected" || { cat "$HOME/unexpected"; exit 1; }
+    python - "$log" <<'PY'
+import re,sys
+text=open(sys.argv[1]).read()
+for kind in ('Search','Usage','Windows','Tasks','Services','Software'):
+    data=[(int(n),int(t)) for n,t in re.findall(r'NewFM first tool draw '+kind+r' rows=(\d+) us=(\d+)',text)]
+    print(sys.argv[1],kind,data)
+    assert len(data)==2 and all(n for n,_ in data),(kind,data)
+    if kind in ('Windows','Software','Services'):
+        expected=dict(Windows=1,Software=2,Services=4)[kind]
+        assert all(n==expected for n,_ in data),(kind,data)
+PY
+    ready_stop
+done
+)

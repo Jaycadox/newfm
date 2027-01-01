@@ -129,6 +129,9 @@ impl Tools {
             self.media = Default::default()
         }
         if k == Software {
+            if let Some(prepared) = self.software.park() {
+                self.warm.packages.put(prepared)
+            }
             self.software = Default::default()
         }
         if k == Tasks {
@@ -794,6 +797,8 @@ impl Browser {
     }
     fn tool_complete(&mut self, k: Kind, status: String, cx: &mut Context<Self>) {
         if matches!(k, Software | Windows) {
+            self.tools.warm.wine.cancel();
+            self.tools.warm.packages.cancel();
             self.refresh_doctor(cx);
             if k == Windows && self.tools.pages.contains_key(&Software) {
                 self.package_finished(status.clone(), cx)

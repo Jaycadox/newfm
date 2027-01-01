@@ -144,7 +144,7 @@ impl Browser {
             if ticket.strong_count() == 0 {
                 return;
             }
-            let (list, apps) = cx
+            let (list, apps, base) = cx
                 .background_executor()
                 .spawn(async move {
                     results.sort_unstable_by_key(|(order, _, _)| *order);
@@ -152,7 +152,16 @@ impl Browser {
                         results.into_iter().map(|(_, s, r)| (s, r)).collect(),
                         updates,
                     );
-                    (Arc::new(list), crate::apps::catalogue(force && !online))
+                    let apps = crate::apps::catalogue(force && !online);
+                    let list = Arc::new(list);
+                    let base = (!updates && !online && !list.rows.is_empty()).then(|| {
+                        Prepared::new(
+                            list.groups.iter().map(|g| g.source).collect(),
+                            apps.clone(),
+                            list.clone(),
+                        )
+                    });
+                    (list, apps, base)
                 })
                 .await;
             if ticket.strong_count() == 0 {
@@ -166,6 +175,9 @@ impl Browser {
                 if updates {
                     v.upgrades = Some(list.clone())
                 } else {
+                    if !online {
+                        v.base = base
+                    }
                     v.catalogue = Some(list.clone());
                     v.query = if online { search } else { String::new() };
                 }

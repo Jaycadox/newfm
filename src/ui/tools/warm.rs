@@ -6,7 +6,11 @@ use async_channel::{Receiver, bounded};
 
 /// At most one publication per producer. Dropping a slot before its timer
 /// fires cancels it. No worker ever holds a lock that a click must wait for.
-pub(super) struct Slot<T>(Option<Receiver<T>>);
+struct Flight<T> {
+    result: Receiver<T>,
+    wake: Option<async_channel::Sender<()>>,
+}
+pub(super) struct Slot<T>(Option<Flight<T>>);
 impl<T> Default for Slot<T> {
     fn default() -> Self {
         Self(None)
@@ -17,34 +21,63 @@ impl<T: Send + 'static> Slot<T> {
         if self
             .0
             .as_ref()
-            .is_some_and(|rx| !rx.is_closed() || !rx.is_empty())
+            .is_some_and(|f| !f.result.is_closed() || !f.result.is_empty())
         {
             return;
         }
         let (tx, rx) = bounded(1);
-        self.0 = Some(rx);
+        let (wake, go) = bounded(1);
+        self.0 = Some(Flight {
+            result: rx,
+            wake: Some(wake.clone()),
+        });
         let wait = cx.background_executor().timer(Duration::from_millis(delay));
         cx.background_executor()
             .spawn(async move {
                 wait.await;
-                if !tx.is_closed()
-                    && let Some(value) = f()
-                {
+                let _ = wake.try_send(());
+            })
+            .detach();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = go.recv().await;
+                if tx.is_closed() {
+                    return;
+                }
+                let timing = std::env::var_os("NEWFM_TIMING").map(|_| Instant::now());
+                let ready = f();
+                if let Some(start) = timing {
+                    eprintln!(
+                        "NewFM preparation {} ready={} us={}",
+                        std::any::type_name::<T>(),
+                        ready.is_some(),
+                        start.elapsed().as_micros()
+                    )
+                }
+                if let Some(value) = ready {
                     let _ = tx.try_send(value);
                 }
             })
             .detach()
     }
     pub fn take(&mut self) -> Option<T> {
-        self.join()?.try_recv().ok()
+        self.0.take()?.result.try_recv().ok()
     }
     pub fn join(&mut self) -> Option<Receiver<T>> {
-        self.0.take()
+        let f = self.0.take()?;
+        // A click before the timer fires promotes the existing job.
+        if let Some(wake) = f.wake {
+            let _ = wake.try_send(());
+        }
+        Some(f.result)
     }
     pub fn put(&mut self, value: T) {
         let (tx, rx) = bounded(1);
         let _ = tx.try_send(value);
-        self.0 = Some(rx);
+        self.0 = Some(Flight {
+            result: rx,
+            wake: None,
+        });
     }
     pub fn cancel(&mut self) {
         self.0 = None;
@@ -57,6 +90,7 @@ pub(crate) struct Warm {
     pub(super) processes: Slot<Arc<crate::monitor::Snapshot>>,
     pub(super) units: Slot<services::Prepared>,
     pub(super) wine: Slot<windows::Prepared>,
+    pub(super) packages: Slot<software::Prepared>,
 }
 impl Global for Warm {}
 
@@ -73,6 +107,10 @@ impl Warm {
         table: crate::steam::table::Table,
         cx: &App,
     ) {
+        if !opened.contains(&Software) {
+            self.packages
+                .start(if parked { 415 } else { 160 }, cx, software::Prepared::load);
+        }
         if !opened.contains(&Windows) {
             self.wine
                 .start(if parked { 335 } else { 120 }, cx, move || {
@@ -125,6 +163,7 @@ impl Browser {
             Tasks => self.tools.tasks.visible_rows(),
             Services => self.tools.services.visible_rows(),
             Windows => self.tools.wine.visible_rows(),
+            Software => self.tools.software.visible_rows(),
             _ => return,
         };
         eprintln!(

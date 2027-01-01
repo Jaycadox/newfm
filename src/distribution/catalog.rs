@@ -269,9 +269,11 @@ pub(super) fn read_catalog(
                 Discover => "--available",
             };
             let mut args = vec!["-q"];
-            if !online && page != Installed {
+            if !online {
                 args.push("--cacheonly");
-                note = "Using cached repository metadata".into()
+                if page != Installed {
+                    note = "Using cached repository metadata".into()
+                }
             }
             args.extend([
                 "repoquery",

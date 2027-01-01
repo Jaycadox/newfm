@@ -200,6 +200,33 @@ fn operations(
     };
     Ok((exe, root, v))
 }
+/// A display snapshot can outlive a transaction in another application.
+/// Re-check installed targets at their exact scope before offering changes.
+pub fn review_plan(s: Source, a: Action, pkg: Option<&Package>) -> Result<Plan> {
+    if matches!(a, Remove | Reinstall)
+        && let Some(p) = pkg
+    {
+        let local = load(
+            if s == Aur { Pacman } else { s },
+            Page::Installed,
+            "",
+            false,
+        )?;
+        ensure!(
+            local.rows.iter().any(|r| same_installed(s, r, p)),
+            "This package changed. Refresh the package list and try again."
+        );
+    }
+    action_plan(s, a, pkg)
+}
+fn same_installed(s: Source, local: &Package, p: &Package) -> bool {
+    p.installed
+        && local.installed
+        && p.name == local.name
+        && p.branch == local.branch
+        && (s == Aur || p.version == local.version)
+        && (!matches!(s, Flatpak | FlatpakUser | Ostree) || p.repo == local.repo)
+}
 pub fn action_plan(s: Source, a: Action, pkg: Option<&Package>) -> Result<Plan> {
     let (bin, root, args) = operations(s, a, pkg)?;
     let mut p = system::plan(bin, root)?;
@@ -313,4 +340,26 @@ mod tests {
         );
         assert!(operations(Pacman, Refresh, None).is_err());
     }
+}
+
+#[test]
+fn prepared_removals_match_current_installed_identity() {
+    let mut p = Package::new("org.studio.Sketch", "2.7", "Art", "stable-store", true);
+    p.branch = "stable".into();
+    let mut local = p.clone();
+    assert!(same_installed(FlatpakUser, &local, &p));
+    local.branch = "beta".into();
+    assert!(!same_installed(FlatpakUser, &local, &p));
+    local = p.clone();
+    local.repo = "alternate".into();
+    assert!(!same_installed(Flatpak, &local, &p));
+    local = p.clone();
+    local.version = "3.3".into();
+    assert!(!same_installed(Pacman, &local, &p));
+    local = p.clone();
+    local.installed = false;
+    assert!(!same_installed(Pacman, &local, &p));
+    local = p.clone();
+    local.repo = "local".into();
+    assert!(same_installed(Pacman, &local, &p));
 }

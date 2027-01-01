@@ -1,4 +1,6 @@
+mod cached;
 mod files;
+pub(super) use cached::Prepared;
 mod updates;
 use super::*;
 use crate::distribution::{
@@ -21,8 +23,9 @@ pub(super) struct Store {
     list: Arc<Inventory>,
     // Publish the new inventory and its filtered indices in the same frame.
     pending: Option<Arc<Inventory>>,
-    visible: Vec<usize>,
+    visible: Arc<Vec<usize>>,
     catalogue: Option<Arc<Inventory>>,
+    base: Option<Prepared>,
     upgrades: Option<Arc<Inventory>>,
     categories: bool,
     query: String,
@@ -60,11 +63,12 @@ impl Store {
         self.all_sources = false;
         self.checking = None;
         if clear {
-            self.visible.clear();
+            self.visible = Arc::default();
             self.list = Default::default();
         }
     }
     fn invalidate(&mut self) {
+        self.base = None;
         self.catalogue = None;
         self.upgrades = None;
         self.query.clear()
@@ -76,6 +80,13 @@ impl Browser {
         if v.busy {
             return;
         }
+        if local.is_none() && self.open_prepared_packages(cx) {
+            return;
+        }
+        self.read_package_sources(local, cx);
+    }
+    fn read_package_sources(&mut self, local: Option<PathBuf>, cx: &mut Context<Self>) {
+        let v = &mut self.tools.software;
         v.begin(true);
         let ticket = Arc::downgrade(&v.read);
         let job = cx.background_executor().spawn(async move {
@@ -133,7 +144,7 @@ impl Browser {
         v.status.clear();
         v.all_sources = true;
         v.list = Arc::default();
-        v.visible.clear();
+        v.visible = Arc::default();
         self.set_tool_input(Software, String::new(), w, cx);
         self.tools.focus(Software, w, cx);
         self.packages_load(false, false, cx)
@@ -157,6 +168,21 @@ impl Browser {
         let section = v.section;
         let applications = v.applications.clone();
         let text = self.tools.pages[&Software].text.clone();
+        if let Some(base) = &v.base
+            && Arc::ptr_eq(&list, &base.list)
+            && mode == Mode::Discover
+            && section == Section::All
+            && text.is_empty()
+            && (v.all_sources || v.sources.len() == 1)
+        {
+            v.visible = base.order.clone();
+            v.list = list;
+            v.pending = None;
+            v.filtering = false;
+            self.reset_tool_position(Software);
+            cx.notify();
+            return;
+        }
         v.filtering = true;
         cx.spawn(async move |view, cx| {
             if !text.is_empty() {
@@ -192,7 +218,7 @@ impl Browser {
                 if let Some(list) = v.pending.take() {
                     v.list = list;
                 }
-                v.visible = indices;
+                v.visible = Arc::new(indices);
                 s.reset_tool_position(Software);
                 cx.notify()
             });
@@ -286,7 +312,7 @@ impl Browser {
         let ticket = Arc::downgrade(&v.inspect);
         let job = cx
             .background_executor()
-            .spawn(async move { dist::action_plan(source, action, pkg.as_ref()) });
+            .spawn(async move { dist::review_plan(source, action, pkg.as_ref()) });
         cx.spawn(async move |view, cx| {
             let result = job.await;
             if ticket.strong_count() == 0 {
@@ -893,7 +919,7 @@ pub(super) struct Bookmark {
     mode: Mode,
     section: Section,
     list: Arc<Inventory>,
-    visible: Vec<usize>,
+    visible: Arc<Vec<usize>>,
     selected: Option<usize>,
     owner: Option<PathBuf>,
     details: String,

@@ -143,7 +143,7 @@ impl Browser {
                     match result {
                         Ok((source, found)) => {
                             v.source = source;
-                            v.visible = (0..found.rows.len()).collect();
+                            v.visible = Arc::new((0..found.rows.len()).collect());
                             v.list = Arc::new(found);
                             if s.tools.pages[&Software].text.is_empty() {
                                 let unique = v.visible.len() == 1;

@@ -15,7 +15,7 @@ mod parse;
 mod plans;
 mod updates;
 pub use catalog::{details, load};
-pub use plans::{action_plan, local_backend, local_plan};
+pub use plans::{action_plan, local_backend, local_plan, review_plan};
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default, Hash)]
 pub enum Source {
     #[default]
