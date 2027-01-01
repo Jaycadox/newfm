@@ -554,53 +554,127 @@ fn prune(root: &Path) {
     }
 }
 
-// Rebuild a single ICO entry, so a bad size or missing resource cannot
-// invalidate the other resolutions in the application icon.
+// Executables can be several GB. Read just the PE headers and a bounded
+// resource tree. Fetch the selected group and pixel data by RVA, even when
+// .rsrc comes after a very large .text or contains other large assets.
 fn windows_icon(path: &Path) -> Option<image::DynamicImage> {
-    use std::io::Read;
-    let mut buf = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(64 << 20)
-        .read_to_end(&mut buf)
-        .ok()?;
-    let resources = pelite::PeFile::from_bytes(&buf).ok()?.resources().ok()?;
-    for (_, group) in resources.icons().take(8).flatten() {
-        let mut entries = group.entries().iter().take(64).collect::<Vec<_>>();
-        entries.sort_by_key(|e| {
-            std::cmp::Reverse((
-                if e.bWidth == 0 {
-                    256
-                } else {
-                    u16::from(e.bWidth)
-                },
-                e.wBitCount,
-            ))
-        });
-        for e in entries {
-            let Ok(raw) = group.image(e.nId) else {
+    windows_icon_file(&fs::File::open(path).ok()?)
+}
+pub(crate) fn windows_icon_file(file: &fs::File) -> Option<image::DynamicImage> {
+    use pelite::resources::{Name, Resources, group::GroupIcon};
+    use std::os::unix::fs::FileExt;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let bytes = |offset: u64, len: u32| {
+        if len == 0 || offset.checked_add(u64::from(len))? > meta.len() {
+            return None;
+        }
+        let mut data = vec![0u8; len as usize];
+        file.read_exact_at(&mut data, offset).ok()?;
+        Some(data)
+    };
+    let mut headers = bytes(0, meta.len().min(8192) as u32)?;
+    if !headers.starts_with(b"MZ") {
+        return None;
+    }
+    if pelite::PeFile::from_bytes(&headers).is_err() && meta.len() > 8192 {
+        headers = bytes(0, meta.len().min(256 << 10) as u32)?;
+    }
+    let pe = pelite::PeFile::from_bytes(&headers).ok()?;
+    let dir = pe
+        .data_directory()
+        .get(pelite::image::IMAGE_DIRECTORY_ENTRY_RESOURCE)?;
+    let read = |addr: u32, size: u32, cap: u32| {
+        if addr == 0 || size > cap {
+            return None;
+        }
+        pe.section_headers().iter().find_map(|section| {
+            let delta = addr.checked_sub(section.VirtualAddress)?;
+            if delta.checked_add(size)? > section.SizeOfRawData {
+                return None;
+            }
+            bytes(u64::from(section.PointerToRawData) + u64::from(delta), size)
+        })
+    };
+    // The tree normally fits on one page. Fall back to a larger directory
+    // window only for programs with unusually many resources.
+    let mut scanned = 0;
+    let mut budget = 8u32 << 20;
+    for cap in [32768, 1 << 20] {
+        let length = dir.Size.min(cap);
+        if length == scanned {
+            break;
+        }
+        scanned = length;
+        let tree = read(dir.VirtualAddress, length, cap)?;
+        let resources = Resources::new(&tree, dir);
+        let Ok(root) = resources.root() else {
+            continue;
+        };
+        let (Ok(groups), Ok(icons)) = (
+            root.get_dir(Name::GROUP_ICON),
+            root.get_dir(pelite::resources::group::ResourceType::Icon.into()),
+        ) else {
+            continue;
+        };
+        for entry in groups.entries().take(8) {
+            let Some(record) = entry
+                .entry()
+                .ok()
+                .and_then(|e| e.dir())
+                .and_then(|d| d.first_data().ok())
+            else {
                 continue;
             };
-            if raw.len() > 4 << 20 {
+            let record = record.image();
+            let Some(header) = read(record.OffsetToData, record.Size, 64 << 10) else {
                 continue;
-            }
-            let mut data = vec![0, 0, 1, 0, 1, 0, e.bWidth, e.bHeight, e.bColorCount, 0];
-            data.extend(e.wPlanes.to_le_bytes());
-            data.extend(e.wBitCount.to_le_bytes());
-            data.extend((raw.len() as u32).to_le_bytes());
-            data.extend(22u32.to_le_bytes());
-            data.extend_from_slice(raw);
-            let mut decoder = image::ImageReader::with_format(
-                std::io::Cursor::new(data),
-                image::ImageFormat::Ico,
-            );
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(512);
-            limits.max_image_height = Some(512);
-            limits.max_alloc = Some(8 << 20);
-            decoder.limits(limits);
-            if let Ok(icon) = decoder.decode() {
-                return Some(icon);
+            };
+            let Ok(group) = GroupIcon::new(resources, &header) else {
+                continue;
+            };
+            let mut entries = group.entries().iter().take(64).collect::<Vec<_>>();
+            entries.sort_by_key(|e| {
+                std::cmp::Reverse((
+                    if e.bWidth == 0 {
+                        256
+                    } else {
+                        u16::from(e.bWidth)
+                    },
+                    e.wBitCount,
+                ))
+            });
+            for e in entries {
+                let Ok(record) = icons.get_dir(e.nId.into()).and_then(|d| d.first_data()) else {
+                    continue;
+                };
+                let record = record.image();
+                let Some(raw) = read(record.OffsetToData, record.Size, budget.min(4 << 20)) else {
+                    continue;
+                };
+                budget -= record.Size;
+                // Rebuild just one ICO entry, so a malformed resolution cannot
+                // invalidate other images in the same group.
+                let mut data = vec![0, 0, 1, 0, 1, 0, e.bWidth, e.bHeight, e.bColorCount, 0];
+                data.extend(e.wPlanes.to_le_bytes());
+                data.extend(e.wBitCount.to_le_bytes());
+                data.extend((raw.len() as u32).to_le_bytes());
+                data.extend(22u32.to_le_bytes());
+                data.extend_from_slice(&raw);
+                let mut decoder = image::ImageReader::with_format(
+                    std::io::Cursor::new(data),
+                    image::ImageFormat::Ico,
+                );
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(512);
+                limits.max_image_height = Some(512);
+                limits.max_alloc = Some(8 << 20);
+                decoder.limits(limits);
+                if let Ok(icon) = decoder.decode() {
+                    return Some(icon);
+                }
             }
         }
     }
@@ -646,6 +720,34 @@ fn embedded_windows_icon() {
             .0,
         [40, 150, 220, 255]
     );
+    // Move .rsrc after a sparse gap without linking or reading a huge binary.
+    use std::os::unix::fs::FileExt;
+    let mut source = fs::read(path.join("app.exe")).unwrap();
+    let read = |off: usize| u32::from_le_bytes(source[off..off + 4].try_into().unwrap()) as usize;
+    let nt = read(0x3c);
+    let section = nt + 24 + (read(nt + 20) & 0xffff);
+    let slot = (0..(read(nt + 6) & 0xffff))
+        .map(|i| section + 40 * i)
+        .find(|&i| source[i..].starts_with(b".rsrc\0"))
+        .unwrap();
+    let (start, size) = (read(slot + 20), read(slot + 16));
+    let offset = 128u32 << 20;
+    source[slot + 20..slot + 24].copy_from_slice(&offset.to_le_bytes());
+    let sparse = fs::File::create_new(path.join("large.exe")).unwrap();
+    sparse.write_all_at(&source, 0).unwrap();
+    sparse
+        .write_all_at(&source[start..start + size], offset.into())
+        .unwrap();
+    assert_eq!(
+        windows_icon_file(&sparse)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [40, 150, 220, 255]
+    );
+    sparse.set_len(u64::from(offset) + 32).unwrap();
+    assert!(windows_icon_file(&sparse).is_none());
 }
 
 #[test]
