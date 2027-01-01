@@ -60,23 +60,45 @@ impl Browser {
         }
         false
     }
-    pub(super) fn index_filters(&self, k: Kind, cx: &Context<Self>) -> Div {
+    pub(super) fn index_filters(&self, k: Kind, width: f32, cx: &Context<Self>) -> Div {
         let text = &self.tools.pages[&k].text;
         let terms = catalog::words(text).collect::<Vec<_>>();
-        let mut controls = col()
-            .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(rgb(palette().line));
+        let r = &self.tools.pages[&k].report;
+        let scoped = r.q.parent != 0 || r.requested.is_some() || r.root != catalog::system_root();
+        let space = if scoped { width * 0.82 - 60. } else { width };
+        let mut controls = col().px_2().py_1().gap(px(1.));
+        let need_order = space <= if k == Usage { 1010. } else { 685. };
+        if need_order && r.duplicates.is_none() && r.content.is_none() {
+            controls = controls.child(section("Sort"));
+            if k == Search {
+                controls = controls.child(self.index_sort(k, Order::Relevance, cx));
+            }
+            controls = controls
+                .child(self.index_sort(k, Order::Name, cx))
+                .child(self.index_sort(k, Order::Largest, cx));
+        }
+        if k == Usage && space <= 830. && r.duplicates.is_none() {
+            controls = controls.child(section("View"));
+            for (i, min) in [460., 460., 610., 830., 830.].into_iter().enumerate() {
+                if space <= min {
+                    controls = controls.child(self.usage_button(i, cx));
+                }
+            }
+        }
+        if k == Search && space <= 435. {
+            controls = controls.child(self.contents_button(cx));
+        }
         for (line, (label, items)) in [("Kind", TYPES), ("Size", SIZES)].into_iter().enumerate() {
-            let mut buttons = row().flex_1().min_w_0().flex_wrap().gap_1();
+            let mut buttons = col().flex_shrink_0().gap(px(1.)).child(section(label));
             for (i, &(title, value)) in items.iter().enumerate() {
                 let active = terms.iter().any(|s| s.eq_ignore_ascii_case(value));
                 let id = ("quick-filter", k as usize * 100 + line * 20 + i);
                 buttons = buttons.child(
                     action(id, title, active)
+                        .when(active, |d| {
+                            d.child(div().flex_1())
+                                .child(icon("check", 13., palette().text))
+                        })
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(value).build(w, cx)
                         })
@@ -88,9 +110,13 @@ impl Browser {
                         })),
                 );
             }
-            controls = controls.child(row().child(small(label).w(dp(43.))).child(buttons))
+            controls = controls.child(buttons)
         }
-        controls
+        col()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(rgb(palette().line))
+            .child(self.tool_scroll(k, controls, cx))
     }
 }
 #[cfg(test)]

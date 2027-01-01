@@ -16,7 +16,7 @@ mark_paths(){ mark_keys -M ctrl -M shift -k c -m shift -m ctrl; wl-paste -n; }
 mark_keys -M ctrl -M shift -k f -m shift -m ctrl
 sleep .6
 mark_keys -d 10 'ext:txt'
-click_at 231 122
+click_at 1085 52
 mark_keys -k Down -s 100 -M shift -k Down -m shift
 grim selected-hits.png
 expected=$(printf '%s\n' "$HOME/SourceB/berry.txt" "$HOME/SourceA/cherry.txt")
@@ -33,15 +33,15 @@ mark_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "ext:txt"
 mark_keys -k Down -s 100 -M shift -k Up -m shift
 mark_keys -k Escape
-click_at 486 211
+click_at 486 144
 wtype -M ctrl -s 700 -m ctrl &
 modifier=$!
 sleep .15
-click_at 486 240
+click_at 486 173
 wait "$modifier"
 test "$(mark_paths)" = "$expected"
-move_cursor 486 211
-echo '486 211 5' >&3; sleep .1; echo '486 211 4' >&3; sleep .3
+move_cursor 486 144
+echo '486 144 5' >&3; sleep .1; echo '486 144 4' >&3; sleep .3
 grim multi-result-menu.png
 wl-copy "expecting paths"
 mark_keys -d 10 'copy paths' -s 200 -k Return

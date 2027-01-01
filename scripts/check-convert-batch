@@ -17,8 +17,8 @@ batch_keys(){ wtype -k Shift_L -s 90 "$@" -s 380; }
 batch_keys -d 10 'ext:bmp' -s 150 -k Down
 batch_keys -M ctrl -k a -m ctrl
 grim batch-selected.png
-move_cursor 480 186
-echo '480 186 5' >&3; sleep .1; echo '480 186 4' >&3; sleep .25
+move_cursor 480 115
+echo '480 115 5' >&3; sleep .1; echo '480 115 4' >&3; sleep .25
 batch_keys -d 15 'convert files' -s 180 -k Return
 sleep .65
 grim batch-plan.png

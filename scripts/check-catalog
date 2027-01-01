@@ -12,11 +12,11 @@ sleep 1
 index_keys(){ wtype -k Shift_L -s 100 "$@" -s 330; }
 index_keys -M ctrl -M shift -k f -m shift -m ctrl
 grim catalog-start.png
-if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 121; sleep .3; fi
+if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 88; sleep .3; fi
 index_keys -d 10 'path:"a folder" !ext:mp4'
 click_at 1191 53
 grim catalog-filters.png
-click_at 540 89
+click_at 1223 143
 grim catalog-filtered.png
 index_keys -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"
@@ -31,7 +31,7 @@ test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"
 index_keys -M alt -k Left -m alt
 index_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
 grim catalog-usage.png
-click_at 1240 89
+click_at 746 52
 grim catalog-largest.png
 index_keys -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$HOME/Downloads/big.mp4"

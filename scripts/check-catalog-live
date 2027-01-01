@@ -30,7 +30,7 @@ sleep .8
 grim catalog-changed.png
 live_assert "Videos/Copper-Updated.txt"
 live_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
-click_at 1240 89
+click_at 746 52
 mkdir "$HOME/Latest"
 dd if=/dev/zero of="$HOME/Latest/First.bin" bs=4096 count=128 status=none
 sleep .8

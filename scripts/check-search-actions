@@ -18,7 +18,7 @@ sleep 1
 result_keys(){ wtype -k Shift_L -s 100 "$@" -s 430; }
 result_path(){ result_keys -M ctrl -M shift -k c -m shift -m ctrl; wl-paste -n; }
 result_keys -M ctrl -M shift -k f -m shift -m ctrl
-if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 121; sleep .3; fi
+if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 88; sleep .3; fi
 result_keys -d 15 "neon summer ext:txt"
 grim search-hits.png
 first=$(result_path)
@@ -48,10 +48,10 @@ result_keys -k Escape
 test "$(result_path)" = "$second"
 result_keys -M shift -k Return -m shift
 test "$(cat "$HOME/opened")" = "$second"
-move_cursor 385 154
-echo '385 154 5' >&3
+move_cursor 385 86
+echo '385 86 5' >&3
 sleep .1
-echo '385 154 4' >&3
+echo '385 86 4' >&3
 sleep .45
 grim search-actions.png
 result_keys -d 15 'copy path' -s 200 -k Return

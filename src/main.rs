@@ -263,6 +263,7 @@ fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf
 const PREVIEW: usize = usize::MAX;
 struct Browser {
     steam: Arc<steam::Steam>,
+    steam_places: Option<Vec<(String, PathBuf)>>,
     steam_ticket: Arc<()>,
     tools: ui::tools::Tools,
     database: ui::database_view::Database,
@@ -627,6 +628,7 @@ impl Browser {
             .collect();
         let mut b = Self {
             steam: Arc::default(),
+            steam_places: Some(Vec::new()),
             steam_ticket: Arc::new(()),
             tools: Default::default(),
             database: Default::default(),

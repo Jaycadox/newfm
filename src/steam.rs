@@ -313,6 +313,39 @@ pub fn discover(current: &[PathBuf], inventory: bool) -> Steam {
     }
     s
 }
+// First-paint hints are deliberately separate from the live launch inventory.
+// They cannot provide a Proton prefix, executable, client or application ID.
+type SidebarHints = Vec<(String, PathBuf)>;
+fn place_file() -> PathBuf {
+    crate::files::xdg("XDG_CACHE_HOME", ".cache").join("steam-places-v1.json")
+}
+pub(crate) fn cached_places() -> Option<SidebarHints> {
+    let (owner, places): (PathBuf, SidebarHints) = crate::storage::read_cache(&place_file())?;
+    if owner != home()
+        || places.len() > 256
+        || places.iter().any(|(title, path)| {
+            title.len() > 512
+                || !title.starts_with("Steam")
+                || title.chars().any(char::is_control)
+                || !path.is_absolute()
+                || !path.ends_with("steamapps/common")
+                || path.components().any(|c| matches!(c, Component::ParentDir))
+                || path.as_os_str().as_encoded_bytes().contains(&0)
+        })
+    {
+        return None;
+    }
+    Some(places)
+}
+fn remember_places(libraries: &[Library]) {
+    let hints: SidebarHints = libraries
+        .iter()
+        .map(|l| (l.label.clone(), l.common.clone()))
+        .collect();
+    if hints != cached_places().unwrap_or_default() {
+        let _ = crate::storage::write_cache(&place_file(), &(home(), hints));
+    }
+}
 impl Browser {
     pub fn refresh_steam(&mut self, cx: &mut Context<Self>) {
         let paths = self
@@ -335,10 +368,15 @@ impl Browser {
             }
             let state = cx
                 .background_executor()
-                .spawn(async move { discover(&paths, inventory) })
+                .spawn(async move {
+                    let state = discover(&paths, inventory);
+                    remember_places(&state.libraries);
+                    state
+                })
                 .await;
             if live.strong_count() > 0 {
                 let _ = view.update(cx, |s, cx| {
+                    s.steam_places = None;
                     s.steam = Arc::new(state);
                     cx.notify()
                 });

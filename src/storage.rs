@@ -408,6 +408,7 @@ type Space = (u64, u64);
 
 enum Update {
     Places(Vec<Place>),
+    Steam(Vec<(String, PathBuf)>),
     Volumes(Vec<Volume>),
 }
 
@@ -441,10 +442,11 @@ impl Sidebar {
         }
         if std::env::var_os("NEWFM_TIMING").is_some() {
             eprintln!(
-                "Initial sidebar: {} places, {} volumes, {} capacities",
+                "Initial sidebar: {} places, {} volumes, {} capacities, {} Steam libraries",
                 browser.places.len(),
                 browser.volumes.len(),
-                browser.volumes.iter().filter(|v| v.free.is_some()).count()
+                browser.volumes.iter().filter(|v| v.free.is_some()).count(),
+                browser.steam_places.as_ref().map_or(0, Vec::len)
             );
         }
         cx.spawn(async move |view, cx| {
@@ -482,14 +484,27 @@ impl Sidebar {
     }
 }
 
-fn read_cache<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+pub(crate) fn read_cache<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     use std::io::Read;
-    let f = fs::File::open(path).ok()?;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file()
+        || m.len() > 256 * 1024
+        || m.uid() != rustix::process::geteuid().as_raw()
+        || m.mode() & 0o022 != 0
+    {
+        return None;
+    }
     let mut buf = Vec::new();
     f.take(256 * 1024).read_to_end(&mut buf).ok()?;
     serde_json::from_slice(&buf).ok()
 }
-fn write_cache(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+pub(crate) fn write_cache(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
@@ -512,6 +527,9 @@ fn load_places(tx: async_channel::Sender<Update>) {
         read_cache::<Vec<bool>>(&path).filter(|flags| flags.len() == list.len() && flags[0]);
     if let Some(flags) = &saved {
         let _ = tx.send_blocking(Update::Places(select(flags)));
+    }
+    if let Some(hints) = crate::steam::cached_places() {
+        let _ = tx.send_blocking(Update::Steam(hints));
     }
     let present: Vec<_> = list
         .iter()
@@ -830,6 +848,11 @@ impl Browser {
     fn apply_sidebar(&mut self, update: Update) {
         match update {
             Update::Places(list) => self.places = list,
+            Update::Steam(places) => {
+                if self.steam_places.is_some() {
+                    self.steam_places = Some(places);
+                }
+            }
             Update::Volumes(list) => {
                 self.mounts = mount_index(&list);
                 self.volumes = list;

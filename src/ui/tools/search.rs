@@ -3,6 +3,7 @@ mod actions;
 mod content;
 mod duplicates;
 mod filters;
+mod header;
 mod scope;
 mod selection;
 pub(crate) use selection::Batch;
@@ -733,145 +734,14 @@ impl Browser {
         let page = &self.tools.pages[&k];
         let r = &page.report;
         let palette = palette();
-        let scope = r.scope();
-        let progress = r.progress.is_some();
-        let mut header = bar()
-            .child(panel_input(&page.input).capture_any_mouse_down(
-                cx.listener(move |s, _, _, cx| s.edit_result_query(k, cx)),
-            ));
-        if k == Search || width > 500. {
-            header = header.child(
-                action(("result-filters", k as usize), "Filters", r.filters).on_click(cx.listener(
-                    move |s, _, w, cx| {
-                        let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                        r.filters = !r.filters;
-                        s.tools.focus(k, w, cx);
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        if width > 425. {
-            for (i, (title, path)) in [
-                ("Home", home()),
-                ("Current", self.tab().path.clone()),
-                ("Root", PathBuf::from("/")),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if i == 1 && (path == home() || path == std::path::Path::new("/")) {
-                    continue;
-                }
-                header = header.child(
-                    action(("scope", i), title, r.root == path && r.q.parent == 0).on_click(
-                        cx.listener(move |s, _, w, cx| {
-                            s.choose_scope(k, path.clone(), cx);
-                            s.tools.focus(k, w, cx)
-                        }),
-                    ),
-                );
-            }
-        }
-        let root = r.root.clone();
-        header = header.child(
-            glyph(
-                "refresh-index",
-                if progress { "x" } else { "refresh-cw" },
-                if progress {
-                    "Stop scan"
-                } else {
-                    "Scan again    F5"
-                },
-            )
-            .on_click(cx.listener(move |s, _, w, cx| {
-                s.tools.focus(k, w, cx);
-                if progress {
-                    let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                    r.ticket = Arc::new(());
-                    r.progress = None;
-                    r.status = "Stopped".into();
-                    cx.notify();
-                } else {
-                    s.scan_index(k, root.clone(), false, true, cx)
-                }
-            })),
-        );
-        let mut opts = bar();
-        if k == Usage
-            && r.q.parent != 0
-            && let Some(index) = &r.index
-        {
-            let parent = index.parent(r.q.parent);
-            opts =
-                opts.child(glyph("up-dir", "arrow-up", "Parent folder").on_click(
-                    cx.listener(move |s, _, w, cx| s.open_result(k, parent, false, w, cx)),
-                ));
-        }
-        opts = opts.child(
-            row()
-                .id("edit-scope")
-                .flex_1()
-                .min_w_0()
-                .h(dp(25.))
-                .px_1()
-                .gap_1()
-                .cursor_text()
-                .rounded(dp(4.))
-                .hover(|d| d.bg(rgb(palette.hover)))
-                .child(icon("folder-open", 14., palette.soft))
-                .child(
-                    small(scope.display().to_string())
-                        .flex_1()
-                        .text_ellipsis_start(),
-                )
-                .tooltip(move |w, cx| {
-                    gpui::component::tooltip::Tooltip::new("Change folder    Ctrl+L").build(w, cx)
-                })
-                .on_click(cx.listener(move |s, _, w, cx| s.edit_scope(k, false, w, cx))),
-        );
-        if r.duplicates.is_some() {
-            opts = opts.child(
-                action("leave-duplicates", "Duplicates", true)
-                    .child(icon("x", 13., palette.soft))
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.close_duplicates(w, cx);
-                    })),
-            );
-        } else if k == Usage {
-            for (i, name) in ["Folders & files", "Largest files", "On disk"]
-                .into_iter()
-                .enumerate()
-            {
-                let on = match i {
-                    0 => !r.q.files_only,
-                    1 => r.q.files_only,
-                    _ => r.q.disk,
-                };
-                opts = opts.child(action(("usage-options", i), name, on).on_click(cx.listener(
-                    move |s, _, w, cx| {
-                        s.tools.focus(k, w, cx);
-                        let q = &mut s.tools.pages.get_mut(&k).unwrap().report.q;
-                        if i == 2 {
-                            q.disk = !on
-                        } else {
-                            q.files_only = i == 1;
-                            q.recursive = i == 1;
-                        }
-                        s.query_index(k, cx)
-                    },
-                )));
-            }
-        }
-        let mut main = col().child(header);
-        if r.filters {
-            main = main.child(self.index_filters(k, cx));
-        }
-        main = main.child(if page.fields.is_empty() {
-            opts
+        let header = self.index_toolbar(k, width, cx);
+        let filter_width = if r.filters {
+            (width * 0.37).clamp(128., 165.).min(width)
         } else {
-            self.scope_editor(k, cx)
-        });
+            0.
+        };
+        let width = (width - filter_width).max(0.);
+        let mut main = col().flex_1().overflow_hidden();
         if r.warning {
             let root = r.root.clone();
             main = main.child(
@@ -892,18 +762,13 @@ impl Browser {
                     ),
             );
         }
-        let mut status = r.status.clone();
-        if let Some((count, total)) = r.coverage {
-            status.push_str(&format!(" · Live {count}/{total} folders"))
-        } else if r.index.is_some() && r.watch.is_none() && !status.contains("Snapshot") {
-            status.push_str(" · Snapshot")
-        }
-        if let Some(count) = &r.progress {
-            status = format!("Scanning · {} items", count.load(Ordering::Relaxed))
-        }
+        let mut status = if r.status == "Saved index" || r.status.starts_with("Indexed in ") {
+            String::new()
+        } else {
+            r.status.clone()
+        };
         if let Some(c) = &r.index {
             let total = c.bytes(r.q.parent, r.q.disk);
-            let sort = r.q.sort;
             let height = self
                 .workspace
                 .rect(w, Item::Tool(k))
@@ -918,103 +783,13 @@ impl Browser {
                 } else {
                     "Comparison snapshot · Hard links excluded".into()
                 };
-            } else {
-                let mut titles =
-                    bar().child(action("names", "Name", sort == Order::Name).on_click(
-                        cx.listener(move |s, _, w, cx| {
-                            s.tools.focus(k, w, cx);
-                            let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                            r.q.sort = Order::Name;
-                            r.keep_selection = r.engaged;
-                            s.query_index(k, cx)
-                        }),
-                    ));
-                if k == Usage && room {
-                    titles = titles.child(action("usage-map", "Map", !r.hide_map).on_click(
-                        cx.listener(|s, _, w, cx| {
-                            let r = &mut s.tools.pages.get_mut(&Usage).unwrap().report;
-                            r.hide_map = !r.hide_map;
-                            s.tools.focus(Usage, w, cx);
-                            cx.notify()
-                        }),
-                    ));
-                }
-                if k == Usage && !progress {
-                    titles = titles.child(
-                        action("duplicates", "Duplicates", false)
-                            .tooltip(|w, cx| {
-                                gpui::component::tooltip::Tooltip::new(
-                                    "Find identical files on a local SSD",
-                                )
-                                .build(w, cx)
-                            })
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.tools.focus(Usage, w, cx);
-                                s.show_duplicates(cx);
-                            })),
-                    );
-                }
-                if k == Search {
-                    titles = titles.child(
-                        action("rank", "Best match", sort == Order::Relevance).on_click(
-                            cx.listener(move |s, _, w, cx| {
-                                s.tools.focus(k, w, cx);
-                                let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                                r.q.sort = Order::Relevance;
-                                r.keep_selection = r.engaged;
-                                s.query_index(k, cx)
-                            }),
-                        ),
-                    );
-                }
-                if k == Search {
-                    titles = titles.child(
-                        action("find-in-files", "Contents", false)
-                            .tooltip(|w, cx| {
-                                gpui::component::tooltip::Tooltip::new(
-                                    "Find text inside files    Ctrl+G",
-                                )
-                                .build(w, cx)
-                            })
-                            .on_click(cx.listener(|s, _, w, cx| s.open_contents(w, cx))),
-                    );
-                }
-                titles = titles
-                    .child(div().flex_1())
-                    .child(small(items(r.data.total)));
-                if k == Usage {
-                    titles = titles.child(small(bytes(total)).ml_2())
-                }
-                main = main.child(
-                    titles.child(
-                        action(
-                            "size-order",
-                            match sort {
-                                Order::Largest => "Size ↓",
-                                Order::Smallest => "Size ↑",
-                                _ => "Size",
-                            },
-                            matches!(sort, Order::Largest | Order::Smallest),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.tools.focus(k, w, cx);
-                            let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                            r.keep_selection = r.engaged;
-                            r.q.sort = if sort == Order::Largest {
-                                Order::Smallest
-                            } else {
-                                Order::Largest
-                            };
-                            s.query_index(k, cx)
-                        })),
-                    ),
-                );
             }
             if r.data.total > r.data.len() {
-                status.push_str(&format!(" · Best {}", r.data.len()))
-            }
-            if c.skipped > 0 {
-                status.push_str(&format!(" · {} skipped", c.skipped))
+                status = format!(
+                    "Showing the best {} of {} matches",
+                    r.data.len(),
+                    r.data.total
+                );
             }
             let map = (k == Usage && room && !r.hide_map && !r.areas.is_empty())
                 .then(|| self.usage_map(width, (height * 0.25).clamp(98., 235.), c, r, cx));
@@ -1357,20 +1132,23 @@ impl Browser {
                 )),
             );
         }
-        main.child(
-            bottom.child(small(status).truncate().flex_1()).when_some(
-                r.index
-                    .as_ref()
-                    .filter(|_| r.selection.count() == 0 || width > 900.),
-                |d, c| {
-                    d.child(small(format!(
-                        "{} indexed · {} · {:.1} ms",
-                        c.len() - 1,
-                        bytes(c.memory() as u64),
-                        r.elapsed.as_secs_f64() * 1000.
-                    )))
-                },
-            ),
-        )
+        if r.selection.count() > 1 || !status.is_empty() {
+            main = main.child(bottom.child(small(status).truncate().flex_1()));
+        }
+        col()
+            .child(header)
+            .child(
+                row()
+                    .items_stretch()
+                    .min_h_0()
+                    .flex_1()
+                    .child(main)
+                    .when(r.filters, |d| {
+                        d.child(
+                            self.index_filters(k, width + filter_width, cx)
+                                .w(dp(filter_width)),
+                        )
+                    }),
+            )
     }
 }

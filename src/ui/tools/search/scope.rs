@@ -91,7 +91,7 @@ impl Browser {
     }
     pub(super) fn scope_editor(&self, k: Kind, cx: &Context<Self>) -> Div {
         let page = &self.tools.pages[&k];
-        let mut editor = col().flex_shrink_0().child(
+        let editor = col().flex_shrink_0().child(
             bar()
                 .child(panel_input(&page.fields[0]))
                 .child(
@@ -103,46 +103,6 @@ impl Browser {
                         .on_click(cx.listener(move |s, _, w, cx| s.end_scope(k, false, w, cx))),
                 ),
         );
-        let mut paths = vec![
-            ("Home".to_owned(), home(), "house"),
-            ("Root".to_owned(), PathBuf::from("/"), "hard-drive"),
-        ];
-        paths.push(("Current".into(), self.tab().path.clone(), "folder"));
-        for v in &self.volumes {
-            if v.application.is_none()
-                && !v.secondary()
-                && let Some(path) = &v.path
-            {
-                paths.push((v.name.clone(), path.clone(), v.glyph()));
-            }
-        }
-        for p in self.settings.bookmarks.iter().take(8) {
-            paths.push((label(p), p.clone(), "pin"));
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut choices = bar().flex_wrap();
-        let here = page.report.scope();
-        for (i, (name, path, icon_name)) in paths
-            .into_iter()
-            .filter(|(_, p, _)| seen.insert(p.clone()))
-            .take(12)
-            .enumerate()
-        {
-            let tip = path.display().to_string();
-            choices = choices.child(
-                action(("scope-root", i), "", path == here)
-                    .child(icon(icon_name, 14., palette().soft))
-                    .child(div().max_w(dp(150.)).truncate().child(name))
-                    .tooltip(move |w, cx| {
-                        gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                    })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.choose_scope(k, path.clone(), cx);
-                        s.tools.focus(k, w, cx)
-                    })),
-            );
-        }
-        editor = editor.child(choices);
         editor
     }
 }

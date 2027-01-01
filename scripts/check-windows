@@ -65,4 +65,10 @@ im=Image.open('steam-library.png')
 assert any(g>210 and r<100 and b<150 for r,g,b in im.convert('RGB').crop((197,55,250,150)).getdata())
 CHECK
 cat windows.log
+kill "$pid"
+wait "$pid" || true
+NEWFM_TIMING=1 PATH="$tmp/win-bin:$PATH" "$app" "$HOME/Tools" >windows-restart.log 2>&1 &
+pid=$!
+sleep .7
+grep -q 'Initial sidebar: .* 1 Steam libraries' windows-restart.log
 )

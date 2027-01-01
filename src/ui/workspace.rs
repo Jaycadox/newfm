@@ -675,7 +675,7 @@ impl Browser {
                 .unwrap_or_else(|| "Preview".into()),
         }
     }
-    // Only the active tab expands into a path.
+    // Active folder tabs retain their clickable path. Selection never changes the reserved slot.
     fn tab_content(
         &self,
         tab: Item,
@@ -685,17 +685,16 @@ impl Browser {
         cx: &Context<Self>,
     ) -> (f32, AnyElement) {
         let name = self.tile_name(tab);
-        let title_width = 68. + name.chars().count() as f32 * 7.5;
         let (width, content) = match tab {
             Files(i) if active && merged => {
-                let width = room.clamp(105., 540.);
+                let width = room;
                 (
                     width,
                     self.breadcrumb(i, width - 56., cx).into_any_element(),
                 )
             }
             Preview if active && self.settings.combine_toolbar => {
-                let width = room.clamp(86., 680.);
+                let width = room;
                 let mut path = row().min_w_0().flex_1().overflow_hidden();
                 if let Some(parent) = self.preview_entry().and_then(|e| e.path.parent()) {
                     let prefix = format!("{}/", parent.display().to_string().trim_end_matches('/'));
@@ -715,14 +714,7 @@ impl Browser {
                 )
             }
             _ => {
-                let max = match tab {
-                    Places => 145.,
-                    Tool(_) => 225.,
-                    Files(_) => 170.,
-                    Shell(_) => 236.,
-                    Preview => 290.,
-                };
-                let width = title_width.clamp(114., max).min(room.max(86.));
+                let width = room;
                 (
                     width,
                     div()
@@ -802,7 +794,36 @@ impl Browser {
         } else {
             0.
         };
-        let room = (space - controls - meta_room - 54. - if merged { 450. } else { 0. }).max(74.);
+        // Budget by group composition. Reserving the same slot for each
+        // inactive label avoids moving close targets under the pointer.
+        let path_tabs = g
+            .tabs
+            .iter()
+            .filter(|tab| matches!(tab, Files(_) | Preview))
+            .count();
+        let path_mode = self.settings.combine_toolbar && space >= 840.;
+        let regular = |tab: Item| match tab {
+            Tool(kind) => (70. + kind.title().chars().count() as f32 * 7.2).clamp(122., 193.),
+            Shell(_) => 171.,
+            Places => 116.,
+            _ => 152.,
+        };
+        let paths = if g.tabs.len() == 1 {
+            (space - controls - meta_room - 54. - if merged { 450. } else { 0. }).max(86.)
+        } else {
+            let other: f32 = g
+                .tabs
+                .iter()
+                .filter(|t| !matches!(t, Files(_) | Preview))
+                .map(|&t| regular(t))
+                .sum();
+            ((space - other - 86. - if path_mode { 510. } else { 0. } - g.tabs.len() as f32 * 2.)
+                / path_tabs.max(1) as f32)
+                .clamp(
+                    if path_mode { 185. } else { 111. },
+                    if path_mode { 380. } else { 180. },
+                )
+        };
         let mut tabs = row()
             .id(("tile-tabs", k))
             .track_scroll(strip_handle)
@@ -843,11 +864,14 @@ impl Browser {
                 Places => false,
                 Tool(k) => self.tools.focused(w, cx) == Some(k),
             };
-            let reserved = (g.tabs.len() - 1) as f32 * 136.;
-            let budget = if active {
-                (room - reserved).max(room.min(265.))
-            } else {
-                room.min(134.)
+            let budget = match tab {
+                Files(_) => paths.min(if path_mode { 540. } else { 170. }),
+                Preview => paths.min(if self.settings.combine_toolbar {
+                    680.
+                } else {
+                    290.
+                }),
+                _ => regular(tab).min((space - 54.).max(86.)),
             };
             let (width, content) = self.tab_content(tab, active, merged, budget, cx);
             let name = self.tile_name(tab);
@@ -953,8 +977,10 @@ impl Browser {
             .pt(dp(4.))
             .pl(px(units(4.) + left))
             .pr(px(units(4.) + right));
+        let mixed = g.tabs.iter().any(|t| !matches!(t, Files(_)));
         if let Files(i) = item
             && merged
+            && !mixed
         {
             bar = bar
                 .child(self.tool(Back, i, cx))
@@ -967,6 +993,12 @@ impl Browser {
         match item {
             Files(i) => {
                 if merged {
+                    if mixed {
+                        bar = bar
+                            .child(self.tool(Back, i, cx))
+                            .child(self.tool(Forward, i, cx))
+                            .child(self.tool(Up, i, cx));
+                    }
                     bar = self.toolbar_end(bar, i, space - 390., cx);
                     if self.searching(i) {
                         return bar;

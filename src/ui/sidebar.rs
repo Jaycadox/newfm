@@ -202,12 +202,20 @@ impl Browser {
     }
     fn sidebar_places(&self) -> Vec<Place> {
         let mut list = self.places.clone();
-        list.extend(
-            self.steam
-                .libraries
-                .iter()
-                .map(|lib| (lib.label.clone(), "disc", lib.common.clone())),
-        );
+        if let Some(hints) = &self.steam_places {
+            list.extend(
+                hints
+                    .iter()
+                    .map(|(label, path)| (label.clone(), "disc", path.clone())),
+            );
+        } else {
+            list.extend(
+                self.steam
+                    .libraries
+                    .iter()
+                    .map(|lib| (lib.label.clone(), "disc", lib.common.clone())),
+            );
+        }
         list.push(("Trash".into(), "trash-2", recycle::place().to_owned()));
         list.insert(1, ("Root".into(), "hard-drive", PathBuf::from("/")));
         list.sort_by_key(|(_, _, p)| rank(&self.settings.sidebar.places, p));

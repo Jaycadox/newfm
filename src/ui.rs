@@ -3557,7 +3557,7 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new(hint).build(w,cx)
                         })
                     })
-                    .when(i == 13, |d|d.tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Cache names and sizes privately. The background service refreshes Home every six hours on local SSDs. Turn off to delete the cache.").build(w,cx)))
+                    .when(i == 13, |d|d.tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Share a private index of names and sizes on local SSDs. The background service keeps it up to date. Turn off to delete the saved index.").build(w,cx)))
                     .when(i == 9, |d| {
                         d.tooltip(|w, cx| {
                             let hint = "Protect Home and system folders. Confirm risky changes before writing.";
