@@ -25,11 +25,13 @@ pub enum Source {
     Slides,
     Pdf,
     Data,
+    Sqlite,
 }
 use Source::*;
 pub fn source(ext: &str) -> Option<Source> {
     Some(match ext {
         "pdf" => Pdf,
+        e if crate::database::extension(e) => Sqlite,
         "csv" | "tsv" | "json" | "jsonl" | "ndjson" | "toml" => Data,
         "ods" | "fods" | "xls" | "xlsx" | "xlsm" | "xlsb" | "xltx" | "ots" => Sheet,
         "ppt" | "pptx" | "odp" | "pptm" | "pps" | "ppsx" | "otp" | "fodp" => Slides,
@@ -96,6 +98,7 @@ impl Source {
             Slides => &["pdf", "pptx", "odp", "ppt"],
             Sheet => &["pdf", "xlsx", "ods", "csv", "xls"],
             Data => &["json", "jsonl", "csv", "tsv", "toml"],
+            Sqlite => &["csv", "tsv", "json", "jsonl"],
         }
     }
 }
@@ -125,6 +128,8 @@ pub struct Options {
     pub mono: bool,
     pub page: u32,
     pub fps: Option<u32>,
+    pub table: String,
+    pub filter: String,
 }
 pub fn seconds(value: &str) -> Result<f64> {
     let value = value.trim();
@@ -274,11 +279,19 @@ pub fn run(input: &Path, output: &Path, opts: &Options, progress: &Progress) -> 
             }
         }
         Data => data(input, &temp, &ext, &opts.format)?,
+        Sqlite => crate::database::export(
+            input,
+            &temp,
+            &opts.table,
+            &opts.filter,
+            &opts.format,
+            progress,
+        )?,
     }
     progress.check()?;
     let meta = fs::symlink_metadata(&temp)?;
     ensure!(
-        meta.is_file() && meta.len() > 0,
+        meta.is_file() && (meta.len() > 0 || kind == Sqlite && opts.format == "jsonl"),
         "The converter produced no output"
     );
     if let Some(limit) = opts.limit {

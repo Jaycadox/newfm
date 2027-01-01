@@ -105,7 +105,11 @@ Common still images and JSON, JSON Lines, TOML, CSV and TSV conversions run in-p
 
 ### SQLite preview
 
-Select a SQLite file and press Space. Click the table name to switch tables, click a column to toggle sort order, and click a cell to copy its displayed value. The arrows at the bottom page through columns and rows. Large text is shortened and binary values show their size. The viewer reads ordinary tables with a read-only connection and a query deadline. It does not evaluate views or load extensions.
+Select a SQLite file and press Space. Click the table name to switch tables, click a column to toggle sort order, and click a cell to copy its displayed value. The arrows at the bottom page through columns and rows. Large text is shortened and binary values show their size. With the preview focused, **Ctrl+F** filters rows by literal text or numbers across up to 256 columns, including columns off screen. **Schema** shows types, keys, defaults and indexes. Click a foreign key to follow it or **Copy SQL** to copy the table definition.
+
+**Export** opens Convert files with the current table and filter. CSV, TSV, JSON and JSON Lines exports stream all matching rows, including full text and binary values. Binary data uses hex with a 0x prefix in delimited files and a $hex object in JSON. CSV and TSV leave null values empty.
+
+The viewer reads ordinary columns of ordinary tables with a read-only connection and a query deadline. It skips generated columns, views and virtual tables and never loads extensions. A costly sort or filter may time out. Refresh to return to the first table after an error.
 
 ## Quick setup
 

@@ -2844,10 +2844,8 @@ impl Render for Browser {
         let db = entry.filter(|e| {
             e.regular
                 && !e.link
-                && (matches!(
-                    e.ext.as_str(),
-                    "sqlite" | "sqlite3" | "db" | "db3" | "gpkg" | "mbtiles" | "s3db"
-                ) || e.ext.is_empty() && self.probes.kind(e) == "SQLite")
+                && (database::extension(&e.ext)
+                    || e.ext.is_empty() && self.probes.kind(e) == "SQLite")
         });
         self.database.sync(db, cx);
         self.media.sync(entry, cx);

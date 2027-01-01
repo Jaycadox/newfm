@@ -11,9 +11,16 @@ pub struct Database {
     scroll: UniformListScrollHandle,
     first: usize,
     picker: bool,
+    filter: Option<Entity<InputState>>,
     copied: Option<(usize, usize)>,
 }
 impl Database {
+    pub(super) fn export_choice(&self, path: &std::path::Path) -> Option<(String, String)> {
+        if self.key.as_ref()?.0 != path {
+            return None;
+        }
+        Some((self.request.named.clone()?, self.request.filter.clone()))
+    }
     pub fn active(&self) -> bool {
         self.key.is_some()
     }
@@ -31,6 +38,9 @@ impl Database {
         }
     }
     fn load(&mut self, cx: &mut Context<Browser>) {
+        self.request_page(false, cx)
+    }
+    fn request_page(&mut self, debounce: bool, cx: &mut Context<Browser>) {
         let Some((path, _)) = self.key.clone() else {
             return;
         };
@@ -41,11 +51,21 @@ impl Database {
         let ticket = Arc::downgrade(&self.ticket);
         let live = ticket.clone();
         let request = self.request.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { database::read(&path, &request, move || live.strong_count() > 0) });
         cx.spawn(async move |view, cx| {
-            let result = task.await;
+            if debounce {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+            }
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(
+                    async move { database::read(&path, &request, move || live.strong_count() > 0) },
+                )
+                .await;
             let _ = view.update(cx, |s, cx| {
                 if ticket.strong_count() == 0 {
                     return;
@@ -55,6 +75,8 @@ impl Database {
                 db.error.clear();
                 match result {
                     Ok(p) => {
+                        db.request.table = p.table;
+                        db.request.named = p.tables.get(p.table).cloned();
                         db.data = Some(Arc::new(p));
                         db.scroll = UniformListScrollHandle::new()
                     }
@@ -68,6 +90,90 @@ impl Database {
     }
 }
 impl Browser {
+    fn db_filter(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let db = &mut self.database;
+        if !show {
+            db.filter = None;
+            db.request.filter.clear();
+            db.request.offset = 0;
+            self.preview_focus.focus(w, cx);
+            db.load(cx);
+            return;
+        }
+        if db.filter.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .context_menu(false)
+                    .placeholder("Filter all columns…")
+            });
+            cx.subscribe(&input, |s, i, e, cx| {
+                if !matches!(e, EditEvent::Change) || s.database.filter.as_ref() != Some(&i) {
+                    return;
+                }
+                let db = &mut s.database;
+                db.request.filter = i.read(cx).value().to_string();
+                db.request.offset = 0;
+                db.request_page(true, cx);
+            })
+            .detach();
+            db.filter = Some(input);
+        }
+        if db.picker || db.request.schema {
+            db.request.schema = false;
+            db.load(cx);
+        }
+        db.filter.as_ref().unwrap().update(cx, |i, cx| {
+            i.focus(w, cx);
+            i.select_all(w, cx);
+        });
+        cx.notify()
+    }
+    pub fn database_key(
+        &mut self,
+        e: &KeystrokeEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.dialog.is_some() || !self.database.active() {
+            return false;
+        }
+        let typing = self
+            .database
+            .filter
+            .as_ref()
+            .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(w));
+        let focused = self.preview_focus.is_focused(w);
+        let key = e.keystroke.key.as_str();
+        match key {
+            "f" if (typing || focused) && e.keystroke.modifiers.control => {
+                self.db_filter(true, w, cx)
+            }
+            "escape" if focused && self.database.picker => {
+                self.database.picker = false;
+                self.database.scroll = Default::default();
+                cx.notify()
+            }
+            "escape" if typing || focused && self.database.filter.is_some() => {
+                self.db_filter(false, w, cx)
+            }
+            "enter" if typing => self.preview_focus.focus(w, cx),
+            _ => return typing,
+        }
+        cx.stop_propagation();
+        w.prevent_default();
+        true
+    }
+    fn choose_table(&mut self, i: usize, cx: &mut Context<Self>) {
+        let db = &mut self.database;
+        db.first = 0;
+        db.filter = None;
+        db.request = Request {
+            table: i,
+            named: db.data.as_ref().and_then(|d| d.tables.get(i).cloned()),
+            ..Default::default()
+        };
+        db.load(cx);
+    }
     pub(super) fn database_panel(&self, panel: Div, w: &Window, cx: &Context<Self>) -> Div {
         let db = &self.database;
         let p = palette();
@@ -86,6 +192,8 @@ impl Browser {
                 row()
                     .id("tables")
                     .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .cursor_pointer()
                     .gap_1()
                     .child(
@@ -112,7 +220,47 @@ impl Browser {
         } else {
             top = top.child(small("SQLite").flex_1())
         }
-        if db.pending {
+        if let Some(data) = &db.data
+            && !data.tables.is_empty()
+        {
+            if db.pending {
+                top = top.child(small("…"));
+            }
+            let schema = db.request.schema;
+            let search = db.filter.is_some();
+            top = top
+                .child(
+                    button("filter-db")
+                        .size(dp(25.))
+                        .child(icon(
+                            "search",
+                            15.,
+                            if search { self.accent() } else { p.soft },
+                        ))
+                        .tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new("Filter rows    Ctrl+F")
+                                .build(w, cx)
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| s.db_filter(!search, w, cx))),
+                )
+                .child(
+                    tools::action("schema-db", if schema { "Rows" } else { "Schema" }, schema)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.database.request.schema = !schema;
+                            s.database.load(cx)
+                        })),
+                );
+            if let Some((path, _)) = db
+                .key
+                .as_ref()
+                .filter(|(path, _)| database::extension(&convert::extension(path)))
+            {
+                let path = path.clone();
+                top = top.child(tools::action("export-db", "Export", false).on_click(
+                    cx.listener(move |s, _, w, cx| s.convert_files(vec![path.clone()], w, cx)),
+                ));
+            }
+        } else if db.pending {
             top = top.child(small("Reading…"))
         }
         top = top.child(
@@ -120,12 +268,34 @@ impl Browser {
                 .child(icon("refresh-cw", 15., p.soft))
                 .on_click(cx.listener(|s, _, _, cx| {
                     let db = &mut s.database;
-                    db.request = Default::default();
-                    db.first = 0;
+                    if !db.error.is_empty() {
+                        db.request = Default::default();
+                        db.first = 0;
+                        db.filter = None;
+                    }
                     db.load(cx)
                 })),
         );
         let mut panel = panel.child(top);
+        if let Some(input) = &db.filter
+            && !db.picker
+            && !db.request.schema
+        {
+            panel = panel.child(
+                row()
+                    .h(dp(31.))
+                    .px_1()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(tools::panel_input(input))
+                    .child(
+                        button("clear-db-filter")
+                            .size(dp(22.))
+                            .child(icon("x", 13., p.soft))
+                            .on_click(cx.listener(|s, _, w, cx| s.db_filter(false, w, cx))),
+                    ),
+            );
+        }
         if !db.error.is_empty() {
             panel = panel.child(
                 div()
@@ -138,6 +308,9 @@ impl Browser {
         let Some(data) = &db.data else { return panel };
         if data.tables.is_empty() {
             return panel.child(small("No ordinary tables").m_3());
+        }
+        if !db.picker && data.schema.is_some() {
+            return self.database_schema(panel, data.clone(), cx);
         }
         let width = (self.inspect_width(w) / units(1.) - 14.).max(60.);
         let first = db.first.min(data.columns.len().saturating_sub(1));
@@ -223,13 +396,7 @@ impl Browser {
                             .hover(|d| d.bg(rgb(p.hover)))
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |s, cx| {
-                                    let db = &mut s.database;
-                                    db.first = 0;
-                                    db.request = Request {
-                                        table: i,
-                                        ..Default::default()
-                                    };
-                                    db.load(cx);
+                                    s.choose_table(i, cx);
                                 });
                             })
                             .into_any_element();
@@ -368,5 +535,110 @@ impl Browser {
             );
         }
         panel.child(bottom)
+    }
+}
+
+impl Browser {
+    fn database_schema(&self, panel: Div, data: Arc<Page>, cx: &Context<Self>) -> Div {
+        let schema = data.schema.as_ref().unwrap();
+        let cols = schema.fields.len();
+        let keys = schema.links.len();
+        let indexes = schema.indexes.len();
+        let total = cols + keys + indexes;
+        let p = palette();
+        let summary = [
+            (cols, "column", "columns"),
+            (keys, "foreign key", "foreign keys"),
+            (indexes, "index", "indexes"),
+        ]
+        .into_iter()
+        .filter(|(count, _, _)| *count != 0)
+        .map(|(count, singular, plural)| {
+            format!("{count} {}", if count == 1 { singular } else { plural })
+        })
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+        let definition = data.clone();
+        let panel = panel.child(
+            row()
+                .h(dp(28.))
+                .px_2()
+                .gap_1()
+                .flex_shrink_0()
+                .bg(rgb(p.bar))
+                .child(small(summary).flex_1().truncate())
+                .child(
+                    tools::action("sql-copy-create", "Copy SQL", false).on_click(
+                        move |_, _, cx| {
+                            if let Some(s) = &definition.schema {
+                                cx.write_to_clipboard(ClipboardItem::new_string(s.sql.clone()));
+                            }
+                        },
+                    ),
+                ),
+        );
+        let view = cx.weak_entity();
+        let list = uniform_list("sqlite-structure", total, move |range, _, _| {
+            let schema = data.schema.as_ref().unwrap();
+            range
+                .map(|i| {
+                    let ((name, info), symbol, link) = if i < cols {
+                        (&schema.fields[i], "columns-2", None)
+                    } else if i < cols + keys {
+                        let link = &schema.links[i - cols];
+                        (
+                            link,
+                            "link",
+                            data.tables
+                                .iter()
+                                .position(|t| t.eq_ignore_ascii_case(&link.0)),
+                        )
+                    } else {
+                        (&schema.indexes[i - cols - keys], "layers", None)
+                    };
+                    let value = name.clone();
+                    let tooltip = format!("{name}  ·  {info}");
+                    let view = view.clone();
+                    row()
+                        .id(("db-field", i))
+                        .w_full()
+                        .h(dp(26.))
+                        .border_b_1()
+                        .border_color(rgb(p.row_line))
+                        .px_2()
+                        .gap_2()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(p.hover)))
+                        .child(icon(
+                            symbol,
+                            14.,
+                            if link.is_some() { p.accent } else { p.soft },
+                        ))
+                        .child(div().flex_1().truncate().child(name.clone()))
+                        .child(small(info.clone()).w(relative(0.55)).truncate())
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(w, cx)
+                        })
+                        .on_click(move |_, _, cx| {
+                            if let Some(j) = link {
+                                let _ = view.update(cx, |s, cx| s.choose_table(j, cx));
+                            } else {
+                                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                            }
+                        })
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(&self.database.scroll)
+        .size_full();
+        panel.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(self.list_view(Surface::Database, &self.database.scroll, list, cx))
+                .child(Scrollbar::vertical(&self.database.scroll)),
+        )
     }
 }

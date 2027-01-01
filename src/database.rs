@@ -1,6 +1,8 @@
 //! Untrusted databases are opened only on a worker. No SQL from the UI,
 //! extensions, attach, views, virtual tables or permanent writes.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+mod export;
+pub use export::export;
 use rusqlite::{Connection, OpenFlags, config::DbConfig, limits::Limit, types::ValueRef};
 use std::{
     path::Path,
@@ -12,6 +14,9 @@ pub const MAX_CELL: usize = 512;
 #[derive(Clone, Default)]
 pub struct Request {
     pub table: usize,
+    pub named: Option<String>,
+    pub filter: String,
+    pub schema: bool,
     pub offset: usize,
     pub column: usize,
     pub sort: Option<(usize, bool)>,
@@ -19,6 +24,8 @@ pub struct Request {
 #[derive(Default)]
 pub struct Page {
     pub tables: Vec<String>,
+    pub table: usize,
+    pub schema: Option<Schema>,
     pub columns: Vec<(String, String)>,
     pub rows: Vec<Vec<Cell>>,
     pub more: bool,
@@ -32,11 +39,22 @@ pub struct Cell {
 fn ident(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
-pub fn read(
+pub fn extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "sqlite" | "sqlite3" | "db" | "db3" | "gpkg" | "mbtiles" | "s3db" | "sl3"
+    )
+}
+fn open(
     path: &Path,
-    request: &Request,
+    deadline: Duration,
     live: impl Fn() -> bool + Send + 'static,
-) -> Result<Page> {
+) -> Result<Connection> {
+    ensure!(live(), "Cancelled");
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "Select a regular SQLite database"
+    );
     let start = Instant::now();
     let c = Connection::open_with_flags(
         path,
@@ -53,30 +71,195 @@ pub fn read(
     c.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     c.set_limit(Limit::SQLITE_LIMIT_SQL_LENGTH, 1 << 20)?;
     c.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, 64)?;
-    c.progress_handler(
-        2048,
-        Some(move || !live() || start.elapsed() > Duration::from_millis(750)),
-    )?;
+    c.progress_handler(2048, Some(move || !live() || start.elapsed() > deadline))?;
     c.execute_batch("PRAGMA query_only=ON; PRAGMA cache_size=-1024; PRAGMA mmap_size=0; BEGIN;")?;
-    let mut page = Page::default();
-    let mut stmt=c.prepare("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type='table' AND name NOT GLOB 'sqlite_*' AND length(name) <= 1024 ORDER BY name COLLATE NOCASE LIMIT 4096")?;
-    page.tables = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    Ok(c)
+}
+fn tables(c: &Connection) -> Result<Vec<String>> {
+    // Read the built-in pragma directly. A table with a pragma_* name must
+    // never shadow the table-valued function used to select trusted objects.
+    let mut stmt = c.prepare("PRAGMA main.table_list")?;
+    let mut rows = stmt.query([])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get_ref(0)?.as_str()? != "main" || row.get_ref(2)?.as_str()? != "table" {
+            continue;
+        }
+        let name = row.get_ref(1)?.as_str()?;
+        if name.starts_with("sqlite_") || name.len() > 1024 {
+            continue;
+        }
+        result.push(name.to_owned());
+        if result.len() == 4096 {
+            break;
+        }
+    }
+    result.sort_by_cached_key(|s| s.to_ascii_lowercase());
+    Ok(result)
+}
+pub fn names(path: &Path) -> Result<Vec<String>> {
+    let c = open(path, Duration::from_millis(750), || true)?;
+    tables(&c)
+}
+#[derive(Default)]
+pub struct Schema {
+    pub fields: Vec<(String, String)>,
+    pub indexes: Vec<(String, String)>,
+    pub links: Vec<(String, String)>,
+    pub sql: String,
+}
+struct Column {
+    name: String,
+    kind: String,
+    pk: i64,
+    required: bool,
+    default: Option<String>,
+}
+fn columns(c: &Connection, table: &str) -> Result<Vec<Column>> {
+    let mut stmt = c.prepare(&format!("PRAGMA main.table_xinfo({})", ident(table)))?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, i64>(6)? != 0 {
+            continue;
+        }
+        let col = Column {
+            name: row.get(1)?,
+            kind: row.get(2)?,
+            required: row.get(3)?,
+            default: row.get(4)?,
+            pk: row.get(5)?,
+        };
+        ensure!(
+            col.name.len() <= 2048 && col.kind.len() <= 2048,
+            "Unusually long column name or type"
+        );
+        out.push(col);
+    }
+    ensure!(!out.is_empty(), "No ordinary columns");
+    Ok(out)
+}
+fn schema(c: &Connection, table: &str, cols: &[Column]) -> Result<Schema> {
+    let mut s = Schema::default();
+    for col in cols {
+        let mut label = if col.kind.is_empty() {
+            "Any".to_owned()
+        } else {
+            col.kind.clone()
+        };
+        if col.pk > 0 {
+            label.push_str("  ·  Primary key");
+        }
+        if col.required {
+            label.push_str("  ·  Required");
+        }
+        if let Some(v) = &col.default {
+            label.push_str(&format!(
+                "  ·  Default {}",
+                v.chars().take(256).collect::<String>()
+            ));
+        }
+        s.fields.push((col.name.clone(), label));
+    }
+    let mut stmt = c.prepare(&format!("PRAGMA main.index_list({})", ident(table)))?;
+    let mut cursor = stmt.query([])?;
+    while let Some(row) = cursor.next()? {
+        let mut summary = if row.get::<_, bool>(2)? {
+            "Unique"
+        } else {
+            "Index"
+        }
+        .to_owned();
+        if row.get::<_, bool>(4)? {
+            summary.push_str("  ·  Partial");
+        }
+        s.indexes.push((row.get(1)?, summary));
+        if s.indexes.len() >= 256 {
+            break;
+        }
+    }
+    let mut stmt = c.prepare(&format!("PRAGMA main.foreign_key_list({})", ident(table)))?;
+    let mut cursor = stmt.query([])?;
+    while let Some(row) = cursor.next()? {
+        let target: String = row.get(2)?;
+        let from: String = row.get(3)?;
+        let to: Option<String> = row.get(4)?;
+        s.links.push((
+            target,
+            format!("{}  →  {}", from, to.as_deref().unwrap_or("Primary key")),
+        ));
+        if s.links.len() >= 256 {
+            break;
+        }
+    }
+    s.sql = c.query_row(
+        "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=?1",
+        [table],
+        |r| r.get(0),
+    )?;
+    ensure!(s.sql.len() <= 1 << 20, "Unusually large table definition");
+    Ok(s)
+}
+fn predicate(cols: &[Column], filter: &str) -> Result<String> {
+    if filter.is_empty() {
+        return Ok("1".to_owned());
+    }
+    ensure!(filter.len() <= 4096, "Shorten the filter");
+    ensure!(
+        cols.len() <= 256,
+        "Row filtering supports up to 256 columns"
+    );
+    // Build a balanced expression to stay below the defensive depth limit.
+    // Only identifiers from table_xinfo are quoted. User text is always bound.
+    let mut tests = cols.iter().map(|col| {
+        let name = ident(&col.name);
+        format!("CASE WHEN typeof({name}) IN ('integer','real','text') THEN instr(lower({name}), lower(?3))>0 END")
+    }).collect::<Vec<_>>();
+    while tests.len() > 1 {
+        tests = tests
+            .chunks(2)
+            .map(|chunk| format!("({})", chunk.join(" OR ")))
+            .collect()
+    }
+    tests.pop().context("No columns to search")
+}
+pub fn read(
+    path: &Path,
+    request: &Request,
+    live: impl Fn() -> bool + Send + 'static,
+) -> Result<Page> {
+    let c = open(path, Duration::from_millis(750), live)?;
+    let mut page = Page {
+        tables: tables(&c)?,
+        ..Default::default()
+    };
     if page.tables.is_empty() {
         return Ok(page);
     }
+    page.table = match request.named.as_ref() {
+        Some(name) => page
+            .tables
+            .iter()
+            .position(|t| t == name)
+            .context("Table no longer exists")?,
+        None => request.table,
+    };
     let name = page
         .tables
-        .get(request.table)
-        .ok_or_else(|| anyhow::anyhow!("Table changed, refresh to continue"))?;
-    let mut stmt=c.prepare("SELECT name,type FROM pragma_table_xinfo(?1,'main') WHERE hidden=0 ORDER BY cid LIMIT ?2 OFFSET ?3")?;
-    page.columns = stmt
-        .query_map(
-            rusqlite::params![name, (COLUMNS + 1) as i64, request.column as i64],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )?
-        .collect::<rusqlite::Result<_>>()?;
+        .get(page.table)
+        .context("Table changed, refresh to continue")?;
+    let cols = columns(&c, name)?;
+    if request.schema {
+        page.schema = Some(schema(&c, name, &cols)?);
+        return Ok(page);
+    }
+    let condition = predicate(&cols, &request.filter)?;
+    page.columns = cols
+        .into_iter()
+        .skip(request.column)
+        .take(COLUMNS + 1)
+        .map(|col| (col.name, col.kind))
+        .collect();
     page.more_columns = page.columns.len() > COLUMNS;
     page.columns.truncate(COLUMNS);
     ensure!(!page.columns.is_empty(), "No ordinary columns");
@@ -98,11 +281,16 @@ pub fn read(
         String::new()
     };
     let mut stmt = c.prepare(&format!(
-        "SELECT {fields} FROM main.{}{sort} LIMIT ?1 OFFSET ?2",
+        "SELECT {fields} FROM main.{} WHERE {condition}{sort} LIMIT ?1 OFFSET ?2",
         ident(name)
     ))?;
     ensure!(stmt.readonly());
-    let mut cursor = stmt.query([(ROWS + 1) as i64, request.offset as i64])?;
+    stmt.raw_bind_parameter(1, (ROWS + 1) as i64)?;
+    stmt.raw_bind_parameter(2, i64::try_from(request.offset)?)?;
+    if !request.filter.is_empty() {
+        stmt.raw_bind_parameter(3, &request.filter)?;
+    }
+    let mut cursor = stmt.raw_query();
     while let Some(row) = cursor.next()? {
         if page.rows.len() == ROWS {
             page.more = true;
@@ -179,6 +367,45 @@ mod tests {
         assert!(!p.more);
         assert_eq!(p.rows.len(), 105 - ROWS);
         assert_eq!(std::fs::read(&file)?, original);
+        Ok(())
+    }
+    #[test]
+    fn structure_and_literal_filter_across_column_pages() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("sample.db");
+        let c = Connection::open(&path)?;
+        let fields = (0..96)
+            .map(|j| format!("field{j} TEXT"))
+            .collect::<Vec<_>>()
+            .join(",");
+        c.execute_batch(&format!(r#"CREATE TABLE tracks(id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'Unknown', {fields}, album REFERENCES albums(id));
+        CREATE INDEX by_name ON tracks(name);
+        CREATE TABLE albums(id INTEGER PRIMARY KEY);
+        INSERT INTO tracks(id,name,field95) VALUES (1,'Song','%_ special'),(2,'Other','match');
+        CREATE TABLE pragma_table_list(dummy TEXT);"#))?;
+        drop(c);
+        let mut request = Request {
+            named: Some("tracks".to_owned()),
+            schema: true,
+            ..Default::default()
+        };
+        let page = read(&path, &request, || true)?;
+        let schema = page.schema.unwrap();
+        assert_eq!(schema.fields.len(), 99);
+        assert!(schema.fields[0].1.contains("Primary key"));
+        assert!(schema.fields[1].1.contains("Required"));
+        assert!(schema.sql.contains("CREATE TABLE"));
+        assert_eq!(schema.indexes[0].0, "by_name");
+        assert_eq!(schema.links[0].0, "albums");
+        request.schema = false;
+        request.filter = "%_ SpEciAL".into();
+        let page = read(&path, &request, || true)?;
+        assert!(page.more_columns);
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0][1].value, "Song");
+        request.filter = "irrelevant' OR 1=1 --".into();
+        assert!(read(&path, &request, || true)?.rows.is_empty());
+        assert!(read(&path, &request, || false).is_err());
         Ok(())
     }
     #[test]

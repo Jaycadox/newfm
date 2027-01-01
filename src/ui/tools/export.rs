@@ -14,6 +14,7 @@ pub(super) struct Export {
     muted: bool,
     mono: bool,
     metadata: String,
+    tables: Vec<String>,
     note: String,
     done: Vec<PathBuf>,
     ticket: Arc<()>,
@@ -101,13 +102,25 @@ impl Browser {
                         }
                         result.push_str(&format!("  ·  {:.2} s  ·  {}", p.duration, p.codec))
                     }
-                    Some((ticket, result, dims))
+                    let tables = (k == Source::Sqlite).then(|| database::names(&paths[0]));
+                    Some((ticket, result, dims, tables))
                 });
                 cx.spawn(async move |view, cx| {
-                    if let Some((ticket, result, dims)) = info.await
+                    if let Some((ticket, result, dims, tables)) = info.await
                         && ticket.strong_count() > 0
                     {
                         let _ = view.update(cx, |s, cx| {
+                            if let Some(tables) = tables {
+                                match tables {
+                                    Ok(names) if names.is_empty() => {
+                                        s.tools.export.note = "No ordinary tables".into()
+                                    }
+                                    Ok(names) => s.tools.export.tables = names,
+                                    Err(e) => {
+                                        s.tools.export.note = format!("Cannot read tables · {e:#}")
+                                    }
+                                }
+                            }
                             s.tools.export.metadata = result;
                             s.tools.export.visual.metadata(dims.0, dims.1);
                             s.export_frame(cx);
@@ -132,26 +145,36 @@ impl Browser {
         };
         self.set_tool_input(Convert, title, w, cx);
         let path = target_for(&state.paths, &state.format);
-        self.form_fields(
-            Convert,
-            &[
-                ("Destination", &path.display().to_string()),
-                ("Optional · 8 MB", ""),
-                ("Original width", ""),
-                ("x, y, width, height", ""),
-                ("0:00", ""),
-                ("End of file", ""),
-                ("Original FPS", ""),
-                ("Page", "1"),
-            ],
-            w,
-            cx,
-        );
+        let save_path = path.display().to_string();
+        let mut controls = vec![
+            ("Destination", save_path.as_str()),
+            ("Optional · 8 MB", ""),
+            ("Original width", ""),
+            ("x, y, width, height", ""),
+            ("0:00", ""),
+            ("End of file", ""),
+            ("Original FPS", ""),
+            ("Page", "1"),
+        ];
+        let (table, filter) = if state.kind == Some(Source::Sqlite) && state.paths.len() == 1 {
+            self.database
+                .export_choice(&state.paths[0])
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        if state.kind == Some(Source::Sqlite) {
+            controls.extend([
+                ("Select table by name", table.as_str()),
+                ("All rows", filter.as_str()),
+            ]);
+        }
+        self.form_fields(Convert, &controls, w, cx);
         if let Some(old) = self.tools.export.visual.frame.take() {
             cx.drop_image(old, None)
         }
         self.tools.export = state;
-        for f in &self.tools.pages[&Convert].fields[3..=5] {
+        for f in self.tools.pages[&Convert].fields.iter().skip(3) {
             cx.subscribe(f, |_, _, ev, cx| {
                 if matches!(ev, EditEvent::Change) {
                     cx.notify()
@@ -223,6 +246,14 @@ impl Browser {
             quality: state.quality,
             ..Default::default()
         };
+        if k == Source::Sqlite {
+            opts.table = text(8);
+            opts.filter = text(9);
+            ensure!(
+                state.tables.contains(&opts.table),
+                "Choose a table to export"
+            );
+        }
         if target_available(k, fmt) {
             opts.limit = convert::limit(&text(1))?
         }
@@ -502,6 +533,51 @@ impl Browser {
                 "Save as"
             },
         )));
+        if k == Source::Sqlite {
+            body = body.child(
+                row()
+                    .flex_shrink_0()
+                    .child(self.form_field(Convert, 8, "Table")),
+            );
+            let field = &self.tools.pages[&Convert].fields[8];
+            let value = field.read(cx).value().to_string();
+            let text = value.to_lowercase();
+            let selected = state.tables.contains(&value);
+            let mut choices = row().ml(dp(91.)).flex_wrap().gap_1().flex_shrink_0();
+            for (i, name) in state
+                .tables
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| selected || n.to_lowercase().contains(&text))
+                .take(14)
+            {
+                let f = field.clone();
+                let n = name.clone();
+                choices = choices.child(
+                    action(("db-export-table", i), name.clone(), name == &value)
+                        .max_w_full()
+                        .truncate()
+                        .on_click(move |_, w, cx| {
+                            f.update(cx, |field, cx| field.set_value(n.clone(), w, cx));
+                        }),
+                );
+            }
+            body = body
+                .child(choices)
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .child(self.form_field(Convert, 9, "Filter")),
+                )
+                .child(
+                    small(if fmt.starts_with("json") {
+                        "All matching rows · BLOB values use $hex objects"
+                    } else {
+                        "All matching rows · BLOB values use 0x hex · NULL is empty"
+                    })
+                    .ml(dp(91.)),
+                );
+        }
         if target_available(k, fmt) {
             let mut d = row()
                 .flex_shrink_0()

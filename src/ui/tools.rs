@@ -129,7 +129,11 @@ impl Tools {
         }
     }
 }
-fn action(id: impl Into<ElementId>, title: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+pub(super) fn action(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    active: bool,
+) -> Stateful<Div> {
     let p = palette();
     row()
         .id(id)
@@ -184,7 +188,7 @@ fn application_icon(
         icon(fallback, size, color).into_any_element()
     }
 }
-fn panel_input(input: &Entity<InputState>) -> Div {
+pub(super) fn panel_input(input: &Entity<InputState>) -> Div {
     row()
         .flex_1()
         .min_w_0()

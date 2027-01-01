@@ -7,6 +7,8 @@ with sqlite3.connect(sys.argv[1]) as c:
  c.executemany("insert into authors values (?, ?, ?, ?)",[(f"Writer {n}",n,1.2*n,None) for n in range(252)])
  c.execute("create table books(title,year)")
  c.execute("insert into books values ('Hello',1994)")
+ c.execute("insert into books values ('Goodbye',2024)")
+ c.execute("create index by_year on books(year)")
 PY
 "$app" "$HOME/Test" >"$tmp/sqlite.log" 2>&1 &
 pid=$!
@@ -27,4 +29,22 @@ click_at 821 140
 grim sql-books.png
 click_at 820 135
 test "$(wl-paste -n)" = 'Hello'
+click_at 1240 81
+grim sql-schema.png
+click_at 1302 109
+wl-paste -n | grep -qi 'CREATE TABLE books'
+click_at 1252 80
+wtype -k Shift_L -s 100 -M ctrl -k f -m ctrl -s 250 -d 14 goodb -s 550
+grim sql-filtered.png
+click_at 820 165
+test "$(wl-paste -n)" = 'Goodbye'
+click_at 1287 80
+sleep .4
+grim sql-convert.png
+wtype -k Shift_L -s 100 -M ctrl -k Return -m ctrl -s 500
+python - "$HOME/Test/library.csv" <<'PY'
+import csv,sys
+with open(sys.argv[1]) as f:
+ assert list(csv.reader(f)) == [['title','year'],['Goodbye','2024']]
+PY
 finish_sample

@@ -1451,7 +1451,7 @@ impl Browser {
             w.prevent_default();
             return;
         }
-        if self.code_keys(e, w, cx) {
+        if self.database_key(e, w, cx) || self.code_keys(e, w, cx) {
             return;
         }
         if self.dialog.is_none() && key == "escape" && m.control && m.shift && !self.full {
