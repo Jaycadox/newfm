@@ -780,6 +780,11 @@ impl Timer {
     }
 }
 impl Browser {
+    pub(crate) fn dismiss_tool_menu(&mut self, w: &Window) {
+        if self.workspace.rect(w, Item::Tool(Tasks)).is_some() {
+            self.task_pointer(w, false);
+        }
+    }
     pub(super) fn live_tools(&mut self, w: &Window, cx: &mut Context<Self>) {
         if self
             .tools
@@ -789,6 +794,7 @@ impl Browser {
             self.media_poll(cx)
         }
         if self.workspace.rect(w, Item::Tool(Tasks)).is_some() {
+            self.task_pointer(w, false);
             self.poll_tasks(cx)
         }
         if self.workspace.rect(w, Item::Tool(Services)).is_some() {

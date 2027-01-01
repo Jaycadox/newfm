@@ -489,24 +489,36 @@ impl Browser {
                     .into_any_element()
                 })
                 .id("process-table")
-                .on_hover(cx.listener(|s, inside: &bool, _, cx| {
-                    let v = &mut s.tools.tasks;
-                    v.hover.inside = *inside;
-                    if !v.hover.active()
-                        && v.hover.pending
-                        && v.files.is_none()
-                        && v.drill.is_none()
-                        && let Some(page) = s.tools.pages.get_mut(&Tasks)
-                    {
-                        v.filter(&page.text, s.settings.task_groups());
-                        if let Some(i) = v.cursor() {
-                            page.selected = i;
-                        }
-                        cx.notify();
+                .on_hover(cx.listener(|s, inside: &bool, w, cx| {
+                    if s.task_pointer(w, *inside) {
+                        cx.notify()
                     }
                 })),
             );
         root
+    }
+
+    // An overlay can take GPUI hover even though the pointer is still
+    // physically above the table. Hand the hold back before the menu's
+    // ticket is dropped, including on Escape between two samples.
+    pub(in crate::ui::tools) fn task_pointer(&mut self, w: &Window, entered: bool) -> bool {
+        let Some(p) = self.tools.pages.get_mut(&Tasks) else {
+            return false;
+        };
+        let v = &mut self.tools.tasks;
+        if v.page != View::Processes || v.files.is_some() || v.drill.is_some() {
+            return false;
+        }
+        let bounds = p.scroll.0.borrow().base_handle.bounds();
+        v.hover.inside = entered || w.is_window_hovered() && bounds.contains(&w.mouse_position());
+        if v.hover.active() || !v.hover.pending {
+            return false;
+        }
+        v.filter(&p.text, self.settings.task_groups());
+        if let Some(i) = v.cursor() {
+            p.selected = i;
+        }
+        true
     }
 
     fn service_link(

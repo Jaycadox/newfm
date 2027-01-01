@@ -819,6 +819,9 @@ impl Browser {
         if self.creation.take().is_some() {
             self.watch_visible();
         }
+        if self.has_tool_menu() {
+            self.dismiss_tool_menu(w)
+        }
         self.context_menu = None;
         if let Some(k) = self
             .tools

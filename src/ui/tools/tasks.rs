@@ -20,6 +20,9 @@ enum Review {
 pub(super) struct Monitor {
     page: View,
     sample: Arc<Snapshot>,
+    // Only previously displayed pages. A refresh replaces one Arc, and
+    // returning from Performance never paints an empty process table.
+    recent: [Option<Arc<Snapshot>>; View::ALL.len()],
     rows: Vec<monitor::Row>,
     hover: hold::Hold,
     matches: usize,
@@ -60,6 +63,7 @@ impl Default for Monitor {
         Self {
             page: View::Processes,
             sample: Default::default(),
+            recent: Default::default(),
             rows: vec![],
             hover: Default::default(),
             matches: 0,
@@ -281,6 +285,12 @@ impl Browser {
                         "CPU power is unavailable. Reconnect the meter to try again.".into();
                 }
                 v.history.push(&sample);
+                if v.files.is_none()
+                    && v.drill.is_none()
+                    && (v.page != View::Processes || v.service.is_none())
+                {
+                    v.recent[v.page as usize] = Some(sample.clone());
+                }
                 let previous = std::mem::replace(&mut v.sample, sample);
                 v.fresh = false;
                 if let Some((pid, start)) = v.wanted.take() {
@@ -355,7 +365,15 @@ impl Browser {
         v.detail = None;
         v.review = None;
         v.message.clear();
-        v.fresh |= v.page != page || v.drill.is_some() || v.files.is_some();
+        if v.page != page || v.drill.is_some() || v.files.is_some() {
+            v.service = None;
+            if let Some(sample) = v.recent[page as usize].as_ref() {
+                v.sample = sample.clone();
+                v.fresh = false;
+            } else {
+                v.fresh = true;
+            }
+        }
         v.connections_from = None;
         v.resizing = None;
         if page != View::Performance {
@@ -765,11 +783,9 @@ impl Monitor {
         if self.fresh { 0 } else { self.rows.len() }
     }
     pub(super) fn park(&self) -> Option<Arc<Snapshot>> {
-        (self.page == View::Processes
-            && !self.fresh
-            && !self.sample.processes.is_empty()
-            && self.service.is_none())
-        .then(|| self.sample.clone())
+        self.recent[View::Processes as usize]
+            .clone()
+            .filter(|v| !v.processes.is_empty())
     }
     fn update_columns(&mut self, sample: &Snapshot) {
         let (util, mem) = sample.gpu_columns();
@@ -793,6 +809,7 @@ impl Browser {
         v.manual = false;
         v.update_columns(&sample);
         v.history.push(&sample);
+        v.recent[View::Processes as usize] = Some(sample.clone());
         v.sample = sample;
         v.filter("", self.settings.task_groups());
         // The next visible draw schedules a current sample immediately.
