@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Check the pinned runtime even when it came from a previous build.
+set -euo pipefail
+if [[ -n ${NEWFM_RUNTIME:-} ]]; then
+    cp "$NEWFM_RUNTIME" "$1"
+else
+    curl -fLsS --retry 3 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o "$1"
+fi
+echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $1" | sha256sum -c -

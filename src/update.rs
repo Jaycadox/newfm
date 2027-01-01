@@ -24,7 +24,8 @@ use std::{
     time::Duration,
 };
 
-pub const REVISION: &str = env!("NEWFM_REVISION");
+// Keep the changing build ID in one compilation unit.
+pub static REVISION: &str = env!("NEWFM_REVISION");
 pub const MAX_ASSET: u64 = 512 << 20;
 
 // A concurrent fork can inherit a locked open file description until exec,

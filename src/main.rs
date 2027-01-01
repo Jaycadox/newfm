@@ -1330,11 +1330,7 @@ fn main() {
     }
     if let Some(mode) = std::env::args_os().nth(1) {
         if mode == "--version" || mode == "-V" {
-            println!(
-                "NewFM {} {}",
-                env!("CARGO_PKG_VERSION"),
-                env!("NEWFM_REVISION")
-            );
+            println!("NewFM {} {}", env!("CARGO_PKG_VERSION"), update::REVISION);
             return;
         }
         if mode == "--install" || mode == "--newfm-install-worker" {
@@ -1376,7 +1372,7 @@ fn main() {
             return;
         }
         if mode == "--newfm-component" {
-            println!("NewFM application v1 {}", env!("NEWFM_REVISION"));
+            println!("NewFM application v1 {}", update::REVISION);
             return;
         }
     }

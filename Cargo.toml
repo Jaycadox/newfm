@@ -78,17 +78,19 @@ debug=0
 opt-level=2
 strip=true
 
-# Keep local release iteration fast. Apply whole-program optimization only
-# to shipped binaries, with speed optimization for the hot paths.
+# Optimize each dependency once. Keep NewFM's codegen units independent
+# so editing one view can reuse all the other optimized machine code.
 [profile.dist]
 inherits = "release"
 opt-level = "s"
-lto = "thin"
+lto = "off"
 codegen-units = 1
 strip = "symbols"
 
 [profile.dist.package.newfm]
 opt-level = 3
+codegen-units = 128
+incremental = true
 [profile.dist.package.fast_image_resize]
 opt-level = 3
 [profile.dist.package.zune-jpeg]

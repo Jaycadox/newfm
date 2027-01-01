@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Keep the selected Noble sources, recipe and their compiled payload in one
+# cache entry. A warm run needs the signed package indexes, no C toolchain.
+set -euo pipefail
+export LC_ALL=C
+deps=(build-essential pkg-config nasm meson ninja-build python3-jinja2
+      libass-dev libdav1d-dev libopus-dev libpipewire-0.3-dev libpulse-dev
+      libasound2-dev libdrm-dev libvulkan-dev libva-dev libffmpeg-nvenc-dev zlib1g-dev)
+case "$1" in
+    key)
+        sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+        sudo apt-get -o Acquire::Languages=none update
+        # Use the actual files apt would fetch. Ignore the runner's choice
+        # of mirror but retain the filenames, byte counts and checksums.
+        apt-get --print-uris --only-source source ffmpeg mpv libplacebo |
+            awk '/^\047/ {$1=""; print}' | sort > "$RUNNER_TEMP/sources"
+        for name in ffmpeg mpv libplacebo; do
+            grep -q " ${name}_.*\\.dsc " "$RUNNER_TEMP/sources"
+        done
+        apt-cache policy "${deps[@]}" | awk '/Candidate:/ {print $2}' > "$RUNNER_TEMP/headers"
+        cat "$RUNNER_TEMP/sources" "$RUNNER_TEMP/headers" | sha256sum | cut -d' ' -f1 |
+            sed 's/^/packages=/' >> "$GITHUB_OUTPUT"
+        ;;
+    build)
+        sudo apt-get install -y --no-install-recommends "${deps[@]}"
+        mkdir -p "$RUNNER_TEMP/media-sources" playback
+        dest=$PWD/playback
+        packaging/runtime "$dest/runtime"
+        cp packaging/media "$RUNNER_TEMP/media-sources/"
+        cd "$RUNNER_TEMP/media-sources"
+        apt-get --only-source source ffmpeg mpv libplacebo
+        # Exclude the unpacked build trees. Keep the archive byte-for-byte
+        # stable across cache rebuilds with the same packages and recipe.
+        tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -cf "$dest/NewFM-media-source.tar" media ffmpeg_* mpv_* libplacebo_*
+        ./media "$RUNNER_TEMP/media"
+        cd "$RUNNER_TEMP/media"
+        # Preserve executable modes and all SONAME links through Actions.
+        tar --zstd -cf "$dest/libraries.tar.zst" bin/ffmpeg bin/ffprobe lib/*.so*
+        ;;
+    *) exit 2 ;;
+esac
