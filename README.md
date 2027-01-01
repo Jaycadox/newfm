@@ -128,6 +128,8 @@ Browse installed software, discover apps and check updates for each detected sou
 
 Choose **What installed this?** on a system file or search result. The command palette also offers it elsewhere. **Package** in Task manager and Service manager looks up an executable or service definition. NewFM checks local ownership records and shows all matching installed packages. Files created after installation, manually installed software and unsupported package databases can have no match.
 
+On Arch, NewFM can read the version 9 local pacman database on SSD directly. It checks the transaction lock before and after reading. Other configurations use the package tools. Install, upgrade and remove actions always go through the package manager.
+
 Select **Files** for an installed pacman, APT, RPM, XBPS, APK or Homebrew package. Type parts of a path to narrow the list, use **Ctrl+Space** to preview a file and press Enter to show its location. Escape takes you back to package details. The list comes from package records and can contain paths that have changed or disappeared. Flatpak and Snap provide **Folder** to open their deployment instead.
 
 In **Updates**, choose **Check all sources** for a combined list. This contacts configured repositories where supported and uses the local metadata on other backends. Up to two checks run at a time. A failed source gets a warning and the other results remain available. Select a source to narrow the list or review its update command. Switching between the combined results and individual sources reuses the same snapshot. System and user Flatpak installations remain separate.

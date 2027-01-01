@@ -65,7 +65,12 @@ fn pacman(
             &[0, 1],
         )?,
         (Pacman, Discover) => run("pacman", &["-Ss", "--color", "never"])?,
-        (Pacman, Installed) => run("pacman", &["-Qs", "--color", "never"])?,
+        (Pacman, Installed) => {
+            if let Some(rows) = alpm::packages() {
+                return Ok(rows);
+            }
+            run("pacman", &["-Qs", "--color", "never"])?
+        }
         (Pacman, Updates) if online && runner::executable("checkupdates").is_some() => {
             *note = "Checked against a separate, freshly synchronized database".into();
             system::query("checkupdates", &["--nocolor"], 60, 8 << 20, &[0, 2])?

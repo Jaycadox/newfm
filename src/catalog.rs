@@ -413,6 +413,7 @@ impl Scan<'_> {
     }
 }
 mod query;
+pub(crate) use query::pool as query_pool;
 mod tree;
 pub(crate) use query::words;
 pub mod content;

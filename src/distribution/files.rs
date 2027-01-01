@@ -112,6 +112,11 @@ pub fn owner(path: &Path, sources: &[Source]) -> Result<(Source, Vec<String>)> {
     let mut tried = false;
     let mut last_error = None;
     for &source in sources {
+        if source == Pacman
+            && let Some(names) = alpm::owners(path)
+        {
+            return Ok((source, names));
+        }
         let (program, args): (_, &[&str]) = match source {
             Pacman => ("pacman", &["-Qoq", "--", path]),
             Apt => ("dpkg-query", &["-S", "--", &escaped]),
@@ -174,9 +179,17 @@ pub struct Manifest {
     pub truncated: bool,
 }
 impl Manifest {
+    pub(super) fn relative(text: &str) -> Self {
+        Self::parse_lines(Pacman, text, true)
+    }
     fn parse(source: Source, text: &str) -> Self {
+        Self::parse_lines(source, text, false)
+    }
+    fn parse_lines(source: Source, text: &str, relative: bool) -> Self {
         let mut m = Self {
-            data: String::with_capacity(text.len()),
+            data: String::with_capacity(
+                text.len() + if relative { text.len() / 12 + 1 } else { 0 },
+            ),
             ..Self::default()
         };
         for line in text.lines() {
@@ -196,7 +209,7 @@ impl Manifest {
                 if line.ends_with(" contains:") || line.contains(" contains: ") {
                     continue;
                 }
-            } else if !line.starts_with('/') {
+            } else if !relative && !line.starts_with('/') {
                 continue;
             }
             if matches!(line, "/" | "/.")
@@ -224,6 +237,11 @@ impl Manifest {
             package.installed && valid(source, name),
             "Select an installed package"
         );
+        if matches!(source, Pacman | Aur)
+            && let Some(list) = alpm::manifest(package)
+        {
+            return Ok(list);
+        }
         let (program, args): (_, &[&str]) = match source {
             Pacman | Aur => ("pacman", &["-Qlq", "--", name]),
             Apt => ("dpkg-query", &["-L", "--", name]),

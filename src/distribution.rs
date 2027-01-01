@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, path::Path};
+mod alpm;
 mod appstream;
 mod catalog;
 pub mod files;
