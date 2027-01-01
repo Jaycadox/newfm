@@ -96,11 +96,11 @@ impl Browser {
                 .child(panel_input(&page.fields[0]))
                 .child(
                     action("apply-root", "Go", true)
-                        .on_click(cx.listener(move |s, _, w, cx| s.end_scope(k, true, w, cx))),
+                        .on_activate(cx.listener(move |s, _, w, cx| s.end_scope(k, true, w, cx))),
                 )
                 .child(
                     glyph("cancel-root", "x", "Cancel    Escape")
-                        .on_click(cx.listener(move |s, _, w, cx| s.end_scope(k, false, w, cx))),
+                        .on_activate(cx.listener(move |s, _, w, cx| s.end_scope(k, false, w, cx))),
                 ),
         );
         editor

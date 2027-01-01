@@ -538,7 +538,7 @@ impl Browser {
             )
             .child(
                 glyph("cancel-pick", "x", "Close    Esc")
-                    .on_click(cx.listener(|s, _, w, cx| s.close_pick(w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.close_pick(w, cx))),
             );
         let mut crumbs = row()
             .flex_shrink_0()
@@ -550,12 +550,12 @@ impl Browser {
             .border_color(rgb(color.line))
             .child(
                 glyph("pick-home", "house", "Home")
-                    .on_click(cx.listener(|s, _, w, cx| s.browse_pick(home(), true, w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.browse_pick(home(), true, w, cx))),
             );
         if let Some(up) = p.location.parent() {
             let up = up.to_owned();
             crumbs = crumbs.child(
-                glyph("pick-up", "arrow-up", "Parent folder    Alt+Up").on_click(
+                glyph("pick-up", "arrow-up", "Parent folder    Alt+Up").on_activate(
                     cx.listener(move |s, _, w, cx| s.browse_pick(up.clone(), true, w, cx)),
                 ),
             );
@@ -585,7 +585,7 @@ impl Browser {
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
                     })
-                    .on_click(
+                    .on_activate(
                         cx.listener(move |s, _, w, cx| s.browse_pick(dir.clone(), true, w, cx)),
                     ),
                 );
@@ -630,7 +630,7 @@ impl Browser {
                                         .when(item.allowed, |d| {
                                             d.cursor_pointer()
                                                 .hover(|d| d.bg(rgb(color.hover)))
-                                                .on_click(cx.listener(move |s, _, w, cx| {
+                                                .on_activate(cx.listener(move |s, _, w, cx| {
                                                     s.pick_enter(i, w, cx)
                                                 }))
                                         })
@@ -717,7 +717,7 @@ impl Browser {
                 enabled,
             )
             .when(enabled, |d| {
-                d.on_click(cx.listener(move |s, _, w, cx| {
+                d.on_activate(cx.listener(move |s, _, w, cx| {
                     if choose {
                         s.pick_output(w, cx);
                     } else if let Some(i) = s.tools.picker.as_ref().map(|p| p.selected) {

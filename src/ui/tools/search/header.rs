@@ -23,7 +23,7 @@ impl Browser {
                 _ => ("Size", false),
             },
         };
-        action(("index-order", order as usize), label, active).on_click(cx.listener(
+        action(("index-order", order as usize), label, active).on_activate(cx.listener(
             move |s, _, w, cx| {
                 s.tools.focus(k, w, cx);
                 let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
@@ -69,7 +69,7 @@ impl Browser {
         };
         control
             .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(tip).build(w, cx))
-            .on_click(cx.listener(move |s, _, w, cx| {
+            .on_activate(cx.listener(move |s, _, w, cx| {
                 s.tools.focus(Usage, w, cx);
                 let r = &mut s.tools.pages.get_mut(&Usage).unwrap().report;
                 match i {
@@ -104,7 +104,7 @@ impl Browser {
         .tooltip(|w, cx| {
             gpui::component::tooltip::Tooltip::new("Find text inside files    Ctrl+G").build(w, cx)
         })
-        .on_click(cx.listener(|s, _, w, cx| {
+        .on_activate(cx.listener(|s, _, w, cx| {
             if !s.close_contents(w, cx) {
                 s.open_contents(w, cx)
             }
@@ -127,7 +127,7 @@ impl Browser {
                 && let Some(index) = &r.index
             {
                 let parent = index.parent(r.q.parent);
-                header = header.child(glyph("up-dir", "arrow-up", "Parent folder").on_click(
+                header = header.child(glyph("up-dir", "arrow-up", "Parent folder").on_activate(
                     cx.listener(move |s, _, w, cx| {
                         if k == Usage {
                             s.open_result(k, parent, false, w, cx)
@@ -157,14 +157,16 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new(format!("{tip}    Ctrl+L"))
                             .build(w, cx)
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| s.edit_scope(k, false, w, cx))),
+                    .on_activate(cx.listener(move |s, _, w, cx| s.edit_scope(k, false, w, cx))),
             );
-            header = header.child(glyph("clear-scope", "x", "All indexed folders").on_click(
-                cx.listener(move |s, _, w, cx| {
-                    s.choose_scope(k, catalog::system_root(), cx);
-                    s.tools.focus(k, w, cx)
-                }),
-            ));
+            header = header.child(
+                glyph("clear-scope", "x", "All indexed folders").on_activate(cx.listener(
+                    move |s, _, w, cx| {
+                        s.choose_scope(k, catalog::system_root(), cx);
+                        s.tools.focus(k, w, cx)
+                    },
+                )),
+            );
         }
         let space = if scoped { width * 0.82 - 60. } else { width };
         header = header
@@ -212,7 +214,7 @@ impl Browser {
             .tooltip(|w, cx| {
                 gpui::component::tooltip::Tooltip::new("Filters and view options").build(w, cx)
             })
-            .on_click(cx.listener(move |s, _, w, cx| {
+            .on_activate(cx.listener(move |s, _, w, cx| {
                 let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
                 r.filters = !r.filters;
                 s.tools.focus(k, w, cx);
@@ -271,7 +273,7 @@ impl Browser {
                     "Refresh index    F5"
                 },
             )
-            .on_click(cx.listener(move |s, _, w, cx| {
+            .on_activate(cx.listener(move |s, _, w, cx| {
                 s.tools.focus(k, w, cx);
                 if busy {
                     let r = &mut s.tools.pages.get_mut(&k).unwrap().report;

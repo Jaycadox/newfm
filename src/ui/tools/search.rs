@@ -780,7 +780,7 @@ impl Browser {
                             .child("This may be a slow, remote or removable drive. Scan once?"),
                     )
                     .child(
-                        action("allow-scan", "Scan once", true).on_click(cx.listener(
+                        action("allow-scan", "Scan once", true).on_activate(cx.listener(
                             move |s, _, w, cx| {
                                 s.scan_index(k, root.clone(), true, true, cx);
                                 s.tools.focus(k, w, cx)
@@ -822,32 +822,32 @@ impl Browser {
                 .then(|| self.usage_map(width, (height * 0.25).clamp(98., 235.), c, r, cx));
             let c = c.clone();
             let disk = r.q.disk;
-            let list = self.tool_list(k, r.data.len(), cx, move |s, i, _, cx| {
-                let p = &s.tools.pages[&k];
-                if p.report
-                    .index
-                    .as_ref()
-                    .is_none_or(|next| !Arc::ptr_eq(&c, next))
-                {
-                    return div().into_any_element();
-                }
-                let Some(id) = p.report.data.get(i) else {
-                    return div().into_any_element();
-                };
-                let id = id as usize;
-                let Some(rec) = c.get(id) else {
-                    return div().into_any_element();
-                };
-                let dir = rec.dir();
-                let size = c.bytes(id, disk);
-                let path = c.path(id);
-                let fraction = (size as f64 / total.max(1) as f64) as f32;
-                let copy = path.clone();
-                let tree = k == Usage && !p.report.q.files_only && p.text.is_empty();
-                let name = detail::single_line(c.name(id).to_string_lossy().into_owned());
-                let entry = Entry::draft(path.parent().unwrap_or(&path), &name, dir);
-                let mut d =
-                    row()
+            let list =
+                self.tool_list(k, r.data.len(), cx, move |s, i, _, cx| {
+                    let p = &s.tools.pages[&k];
+                    if p.report
+                        .index
+                        .as_ref()
+                        .is_none_or(|next| !Arc::ptr_eq(&c, next))
+                    {
+                        return div().into_any_element();
+                    }
+                    let Some(id) = p.report.data.get(i) else {
+                        return div().into_any_element();
+                    };
+                    let id = id as usize;
+                    let Some(rec) = c.get(id) else {
+                        return div().into_any_element();
+                    };
+                    let dir = rec.dir();
+                    let size = c.bytes(id, disk);
+                    let path = c.path(id);
+                    let fraction = (size as f64 / total.max(1) as f64) as f32;
+                    let copy = path.clone();
+                    let tree = k == Usage && !p.report.q.files_only && p.text.is_empty();
+                    let name = detail::single_line(c.name(id).to_string_lossy().into_owned());
+                    let entry = Entry::draft(path.parent().unwrap_or(&path), &name, dir);
+                    let mut d = row()
                         .id(("index-hit", i))
                         .w(dp(width))
                         .h(dp(29.))
@@ -888,24 +888,21 @@ impl Browser {
                                         )
                                         .build(w, cx)
                                     })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, _, w, cx| {
-                                            cx.stop_propagation();
-                                            let Some(p) = s.tools.pages.get_mut(&Usage) else {
-                                                return;
-                                            };
-                                            if p.report.duplicate_group(i).is_none_or(|(j, r)| {
-                                                j != group || r.start != prior || r.end != last + 1
-                                            }) {
-                                                return;
-                                            }
-                                            p.pick_result(prior, false, false);
-                                            p.pick_result(last, false, true);
-                                            s.tools.focus(Usage, w, cx);
-                                            cx.notify();
-                                        }),
-                                    ),
+                                    .on_activate(cx.listener(move |s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        let Some(p) = s.tools.pages.get_mut(&Usage) else {
+                                            return;
+                                        };
+                                        if p.report.duplicate_group(i).is_none_or(|(j, r)| {
+                                            j != group || r.start != prior || r.end != last + 1
+                                        }) {
+                                            return;
+                                        }
+                                        p.pick_result(prior, false, false);
+                                        p.pick_result(last, false, true);
+                                        s.tools.focus(Usage, w, cx);
+                                        cx.notify();
+                                    })),
                             )
                         })
                         .when(tree, |d| {
@@ -931,19 +928,16 @@ impl Browser {
                                             14.,
                                             palette.soft,
                                         ))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |s, _, w, cx| {
-                                                cx.stop_propagation();
-                                                s.tools
-                                                    .pages
-                                                    .get_mut(&Usage)
-                                                    .unwrap()
-                                                    .pick_result(i, false, false);
-                                                s.tools.focus(Usage, w, cx);
-                                                s.toggle_branch(target.clone(), cx)
-                                            }),
-                                        ),
+                                        .on_activate(cx.listener(move |s, _, w, cx| {
+                                            cx.stop_propagation();
+                                            s.tools
+                                                .pages
+                                                .get_mut(&Usage)
+                                                .unwrap()
+                                                .pick_result(i, false, false);
+                                            s.tools.focus(Usage, w, cx);
+                                            s.toggle_branch(target.clone(), cx)
+                                        })),
                                 )
                             } else {
                                 d.child(div().w(dp(17.)).flex_shrink_0())
@@ -982,102 +976,97 @@ impl Browser {
                         })
                         .child(s.file_icon(&entry, 16.))
                         .child(div().truncate().flex_1().child(name));
-                if let Some(hit) = p.report.content_hit(id as u32) {
-                    let mut highlight = gpui::HighlightStyle::default();
-                    highlight.color = Some(rgb(palette.text).into());
-                    highlight.background_color = Some(rgb(s.accent()).opacity(0.38).into());
-                    let label = StyledText::new(hit.excerpt.clone())
-                        .with_highlights([(hit.highlight.clone(), highlight)]);
-                    if width > 830. {
-                        d = d.child(
-                            small(path.parent().unwrap_or(&path).display().to_string())
-                                .w(relative(0.18))
-                                .text_ellipsis_start(),
-                        );
-                    }
-                    d = d
-                        .child(small(format!("L{}", hit.line)).text_color(rgb(s.accent())))
-                        .child(
-                            div()
-                                .w(relative(0.43))
-                                .min_w_0()
-                                .text_size(text_dp(12.))
-                                .text_color(rgb(palette.soft))
-                                .truncate()
-                                .child(label),
-                        );
-                } else if width > 515. {
-                    if k == Usage && !p.report.q.files_only {
-                        d = d.child(
-                            small(if dir {
-                                items(rec.count(id))
-                            } else {
-                                String::new()
-                            })
-                            .w(dp(91.))
-                            .text_right(),
-                        )
-                    } else {
-                        d = d.child(
-                            small(path.parent().unwrap_or(&path).display().to_string())
-                                .flex_1()
-                                .text_ellipsis_start(),
-                        );
-                    }
-                }
-                if k == Usage && width > 350. && p.report.duplicates.is_none() {
-                    d = d
-                        .child(div().w(dp(92.)).child(meter(fraction, s.accent(), 6.)))
-                        .child(
-                            small(format!("{:.1}%", fraction * 100.))
-                                .w(dp(48.))
+                    if let Some(hit) = p.report.content_hit(id as u32) {
+                        let mut highlight = gpui::HighlightStyle::default();
+                        highlight.color = Some(rgb(palette.text).into());
+                        highlight.background_color = Some(rgb(s.accent()).opacity(0.38).into());
+                        let label = StyledText::new(hit.excerpt.clone())
+                            .with_highlights([(hit.highlight.clone(), highlight)]);
+                        if width > 830. {
+                            d = d.child(
+                                small(path.parent().unwrap_or(&path).display().to_string())
+                                    .w(relative(0.18))
+                                    .text_ellipsis_start(),
+                            );
+                        }
+                        d = d
+                            .child(small(format!("L{}", hit.line)).text_color(rgb(s.accent())))
+                            .child(
+                                div()
+                                    .w(relative(0.43))
+                                    .min_w_0()
+                                    .text_size(text_dp(12.))
+                                    .text_color(rgb(palette.soft))
+                                    .truncate()
+                                    .child(label),
+                            );
+                    } else if width > 515. {
+                        if k == Usage && !p.report.q.files_only {
+                            d = d.child(
+                                small(if dir {
+                                    items(rec.count(id))
+                                } else {
+                                    String::new()
+                                })
+                                .w(dp(91.))
                                 .text_right(),
-                        );
-                }
-                let preview = path.clone();
-                let target = path.clone();
-                let reveal = path.clone();
-                let rendered = Arc::downgrade(&c);
-                d.child(div().text_right().w(dp(85.)).child(bytes(size)))
-                    .when(width >= 488., |d| {
-                        d.child(
-                            glyph(("see", i), "eye", "Preview    Ctrl+Space").on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, w, cx| {
+                            )
+                        } else {
+                            d = d.child(
+                                small(path.parent().unwrap_or(&path).display().to_string())
+                                    .flex_1()
+                                    .text_ellipsis_start(),
+                            );
+                        }
+                    }
+                    if k == Usage && width > 350. && p.report.duplicates.is_none() {
+                        d = d
+                            .child(div().w(dp(92.)).child(meter(fraction, s.accent(), 6.)))
+                            .child(
+                                small(format!("{:.1}%", fraction * 100.))
+                                    .w(dp(48.))
+                                    .text_right(),
+                            );
+                    }
+                    let preview = path.clone();
+                    let target = path.clone();
+                    let reveal = path.clone();
+                    let rendered = Arc::downgrade(&c);
+                    d.child(div().text_right().w(dp(85.)).child(bytes(size)))
+                        .when(width >= 488., |d| {
+                            d.child(
+                                glyph(("see", i), "eye", "Preview    Ctrl+Space").on_activate(
+                                    cx.listener(move |s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        let p = s.tools.pages.get_mut(&k).unwrap();
+                                        p.pick_result(i, false, false);
+                                        s.index_action(k, preview.clone(), Info, w, cx)
+                                    }),
+                                ),
+                            )
+                        })
+                        .child(
+                            glyph(("copy", i), "copy", "Copy path").on_activate(cx.listener(
+                                move |_, _, _, cx| {
                                     cx.stop_propagation();
-                                    let p = s.tools.pages.get_mut(&k).unwrap();
-                                    p.pick_result(i, false, false);
-                                    s.index_action(k, preview.clone(), Info, w, cx)
-                                }),
-                            ),
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy.display().to_string(),
+                                    ))
+                                },
+                            )),
                         )
-                    })
-                    .child(glyph(("copy", i), "copy", "Copy path").on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                copy.display().to_string(),
-                            ))
-                        }),
-                    ))
-                    .child(
-                        glyph(("show", i), "folder-open", "Show in containing folder")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, w, cx| {
+                        .child(
+                            glyph(("show", i), "folder-open", "Show in containing folder")
+                                .on_activate(cx.listener(move |s, _, w, cx| {
                                     cx.stop_propagation();
                                     s.index_action(k, reveal.clone(), Other, w, cx)
-                                }),
-                            ),
-                    )
-                    .tooltip(move |w, cx| {
-                        gpui::component::tooltip::Tooltip::new(path.display().to_string())
-                            .build(w, cx)
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                                })),
+                        )
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(path.display().to_string())
+                                .build(w, cx)
+                        })
+                        .on_activate(cx.listener(move |s, ev: &ClickEvent, w, cx| {
                             let Some(p) = s.tools.pages.get_mut(&k) else {
                                 return;
                             };
@@ -1089,16 +1078,16 @@ impl Browser {
                             {
                                 return;
                             }
-                            let m = ev.modifiers;
+                            let m = ev.modifiers();
                             p.pick_result(i, m.control, m.shift);
                             s.tools.focus(k, w, cx);
                             if m.control || m.shift {
                                 cx.notify();
                                 return;
                             }
-                            if ev.click_count == 2 && !dir {
+                            if ev.click_count() == 2 && !dir {
                                 s.index_action(k, target.clone(), Open, w, cx)
-                            } else if dir && (k == Usage || ev.click_count == 2) {
+                            } else if dir && (k == Usage || ev.click_count() == 2) {
                                 s.open_result(k, id, false, w, cx)
                             } else if s
                                 .tools
@@ -1109,10 +1098,9 @@ impl Browser {
                                 s.index_action(k, target.clone(), Info, w, cx)
                             }
                             cx.notify()
-                        }),
-                    )
-                    .into_any_element()
-            });
+                        }))
+                        .into_any_element()
+                });
             if r.data.len() == 0
                 && !r.pending
                 && r.duplicates.is_none()
@@ -1152,7 +1140,7 @@ impl Browser {
                 ))
             }
             bottom = bottom.child(
-                glyph("clear-results", "x", "Clear selection    Escape").on_click(cx.listener(
+                glyph("clear-results", "x", "Clear selection    Escape").on_activate(cx.listener(
                     move |s, _, _, cx| {
                         s.clear_results(k, cx);
                     },

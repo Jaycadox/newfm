@@ -102,7 +102,7 @@ impl Browser {
                                 gpui::component::tooltip::Tooltip::new("Dismiss quick setup")
                                     .build(w, cx)
                             })
-                            .on_click(cx.listener(|s, _, w, cx| s.toggle_setup(w, cx))),
+                            .on_activate(cx.listener(|s, _, w, cx| s.toggle_setup(w, cx))),
                     ),
             )
             .child(segment_group(self.preset_choices("setup-preset", cx).0).my(dp(2.)));
@@ -131,7 +131,7 @@ impl Browser {
                         }))
                         .build(w, cx)
                     })
-                    .on_click(cx.listener(|s, _, w, cx| {
+                    .on_activate(cx.listener(|s, _, w, cx| {
                         if s.prewarm.enabled && s.prewarm.error.is_none() {
                             s.popup(Settings, "background service".into(), w, cx)
                         } else {
@@ -147,7 +147,7 @@ impl Browser {
                     .child(div().flex_1().truncate().child("Doctor"))
                     .child(small(self.score()).text_color(rgb(p.text)))
                     .child(icon("chevron-right", 12., p.soft))
-                    .on_click(cx.listener(|s, _, w, cx| s.run(Doctor, w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.run(Doctor, w, cx))),
             );
         }
         tile = tile.child(
@@ -156,7 +156,9 @@ impl Browser {
                 .child(div().flex_1().truncate().child("Theme"))
                 .child(small(p.name))
                 .child(icon("chevron-right", 12., p.soft))
-                .on_click(cx.listener(|s, _, w, cx| s.popup(Settings, "ui theme".into(), w, cx))),
+                .on_activate(
+                    cx.listener(|s, _, w, cx| s.popup(Settings, "ui theme".into(), w, cx)),
+                ),
         );
         let mut swatches = [0, 1, 4, 5, 6, 7, 8, 9];
         if self.settings.accent < 12 && !swatches.contains(&self.settings.accent) {
@@ -192,10 +194,7 @@ impl Browser {
             } else {
                 "Dismiss"
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| s.toggle_setup(w, cx)),
-            )
+            .on_activate(cx.listener(|s, _, w, cx| s.toggle_setup(w, cx)))
     }
     pub(super) fn doctor_setting(&self, cx: &Context<Self>) -> Stateful<Div> {
         row()
@@ -209,7 +208,7 @@ impl Browser {
             .child(icon("pulse", 16., palette().soft))
             .child(div().flex_1().truncate().child("Doctor"))
             .child(icon("chevron-right", 15., palette().soft))
-            .on_click(cx.listener(|s, _, w, cx| s.run(Doctor, w, cx)))
+            .on_activate(cx.listener(|s, _, w, cx| s.run(Doctor, w, cx)))
     }
 
     pub(super) fn doctor_panel(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
@@ -276,7 +275,7 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                         })
                         .when(!found, |d| {
-                            d.cursor_pointer().on_click(move |_, _, cx| {
+                            d.cursor_pointer().on_activate(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                             })
                         })

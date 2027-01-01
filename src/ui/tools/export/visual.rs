@@ -374,21 +374,20 @@ impl Browser {
                         s.export_seek(position(bounds.get(), e.position).0, cx)
                     }
                 }));
-            visual = visual.child(track).child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(small(format!("{} / {}", time(t), time(v.duration))).flex_1())
-                    .child(
-                        action("export-in", "Set start", false)
-                            .on_click(cx.listener(move |s, _, w, cx| field(s, 4, time(t), w, cx))),
-                    )
-                    .child(
-                        action("export-out", "Set end", false)
-                            .on_click(cx.listener(move |s, _, w, cx| field(s, 5, time(t), w, cx))),
-                    ),
-            );
+            visual =
+                visual.child(track).child(
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(small(format!("{} / {}", time(t), time(v.duration))).flex_1())
+                        .child(action("export-in", "Set start", false).on_activate(
+                            cx.listener(move |s, _, w, cx| field(s, 4, time(t), w, cx)),
+                        ))
+                        .child(action("export-out", "Set end", false).on_activate(
+                            cx.listener(move |s, _, w, cx| field(s, 5, time(t), w, cx)),
+                        )),
+                );
         }
         if crop {
             visual = visual.child(small("Drag to crop  ·  Double-click to reset"))

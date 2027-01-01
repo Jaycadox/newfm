@@ -558,10 +558,10 @@ impl Browser {
         let mut header = navigation()
             .px_1()
             .gap_1()
-            .child(action("code-done", "Done").on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| s.end_code(false, w, cx)),
-            ))
+            .child(
+                action("code-done", "Done")
+                    .on_activate(cx.listener(|s, _, w, cx| s.end_code(false, w, cx))),
+            )
             .child(small(if dirty { "Modified" } else { "" }).flex_1());
         if !d.busy {
             header = header
@@ -571,10 +571,7 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new("Save as    Ctrl+Shift+S")
                                 .build(w, cx)
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, w, cx| s.prompt_code(Prompt::Path, w, cx)),
-                        ),
+                        .on_activate(cx.listener(|s, _, w, cx| s.prompt_code(Prompt::Path, w, cx))),
                 )
                 .child(
                     action("code-save", "Save")
@@ -585,8 +582,7 @@ impl Browser {
                         .tooltip(|w, cx| {
                             gpui::component::tooltip::Tooltip::new("Save    Ctrl+S").build(w, cx)
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
+                        .on_activate(
                             cx.listener(|s, _, w, cx| s.save_code(None, Method::Normal, w, cx)),
                         ),
                 );
@@ -628,7 +624,7 @@ impl Browser {
                         p.soft
                     }))
                     .child(note.clone())
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    .on_activate(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(note.clone()))
                     }),
             );
@@ -658,10 +654,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("Check draft    Ctrl+Enter")
                             .build(w, cx)
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.check_code(w, cx)),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| s.check_code(w, cx))),
             );
         }
         panel.child(bar)
@@ -732,35 +725,29 @@ impl Browser {
                 .child(
                     action("code-discard", "Discard")
                         .text_color(rgb(if p.light { 0x972118 } else { 0xff9788 }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, w, cx| s.end_code(true, w, cx)),
-                        ),
+                        .on_release(cx.listener(|s, _, w, cx| s.end_code(true, w, cx))),
                 )
                 .child(div().flex_1());
         }
         if prompt == Prompt::Password {
             bar = bar
-                .child(action("code-elsewhere", "Save as…").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| s.prompt_code(Prompt::Path, w, cx)),
-                ))
+                .child(
+                    action("code-elsewhere", "Save as…")
+                        .on_activate(cx.listener(|s, _, w, cx| s.prompt_code(Prompt::Path, w, cx))),
+                )
                 .child(div().flex_1());
         }
         bar = bar
-            .child(action("code-cancel", "Cancel").on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| s.cancel_code(w, cx)),
-            ))
+            .child(
+                action("code-cancel", "Cancel")
+                    .on_activate(cx.listener(|s, _, w, cx| s.cancel_code(w, cx))),
+            )
             .child(
                 action("code-submit", submit)
                     .bg(rgb(self.accent()))
                     .text_color(rgb(0xffffff))
                     .hover(|d| d.opacity(0.85))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.submit_code(w, cx)),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| s.submit_code(w, cx))),
             );
         root.child(
             div()

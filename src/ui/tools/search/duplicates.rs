@@ -263,7 +263,7 @@ impl Browser {
             for (level, (title, _)) in LEVELS.into_iter().enumerate() {
                 controls = controls.child(
                     action(("duplicate-size", level), title, level == v.level)
-                        .on_click(cx.listener(move |s, _, _, cx| s.plan_duplicates(level, cx))),
+                        .on_activate(cx.listener(move |s, _, _, cx| s.plan_duplicates(level, cx))),
                 );
             }
         }
@@ -290,7 +290,7 @@ impl Browser {
                             .tooltip(move |w, cx| {
                                 gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
                             })
-                            .on_click(cx.listener(|s, _, _, cx| s.read_duplicates(cx))),
+                            .on_activate(cx.listener(|s, _, _, cx| s.read_duplicates(cx))),
                     )
             }
             Phase::Reading {
@@ -309,8 +309,9 @@ impl Browser {
                     )))
                     .child(div().flex_1())
                     .child(
-                        action("stop-compare", "Cancel", false)
-                            .on_click(cx.listener(move |s, _, _, cx| s.plan_duplicates(level, cx))),
+                        action("stop-compare", "Cancel", false).on_activate(
+                            cx.listener(move |s, _, _, cx| s.plan_duplicates(level, cx)),
+                        ),
                     )
             }
             Phase::Done { groups, display } => {

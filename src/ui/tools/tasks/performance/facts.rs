@@ -217,17 +217,16 @@ impl Browser {
                                 .child(icon(vol.glyph(), 15., vol.icon_color()))
                                 .child(div().min_w_0().flex_1().truncate().child(text))
                                 .child(small(vol.fs.clone()))
-                                .child(glyph(("usage", i), "pulse", "Open Disk usage").on_click(
+                                .child(glyph(("usage", i), "pulse", "Open Disk usage").on_activate(
                                     cx.listener(move |s, _, w, cx| {
                                         s.open_tool(Usage, Side::Tab, Some(path.clone()), w, cx)
                                     }),
                                 ))
                                 .child(
-                                    glyph(("mount", i), "folder-open", "Show in Files").on_click(
-                                        cx.listener(move |s, _, w, cx| {
+                                    glyph(("mount", i), "folder-open", "Show in Files")
+                                        .on_activate(cx.listener(move |s, _, w, cx| {
                                             s.reveal_path(dir.clone(), true, w, cx)
-                                        }),
-                                    ),
+                                        })),
                                 ),
                         )
                         .child(small(vol.capacity()))
@@ -302,7 +301,7 @@ impl Browser {
                     .when(metric.is_some(), |d| {
                         d.child(
                             glyph("all-facts", "arrow-left", "All system details")
-                                .on_click(cx.listener(|s, _, _, cx| s.metric_details(None, cx))),
+                                .on_activate(cx.listener(|s, _, _, cx| s.metric_details(None, cx))),
                         )
                     })
                     .child(
@@ -312,13 +311,15 @@ impl Browser {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(glyph("facts-close", "x", "Close details    Esc").on_click(
-                        cx.listener(|s, _, _, cx| {
-                            s.tools.tasks.specs = false;
-                            s.tools.tasks.metric = None;
-                            cx.notify()
-                        }),
-                    )),
+                    .child(
+                        glyph("facts-close", "x", "Close details    Esc").on_activate(cx.listener(
+                            |s, _, _, cx| {
+                                s.tools.tasks.specs = false;
+                                s.tools.tasks.metric = None;
+                                cx.notify()
+                            },
+                        )),
+                    ),
             );
         }
         let handle = &v.facts;

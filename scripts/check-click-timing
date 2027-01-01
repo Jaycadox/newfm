@@ -1,0 +1,55 @@
+# Exercise real down and up events separately. A conventional click helper
+# can't catch double activation, click-through or selection while held.
+export XDG_CONFIG_HOME="$tmp/timing-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Timing/Child" "$HOME/Dest"
+touch "$HOME/Timing/Child/selected.txt" "$HOME/Dest/here" "$HOME/Timing/First" "$HOME/Timing/Second"
+timing_settings="$XDG_CONFIG_HOME/newfm/settings.json"
+printf '{"bookmarks":["%s/Dest"],"setup_dismissed":true,"sort":"Name","reverse":false,"single_click_folders":true}' "$HOME" >"$timing_settings"
+timing_press() { move_cursor "$1" "$2"; echo "$1 $2 1" >&3; sleep .22; }
+timing_release() { echo "$1 $2 0" >&3; sleep .28; }
+timing_selected() {
+    wtype -k Shift_L -s 80 -M ctrl -M shift -k c -m shift -m ctrl -s 120
+    wl-paste -n | sort
+}
+timing_setting() {
+    wtype -k Shift_L -s 90 -M ctrl -k comma -m ctrl -s 200 -d 12 "$1" -s 240
+}
+"$app" "$HOME/Timing" >"$tmp/timing.log" 2>&1 &
+pid=$!
+sleep 1
+timing_setting 'click on'
+grim timing-up.png
+timing_press 858 445
+test "$(grep -c '"click_on_down": true' "$timing_settings")" = 0
+timing_release 470 446
+test "$(grep -c '"click_on_down": true' "$timing_settings")" = 0
+timing_press 858 445
+test "$(grep -c '"click_on_down": true' "$timing_settings")" = 0
+timing_release 858 445
+grep -q '"click_on_down": true' "$timing_settings"
+grim timing-down.png
+# Changing to release timing can't make the same gesture fire twice.
+timing_press 710 445
+grep -q '"click_on_down": false' "$timing_settings"
+timing_release 710 445
+grep -q '"click_on_down": false' "$timing_settings"
+click_at 858 445
+wtype -k Shift_L -s 100 -k Escape -s 280
+timing_setting 'show hidden files'
+timing_press 610 446
+grep -q '"hidden": false' "$timing_settings"
+timing_release 610 446
+grep -q '"hidden": false' "$timing_settings"
+wtype -k Shift_L -s 100 -k Escape -s 280
+click_at 264 106
+test "$(timing_selected)" = "$HOME/Timing/First"
+# Pressing a bookmark grip cannot follow the link or change file selection.
+timing_press 17 383
+timing_release 17 383
+test "$(timing_selected)" = "$HOME/Timing/First"
+timing_press 68 383
+test "$(timing_selected)" = "$HOME/Dest/here"
+timing_release 68 383
+wtype -k Shift_L -s 100 -k Escape -s 380
+grim timing-back.png
+finish_sample

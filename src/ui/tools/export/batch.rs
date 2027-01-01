@@ -105,7 +105,7 @@ impl Browser {
             ("export-number", "Number copies", Conflict::Number),
             ("export-skip", "Skip", Conflict::Skip),
         ] {
-            controls = controls.child(action(id, name, review.conflict == conflict).on_click(
+            controls = controls.child(action(id, name, review.conflict == conflict).on_activate(
                 cx.listener(move |s, _, _, cx| {
                     s.tools.export.batch.conflict = conflict;
                     s.export_plan(cx);
@@ -151,7 +151,7 @@ impl Browser {
             ),
         ] {
             if show {
-                summary = summary.child(glyph(id, icon, tip).on_click(cx.listener(
+                summary = summary.child(glyph(id, icon, tip).on_activate(cx.listener(
                     move |s, _, _, cx| {
                         s.tools.export.batch.page = next;
                         cx.notify()

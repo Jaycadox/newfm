@@ -34,6 +34,7 @@ impl AssetSource for Icons {
             "icons/eject.svg" => include_bytes!("../assets/mdi/eject.svg"),
             "icons/minus.svg" => include_bytes!("../assets/mdi/minus.svg"),
             "icons/eye-off.svg" => include_bytes!("../assets/mdi/eye-off.svg"),
+            "icons/mouse.svg" => include_bytes!("../assets/mouse.svg"),
             "icons/drag.svg" => include_bytes!("../assets/mdi/drag.svg"),
             "icons/arrow-up.svg" => include_bytes!("../assets/mdi/arrow-up.svg"),
             "icons/arrow-down.svg" => include_bytes!("../assets/mdi/arrow-down.svg"),

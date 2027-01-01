@@ -550,10 +550,7 @@ impl Browser {
                     .child(
                         button("arc-close")
                             .child(icon("x", 14., p.soft))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                            ),
+                            .on_activate(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                     ),
             );
         let mut action = "Extract";
@@ -577,27 +574,23 @@ impl Browser {
                         .children(archives::FORMATS.map(|fmt| {
                             segment(fmt.suffix(), fmt.suffix())
                                 .when(fmt == f, |d| d.bg(self.tint()))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, _, cx| {
-                                        if let Some(a) = s.archives.panel.as_mut() {
-                                            if !matches!(fmt, Format::Zip | Format::Seven)
-                                                && !a.key.read(cx).value().is_empty()
-                                            {
-                                                a.error =
-                                                    "Clear the password to change format".into();
-                                            } else {
-                                                a.format = fmt;
-                                                if fmt != Format::Zip && a.options.effort == 0 {
-                                                    a.options.effort = 2;
-                                                }
-                                                a.error.clear();
-                                                s.estimate_archive(cx);
+                                .on_activate(cx.listener(move |s, _, _, cx| {
+                                    if let Some(a) = s.archives.panel.as_mut() {
+                                        if !matches!(fmt, Format::Zip | Format::Seven)
+                                            && !a.key.read(cx).value().is_empty()
+                                        {
+                                            a.error = "Clear the password to change format".into();
+                                        } else {
+                                            a.format = fmt;
+                                            if fmt != Format::Zip && a.options.effort == 0 {
+                                                a.options.effort = 2;
                                             }
-                                            cx.notify()
+                                            a.error.clear();
+                                            s.estimate_archive(cx);
                                         }
-                                    }),
-                                )
+                                        cx.notify()
+                                    }
+                                }))
                         })),
                 );
         }
@@ -641,8 +634,7 @@ impl Browser {
                 ),
             ] {
                 if let Some(path) = path {
-                    nav = nav.child(button(id).child(icon(glyph, 15., p.soft)).on_mouse_down(
-                        MouseButton::Left,
+                    nav = nav.child(button(id).child(icon(glyph, 15., p.soft)).on_activate(
                         cx.listener(move |s, _, _, cx| s.archive_dir(path.clone(), cx)),
                     ))
                 }
@@ -696,7 +688,7 @@ impl Browser {
                             item = item
                                 .cursor_pointer()
                                 .hover(|d| d.bg(rgb(p.hover)))
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                .on_activate(move |_, _, cx| {
                                     let _ =
                                         view.update(cx, |s, cx| s.archive_dir(path.clone(), cx));
                                 });
@@ -756,14 +748,11 @@ impl Browser {
                                 gpui::component::tooltip::Tooltip::new("Change destination")
                                     .build(w, cx)
                             })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, _, cx| {
-                                    if let Some(a) = &s.archives.panel {
-                                        s.archive_dir(a.dest.clone(), cx)
-                                    }
-                                }),
-                            ),
+                            .on_activate(cx.listener(|s, _, _, cx| {
+                                if let Some(a) = &s.archives.panel {
+                                    s.archive_dir(a.dest.clone(), cx)
+                                }
+                            })),
                     )
                 })
                 .when(a.ready(), |d| {
@@ -773,10 +762,7 @@ impl Browser {
                             .px_3()
                             .bg(self.tint())
                             .child(action)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.archive_submit(w, cx)),
-                            ),
+                            .on_activate(cx.listener(|s, _, w, cx| s.archive_submit(w, cx))),
                     )
                 }),
         );
@@ -908,15 +894,12 @@ impl Browser {
                 .children(items.into_iter().map(|(label, value)| {
                     segment((name, value), label)
                         .when(selected == value, |d| d.bg(self.tint()))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
-                                if let Some(a) = s.archives.panel.as_mut() {
-                                    set(&mut a.options, value);
-                                    s.estimate_archive(cx)
-                                }
-                            }),
-                        )
+                        .on_activate(cx.listener(move |s, _, _, cx| {
+                            if let Some(a) = s.archives.panel.as_mut() {
+                                set(&mut a.options, value);
+                                s.estimate_archive(cx)
+                            }
+                        }))
                 }))
         };
         if f != Format::Tar {
@@ -1013,18 +996,15 @@ impl Browser {
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
-                                if let Some(a) = s.archives.panel.as_mut() {
-                                    *field(&mut a.options) = !on;
-                                    if a.options.hidden != o.hidden || a.options.clean != o.clean {
-                                        s.estimate_archive(cx)
-                                    }
-                                    cx.notify()
+                        .on_activate(cx.listener(move |s, _, _, cx| {
+                            if let Some(a) = s.archives.panel.as_mut() {
+                                *field(&mut a.options) = !on;
+                                if a.options.hidden != o.hidden || a.options.clean != o.clean {
+                                    s.estimate_archive(cx)
                                 }
-                            }),
-                        ),
+                                cx.notify()
+                            }
+                        })),
                 );
             }
             controls = controls.child(line);
@@ -1075,15 +1055,12 @@ impl Browser {
                 } else {
                     format!("{}  →  ≈ {}{}", bytes(e.input), bytes(e.output), saved)
                 }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        if let Some(a) = &mut s.archives.panel {
-                            a.contents = !a.contents;
-                            cx.notify()
-                        }
-                    }),
-                );
+                .on_activate(cx.listener(|s, _, _, cx| {
+                    if let Some(a) = &mut s.archives.panel {
+                        a.contents = !a.contents;
+                        cx.notify()
+                    }
+                }));
             controls = controls.child(info);
             if a.contents {
                 let root = if o.wrap {

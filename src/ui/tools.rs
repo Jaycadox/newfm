@@ -762,11 +762,11 @@ fn command_review(
         .child(div().flex_1().min_w_0().child(title))
         .child(
             action("cancel-plan", "Cancel", false)
-                .on_click(cx.listener(move |s, _, _, cx| cancel(s, cx))),
+                .on_activate(cx.listener(move |s, _, _, cx| cancel(s, cx))),
         )
         .child(
             primary_button("apply-plan", "Continue", true)
-                .on_click(cx.listener(move |s, _, w, cx| run(s, w, cx))),
+                .on_release(cx.listener(move |s, _, w, cx| run(s, w, cx))),
         )
 }
 fn pill(
@@ -775,7 +775,7 @@ fn pill(
     cx: &Context<Browser>,
     f: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
 ) -> Stateful<Div> {
-    action(id, text, false).on_click(cx.listener(move |s, _, w, cx| f(s, w, cx)))
+    action(id, text, false).on_activate(cx.listener(move |s, _, w, cx| f(s, w, cx)))
 }
 fn info_pair(title: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
     row()
@@ -798,7 +798,7 @@ fn copyable(
         .cursor_pointer()
         .hover(|d| d.bg(rgb(palette().hover)))
         .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-        .on_click(cx.listener(move |_, _, _, cx| {
+        .on_activate(cx.listener(move |_, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.clone()))
         }))
 }

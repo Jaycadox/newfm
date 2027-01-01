@@ -48,12 +48,12 @@ impl Browser {
                     .tooltip(|w, cx| {
                         gpui::component::tooltip::Tooltip::new("Copy process ID").build(w, cx)
                     })
-                    .on_click(move |_, _, cx| {
+                    .on_activate(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(id.pid.to_string()))
                     }),
             )
             .child(
-                glyph("process-close", "x", "Close details    Esc").on_click(cx.listener(
+                glyph("process-close", "x", "Close details    Esc").on_activate(cx.listener(
                     |s, _, _, cx| {
                         let v = &mut s.tools.tasks;
                         v.selected = None;
@@ -85,7 +85,7 @@ impl Browser {
                         .px_1()
                         .when(destructive, |d| d.text_color(rgb(tone)))
                         .when(matches!(a, Control::End), |d| d.bg(rgb(tone).opacity(0.14)))
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_activate(cx.listener(move |s, _, _, cx| {
                             let v = &mut s.tools.tasks;
                             if v.selected == Some(id) {
                                 v.review = Some(Review::Signal(id, name.clone(), a));
@@ -121,7 +121,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("Open in Service manager")
                             .build(w, cx)
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    .on_activate(cx.listener(move |s, _, w, cx| {
                         s.open_service(unit.manager, unit.name.to_string(), w, cx)
                     })),
             )
@@ -168,7 +168,7 @@ impl Browser {
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(palette().hover)))
                     .child(icon("chevron-right", 14., palette().soft))
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    .on_activate(cx.listener(move |s, _, w, cx| {
                         s.open_process(owner.pid, w, cx);
                         s.tools.tasks.wanted = Some((owner.pid, Some(owner.start)));
                     })),
@@ -219,7 +219,7 @@ impl Browser {
                             .tooltip(move |w, cx| {
                                 gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(w, cx)
                             })
-                            .on_click(move |_, _, cx| {
+                            .on_activate(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                             }),
                     );
@@ -231,14 +231,14 @@ impl Browser {
                             "package-variant-closed",
                             "Show owning package",
                         )
-                        .on_click(
+                        .on_activate(
                             cx.listener(move |s, _, w, cx| s.package_owner(bin.clone(), w, cx)),
                         ),
                     );
                 }
                 let name = if dir { "task-folder" } else { "task-bin" };
                 details = details.child(line.child(
-                    glyph(name, "folder-open", "Show in Files").on_click(
+                    glyph(name, "folder-open", "Show in Files").on_activate(
                         cx.listener(move |s, _, w, cx| s.reveal_path(reveal.clone(), dir, w, cx)),
                     ),
                 ));

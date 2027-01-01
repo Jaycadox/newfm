@@ -922,13 +922,10 @@ impl Browser {
                     button(("tile-close", k * 100000 + j))
                         .size(dp(20.))
                         .child(icon("x", 13., palette().soft))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                s.layout_close(tab, w, cx)
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.layout_close(tab, w, cx)
+                        })),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1007,12 +1004,9 @@ impl Browser {
                     bar = bar.child(
                         button(("tile-add-shell", k))
                             .child(icon("plus", 16., palette().text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, w, cx| {
-                                    s.layout_shell(item, Side::Tab, w, cx)
-                                }),
-                            ),
+                            .on_activate(cx.listener(move |s, _, w, cx| {
+                                s.layout_shell(item, Side::Tab, w, cx)
+                            })),
                     );
                 }
             }
@@ -1031,13 +1025,10 @@ impl Browser {
                                     gpui::component::tooltip::Tooltip::new("Convert file…")
                                         .build(w, cx)
                                 })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, w, cx| {
-                                        cx.stop_propagation();
-                                        s.convert_files(vec![path.clone()], w, cx)
-                                    }),
-                                ),
+                                .on_activate(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.convert_files(vec![path.clone()], w, cx)
+                                })),
                         );
                     }
                     if edit {
@@ -1050,10 +1041,7 @@ impl Browser {
                                     gpui::component::tooltip::Tooltip::new("Edit text    Ctrl+E")
                                         .build(w, cx)
                                 })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, w, cx| s.start_code(w, cx)),
-                                )
+                                .on_activate(cx.listener(|s, _, w, cx| s.start_code(w, cx)))
                         });
                     }
                 }
@@ -1069,21 +1057,18 @@ impl Browser {
                                 })
                                 .child(icon("pin", 15., palette().text))
                                 .when(self.pinned.is_some(), |d| d.bg(self.tint()))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, _, cx| {
-                                        if s.code.is_some() {
-                                            return;
-                                        }
-                                        if s.pinned.take().is_none() {
-                                            s.pinned =
-                                                s.tools.inspect.take().map(|(_, e)| e).or_else(
-                                                    || s.source_tab().previewed(&s.peek).cloned(),
-                                                )
-                                        }
-                                        cx.notify()
-                                    }),
-                                ),
+                                .on_activate(cx.listener(|s, _, _, cx| {
+                                    if s.code.is_some() {
+                                        return;
+                                    }
+                                    if s.pinned.take().is_none() {
+                                        s.pinned =
+                                            s.tools.inspect.take().map(|(_, e)| e).or_else(|| {
+                                                s.source_tab().previewed(&s.peek).cloned()
+                                            })
+                                    }
+                                    cx.notify()
+                                })),
                         )
                         .child(
                             button("tile-full")
@@ -1102,10 +1087,7 @@ impl Browser {
                                     16.,
                                     palette().text,
                                 ))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, w, cx| s.toggle_full(w, cx)),
-                                ),
+                                .on_activate(cx.listener(|s, _, w, cx| s.toggle_full(w, cx))),
                         );
                 }
             }
@@ -1206,13 +1188,10 @@ impl Browser {
                 })
                 .build(w, cx)
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, w, cx| {
-                    cx.stop_propagation();
-                    s.set_folded(item, fold, w, cx);
-                }),
-            )
+            .on_activate(cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                s.set_folded(item, fold, w, cx);
+            }))
     }
     fn rail(&self, g: &Group, k: usize, w: &Window, cx: &Context<Self>) -> Div {
         let side = g.side.unwrap();
@@ -1260,14 +1239,11 @@ impl Browser {
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.workspace.places_folded = false;
-                            s.layout_select(tab, w, cx)
-                        }),
-                    ),
+                    .on_activate(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.workspace.places_folded = false;
+                        s.layout_select(tab, w, cx)
+                    })),
             );
         }
         rail
@@ -1350,14 +1326,11 @@ impl Browser {
                 gpui::component::tooltip::Tooltip::new("Panel layout · drag a tab to dock")
                     .build(w, cx)
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                    cx.stop_propagation();
-                    s.workspace.popup(item, e.position, w);
-                    cx.notify()
-                }),
-            )
+            .on_activate(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                s.workspace.popup(item, e.position(), w);
+                cx.notify()
+            }))
     }
     fn drag_target(
         &self,
@@ -1712,63 +1685,59 @@ impl Browser {
                     .hover(|d| d.bg(rgb(self.accent())))
                     .child(icon(glyph, 15., palette().text))
                     .child(div().flex_1().truncate().child(title))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.workspace.menu = None;
-                            if let Files(i) = item {
-                                s.active = i
+                    .on_activate(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.workspace.menu = None;
+                        if let Files(i) = item {
+                            s.active = i
+                        }
+                        if !s.workspace.custom() && matches!(action, Action::Close) {
+                            match item {
+                                Files(_) => s.run(Close, w, cx),
+                                _ => s.layout_close(item, w, cx),
                             }
-                            if !s.workspace.custom() && matches!(action, Action::Close) {
-                                match item {
-                                    Files(_) => s.run(Close, w, cx),
-                                    _ => s.layout_close(item, w, cx),
-                                }
-                                return;
+                            return;
+                        }
+                        s.customize(w);
+                        match action {
+                            Action::ShowPlaces => s.toggle_places(w, cx),
+                            Action::AddFile(side) => {
+                                s.layout_file(item, s.tab().path.clone(), side, cx);
+                                s.focus.focus(w, cx)
                             }
-                            s.customize(w);
-                            match action {
-                                Action::ShowPlaces => s.toggle_places(w, cx),
-                                Action::AddFile(side) => {
-                                    s.layout_file(item, s.tab().path.clone(), side, cx);
-                                    s.focus.focus(w, cx)
-                                }
-                                Action::AddShell(side) => s.layout_shell(item, side, w, cx),
-                                Action::Close => s.layout_close(item, w, cx),
-                                Action::Float => s.detach_tile(item, cx),
-                                Action::Send(dest) => {
-                                    if let Some(target) =
-                                        s.workspace.roots.get(&dest).map(Node::first)
-                                    {
-                                        s.workspace.discard(|i| i != item, cx);
-                                        s.workspace.add(target, item, Side::Tab);
-                                        s.focus_in_window(dest, item, cx);
-                                    }
-                                }
-                                Action::Return => {
-                                    s.return_surface(id, cx);
-                                    w.remove_window()
-                                }
-                                Action::Reset => s.reset_layout(w, cx),
-                                Action::Inspector | Action::Follow => {
-                                    if matches!(action, Action::Follow) {
-                                        s.workspace.follow = match item {
-                                            Files(i) if s.workspace.follow != Some(i) => Some(i),
-                                            _ => None,
-                                        }
-                                    }
-                                    if s.code.is_some() {
-                                        return;
-                                    }
-                                    s.pinned = None;
-                                    s.inspector_dir = Some(s.source_tab().path.clone());
-                                    s.workspace.select(Preview);
+                            Action::AddShell(side) => s.layout_shell(item, side, w, cx),
+                            Action::Close => s.layout_close(item, w, cx),
+                            Action::Float => s.detach_tile(item, cx),
+                            Action::Send(dest) => {
+                                if let Some(target) = s.workspace.roots.get(&dest).map(Node::first)
+                                {
+                                    s.workspace.discard(|i| i != item, cx);
+                                    s.workspace.add(target, item, Side::Tab);
+                                    s.focus_in_window(dest, item, cx);
                                 }
                             }
-                            cx.notify()
-                        }),
-                    ),
+                            Action::Return => {
+                                s.return_surface(id, cx);
+                                w.remove_window()
+                            }
+                            Action::Reset => s.reset_layout(w, cx),
+                            Action::Inspector | Action::Follow => {
+                                if matches!(action, Action::Follow) {
+                                    s.workspace.follow = match item {
+                                        Files(i) if s.workspace.follow != Some(i) => Some(i),
+                                        _ => None,
+                                    }
+                                }
+                                if s.code.is_some() {
+                                    return;
+                                }
+                                s.pinned = None;
+                                s.inspector_dir = Some(s.source_tab().path.clone());
+                                s.workspace.select(Preview);
+                            }
+                        }
+                        cx.notify()
+                    })),
             )
         }
         root.child(
@@ -1818,17 +1787,14 @@ impl Browser {
         let choices = [Side::Left, Side::Right, Side::Top, Side::Bottom, Side::Tab].map(|side| {
             segment((side.name(), preview as usize), side.name())
                 .when(side == selected, |d| d.bg(self.tint()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| {
-                        if preview {
-                            s.settings.preview_side = side
-                        } else {
-                            s.settings.terminal_side = side
-                        }
-                        s.persist(cx)
-                    }),
-                )
+                .on_activate(cx.listener(move |s, _, _, cx| {
+                    if preview {
+                        s.settings.preview_side = side
+                    } else {
+                        s.settings.terminal_side = side
+                    }
+                    s.persist(cx)
+                }))
         });
         groups.line(
             Some(if preview { "eye" } else { "terminal" }),

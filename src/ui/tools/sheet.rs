@@ -190,7 +190,7 @@ impl Browser {
             if running { "minus" } else { "x" },
             if running { "Minimize" } else { "Close    Esc" },
         )
-        .on_click(cx.listener(|s, _, w, cx| s.end_sheet(w, cx)))
+        .on_activate(cx.listener(|s, _, w, cx| s.end_sheet(w, cx)))
     }
     pub(in crate::ui) fn minimized_job(&self, cx: &Context<Self>) -> Option<Div> {
         let k = self.tools.minimized?;
@@ -220,7 +220,7 @@ impl Browser {
                         .child(icon(k.icon(), 14., palette().soft))
                         .child(div().flex_1().truncate().child(title))
                         .child(small(format!("{:.0}%", percent * 100.)))
-                        .on_click(cx.listener(move |s, _, w, cx| s.start_sheet(k, w, cx))),
+                        .on_activate(cx.listener(move |s, _, w, cx| s.start_sheet(k, w, cx))),
                 )
                 .child(meter(percent, self.accent(), 3.))
                 .child(small(label)),

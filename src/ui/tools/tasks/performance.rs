@@ -201,7 +201,7 @@ impl Browser {
                 .cursor_pointer()
                 .px_1()
                 .hover(|d| d.bg(rgb(palette().hover)))
-                .on_click(cx.listener(move |s, _, w, cx| {
+                .on_activate(cx.listener(move |s, _, w, cx| {
                     s.task_page(View::Performance, w, cx);
                     if let Some(f) = target.clone() {
                         s.tools.tasks.metric = Some(f);

@@ -543,7 +543,7 @@ impl Browser {
         if !v.message.is_empty() && v.files.is_none() && v.drill.is_none() {
             room -= 34.;
             root = root.child(bar().child(small(v.message.clone()).flex_1()).child(
-                glyph("task-clear", "x", "Dismiss").on_click(cx.listener(|s, _, _, cx| {
+                glyph("task-clear", "x", "Dismiss").on_activate(cx.listener(|s, _, _, cx| {
                     s.tools.tasks.message.clear();
                     cx.notify()
                 })),

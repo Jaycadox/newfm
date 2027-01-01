@@ -483,7 +483,7 @@ impl Browser {
                                 ))
                                 .build(w, cx)
                             })
-                            .on_click(cx.listener(|s, _, w, cx| s.choose_input(Media, w, cx)))
+                            .on_activate(cx.listener(|s, _, w, cx| s.choose_input(Media, w, cx)))
                     })
                     .when_some(st.source.as_ref(), |d, im| {
                         d.child(small(format!("{}  ·  {}", im.info, bytes(im.size()))).truncate())
@@ -541,7 +541,7 @@ impl Browser {
                 .flex_1()
                 .justify_center()
                 .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(tip).build(w, cx))
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_activate(cx.listener(move |s, _, _, cx| {
                     let st = &mut s.tools.media;
                     if st.options.windows != installer {
                         st.reset_review();
@@ -560,10 +560,10 @@ impl Browser {
                 .bg(effects::active_tab()).px_2()
                 .child(form_toggle("media-offline","Allow local account",opt.offline)
                     .tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Offer an offline account during Windows setup. Availability depends on the Windows version.").build(w,cx))
-                    .on_click(cx.listener(|s,_,_,cx|{let st=&mut s.tools.media;st.reset_review();st.options.offline=!st.options.offline;cx.notify();})))
+                    .on_activate(cx.listener(|s,_,_,cx|{let st=&mut s.tools.media;st.reset_review();st.options.offline=!st.options.offline;cx.notify();})))
                 .child(form_toggle("media-tpm","Skip TPM check",opt.legacy_tpm)
                     .tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Skip the TPM eligibility check during setup. Unsupported PCs may miss Windows updates.").build(w,cx))
-                    .on_click(cx.listener(|s,_,_,cx|{let st=&mut s.tools.media;st.reset_review();st.options.legacy_tpm=!st.options.legacy_tpm;cx.notify();})))
+                    .on_activate(cx.listener(|s,_,_,cx|{let st=&mut s.tools.media;st.reset_review();st.options.legacy_tpm=!st.options.legacy_tpm;cx.notify();})))
                 .child(div().flex_1())
                 .child(small(if opt.legacy_tpm {"Updates may be limited"} else {"Bootable USB · UEFI"}).truncate()
                     .when(opt.legacy_tpm,|d|d.text_color(rgb(0xd99d53)))));
@@ -647,7 +647,9 @@ impl Browser {
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(description.clone()).build(w, cx)
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| s.media_select(drive.clone(), w, cx))),
+                    .on_activate(
+                        cx.listener(move |s, _, w, cx| s.media_select(drive.clone(), w, cx)),
+                    ),
             );
         }
         body
@@ -671,18 +673,16 @@ impl Browser {
                         }),
                 )
                 .when_some(st.output.clone(), |d, path| {
-                    d.child(
-                        action("media-reveal", "Show in folder", false).on_click(cx.listener(
-                            move |s, _, w, cx| {
-                                s.end_sheet(w, cx);
-                                s.reveal_path(path.clone(), false, w, cx)
-                            },
-                        )),
-                    )
+                    d.child(action("media-reveal", "Show in folder", false).on_activate(
+                        cx.listener(move |s, _, w, cx| {
+                            s.end_sheet(w, cx);
+                            s.reveal_path(path.clone(), false, w, cx)
+                        }),
+                    ))
                 })
                 .child(
                     primary_button("media-finish", "Done", true)
-                        .on_click(cx.listener(|s, _, w, cx| s.end_sheet(w, cx))),
+                        .on_activate(cx.listener(|s, _, w, cx| s.end_sheet(w, cx))),
                 );
         }
         let pick = || {
@@ -714,7 +714,7 @@ impl Browser {
                     )))
                     .when(!d.optical, |d0| d0.child(small(bytes(d.size))))
                     .child(icon("chevron-down", 14., p.soft))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_activate(cx.listener(|s, _, _, cx| {
                         s.tools.media.choosing = !s.tools.media.choosing;
                         cx.notify()
                     })),
@@ -729,7 +729,7 @@ impl Browser {
                             "usb-flash-drive",
                             "Choose a removable drive",
                         )
-                        .on_click(cx.listener(|s, _, _, cx| {
+                        .on_activate(cx.listener(|s, _, _, cx| {
                             s.tools.media.choosing = !s.tools.media.choosing;
                             cx.notify()
                         })),
@@ -751,7 +751,7 @@ impl Browser {
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(path.clone()).build(w, cx)
                         })
-                        .on_click(pick()),
+                        .on_activate(pick()),
                 );
         } else {
             bottom = bottom.child(
@@ -765,7 +765,8 @@ impl Browser {
             );
         }
         if !st.to_file {
-            bottom = bottom.child(action("media-save", "Save image as…", false).on_click(pick()));
+            bottom =
+                bottom.child(action("media-save", "Save image as…", false).on_activate(pick()));
         }
         if st.to_file || st.drive.is_some() {
             bottom = bottom.child(
@@ -780,7 +781,7 @@ impl Browser {
                     st.ready(),
                 )
                 .when(st.ready(), |d| {
-                    d.on_click(cx.listener(|s, _, w, cx| s.media_review(w, cx)))
+                    d.on_activate(cx.listener(|s, _, w, cx| s.media_review(w, cx)))
                 }),
             );
         }
@@ -931,7 +932,7 @@ impl Browser {
                         valid,
                     )
                     .when(valid, |d| {
-                        d.on_click(cx.listener(|s, _, _, cx| s.media_write(cx)))
+                        d.on_release(cx.listener(|s, _, _, cx| s.media_write(cx)))
                     }),
                 )
         } else {

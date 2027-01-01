@@ -102,13 +102,10 @@ impl Browser {
                                 gpui::component::tooltip::Tooltip::new("Close tab    Ctrl+Shift+W")
                                     .build(w, cx)
                             })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, w, cx| {
-                                    cx.stop_propagation();
-                                    s.close_terminal(id, w, cx)
-                                }),
-                            ),
+                            .on_activate(cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.close_terminal(id, w, cx)
+                            })),
                     ),
             );
         }
@@ -123,10 +120,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("New terminal    Ctrl+Shift+T")
                             .build(w, cx)
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.add_terminal(false, w, cx)),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| s.add_terminal(false, w, cx))),
             )
             .child(
                 button("split-shell")
@@ -140,10 +134,7 @@ impl Browser {
                         })
                         .build(w, cx)
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.add_terminal(true, w, cx)),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| s.add_terminal(true, w, cx))),
             )
             .child(
                 button("hide-shell")
@@ -152,10 +143,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("Hide terminal    Ctrl+`")
                             .build(w, cx)
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.run(Dock, w, cx)),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| s.run(Dock, w, cx))),
             );
         let mut panes = row().relative().w_full().items_stretch();
         let boundary = f32::from(content_bounds(w).size.width) * dock.ratio.unwrap_or(0.5);
@@ -329,13 +317,10 @@ impl Browser {
                     .when(self.settings.program_terminal == mode, |d| {
                         d.bg(self.tint())
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.settings.program_terminal = mode;
-                            s.persist(cx);
-                        }),
-                    )
+                    .on_activate(cx.listener(move |s, _, _, cx| {
+                        s.settings.program_terminal = mode;
+                        s.persist(cx);
+                    }))
             }),
         )
     }
@@ -354,13 +339,10 @@ impl Browser {
             [(Ask, "Ask"), (Detach, "Detach"), (Terminate, "Terminate")].map(|(action, name)| {
                 segment(name, name)
                     .when(self.settings.close_program == action, |d| d.bg(self.tint()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.settings.close_program = action;
-                            s.persist(cx);
-                        }),
-                    )
+                    .on_activate(cx.listener(move |s, _, _, cx| {
+                        s.settings.close_program = action;
+                        s.persist(cx);
+                    }))
             }),
         )
     }
@@ -435,15 +417,12 @@ impl Browser {
                                 .id("remember-program")
                                 .cursor_pointer()
                                 .gap_2()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, _, cx| {
-                                        if let Some(p) = s.dock.prompt.as_mut() {
-                                            p.remember = !p.remember;
-                                        }
-                                        cx.notify()
-                                    }),
-                                )
+                                .on_activate(cx.listener(|s, _, _, cx| {
+                                    if let Some(p) = s.dock.prompt.as_mut() {
+                                        p.remember = !p.remember;
+                                    }
+                                    cx.notify()
+                                }))
                                 .child(
                                     row()
                                         .size(dp(15.))
@@ -474,13 +453,10 @@ impl Browser {
                                         .child(name)
                                         .when(action == Detach, |d| d.bg(rgb(self.accent())))
                                         .when(action == Terminate, |d| d.text_color(rgb(0xff9191)))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |s, _, w, cx| {
-                                                cx.stop_propagation();
-                                                s.answer_program(action, w, cx)
-                                            }),
-                                        )
+                                        .on_release(cx.listener(move |s, _, w, cx| {
+                                            cx.stop_propagation();
+                                            s.answer_program(action, w, cx)
+                                        }))
                                 }),
                             ),
                         ),

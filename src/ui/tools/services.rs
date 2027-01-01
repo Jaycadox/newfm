@@ -454,7 +454,7 @@ impl Browser {
                 (Filter::Enabled, "Enabled"),
             ] {
                 filters = filters.child(
-                    view_tab(("unit-filter", f as usize), name, "", v.filter == f).on_click(
+                    view_tab(("unit-filter", f as usize), name, "", v.filter == f).on_activate(
                         cx.listener(move |s, _, _, cx| {
                             s.tools.services.filter = f;
                             s.units_filter(cx)
@@ -485,7 +485,7 @@ impl Browser {
                 d.child(glyph("unit-unavailable", "alert", hint))
             })
             .child(
-                action("watch-units", "Live", v.live).on_click(cx.listener(|s, _, _, cx| {
+                action("watch-units", "Live", v.live).on_activate(cx.listener(|s, _, _, cx| {
                     let v = &mut s.tools.services;
                     v.live = !v.live;
                     v.timer.reset();
@@ -494,7 +494,7 @@ impl Browser {
             )
             .child(
                 glyph("unit-refresh", "refresh-cw", "Refresh services    F5")
-                    .on_click(cx.listener(|s, _, _, cx| s.units_refresh(cx))),
+                    .on_activate(cx.listener(|s, _, _, cx| s.units_refresh(cx))),
             );
         let mut root = col().child(top);
         if width < 545. {
@@ -577,7 +577,7 @@ impl Browser {
                 .when(!v.trail.is_empty(), |d| {
                     d.child(
                         glyph("unit-back", "arrow-left", "Back to previous service    Esc")
-                            .on_click(cx.listener(|s, _, w, cx| s.follow_unit(None, w, cx))),
+                            .on_activate(cx.listener(|s, _, w, cx| s.follow_unit(None, w, cx))),
                     )
                 })
                 .child(
@@ -589,7 +589,7 @@ impl Browser {
                 )
                 .child(small(unit.manager.name()))
                 .child(
-                    glyph("unit-close", "x", "Close details").on_click(cx.listener(
+                    glyph("unit-close", "x", "Close details").on_activate(cx.listener(
                         |s, _, _, cx| {
                             s.close_unit();
                             cx.notify()
@@ -644,7 +644,7 @@ impl Browser {
                     action(("unit-level", i), name.clone(), enabled)
                         .max_w_full()
                         .truncate()
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_activate(cx.listener(move |s, _, _, cx| {
                             s.unit_action(op, Some(level.clone()), cx)
                         })),
                 );
@@ -706,12 +706,12 @@ impl Browser {
             }));
         }
         let name = Key::from(unit);
-        links = links.child(action("unit-journal", "Logs", v.logs).on_click(cx.listener(
-            move |s, _, _, cx| {
+        links = links.child(
+            action("unit-journal", "Logs", v.logs).on_activate(cx.listener(move |s, _, _, cx| {
                 s.tools.services.logs = !s.tools.services.logs;
                 s.inspect_service(name.clone(), false, cx)
-            },
-        )));
+            })),
+        );
         body = body.child(links);
         if v.logs {
             let text = details.logs.clone();
@@ -719,11 +719,11 @@ impl Browser {
                 row()
                     .child(section("Recent log"))
                     .child(div().flex_1())
-                    .child(
-                        glyph("copy-journal", "copy", "Copy logs").on_click(move |_, _, cx| {
+                    .child(glyph("copy-journal", "copy", "Copy logs").on_activate(
+                        move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                        }),
-                    ),
+                        },
+                    )),
             );
             if details.logs.is_empty() {
                 body = body.child(small("No log entries available"))

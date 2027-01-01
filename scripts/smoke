@@ -600,6 +600,7 @@ source scripts/check-create
 source scripts/check-editor
 source scripts/check-terminals
 source scripts/check-clicks
+source scripts/check-click-timing
 source scripts/check-single-entry
 source scripts/check-hover-preview
 source scripts/check-pins

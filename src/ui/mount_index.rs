@@ -101,7 +101,7 @@ impl Browser {
                     .when(cmd == Control::Stop, |d| {
                         d.text_color(rgb(if palette().light { 0xac3e37 } else { 0xff9285 }))
                     })
-                    .on_click(cx.listener(move |s, _, _, cx| s.index_control(cmd, cx)))
+                    .on_activate(cx.listener(move |s, _, _, cx| s.index_control(cmd, cx)))
             };
             controls = match phase {
                 Phase::Stopped | Phase::Ready => controls

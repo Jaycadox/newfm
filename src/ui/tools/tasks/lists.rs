@@ -48,7 +48,7 @@ impl Browser {
                     .child(small(if entry.enabled { "Enabled" } else { "Disabled" }).w(dp(69.)))
                     .child(
                         glyph(("startup-location", i), "folder-open", "Show desktop entry")
-                            .on_click(cx.listener(move |s, _, w, cx| {
+                            .on_activate(cx.listener(move |s, _, w, cx| {
                                 s.reveal_path(path.clone(), false, w, cx)
                             })),
                     )

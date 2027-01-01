@@ -343,10 +343,7 @@ impl Browser {
             ))
             .child(small(settings.title()))
             .child(icon("chevron-right", 15., p.soft))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| s.run(Materials, w, cx)),
-            )
+            .on_activate(cx.listener(|s, _, w, cx| s.run(Materials, w, cx)))
     }
     fn layer_slider(&self, k: Layer, compact: bool, cx: &Context<Self>) -> Div {
         let p = palette();
@@ -406,12 +403,9 @@ impl Browser {
             button((id, k as usize))
                 .size(dp(23.))
                 .child(icon(glyph, 14., p.soft))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| {
-                        s.set_layer(k, (i16::from(v) + amount).clamp(0, 100) as u8, true, cx)
-                    }),
-                )
+                .on_activate(cx.listener(move |s, _, _, cx| {
+                    s.set_layer(k, (i16::from(v) + amount).clamp(0, 100) as u8, true, cx)
+                }))
         };
         row()
             .h(dp(36.))
@@ -464,13 +458,10 @@ impl Browser {
         .map(|(m, name)| {
             segment(("material-mode", m as usize), name)
                 .when(mode == m, |d| d.bg(self.tint()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| {
-                        s.settings.effects.mode = m;
-                        s.commit_effects(true, cx)
-                    }),
-                )
+                .on_activate(cx.listener(move |s, _, _, cx| {
+                    s.settings.effects.mode = m;
+                    s.commit_effects(true, cx)
+                }))
         });
         body = body.child(groups.line(
             Some("layers"),
@@ -531,13 +522,10 @@ impl Browser {
                     [(false, "Off"), (true, "Request blur")].map(|(v, label)| {
                         segment(("desktop-blur", v as usize), label)
                             .when(values.desktop_blur == v, |d| d.bg(self.tint()))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, _, cx| {
-                                    s.settings.effects.change().desktop_blur = v;
-                                    s.commit_effects(true, cx)
-                                }),
-                            )
+                            .on_activate(cx.listener(move |s, _, _, cx| {
+                                s.settings.effects.change().desktop_blur = v;
+                                s.commit_effects(true, cx)
+                            }))
                     }),
                 ))
                 .child(
@@ -567,13 +555,10 @@ impl Browser {
                             .map(|(i, name)| {
                                 segment(("menu-blur", i), name)
                                     .when(values.menu_blur == i as u8, |d| d.bg(self.tint()))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, _, _, cx| {
-                                            s.settings.effects.change().menu_blur = i as u8;
-                                            s.commit_effects(true, cx)
-                                        }),
-                                    )
+                                    .on_activate(cx.listener(move |s, _, _, cx| {
+                                        s.settings.effects.change().menu_blur = i as u8;
+                                        s.commit_effects(true, cx)
+                                    }))
                             }),
                     ),
                 )

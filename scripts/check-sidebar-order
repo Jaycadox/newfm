@@ -5,20 +5,21 @@ printf '{"bookmarks":["%s/Alpha","%s/Beta"]}' "$HOME" "$HOME" >"$XDG_CONFIG_HOME
 pid=$!
 sleep 1
 drag_side() {
-    move_cursor 82 "$1"
-    echo "82 $1 1" >&3; sleep .1
-    move_cursor 90 "$(($1+7))"
-    move_cursor "${3:-82}" "$2"
-    echo "${3:-82} $2 0" >&3; sleep .25
+    local grip=$3
+    move_cursor "$grip" "$1"
+    echo "$grip $1 1" >&3; sleep .1
+    move_cursor "$grip" "$(($1+7))"
+    move_cursor "${4:-82}" "$2"
+    echo "${4:-82} $2 0" >&3; sleep .25
 }
 grim side-before.png
-drag_side 143 220 500
+drag_side 143 220 178 500
 test ! -e "$HOME/Alpha/Documents"
-drag_side 143 53
-drag_side 383 413
-drag_side 447 50
+drag_side 143 53 178
+drag_side 383 413 17
+drag_side 447 50 155
 grim side-after.png
-drag_side 82 110
+drag_side 82 110 17
 grim side-drives.png
 python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PYTHON'
 import json,sys

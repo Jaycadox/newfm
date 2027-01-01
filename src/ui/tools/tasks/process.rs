@@ -242,7 +242,7 @@ impl Browser {
                         };
                         d.child(div().flex_1()).child(small(counts))
                     })
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_activate(cx.listener(move |s, _, _, cx| {
                         let v = &mut s.tools.tasks;
                         v.reverse = if v.sort == key {
                             !v.reverse
@@ -310,7 +310,7 @@ impl Browser {
                                     .justify_center()
                                     .rounded_sm()
                                     .hover(|d| d.bg(rgb(palette().line)))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                    .on_activate(cx.listener(move |s, _, _, cx| {
                                         cx.stop_propagation();
                                         s.click_process(id, grouped, true, cx)
                                     }))
@@ -432,7 +432,7 @@ impl Browser {
                     }
                 })
             }
-            d.on_click(cx.listener(move |s, _, _, cx| s.click_process(id, grouped, grouped, cx)))
+            d.on_activate(cx.listener(move |s, _, _, cx| s.click_process(id, grouped, grouped, cx)))
                 .into_any_element()
         }));
         root
@@ -467,7 +467,7 @@ impl Browser {
                 )
             })
             .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx))
-            .on_click(cx.listener(move |s, _, w, cx| {
+            .on_activate(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
                 if s.tools
                     .tasks

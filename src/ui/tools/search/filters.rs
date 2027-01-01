@@ -102,7 +102,7 @@ impl Browser {
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(value).build(w, cx)
                         })
-                        .on_click(cx.listener(move |s, _, w, cx| {
+                        .on_activate(cx.listener(move |s, _, w, cx| {
                             let text = toggle(&s.tools.pages[&k].text, value);
                             s.set_tool_input(k, text, w, cx);
                             s.query_index(k, cx);

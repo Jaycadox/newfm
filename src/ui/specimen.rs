@@ -256,12 +256,9 @@ impl Browser {
                     .h(dp(26.))
                     .text_size(dp(12.))
                     .when(weight == face.weight, |d| d.bg(self.tint()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.edit_face(role, cx, |f, _| f.weight = weight)
-                        }),
-                    )
+                    .on_activate(cx.listener(move |s, _, _, cx| {
+                        s.edit_face(role, cx, |f, _| f.weight = weight)
+                    }))
             }))
             .child(
                 button("italic")
@@ -270,12 +267,9 @@ impl Browser {
                     .italic()
                     .child("Italic")
                     .when(face.italic, |d| d.bg(self.tint()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.edit_face(role, cx, |f, _| f.italic = !f.italic)
-                        }),
-                    ),
+                    .on_activate(cx.listener(move |s, _, _, cx| {
+                        s.edit_face(role, cx, |f, _| f.italic = !f.italic)
+                    })),
             );
         type Toggle = fn(&mut typefaces::Typography) -> &mut bool;
         let toggles: [(&str, &str, Toggle); 4] = [
@@ -312,12 +306,9 @@ impl Browser {
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
-                                s.edit_face(role, cx, |f, _| *field(&mut f.typography) = !enabled)
-                            }),
-                        )
+                        .on_activate(cx.listener(move |s, _, _, cx| {
+                            s.edit_face(role, cx, |f, _| *field(&mut f.typography) = !enabled)
+                        }))
                 }));
         col()
             .px_2()
@@ -335,18 +326,15 @@ impl Browser {
                             .w(dp(56.))
                             .text_size(dp(12.))
                             .child(format!("{size} px"))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, _, cx| {
-                                    s.edit_face(role, cx, |_, n| {
-                                        *n = if role == InterfaceFont {
-                                            typefaces::UI_SIZE
-                                        } else {
-                                            typefaces::MONO_SIZE
-                                        }
-                                    })
-                                }),
-                            ),
+                            .on_activate(cx.listener(move |s, _, _, cx| {
+                                s.edit_face(role, cx, |_, n| {
+                                    *n = if role == InterfaceFont {
+                                        typefaces::UI_SIZE
+                                    } else {
+                                        typefaces::MONO_SIZE
+                                    }
+                                })
+                            })),
                     )
                     .child(
                         button("apply-face")
@@ -357,10 +345,7 @@ impl Browser {
                                 d.opacity(0.4).cursor_default()
                             })
                             .child("Apply")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.submit(w, cx)),
-                            ),
+                            .on_activate(cx.listener(|s, _, w, cx| s.submit(w, cx))),
                     ),
             )
             .child(styles)

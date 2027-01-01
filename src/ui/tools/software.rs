@@ -414,7 +414,7 @@ impl Browser {
                     updates == (mode == Mode::Updates),
                 )
                 .mt(dp(6.))
-                .on_click(cx.listener(move |s, _, w, cx| s.change_packages(mode, w, cx))),
+                .on_activate(cx.listener(move |s, _, w, cx| s.change_packages(mode, w, cx))),
             );
         }
         top = top.child(panel_input(&page.input).min_w(dp(126.)));
@@ -439,7 +439,7 @@ impl Browser {
                         14.,
                         palette().soft,
                     ))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_activate(cx.listener(|s, _, _, cx| {
                         s.tools.software.categories = !s.tools.software.categories;
                         cx.notify()
                     })),
@@ -462,7 +462,7 @@ impl Browser {
                         false,
                     )
                     .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(help).build(w, cx))
-                    .on_click(cx.listener(|s, _, _, cx| s.package_online(cx))),
+                    .on_activate(cx.listener(|s, _, _, cx| s.package_online(cx))),
                 );
             }
         }
@@ -472,7 +472,7 @@ impl Browser {
                 "refresh-cw",
                 "Refresh package list    F5",
             )
-            .on_click(cx.listener(|s, _, w, cx| {
+            .on_activate(cx.listener(|s, _, w, cx| {
                 s.package_key("f5", w, cx);
             })),
         );
@@ -494,13 +494,14 @@ impl Browser {
                     )
                     .child(
                         glyph("package-owner-show", "folder-open", "Reveal original file")
-                            .on_click(cx.listener(move |s, _, w, cx| {
+                            .on_activate(cx.listener(move |s, _, w, cx| {
                                 s.reveal_path(file.clone(), false, w, cx)
                             })),
                     )
                     .child(
-                        glyph("package-owner-close", "x", "Show all packages")
-                            .on_click(cx.listener(|s, _, _, cx| s.packages_load(false, false, cx))),
+                        glyph("package-owner-close", "x", "Show all packages").on_activate(
+                            cx.listener(|s, _, _, cx| s.packages_load(false, false, cx)),
+                        ),
                     ),
             );
         }
@@ -513,7 +514,7 @@ impl Browser {
                         section.name(),
                         v.section == section,
                     )
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_activate(cx.listener(move |s, _, _, cx| {
                         s.tools.software.section = section;
                         s.filter_packages(cx)
                     })),
@@ -719,7 +720,7 @@ impl Browser {
                         .text_right(),
                 )
             })
-            .on_click(cx.listener(move |s, _, _, cx| {
+            .on_activate(cx.listener(move |s, _, _, cx| {
                 let v = &s.tools.software;
                 if list.ptr_eq(&Arc::downgrade(&v.list))
                     && let Some(pos) = v.visible.iter().position(|&id| id == idx)
@@ -741,11 +742,15 @@ impl Browser {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name.clone()),
                 )
-                .child(glyph("copy-package", "copy", "Copy package name").on_click(
-                    move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())),
-                ))
                 .child(
-                    glyph("close-package", "x", "Close details").on_click(cx.listener(
+                    glyph("copy-package", "copy", "Copy package name").on_activate(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))
+                        },
+                    ),
+                )
+                .child(
+                    glyph("close-package", "x", "Close details").on_activate(cx.listener(
                         |s, _, _, cx| {
                             s.tools.software.reset_detail();
                             cx.notify()
@@ -782,7 +787,7 @@ impl Browser {
                     matches!(a, Action::Install | Action::Upgrade),
                 )
                 .when(a == Action::Remove, |d| d.text_color(rgb(0xf17b6e)))
-                .on_click(cx.listener(move |s, _, _, cx| s.package_action(a, cx))),
+                .on_activate(cx.listener(move |s, _, _, cx| s.package_action(a, cx))),
             )
         }
         detail = detail.child(actions);
@@ -804,7 +809,7 @@ impl Browser {
                     ))
                     .child(div().flex_1().truncate().child(app.name.to_string()))
                     .child(
-                        glyph("package-desktop", "folder-open", "Show desktop entry").on_click(
+                        glyph("package-desktop", "folder-open", "Show desktop entry").on_activate(
                             cx.listener(move |s, _, w, cx| {
                                 s.reveal_path(file.clone(), false, w, cx)
                             }),

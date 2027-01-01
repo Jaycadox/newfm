@@ -91,7 +91,7 @@ impl Browser {
             .h(dp(43.))
             .gap_1()
             .child(
-                glyph("verify-back", "chevron-left", "Cancel    Esc").on_click(cx.listener(
+                glyph("verify-back", "chevron-left", "Cancel    Esc").on_activate(cx.listener(
                     |s, _, w, cx| {
                         s.media_escape(w, cx);
                     },
@@ -100,7 +100,7 @@ impl Browser {
             .child(panel_input(field))
             .child(
                 action("verify-now", if clear { "Clear" } else { "Check" }, !clear)
-                    .on_click(cx.listener(|s, _, w, cx| s.finish_checksum(w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.finish_checksum(w, cx))),
             )
     }
     pub(super) fn checksum_button(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -141,7 +141,7 @@ impl Browser {
             .child(icon(symbol, 15., color))
             .child(small(title).text_color(rgb(color)))
             .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-            .on_click(cx.listener(|s, _, w, cx| {
+            .on_activate(cx.listener(|s, _, w, cx| {
                 let st = &mut s.tools.media;
                 if st.running.is_some() || st.review {
                     return;

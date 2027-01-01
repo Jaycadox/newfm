@@ -165,7 +165,7 @@ impl Browser {
         if v.connections_from.is_some() {
             d = d.child(
                 glyph("socket-return", "arrow-left", "Back to process    Esc")
-                    .on_click(cx.listener(|s, _, w, cx| s.connections_back(w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.connections_back(w, cx))),
             )
         }
         d = d.child(panel_input(&self.tools.pages[&Tasks].input));
@@ -179,7 +179,7 @@ impl Browser {
                 modes = modes.child(
                     glyph(("process-mode", m as usize), symbol, title)
                         .when(m == v.group, |d| d.bg(self.tint()))
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_activate(cx.listener(move |s, _, _, cx| {
                             if s.tools.tasks.group != m {
                                 s.tools.tasks.group = m;
                                 s.task_filter(cx)
@@ -197,7 +197,7 @@ impl Browser {
                         "Hide graphs"
                     },
                 )
-                .on_click(cx.listener(|s, _, _, cx| {
+                .on_activate(cx.listener(|s, _, _, cx| {
                     s.settings.task_graphs_hidden = !s.settings.task_graphs_hidden;
                     s.persist(cx)
                 })),
@@ -216,7 +216,7 @@ impl Browser {
                         },
                     )
                     .when(v.core_grid, |d| d.bg(self.tint()))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_activate(cx.listener(|s, _, _, cx| {
                         s.tools.tasks.core_grid = !s.tools.tasks.core_grid;
                         cx.notify()
                     })),
@@ -232,7 +232,7 @@ impl Browser {
                         },
                     )
                     .when(v.specs, |d| d.bg(self.tint()))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_activate(cx.listener(|s, _, _, cx| {
                         let v = &mut s.tools.tasks;
                         v.specs = !v.specs;
                         v.metric = None;
@@ -254,7 +254,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("Change sample interval")
                             .build(w, cx)
                     })
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_activate(cx.listener(move |s, _, _, cx| {
                         let v = &mut s.tools.tasks;
                         v.interval = match v.interval.max(min) {
                             500 => 1000,
@@ -278,7 +278,7 @@ impl Browser {
                     },
                 )
                 .when(v.pause, |d| d.bg(rgb(0xe2a251).opacity(0.22)))
-                .on_click(cx.listener(|s, _, _, cx| {
+                .on_activate(cx.listener(|s, _, _, cx| {
                     let v = &mut s.tools.tasks;
                     v.pause = !v.pause;
                     if !v.pause {
@@ -289,7 +289,7 @@ impl Browser {
             );
         }
         d = d.child(
-            glyph("task-refresh", "refresh-cw", "Sample now    F5").on_click(cx.listener(
+            glyph("task-refresh", "refresh-cw", "Sample now    F5").on_activate(cx.listener(
                 |s, _, _, cx| {
                     s.tools.tasks.request();
                     cx.notify()
@@ -299,7 +299,7 @@ impl Browser {
         if width >= 472. {
             d = d.child(
                 glyph("see-services", "server", "Service manager")
-                    .on_click(cx.listener(|s, _, w, cx| s.run(ServiceManager, w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.run(ServiceManager, w, cx))),
             )
         }
         d
@@ -329,7 +329,7 @@ impl Browser {
                 .tooltip(move |w, cx| {
                     gpui::component::tooltip::Tooltip::new(page.name()).build(w, cx)
                 })
-                .on_click(cx.listener(move |s, _, w, cx| {
+                .on_activate(cx.listener(move |s, _, w, cx| {
                     if page != s.tools.tasks.page
                         || s.tools.tasks.files.is_some()
                         || s.tools.tasks.drill.is_some()

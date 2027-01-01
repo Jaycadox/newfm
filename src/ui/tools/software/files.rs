@@ -517,7 +517,7 @@ impl Browser {
         };
         let top = bar()
             .child(
-                glyph("manifest-back", "arrow-left", "Back    Esc").on_click(cx.listener(
+                glyph("manifest-back", "arrow-left", "Back    Esc").on_activate(cx.listener(
                     |s, _, w, cx| {
                         s.manifest_back(w, cx);
                     },
@@ -534,13 +534,15 @@ impl Browser {
             .when(!v.standalone, |d| {
                 d.child(
                     glyph("refresh-manifest", "refresh-cw", "Refresh    F5")
-                        .on_click(cx.listener(|s, _, w, cx| s.open_manifest(w, cx))),
+                        .on_activate(cx.listener(|s, _, w, cx| s.open_manifest(w, cx))),
                 )
             });
-        let mut path = row().flex_1().min_w_0().overflow_hidden().gap_1().child(
-            glyph("manifest-root", "folder", "Root")
-                .on_click(cx.listener(|s, _, w, cx| s.manifest_folder("/".into(), None, w, cx))),
-        );
+        let mut path =
+            row().flex_1().min_w_0().overflow_hidden().gap_1().child(
+                glyph("manifest-root", "folder", "Root").on_activate(
+                    cx.listener(|s, _, w, cx| s.manifest_folder("/".into(), None, w, cx)),
+                ),
+            );
         let count = v.folder.matches('/').count() - 1;
         let limit = (((width - 200.) / 94.).max(1.) as usize).min(7);
         if count > limit {
@@ -565,7 +567,7 @@ impl Browser {
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(palette().hover)))
                         .child(div().min_w_0().truncate().child(text))
-                        .on_click(cx.listener(move |s, _, w, cx| {
+                        .on_activate(cx.listener(move |s, _, w, cx| {
                             s.manifest_folder(dest.clone(), None, w, cx)
                         })),
                 );
@@ -654,26 +656,26 @@ impl Browser {
                         "Preview    Ctrl+Space"
                     },
                 )
-                .on_click(cx.listener(move |s, _, w, cx| {
+                .on_activate(cx.listener(move |s, _, w, cx| {
                     cx.stop_propagation();
                     s.preview_manifest(i, w, cx);
                 })),
             )
             .child(
-                glyph(("manifest-copy", i), "copy", "Copy path").on_click(move |_, _, cx| {
+                glyph(("manifest-copy", i), "copy", "Copy path").on_activate(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                 }),
             )
             .child(
-                glyph(("manifest-show", i), "folder-open", "Show location").on_click(cx.listener(
-                    move |s, _, w, cx| {
+                glyph(("manifest-show", i), "folder-open", "Show location").on_activate(
+                    cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.reveal_path(target.clone(), false, w, cx)
-                    },
-                )),
+                    }),
+                ),
             )
-            .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
+            .on_activate(cx.listener(move |s, ev: &ClickEvent, w, cx| {
                 let Some(v) = s.tools.software.files.as_ref() else {
                     return;
                 };

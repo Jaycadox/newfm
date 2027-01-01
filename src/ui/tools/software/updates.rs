@@ -182,7 +182,7 @@ impl Browser {
         if v.sources.len() > 1 {
             tabs = tabs.child(
                 view_tab("pkg-everywhere", "All sources", "", v.all_sources)
-                    .on_click(cx.listener(|s, _, w, cx| s.choose_source(None, w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.choose_source(None, w, cx))),
             );
             for &source in &v.sources {
                 let group = v.list.group(source);
@@ -205,7 +205,9 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new(note.clone()).build(w, cx)
                         })
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| s.choose_source(Some(source), w, cx))),
+                    .on_activate(
+                        cx.listener(move |s, _, w, cx| s.choose_source(Some(source), w, cx)),
+                    ),
                 );
             }
         }
@@ -225,7 +227,7 @@ impl Browser {
                     format!("Update all · {}", v.source.name()),
                     true,
                 )
-                .on_click(cx.listener(|s, _, _, cx| s.package_action(Action::All, cx))),
+                .on_activate(cx.listener(|s, _, _, cx| s.package_action(Action::All, cx))),
             );
         }
         if width > 370. {

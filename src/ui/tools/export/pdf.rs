@@ -99,7 +99,7 @@ impl Browser {
         ] {
             bar = bar.child(
                 action(("convert-pages", kind as usize), title, v.pages == kind)
-                    .on_click(cx.listener(move |s, _, w, cx| s.choose_pages(kind, w, cx))),
+                    .on_activate(cx.listener(move |s, _, w, cx| s.choose_pages(kind, w, cx))),
             );
         }
         if v.pages != Pages::All {
@@ -128,14 +128,16 @@ impl Browser {
                     } else {
                         current.saturating_sub(1).max(1)
                     };
-                    bar = bar.child(glyph(("pdf-turn", forward as usize), name, tip).on_click(
-                        cx.listener(move |s, _, w, cx| {
-                            let input = &s.tools.pages[&Convert].fields[7];
-                            input.update(cx, |f, cx| f.set_value(i.to_string(), w, cx));
-                            s.export_frame(cx);
-                            cx.notify()
-                        }),
-                    ));
+                    bar = bar.child(
+                        glyph(("pdf-turn", forward as usize), name, tip).on_activate(cx.listener(
+                            move |s, _, w, cx| {
+                                let input = &s.tools.pages[&Convert].fields[7];
+                                input.update(cx, |f, cx| f.set_value(i.to_string(), w, cx));
+                                s.export_frame(cx);
+                                cx.notify()
+                            },
+                        )),
+                    );
                 }
             }
         }

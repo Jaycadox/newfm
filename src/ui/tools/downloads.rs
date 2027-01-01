@@ -248,7 +248,7 @@ impl Browser {
                                 .child(small(text).flex_1().truncate())
                                 .child(icon("chevron-right", 12., palette().soft)),
                         )
-                        .on_click(cx.listener(|s, _, w, cx| s.open_downloads(w, cx))),
+                        .on_activate(cx.listener(|s, _, w, cx| s.open_downloads(w, cx))),
                 ),
         )
     }
@@ -265,7 +265,7 @@ impl Browser {
                     .gap_2()
                     .when_some(job.percent, |d, pct| d.child(small(format!("{pct}%"))))
                     .child(icon("chevron-right", 14., palette().soft))
-                    .on_click(cx.listener(|s, _, w, cx| s.open_downloads(w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.open_downloads(w, cx))),
             ),
         )
     }
@@ -306,11 +306,11 @@ impl Browser {
                         )
                         .when_some(j.percent, |d, pct| d.child(small(format!("{pct}%"))))
                         .when(!j.active(), |d| {
-                            d.child(
-                                glyph(("clear-job", i), "x", "Dismiss").on_click(cx.listener(
-                                    move |s, _, _, cx| s.update_download(id.clone(), None, cx),
-                                )),
-                            )
+                            d.child(glyph(("clear-job", i), "x", "Dismiss").on_activate(
+                                cx.listener(move |s, _, _, cx| {
+                                    s.update_download(id.clone(), None, cx)
+                                }),
+                            ))
                         }),
                 )
                 .when(j.question.is_none(), |d| {
@@ -329,7 +329,7 @@ impl Browser {
                 let choose = |index: usize, label: String, answer, positive| {
                     let nonce = q.nonce.clone();
                     let id = j.id.clone();
-                    action(("job-reply", i * 64 + index), label, positive).on_click(cx.listener(
+                    action(("job-reply", i * 64 + index), label, positive).on_release(cx.listener(
                         move |s, _, _, cx| {
                             s.update_download(id.clone(), Some((nonce.clone(), answer)), cx)
                         },
@@ -379,7 +379,7 @@ impl Browser {
                     .child(div().flex_1().child("Downloads & activity"))
                     .child(
                         glyph("close-downloads", "x", "Close    Esc")
-                            .on_click(cx.listener(|s, _, w, cx| s.close_downloads(w, cx))),
+                            .on_activate(cx.listener(|s, _, w, cx| s.close_downloads(w, cx))),
                     ),
             )
             .when(!state.error.is_empty(), |d| {

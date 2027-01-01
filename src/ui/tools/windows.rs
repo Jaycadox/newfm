@@ -380,7 +380,7 @@ impl Browser {
         .into_iter()
         .enumerate()
         {
-            adapters = adapters.child(action(("win-gpu", i), label, p.gpu == mode).on_click(
+            adapters = adapters.child(action(("win-gpu", i), label, p.gpu == mode).on_activate(
                 cx.listener(move |s, _, _, cx| {
                     s.tools.wine.profile.gpu = mode;
                     cx.notify()
@@ -402,7 +402,7 @@ impl Browser {
             .into_iter()
             .enumerate()
             {
-                arch = arch.child(action(("win-arch", i), label, p.arch == mode).on_click(
+                arch = arch.child(action(("win-arch", i), label, p.arch == mode).on_activate(
                     cx.listener(move |s, _, _, cx| {
                         s.tools.wine.profile.arch = mode;
                         cx.notify()
@@ -436,12 +436,14 @@ impl Browser {
             .into_iter()
             .enumerate()
             {
-                store = store.child(action(("win-store", i), label, p.store == mode).on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        s.tools.wine.profile.store = mode;
-                        cx.notify()
-                    }),
-                ))
+                store = store.child(
+                    action(("win-store", i), label, p.store == mode).on_activate(cx.listener(
+                        move |s, _, _, cx| {
+                            s.tools.wine.profile.store = mode;
+                            cx.notify()
+                        },
+                    )),
+                )
             }
             panel = panel.child(store)
         }
@@ -450,7 +452,7 @@ impl Browser {
                 .gap_1()
                 .child(self.form_field(Windows, 4, "Start in"))
                 .child(
-                    glyph("wine-cwd", "folder-open", "Choose working folder").on_click(
+                    glyph("wine-cwd", "folder-open", "Choose working folder").on_activate(
                         cx.listener(|s, _, w, cx| s.pick_field(Pick::Folder(Windows, 4), w, cx)),
                     ),
                 ),

@@ -164,14 +164,11 @@ impl Browser {
             .when(self.settings.accent == i, |d| {
                 d.child(icon("check", 14., 0xffffff))
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, _, cx| {
-                    s.settings.accent = i;
-                    apply(&s.settings, cx);
-                    s.persist(cx)
-                }),
-            )
+            .on_activate(cx.listener(move |s, _, _, cx| {
+                s.settings.accent = i;
+                apply(&s.settings, cx);
+                s.persist(cx)
+            }))
     }
     pub(super) fn appearance(
         &self,
@@ -220,13 +217,10 @@ impl Browser {
                         15.,
                         p.soft,
                     ))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| {
-                            s.theme_gallery = !s.theme_gallery;
-                            cx.notify()
-                        }),
-                    ),
+                    .on_activate(cx.listener(|s, _, _, cx| {
+                        s.theme_gallery = !s.theme_gallery;
+                        cx.notify()
+                    })),
             );
             if expanded {
                 for pair in matches.chunks(if compact { 1 } else { 2 }) {
@@ -271,14 +265,11 @@ impl Browser {
                                 .child(sample)
                                 .child(div().flex_1().truncate().child(t.name))
                                 .when(active, |d| d.child(icon("check", 14., p.text)))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, _, cx| {
-                                        s.settings.ui_theme = t.name.into();
-                                        apply(&s.settings, cx);
-                                        s.persist(cx)
-                                    }),
-                                ),
+                                .on_activate(cx.listener(move |s, _, _, cx| {
+                                    s.settings.ui_theme = t.name.into();
+                                    apply(&s.settings, cx);
+                                    s.persist(cx)
+                                })),
                         );
                     }
                     body.add(line);
@@ -428,13 +419,12 @@ impl Browser {
                 }),
             );
         let step = |id, glyph, delta: i16| {
-            button(id).child(icon(glyph, 14., p.text)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, _, cx| {
+            button(id)
+                .child(icon(glyph, 14., p.text))
+                .on_activate(cx.listener(move |s, _, _, cx| {
                     s.set_ui_scale((s.settings.ui_scale as i16 + delta) as u16, cx);
                     s.persist(cx)
-                }),
-            )
+                }))
         };
         row()
             .h(dp(40.))
@@ -482,13 +472,10 @@ impl Browser {
                             .tooltip(|w, cx| {
                                 gpui::component::tooltip::Tooltip::new("Reset to 100%").build(w, cx)
                             })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, _, cx| {
-                                    s.set_ui_scale(100, cx);
-                                    s.persist(cx)
-                                }),
-                            ),
+                            .on_activate(cx.listener(|s, _, _, cx| {
+                                s.set_ui_scale(100, cx);
+                                s.persist(cx)
+                            })),
                     ),
             )
     }

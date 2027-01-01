@@ -195,7 +195,7 @@ impl Browser {
             bar()
                 .child(
                     glyph("files-back", "arrow-left", "Processes    Escape")
-                        .on_click(cx.listener(|s, _, w, cx| s.leave_open_files(w, cx))),
+                        .on_activate(cx.listener(|s, _, w, cx| s.leave_open_files(w, cx))),
                 )
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(if owners {
                     "In use"
@@ -260,7 +260,7 @@ impl Browser {
                             self.accent(),
                         ))
                     })
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_activate(cx.listener(move |s, _, _, cx| {
                         let v = &mut s.tools.tasks;
                         if let Some(f) = &mut v.files {
                             f.reverse = key == f.order && !f.reverse;
@@ -344,7 +344,7 @@ impl Browser {
                 )
                 .when(!entry.deleted, |d| {
                     d.child(
-                        glyph("open-location", "folder-open", "Show location").on_click(
+                        glyph("open-location", "folder-open", "Show location").on_activate(
                             cx.listener(move |s, _, w, cx| {
                                 cx.stop_propagation();
                                 s.reveal_path(path.clone(), dir, w, cx)
@@ -353,7 +353,7 @@ impl Browser {
                     )
                 })
                 .child(
-                    glyph("copy-open", "copy", "Copy path").on_click(move |_, _, cx| {
+                    glyph("copy-open", "copy", "Copy path").on_activate(move |_, _, cx| {
                         cx.stop_propagation();
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                     }),
@@ -365,7 +365,7 @@ impl Browser {
                     ))
                     .build(w, cx)
                 })
-                .on_click(cx.listener(move |s, _, w, cx| {
+                .on_activate(cx.listener(move |s, _, w, cx| {
                     if owners {
                         s.file_owner(owner, w, cx)
                     } else if let Some(f) = &mut s.tools.tasks.files {

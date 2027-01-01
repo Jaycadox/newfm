@@ -192,6 +192,7 @@ pub struct Settings {
     #[serde(alias = "single")]
     pub single_click_folders: bool,
     pub single_click_files: bool,
+    pub click_on_down: bool,
     pub archives_as_folders: bool,
     pub no_previews: bool,
     pub no_sidebar: bool,
@@ -779,6 +780,7 @@ impl Preset {
             Self::Advanced => Settings {
                 compact: true,
                 single_click_folders: true,
+                click_on_down: true,
                 combine_toolbar: true,
                 pin_mode: PinMode::Sticky,
                 folder_layout: FolderLayout::Auto,
@@ -828,6 +830,7 @@ impl Settings {
             && self.archives_as_folders == p.archives_as_folders
             && self.single_click_folders == p.single_click_folders
             && self.single_click_files == p.single_click_files
+            && self.click_on_down == p.click_on_down
             && self.no_sidebar == p.no_sidebar
             && self.combine_toolbar == p.combine_toolbar
             && self.split_below == p.split_below
@@ -849,6 +852,7 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
     let mut s = Settings::default();
     assert!(s.matches_preset(Preset::Default));
     assert_eq!(s.pin_mode, PinMode::Scroll);
+    assert!(!s.click_on_down);
     s.bookmarks.push("/work".into());
     s.views.push(("/work".into(), true));
     s.sort = Sort::Name;
@@ -875,6 +879,10 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
     assert_eq!(s.close_program, crate::terminal::CloseAction::Detach);
     let mut restored: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
     assert!(restored.matches_preset(Preset::Advanced));
+    assert!(restored.click_on_down);
+    restored.click_on_down = false;
+    assert!(!restored.matches_preset(Preset::Advanced));
+    restored.click_on_down = true;
     restored.compact = false;
     assert!(!restored.matches_preset(Preset::Advanced));
     restored.apply_preset(Preset::Default);
@@ -908,6 +916,7 @@ impl Default for Settings {
             single_click_folders: false,
             archives_as_folders: true,
             single_click_files: false,
+            click_on_down: false,
             no_previews: false,
             no_sidebar: false,
             large: false,
@@ -1097,6 +1106,7 @@ fn single_click_migrates_to_folders_only() {
         let mut settings: Settings =
             serde_json::from_value(serde_json::json!({"single": old})).unwrap();
         assert_eq!(settings.single_click(true), old);
+        assert!(!settings.click_on_down);
         assert!(!settings.single_click(false));
         for files in [false, true] {
             settings.single_click_files = files;

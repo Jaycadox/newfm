@@ -389,7 +389,7 @@ impl Browser {
                     )
                     .build(w, cx)
                 })
-                .on_click(cx.listener(|s, _, _, cx| s.metric_details(None, cx))),
+                .on_activate(cx.listener(|s, _, _, cx| s.metric_details(None, cx))),
         );
         if width > 810. {
             top = top.child(
@@ -429,7 +429,7 @@ impl Browser {
                         )
                         .build(w, cx)
                     })
-                    .on_click(cx.listener(|s, _, _, cx| s.meter_access(cx))),
+                    .on_activate(cx.listener(|s, _, _, cx| s.meter_access(cx))),
             );
         }
         top
@@ -476,7 +476,7 @@ impl Browser {
                         .cursor_pointer()
                         .when(active, |d| d.bg(self.tint()))
                         .hover(|d| d.bg(rgb(palette().hover)))
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_activate(cx.listener(move |s, _, _, cx| {
                             s.metric_details(Some(target.clone()), cx)
                         })),
                 );

@@ -89,8 +89,7 @@ fn control(b: WindowButton, w: &Window, cx: &Context<Browser>) -> Stateful<Div> 
         .hover(move |d| d.bg(rgb(if close { 0xbb4149 } else { palette().hover })))
         .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(name).build(w, cx))
         .child(icon(glyph, if close { 14. } else { 13. }, palette().text))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |s, _, w, cx| match b {
+        .on_activate(cx.listener(move |s, _, w, cx| match b {
             WindowButton::Minimize => w.minimize_window(),
             WindowButton::Maximize => w.zoom_window(),
             WindowButton::Close => {

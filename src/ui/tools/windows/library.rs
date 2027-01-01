@@ -410,7 +410,7 @@ impl Browser {
             (Group::Prefixes, "Prefixes"),
         ] {
             tabs = tabs.child(
-                view_tab(("win-filter", group as usize), title, "", group == v.group).on_click(
+                view_tab(("win-filter", group as usize), title, "", group == v.group).on_activate(
                     cx.listener(move |s, _, w, cx| {
                         s.tools.wine.library.group = group;
                         s.tools.focus(Windows, w, cx);
@@ -437,7 +437,7 @@ impl Browser {
                     "folder-open",
                     "Choose a Windows program    Ctrl+O",
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.choose_input(Windows, w, cx))),
+                .on_activate(cx.listener(|s, _, w, cx| s.choose_input(Windows, w, cx))),
             )
             .when(width >= 540., |d| d.child(self.runtime_line(cx)))
             .child(
@@ -446,12 +446,12 @@ impl Browser {
                     "refresh-cw",
                     "Refresh games and runners    F5",
                 )
-                .on_click(cx.listener(|s, _, _, cx| s.windows_refresh(None, cx))),
+                .on_activate(cx.listener(|s, _, _, cx| s.windows_refresh(None, cx))),
             )
             .child(
                 glyph("win-columns", "list", "Choose or rearrange columns")
                     .when(v.columns, |d| d.bg(self.tint()))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_activate(cx.listener(|s, _, _, cx| {
                         let v = &mut s.tools.wine.library;
                         v.columns = !v.columns;
                         cx.notify()
@@ -484,23 +484,24 @@ impl Browser {
         root = root.child(self.library_head(&columns, cx));
         if v.order.is_empty() && !state.loading {
             let empty = v.data.is_empty() && page.text.is_empty();
-            root =
-                root.child(
-                    row()
-                        .px_3()
-                        .py_3()
-                        .gap_2()
-                        .child(small(if empty {
-                            "No games or saved profiles"
-                        } else {
-                            "No matches"
-                        }))
-                        .when(empty, |d| {
-                            d.child(action("choose-first-win", "Open program…", true).on_click(
+            root = root.child(
+                row()
+                    .px_3()
+                    .py_3()
+                    .gap_2()
+                    .child(small(if empty {
+                        "No games or saved profiles"
+                    } else {
+                        "No matches"
+                    }))
+                    .when(empty, |d| {
+                        d.child(
+                            action("choose-first-win", "Open program…", true).on_activate(
                                 cx.listener(|s, _, w, cx| s.choose_input(Windows, w, cx)),
-                            ))
-                        }),
-                );
+                            ),
+                        )
+                    }),
+            );
         }
         root = root.child(
             self.tool_list(Windows, v.order.len(), cx, move |s, i, _, cx| {
@@ -598,7 +599,7 @@ impl Browser {
                     if shown { self.accent() } else { palette().soft },
                 ))
                 .child(small(field.title()))
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_activate(cx.listener(move |s, _, _, cx| {
                     s.settings.library.toggle(field);
                     s.order_library(true, cx);
                     s.persist(cx)
@@ -614,7 +615,7 @@ impl Browser {
                         button((name, id))
                             .size(dp(21.))
                             .child(icon(name, 13., palette().soft))
-                            .on_click(cx.listener(move |s, _, _, cx| {
+                            .on_activate(cx.listener(move |s, _, _, cx| {
                                 s.settings.library.resize(field, step);
                                 s.persist(cx)
                             })),
@@ -624,7 +625,7 @@ impl Browser {
             line = line.child(cell)
         }
         line.child(
-            action("lib-reset", "Reset", false).on_click(cx.listener(|s, _, _, cx| {
+            action("lib-reset", "Reset", false).on_activate(cx.listener(|s, _, _, cx| {
                 s.settings.library = Table::default();
                 s.order_library(true, cx);
                 s.persist(cx)
@@ -688,7 +689,7 @@ impl Browser {
         let inspect = path.clone();
         let kind = r.group;
         line = line
-            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+            .on_activate(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 if e.is_right_click() {
                     return;
                 }
@@ -717,7 +718,7 @@ impl Browser {
             if kind == Group::Profiles {
                 let edit = path.clone();
                 buttons = buttons.child(
-                    glyph(("win-edit", pos), "pencil", "Edit launch options").on_click(
+                    glyph(("win-edit", pos), "pencil", "Edit launch options").on_activate(
                         cx.listener(move |s, _, w, cx| {
                             cx.stop_propagation();
                             s.open_tool(Windows, Side::Tab, Some(edit.clone()), w, cx)
@@ -726,8 +727,8 @@ impl Browser {
                 );
             } else {
                 buttons = buttons.child(
-                    glyph(("win-prefix", pos), "settings", "Prefix options").on_click(cx.listener(
-                        move |s, _, _, cx| {
+                    glyph(("win-prefix", pos), "settings", "Prefix options").on_activate(
+                        cx.listener(move |s, _, _, cx| {
                             cx.stop_propagation();
                             if selected {
                                 s.tools.wine.library.selected = None;
@@ -735,13 +736,13 @@ impl Browser {
                             } else {
                                 s.library_select(pos, cx)
                             }
-                        },
-                    )),
+                        }),
+                    ),
                 );
             }
             let reveal = path.clone();
             buttons = buttons.child(
-                glyph(("win-file", pos), "folder-open", "Show in Files").on_click(cx.listener(
+                glyph(("win-file", pos), "folder-open", "Show in Files").on_activate(cx.listener(
                     move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.reveal_path(reveal.clone(), folder, w, cx)
@@ -752,8 +753,8 @@ impl Browser {
         if let Some(plan) = game.and_then(|g| self.tools.wine.detected.steam_bin(&self.steam, g)) {
             let title = r.name.clone();
             buttons = buttons.child(
-                glyph(("win-play", pos), "play-circle", "Launch with Steam").on_click(cx.listener(
-                    move |s, _, w, cx| {
+                glyph(("win-play", pos), "play-circle", "Launch with Steam").on_activate(
+                    cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.launch_plan(
                             plan.clone(),
@@ -762,12 +763,12 @@ impl Browser {
                             w,
                             cx,
                         )
-                    },
-                )),
+                    }),
+                ),
             );
         } else if kind == Group::Profiles {
             buttons = buttons.child(
-                glyph(("start-win", pos), "play-circle", "Run program").on_click(cx.listener(
+                glyph(("start-win", pos), "play-circle", "Run program").on_activate(cx.listener(
                     move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.launch_windows(path.clone(), w, cx)
@@ -796,7 +797,7 @@ impl Browser {
             )
             .child(small(copy.clone()).flex_1().min_w_0().text_ellipsis_start())
             .child(
-                glyph("library-copy", "copy", "Copy path").on_click(move |_, _, cx| {
+                glyph("library-copy", "copy", "Copy path").on_activate(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                 }),
             );
@@ -808,11 +809,11 @@ impl Browser {
                 let confirming = v.forget.as_ref() == Some(&path);
                 body = body
                     .child(
-                        action("win-edit-profile", "Launch options…", false).on_click(cx.listener(
-                            move |s, _, w, cx| {
+                        action("win-edit-profile", "Launch options…", false).on_activate(
+                            cx.listener(move |s, _, w, cx| {
                                 s.open_tool(Windows, Side::Tab, Some(edit.clone()), w, cx)
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .child(
                         action(
@@ -825,11 +826,11 @@ impl Browser {
                             false,
                         )
                         .when(confirming, |d| d.text_color(rgb(0xea8c76)))
-                        .on_click(
+                        .on_activate(
                             cx.listener(move |s, _, _, cx| s.forget_profile(forget.clone(), cx)),
                         ),
                     )
-                    .child(action("win-open-profile", "Run", true).on_click(
+                    .child(action("win-open-profile", "Run", true).on_activate(
                         cx.listener(move |s, _, w, cx| s.launch_windows(path.clone(), w, cx)),
                     ));
             }
@@ -868,7 +869,7 @@ impl Browser {
                 if available {
                     for (exe, title) in [("winecfg", "Configure"), ("uninstaller", "Programs")] {
                         let dir = prefix.clone();
-                        body = body.child(action(exe, title, false).on_click(cx.listener(
+                        body = body.child(action(exe, title, false).on_activate(cx.listener(
                             move |s, _, w, cx| {
                                 if steam {
                                     s.prefix_tool(dir.clone(), exe, w, cx)
@@ -887,17 +888,17 @@ impl Browser {
                         "No local prefix detected"
                     };
                     body = body.child(small(hint)).child(
-                        action("prefix-check", "Check folder", false).on_click(
+                        action("prefix-check", "Check folder", false).on_activate(
                             cx.listener(move |s, _, _, cx| s.check_steam_prefix(check.clone(), cx)),
                         ),
                     );
                 } else {
-                    body = body.child(action("prefix-open", "Open prefix", false).on_click(
+                    body = body.child(action("prefix-open", "Open prefix", false).on_activate(
                         cx.listener(move |s, _, w, cx| s.reveal_path(prefix.clone(), true, w, cx)),
                     ));
                 }
                 if steam {
-                    body = body.child(action("prefix-game", "Game files", false).on_click(
+                    body = body.child(action("prefix-game", "Game files", false).on_activate(
                         cx.listener(move |s, _, w, cx| s.reveal_path(path.clone(), true, w, cx)),
                     ));
                 }
@@ -911,7 +912,7 @@ impl Browser {
             .flex_shrink_0()
             .bg(rgb(palette().side))
             .child(head.child(
-                glyph("library-close", "x", "Close details    Esc").on_click(cx.listener(
+                glyph("library-close", "x", "Close details    Esc").on_activate(cx.listener(
                     |s, _, _, cx| {
                         s.tools.wine.library.selected = None;
                         s.tools.wine.forget = None;

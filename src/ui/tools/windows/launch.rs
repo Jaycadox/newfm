@@ -303,7 +303,7 @@ impl Browser {
                     .when(!ready && !state.loading, |d| {
                         d.cursor_pointer()
                             .hover(|d| d.bg(rgb(palette().hover)))
-                            .on_click(cx.listener(move |s, _, _, cx| s.request_runtime(r, cx)))
+                            .on_activate(cx.listener(move |s, _, _, cx| s.request_runtime(r, cx)))
                     })
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
@@ -434,7 +434,7 @@ impl Browser {
                     "folder-open",
                     "Choose another program    Ctrl+O",
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.choose_input(Windows, w, cx))),
+                .on_activate(cx.listener(|s, _, w, cx| s.choose_input(Windows, w, cx))),
             )
             .child(self.sheet_close(Windows, cx));
         let mut root = col().child(head);
@@ -456,7 +456,7 @@ impl Browser {
             tabs = tabs.child(if locked {
                 tab.opacity(0.44).cursor_default()
             } else {
-                tab.on_click(cx.listener(move |s, _, w, cx| s.launch_page(page, w, cx)))
+                tab.on_activate(cx.listener(move |s, _, w, cx| s.launch_page(page, w, cx)))
             });
         }
         if width > 483. {
@@ -513,7 +513,7 @@ impl Browser {
                                 .child(div().flex_1().truncate().child(engine_label))
                                 .when(needed.is_some(), |d| d.child(small("Not installed").mr_2()))
                                 .child(icon("chevron-down", 15., palette().soft))
-                                .on_click(cx.listener(|s, _, w, cx| {
+                                .on_activate(cx.listener(|s, _, w, cx| {
                                     s.launch_page(LaunchPage::Runners, w, cx)
                                 })),
                         ),
@@ -557,25 +557,26 @@ impl Browser {
                                 .tooltip(move |w, cx| {
                                     gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                                 })
-                                .on_click(cx.listener(|s, _, w, cx| {
+                                .on_activate(cx.listener(|s, _, w, cx| {
                                     s.launch_page(LaunchPage::Prefixes, w, cx)
                                 })),
                         );
                     if !p.prefix.is_empty() {
                         choose = choose.child(
-                            glyph("win-auto-prefix", "x", "Use the automatic prefix").on_click(
+                            glyph("win-auto-prefix", "x", "Use the automatic prefix").on_activate(
                                 cx.listener(|s, _, w, cx| s.assign_prefix(Path::new(""), w, cx)),
                             ),
                         );
                     }
                     body = body
-                        .child(choose.child(
-                            glyph("pick-prefix", "folder-open", "Choose a prefix folder").on_click(
-                                cx.listener(|s, _, w, cx| {
-                                    s.pick_field(Pick::Folder(Windows, 0), w, cx)
-                                }),
+                        .child(
+                            choose.child(
+                                glyph("pick-prefix", "folder-open", "Choose a prefix folder")
+                                    .on_activate(cx.listener(|s, _, w, cx| {
+                                        s.pick_field(Pick::Folder(Windows, 0), w, cx)
+                                    })),
                             ),
-                        ))
+                        )
                         .child(row().flex_shrink_0().child(self.form_field(
                             Windows,
                             1,
@@ -584,25 +585,25 @@ impl Browser {
                     let mut settings = row().flex_wrap().gap_2().flex_shrink_0();
                     if p.prefix.is_empty() {
                         settings = settings.child(
-                            form_toggle("wine-isolated", "Separate prefix", p.isolated).on_click(
-                                cx.listener(|s, _, _, cx| {
+                            form_toggle("wine-isolated", "Separate prefix", p.isolated)
+                                .on_activate(cx.listener(|s, _, _, cx| {
                                     let v = &mut s.tools.wine.profile;
                                     v.isolated = !v.isolated;
                                     cx.notify()
-                                }),
-                            ),
+                                })),
                         );
                     }
                     let has_prefix = state.detected.prefixes.contains(&prefix)
                         || state.detected.steam_prefixes.contains_key(&prefix);
                     if has_prefix {
-                        settings =
-                            settings.child(action("open-prefix", "Open prefix", false).on_click(
-                                cx.listener(move |s, _, w, cx| {
+                        settings = settings.child(
+                            action("open-prefix", "Open prefix", false).on_activate(cx.listener(
+                                move |s, _, w, cx| {
                                     s.end_sheet(w, cx);
                                     s.reveal_path(folder.clone(), true, w, cx)
-                                }),
-                            ));
+                                },
+                            )),
+                        );
                     }
                     if let Some((_, id)) = self.steam.compat(&prefix) {
                         let warning = effective == Engine::Wine;
@@ -666,7 +667,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("Save for this program    Ctrl+S")
                             .build(w, cx)
                     })
-                    .on_click(cx.listener(|s, _, w, cx| s.windows_submit(true, w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.windows_submit(true, w, cx))),
             )
             .child(
                 primary_button(
@@ -675,7 +676,7 @@ impl Browser {
                     enabled,
                 )
                 .when(enabled, |d| {
-                    d.on_click(cx.listener(move |s, _, w, cx| {
+                    d.on_activate(cx.listener(move |s, _, w, cx| {
                         if let Some(runtime) = needed {
                             s.request_runtime(runtime, cx)
                         } else {
@@ -736,7 +737,7 @@ impl Browser {
                     .when_some(needed, |d, r| {
                         d.child(small(format!("Needs {}", r.title())))
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    .on_activate(cx.listener(move |s, _, w, cx| {
                         s.tools.wine.profile.engine = engine.clone();
                         s.tools.wine.status.clear();
                         s.launch_page(LaunchPage::Launch, w, cx)
@@ -768,7 +769,7 @@ impl Browser {
             toggles = toggles.child(
                 form_toggle(("win-option", i), title, on)
                     .w(dp(148.))
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_activate(cx.listener(move |s, _, _, cx| {
                         let p = &mut s.tools.wine.profile;
                         *match i {
                             0 => &mut p.wine_d3d,
@@ -795,8 +796,9 @@ impl Browser {
         let v = &self.tools.wine;
         let filter = &self.tools.pages[&Windows].fields[6];
         let header = bar().child(panel_input(filter)).child(
-            glyph("choose-environment", "folder-open", "Choose prefix folder")
-                .on_click(cx.listener(|s, _, w, cx| s.pick_field(Pick::Folder(Windows, 0), w, cx))),
+            glyph("choose-environment", "folder-open", "Choose prefix folder").on_activate(
+                cx.listener(|s, _, w, cx| s.pick_field(Pick::Folder(Windows, 0), w, cx)),
+            ),
         );
         let mut view = col().min_h_0().flex_1().child(header);
         if v.env_loading {
@@ -879,7 +881,7 @@ impl Browser {
                 for (title, exe) in [("Configure", "winecfg"), ("Programs", "uninstaller")] {
                     let target = prefix.clone();
                     let steam = game.is_some();
-                    d = d.child(action((exe, i), title, false).on_click(cx.listener(
+                    d = d.child(action((exe, i), title, false).on_activate(cx.listener(
                         move |s, _, w, cx| {
                             cx.stop_propagation();
                             if steam {
@@ -899,7 +901,7 @@ impl Browser {
                     if selected { "Selected" } else { "Use" },
                     true,
                 )
-                .on_click(cx.listener(move |s, _, w, cx| {
+                .on_activate(cx.listener(move |s, _, w, cx| {
                     cx.stop_propagation();
                     s.assign_prefix(&chosen, w, cx)
                 })),
@@ -911,7 +913,7 @@ impl Browser {
             d = d.child(action(("win-check", i), "Check folder", false));
         }
         Some(
-            d.on_click(cx.listener(move |s, _, w, cx| {
+            d.on_activate(cx.listener(move |s, _, w, cx| {
                 if ready {
                     s.assign_prefix(&prefix, w, cx)
                 } else {

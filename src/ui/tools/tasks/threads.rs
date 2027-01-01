@@ -147,7 +147,7 @@ impl Browser {
         let p = palette();
         let mut header = bar().child(
             glyph("thread-back", "arrow-left", "Processes    Escape")
-                .on_click(cx.listener(|s, _, w, cx| s.leave_threads(w, cx))),
+                .on_activate(cx.listener(|s, _, w, cx| s.leave_threads(w, cx))),
         );
         if let Some(t) = v
             .sample
@@ -219,7 +219,7 @@ impl Browser {
                         ))
                     })
                     .child(small(caption).when(active, |d| d.text_color(rgb(p.text))))
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_activate(cx.listener(move |s, _, _, cx| {
                         let Some(d) = &mut s.tools.tasks.drill else {
                             return;
                         };
@@ -285,7 +285,7 @@ impl Browser {
             r.tooltip(|w, cx| {
                 gpui::component::tooltip::Tooltip::new("Copy thread ID    Enter").build(w, cx)
             })
-            .on_click(cx.listener(move |s, _, _, cx| {
+            .on_activate(cx.listener(move |s, _, _, cx| {
                 if let Some(d) = &mut s.tools.tasks.drill {
                     d.cursor = Some(id);
                 }

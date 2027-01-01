@@ -276,25 +276,35 @@ impl Browser {
         };
         let target = key.clone();
         let color = self.accent();
-        let row = d.when(!matches!(key, Key::Heading(_)), |d| {
-            d.relative().group("sortable-sidebar-row").child(
+        // Rows navigate. Only the grip reorders them, even when a click is
+        // configured to open a location immediately. A grip never exports a
+        // file drag. Non-interactive section titles can be grabbed anywhere.
+        let grip = |d: Stateful<Div>| {
+            d.cursor(CursorStyle::OpenHand)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+        };
+        let row = if matches!(key, Key::Heading(Bookmarks | Category::Tools)) {
+            grip(d)
+        } else {
+            d.relative().group("sortable-sidebar-row").child(grip(
                 row()
+                    .id("reorder")
                     .absolute()
-                    .map(|d| {
-                        if matches!(key, Key::Place(_)) {
-                            d.right(dp(6.))
-                        } else {
-                            d.left(dp(6.))
-                        }
+                    .map(|d| match key {
+                        Key::Place(_) => d.right(dp(1.)),
+                        Key::Heading(Storage) => d.right(dp(22.)),
+                        _ => d.left(dp(1.)),
                     })
+                    .w(dp(24.))
                     .h_full()
-                    .cursor(CursorStyle::OpenHand)
+                    .justify_center()
                     .opacity(0.)
                     .group_hover("sortable-sidebar-row", |d| d.opacity(1.))
                     .child(icon("drag", 15., palette().soft)),
-            )
-        });
-        row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            ))
+        };
+        row
             .drag_over::<SidebarDrag>(move |d, source, _, _| {
                 let down = if matches!(source.key, Key::Heading(_)) {
                     if source.group == group {
@@ -406,7 +416,7 @@ impl Browser {
                                         s.open_tool(kind, layout::Side::Right, None, w, cx)
                                     }),
                                 )
-                                .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                                .on_activate(cx.listener(move |s, e: &ClickEvent, w, cx| {
                                     if !e.is_right_click() {
                                         s.open_tool(kind, layout::Side::Tab, None, w, cx)
                                     }
@@ -509,7 +519,7 @@ impl Browser {
                                 self.tint(),
                             )
                         })
-                        .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                        .on_activate(cx.listener(move |s, event: &ClickEvent, w, cx| {
                             if event.is_right_click() {
                                 return;
                             }
@@ -549,7 +559,7 @@ impl Browser {
                 .child(div().flex_1())
                 .child(icon("chevron-right", 14., palette().soft))
                 .map(|d| self.sortable(d, Key::Heading(Storage), "Storage".into(), group, cx))
-                .on_click(cx.listener(|s, _, w, cx| s.run(Cmd::Storage, w, cx))),
+                .on_activate(cx.listener(|s, _, w, cx| s.run(Cmd::Storage, w, cx))),
         );
         let (rows, extra) = self.settings.sidebar.volume_rows(&self.volumes);
         for (position, (key, volume)) in rows.into_iter().enumerate() {
@@ -588,7 +598,7 @@ impl Browser {
                         .map(|d| {
                             self.sortable(d, Key::Drive(key), "More volumes".into(), position, cx)
                         })
-                        .on_click(cx.listener(|s, _, _, cx| {
+                        .on_activate(cx.listener(|s, _, _, cx| {
                             s.more_volumes = !s.more_volumes;
                             cx.notify()
                         })),
@@ -641,7 +651,7 @@ impl Browser {
                             14.,
                             palette().soft,
                         ))
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_activate(cx.listener(move |s, _, _, cx| {
                             if !s.apps_collapsed.insert(kind) {
                                 s.apps_collapsed.remove(&kind);
                             }

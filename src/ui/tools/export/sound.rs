@@ -50,7 +50,7 @@ impl Browser {
                     codec.title(),
                     state.video_codec() == Some(codec),
                 )
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_activate(cx.listener(move |s, _, _, cx| {
                     s.tools.export.codec = Some(codec);
                     s.tools.export.note.clear();
                     cx.notify();
@@ -83,7 +83,7 @@ impl Browser {
         let mut sound = row().flex_wrap().gap_1();
         if !audio {
             sound = sound.child(
-                form_toggle("export-audio", "Remove audio", state.muted).on_click(cx.listener(
+                form_toggle("export-audio", "Remove audio", state.muted).on_activate(cx.listener(
                     |s, _, _, cx| {
                         s.tools.export.muted = !s.tools.export.muted;
                         cx.notify();
@@ -94,7 +94,7 @@ impl Browser {
         if enabled && !state.copy_streams() {
             sound = sound
                 .child(
-                    form_toggle("export-mono", "Mix to mono", state.mono).on_click(cx.listener(
+                    form_toggle("export-mono", "Mix to mono", state.mono).on_activate(cx.listener(
                         |s, _, _, cx| {
                             s.tools.export.mono = !s.tools.export.mono;
                             cx.notify();
@@ -109,7 +109,7 @@ impl Browser {
                             )
                             .build(w, cx)
                         })
-                        .on_click(cx.listener(|s, _, _, cx| {
+                        .on_activate(cx.listener(|s, _, _, cx| {
                             s.tools.export.normalize = !s.tools.export.normalize;
                             cx.notify();
                         })),
@@ -139,7 +139,7 @@ impl Browser {
                                 "Next audio track"
                             },
                         )
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_activate(cx.listener(move |s, _, _, cx| {
                             let st = &mut s.tools.export;
                             if let Some(t) = &st.tracks
                                 && !t.is_empty()
@@ -170,12 +170,13 @@ impl Browser {
                     || "Auto".to_string(),
                     |n| format!("{} kHz", f64::from(n) / 1000.),
                 );
-                choices = choices.child(action(("export-hz", i), title, hz == selected).on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        s.tools.export.sample_rate = hz;
-                        cx.notify();
-                    }),
-                ));
+                choices =
+                    choices.child(action(("export-hz", i), title, hz == selected).on_activate(
+                        cx.listener(move |s, _, _, cx| {
+                            s.tools.export.sample_rate = hz;
+                            cx.notify();
+                        }),
+                    ));
             }
             body = body.child(line("Sample rate", choices))
         }

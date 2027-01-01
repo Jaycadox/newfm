@@ -29,9 +29,11 @@ click_at 89 831
 grep -q '"accent": 5' "$settings"
 click_at 142 716
 grep -q '"folder_layout": "Auto"' "$settings"
+grep -q '"click_on_down": true' "$settings"
 grep -q '"accent": 5' "$settings"
 click_at 54 716
 grep -q '"folder_layout": "None"' "$settings"
+grep -q '"click_on_down": false' "$settings"
 grep -q '"accent": 5' "$settings"
 click_at 90 802
 sleep .2

@@ -555,11 +555,11 @@ impl Browser {
         let view = col().child(
             bar()
                 .child(
-                    glyph("back-to-export", "chevron-left", "Back    Esc").on_click(cx.listener(
-                        |s, _, w, cx| {
+                    glyph("back-to-export", "chevron-left", "Back    Esc").on_activate(
+                        cx.listener(|s, _, w, cx| {
                             s.export_key("escape", false, w, cx);
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
                     Input::new(&page.input)
@@ -578,7 +578,7 @@ impl Browser {
                     range
                         .map(|i| {
                             let ext = formats[i];
-                            s.format_row(k, ext, i, i == active).on_click(
+                            s.format_row(k, ext, i, i == active).on_activate(
                                 cx.listener(move |s, _, w, cx| s.export_format(ext, w, cx)),
                             )
                         })
@@ -634,11 +634,11 @@ impl Browser {
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(path.clone()).build(w, cx)
                     })
-                    .on_click(cx.listener(|s, _, w, cx| s.choose_output(w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.choose_output(w, cx))),
             );
         if custom {
             bottom = bottom.child(
-                glyph("reset-output", "undo", "Use original folder").on_click(cx.listener(
+                glyph("reset-output", "undo", "Use original folder").on_activate(cx.listener(
                     |s, _, w, cx| {
                         let path = s.tools.export.target().display().to_string();
                         s.tools.pages[&Convert].fields[0]
@@ -655,7 +655,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("Choose destination    Ctrl+S")
                             .build(w, cx)
                     })
-                    .on_click(cx.listener(|s, _, w, cx| s.choose_output(w, cx))),
+                    .on_activate(cx.listener(|s, _, w, cx| s.choose_output(w, cx))),
             )
             .child(
                 primary_button("convert", "Convert", enabled)
@@ -664,7 +664,7 @@ impl Browser {
                             .build(w, cx)
                     })
                     .when(enabled, |d| {
-                        d.on_click(cx.listener(|s, _, _, cx| s.export_start(cx)))
+                        d.on_activate(cx.listener(|s, _, _, cx| s.export_start(cx)))
                     }),
             )
     }
@@ -709,7 +709,7 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new("Change source    Ctrl+O")
                                 .build(w, cx)
                         })
-                        .on_click(cx.listener(|s, _, w, cx| s.choose_input(Convert, w, cx)))
+                        .on_activate(cx.listener(|s, _, w, cx| s.choose_input(Convert, w, cx)))
                 })
                 .when(!state.metadata.is_empty() && width > 530., |d| {
                     d.child(small(state.metadata.clone()).min_w_0().truncate())
@@ -723,7 +723,7 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new("Change format    Ctrl+F")
                                 .build(w, cx)
                         })
-                        .on_click(cx.listener(|s, _, w, cx| s.change_format(w, cx)))
+                        .on_activate(cx.listener(|s, _, w, cx| s.change_format(w, cx)))
                 }),
             );
         }
@@ -753,7 +753,7 @@ impl Browser {
                             .child(
                                 action("stop-export", "Cancel", false)
                                     .text_color(rgb(0xef7878))
-                                    .on_click(cx.listener(|s, _, _, cx| {
+                                    .on_activate(cx.listener(|s, _, _, cx| {
                                         if let Some(p) = &s.tools.export.running {
                                             p.cancel();
                                             cx.notify()
@@ -786,7 +786,7 @@ impl Browser {
                             }),
                     )
                     .when_some(state.done.clone(), |d, path| {
-                        d.child(action("show-export", "Show in folder", false).on_click(
+                        d.child(action("show-export", "Show in folder", false).on_activate(
                             cx.listener(move |s, _, w, cx| {
                                 s.end_sheet(w, cx);
                                 s.reveal_path(path.clone(), false, w, cx)
@@ -799,7 +799,7 @@ impl Browser {
             return view.child(
                 row().px_2().py_1().child(
                     action("load-source", "Choose file…", true)
-                        .on_click(cx.listener(|s, _, w, cx| s.choose_input(Convert, w, cx))),
+                        .on_activate(cx.listener(|s, _, w, cx| s.choose_input(Convert, w, cx))),
                 ),
             );
         };
@@ -830,7 +830,7 @@ impl Browser {
                     action(("db-export-table", i), name.clone(), name == &value)
                         .max_w_full()
                         .truncate()
-                        .on_click(move |_, w, cx| {
+                        .on_activate(move |_, w, cx| {
                             f.update(cx, |field, cx| field.set_value(n.clone(), w, cx));
                         }),
                 );
@@ -874,7 +874,7 @@ impl Browser {
                 .enumerate()
                 {
                     choices = choices.child(
-                        action(("playback", i), title, state.playback == mode).on_click(
+                        action(("playback", i), title, state.playback == mode).on_activate(
                             cx.listener(move |s, _, _, cx| {
                                 s.tools.export.playback = mode;
                                 cx.notify()
@@ -906,12 +906,12 @@ impl Browser {
             .enumerate()
             {
                 presets = presets.child(
-                    action(("quality", i), name, state.quality == quality).on_click(cx.listener(
-                        move |s, _, _, cx| {
+                    action(("quality", i), name, state.quality == quality).on_activate(
+                        cx.listener(move |s, _, _, cx| {
                             s.tools.export.quality = quality;
                             cx.notify()
-                        },
-                    )),
+                        }),
+                    ),
                 );
             }
             if !matches!(k, Source::Image | Source::Pdf) || fmt == "jpg" {

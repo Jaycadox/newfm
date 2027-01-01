@@ -173,26 +173,23 @@ impl Browser {
                             tone
                         })
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                            cx.stop_propagation();
-                            let Some(page) = s.tools.pages.get_mut(&Usage).filter(|p| clicked(p))
-                            else {
-                                return;
-                            };
-                            let m = ev.modifiers;
-                            if m.control || m.shift {
-                                page.pick_result(position, m.control, m.shift);
-                                page.scroll
-                                    .scroll_to_item(page.selected, ScrollStrategy::Nearest);
-                                s.tools.focus(Usage, w, cx);
-                                cx.notify();
-                            } else {
-                                s.open_result(Usage, id, false, w, cx)
-                            }
-                        }),
-                    )
+                    .on_activate(cx.listener(move |s, ev: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        let Some(page) = s.tools.pages.get_mut(&Usage).filter(|p| clicked(p))
+                        else {
+                            return;
+                        };
+                        let m = ev.modifiers();
+                        if m.control || m.shift {
+                            page.pick_result(position, m.control, m.shift);
+                            page.scroll
+                                .scroll_to_item(page.selected, ScrollStrategy::Nearest);
+                            s.tools.focus(Usage, w, cx);
+                            cx.notify();
+                        } else {
+                            s.open_result(Usage, id, false, w, cx)
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |s, _, w, cx| {

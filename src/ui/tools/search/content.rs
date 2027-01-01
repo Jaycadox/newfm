@@ -288,7 +288,7 @@ impl Browser {
             options = options.child(
                 action(("content-opt", i), title, on)
                     .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    .on_activate(cx.listener(move |s, _, w, cx| {
                         let Some(v) = &mut s.tools.pages.get_mut(&Search).unwrap().report.content
                         else {
                             return;
@@ -322,14 +322,14 @@ impl Browser {
                     if v.running { "Cancel" } else { "Search" },
                     true,
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.read_contents(w, cx))),
+                .on_activate(cx.listener(|s, _, w, cx| s.read_contents(w, cx))),
             )
             .child(
-                glyph("close-contents", "x", "Close Find in files    Esc").on_click(cx.listener(
-                    |s, _, w, cx| {
+                glyph("close-contents", "x", "Close Find in files    Esc").on_activate(
+                    cx.listener(|s, _, w, cx| {
                         s.close_contents(w, cx);
-                    },
-                )),
+                    }),
+                ),
             );
         let mut summary = v.summary(r.data.ids.len(), r.pending);
         if r.next.is_some() && v.ids.is_some() {

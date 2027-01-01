@@ -210,7 +210,7 @@ impl Browser {
                         db.request.table + 1,
                         data.tables.len()
                     )))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_activate(cx.listener(|s, _, _, cx| {
                         let db = &mut s.database;
                         db.picker = !db.picker;
                         db.scroll = UniformListScrollHandle::new();
@@ -239,7 +239,7 @@ impl Browser {
                     .tooltip(|w, cx| {
                         gpui::component::tooltip::Tooltip::new("Filter rows    Ctrl+F").build(w, cx)
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| s.db_filter(!search, w, cx))),
+                    .on_activate(cx.listener(move |s, _, w, cx| s.db_filter(!search, w, cx))),
             );
             for (show_schema, title) in [(false, "Rows"), (true, "Schema")] {
                 top = top.child(
@@ -250,7 +250,7 @@ impl Browser {
                         schema == show_schema,
                     )
                     .flex_shrink_0()
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_activate(cx.listener(move |s, _, _, cx| {
                         if s.database.request.schema != show_schema {
                             s.database.request.schema = show_schema;
                             s.database.picker = false;
@@ -265,7 +265,7 @@ impl Browser {
                 .filter(|(path, _)| database::extension(&convert::extension(path)))
             {
                 let path = path.clone();
-                top = top.child(tools::action("export-db", "Export", false).on_click(
+                top = top.child(tools::action("export-db", "Export", false).on_activate(
                     cx.listener(move |s, _, w, cx| s.convert_files(vec![path.clone()], w, cx)),
                 ));
             }
@@ -275,7 +275,7 @@ impl Browser {
         top = top.child(
             button("refresh-db")
                 .child(icon("refresh-cw", 15., p.soft))
-                .on_click(cx.listener(|s, _, _, cx| {
+                .on_activate(cx.listener(|s, _, _, cx| {
                     let db = &mut s.database;
                     if !db.error.is_empty() {
                         db.request = Default::default();
@@ -301,7 +301,7 @@ impl Browser {
                         button("clear-db-filter")
                             .size(dp(22.))
                             .child(icon("x", 13., p.soft))
-                            .on_click(cx.listener(|s, _, w, cx| s.db_filter(false, w, cx))),
+                            .on_activate(cx.listener(|s, _, w, cx| s.db_filter(false, w, cx))),
                     ),
             );
         }
@@ -361,7 +361,7 @@ impl Browser {
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                         })
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_activate(cx.listener(move |s, _, _, cx| {
                             let db = &mut s.database;
                             db.request.sort = match sort {
                                 None => Some((i, false)),
@@ -403,7 +403,7 @@ impl Browser {
                             .id(("sql-table", i))
                             .cursor_pointer()
                             .hover(|d| d.bg(rgb(p.hover)))
-                            .on_click(move |_, _, cx| {
+                            .on_activate(move |_, _, cx| {
                                 let _ = view.update(cx, |s, cx| {
                                     s.choose_table(i, cx);
                                 });
@@ -435,7 +435,7 @@ impl Browser {
                                     ))
                                     .build(w, cx)
                                 })
-                                .on_click(move |_, _, cx| {
+                                .on_activate(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                     let _ = view.update(cx, |s, cx| {
                                         s.database.copied = Some((i, j));
@@ -511,7 +511,7 @@ impl Browser {
                     ))
                     .when(!enabled, |d| d.opacity(0.3))
                     .when(enabled && !db.pending, |d| {
-                        d.on_click(cx.listener(move |s, _, _, cx| {
+                        d.on_activate(cx.listener(move |s, _, _, cx| {
                             let db = &mut s.database;
                             if i < 2 {
                                 if next && end < db.data.as_ref().unwrap().columns.len() {
@@ -577,7 +577,7 @@ impl Browser {
                 .bg(rgb(p.bar))
                 .child(small(summary).flex_1().truncate())
                 .child(
-                    tools::action("sql-copy-create", "Copy SQL", false).on_click(
+                    tools::action("sql-copy-create", "Copy SQL", false).on_activate(
                         move |_, _, cx| {
                             if let Some(s) = &definition.schema {
                                 cx.write_to_clipboard(ClipboardItem::new_string(s.sql.clone()));
@@ -628,7 +628,7 @@ impl Browser {
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(w, cx)
                         })
-                        .on_click(move |_, _, cx| {
+                        .on_activate(move |_, _, cx| {
                             if let Some(j) = link {
                                 let _ = view.update(cx, |s, cx| s.choose_table(j, cx));
                             } else {

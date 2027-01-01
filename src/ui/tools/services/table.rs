@@ -151,7 +151,7 @@ impl Browser {
                             .truncate()
                             .when(active, |d| d.text_color(rgb(palette().text))),
                     )
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_activate(cx.listener(move |s, _, _, cx| {
                         let v = &mut s.tools.services;
                         v.reverse = if v.sort == key {
                             !v.reverse
@@ -223,7 +223,7 @@ impl Browser {
                         .gap_1()
                         .hover(|d| d.bg(rgb(palette().line)))
                         .child(small(pid.to_string()).text_color(rgb(self.accent())))
-                        .on_click(cx.listener(move |s, _, w, cx| {
+                        .on_activate(cx.listener(move |s, _, w, cx| {
                             cx.stop_propagation();
                             s.open_process(pid, w, cx);
                         })),
@@ -237,7 +237,7 @@ impl Browser {
             }
             line = line.child(col);
         }
-        line.on_click(cx.listener(move |s, _, _, cx| {
+        line.on_activate(cx.listener(move |s, _, _, cx| {
             s.tools.pages.get_mut(&Services).unwrap().selected = i;
             s.tools.services.trail.clear();
             s.inspect_service(key.clone(), true, cx)

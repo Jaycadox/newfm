@@ -304,17 +304,14 @@ impl Browser {
                             .tooltip(|w, cx| {
                                 gpui::component::tooltip::Tooltip::new("Copy path").build(w, cx)
                             })
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            .on_activate(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))
                             }),
                     )
                     .child(
                         button("close-props")
                             .child(icon("x", 15., theme.soft))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                            ),
+                            .on_activate(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                     ),
             );
         if let Some(info) = &p.info {
@@ -337,18 +334,15 @@ impl Browser {
                         ["shield-lock", "rocket-launch", "file-text"][index],
                         p.page == page,
                     )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            s.focus.focus(w, cx);
-                            if let Some(p) = &mut s.properties {
-                                p.page = page;
-                                p.scroll = ScrollHandle::new();
-                            }
-                            s.identify_details(cx);
-                            cx.notify();
-                        }),
-                    ),
+                    .on_activate(cx.listener(move |s, _, w, cx| {
+                        s.focus.focus(w, cx);
+                        if let Some(p) = &mut s.properties {
+                            p.page = page;
+                            p.scroll = ScrollHandle::new();
+                        }
+                        s.identify_details(cx);
+                        cx.notify();
+                    })),
                 );
             }
             let edits = p.effective(cx);
@@ -437,15 +431,12 @@ impl Browser {
                                     .child(mark)
                                     .when(!info.editable, |d| d.opacity(0.55).cursor_default())
                                     .when(info.editable, |d| {
-                                        d.on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |s, _, w, cx| {
-                                                if let Some(p) = &mut s.properties {
-                                                    p.edit(bit, if on { 0 } else { bit }, w, cx);
-                                                }
-                                                cx.notify();
-                                            }),
-                                        )
+                                        d.on_activate(cx.listener(move |s, _, w, cx| {
+                                            if let Some(p) = &mut s.properties {
+                                                p.edit(bit, if on { 0 } else { bit }, w, cx);
+                                            }
+                                            cx.notify();
+                                        }))
                                     }),
                             );
                         }
@@ -471,8 +462,7 @@ impl Browser {
                                 (mask, value)
                             };
                             presets =
-                                presets.child(command(("access-preset", j), name).on_mouse_down(
-                                    MouseButton::Left,
+                                presets.child(command(("access-preset", j), name).on_activate(
                                     cx.listener(move |s, _, w, cx| {
                                         if let Some(p) = &mut s.properties {
                                             p.edit(mask, value, w, cx);
@@ -518,15 +508,12 @@ impl Browser {
                                             if on { self.accent() } else { theme.soft },
                                         ))
                                         .child(name)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |s, _, w, cx| {
-                                                if let Some(p) = &mut s.properties {
-                                                    p.edit(bit, if on { 0 } else { bit }, w, cx);
-                                                }
-                                                cx.notify();
-                                            }),
-                                        ),
+                                        .on_activate(cx.listener(move |s, _, w, cx| {
+                                            if let Some(p) = &mut s.properties {
+                                                p.edit(bit, if on { 0 } else { bit }, w, cx);
+                                            }
+                                            cx.notify();
+                                        })),
                                 );
                             }
                         }
@@ -575,7 +562,7 @@ impl Browser {
                                             .child(description.clone()),
                                     )
                                     .child(icon("copy", 13., theme.soft))
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    .on_activate(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             description.clone(),
                                         ))
@@ -597,7 +584,7 @@ impl Browser {
                                     gpui::component::tooltip::Tooltip::new(hint.clone())
                                         .build(w, cx)
                                 })
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                .on_activate(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(v.clone()))
                                 }),
                         );
@@ -627,15 +614,12 @@ impl Browser {
                         choices = choices.child(
                             command(("launch-terminal", i), name)
                                 .when(p.terminal == mode, |d| d.bg(self.tint()))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, _, cx| {
-                                        if let Some(p) = &mut s.properties {
-                                            p.terminal = mode;
-                                        }
-                                        cx.notify();
-                                    }),
-                                ),
+                                .on_activate(cx.listener(move |s, _, _, cx| {
+                                    if let Some(p) = &mut s.properties {
+                                        p.terminal = mode;
+                                    }
+                                    cx.notify();
+                                })),
                         );
                     }
                     body = body
@@ -681,22 +665,21 @@ impl Browser {
                 .gap_1()
                 .border_t_1()
                 .border_color(rgb(theme.line))
-                .child(command("reset-properties", "Reset").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| {
+                .child(
+                    command("reset-properties", "Reset").on_activate(cx.listener(|s, _, w, cx| {
                         if let Some(p) = &mut s.properties
                             && p.info.is_some()
                         {
                             p.reset(w, cx);
                         }
                         cx.notify();
-                    }),
-                ))
+                    })),
+                )
                 .child(div().flex_1())
-                .child(command("cancel-properties", "Cancel").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                ))
+                .child(
+                    command("cancel-properties", "Cancel")
+                        .on_activate(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                )
                 .child(
                     command(
                         "apply-properties",
@@ -706,10 +689,7 @@ impl Browser {
                     .text_color(rgb(0xffffff))
                     .when(!can_save, |d| d.opacity(0.5))
                     .when(can_save, |d| {
-                        d.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, _, cx| s.apply_properties(cx)),
-                        )
+                        d.on_activate(cx.listener(|s, _, _, cx| s.apply_properties(cx)))
                     }),
                 ),
         );

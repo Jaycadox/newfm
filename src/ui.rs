@@ -5,6 +5,8 @@ pub(crate) mod sidebar;
 use appearance::{dp, palette, text_dp, units};
 pub(crate) mod archive_panel;
 mod chrome;
+mod click;
+use click::Activate;
 pub(crate) mod code;
 pub(crate) mod database_view;
 mod detail;
@@ -264,13 +266,10 @@ impl Browser {
                             ))
                             .build(w, cx)
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                reset(s, w, cx);
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            reset(s, w, cx);
+                        })),
                 )
             }))
     }
@@ -685,14 +684,11 @@ impl Browser {
                 16.,
                 if on { palette().text } else { palette().soft },
             ))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, w, cx| {
-                    cx.stop_propagation();
-                    s.active = i;
-                    s.run(a, w, cx)
-                }),
-            )
+            .on_activate(cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                s.active = i;
+                s.run(a, w, cx)
+            }))
     }
     fn local_pane(&self, w: &Window) -> usize {
         if self.workspace.visible(w, self.active) {
@@ -779,21 +775,22 @@ impl Browser {
                     cx,
                 )
             } else {
-                div().flex_1().truncate().child(self.folder_label(&t.path))
+                div()
+                    .id("tab-name")
+                    .flex_1()
+                    .truncate()
+                    .child(self.folder_label(&t.path))
             })
             .child(
                 button("close-tab")
                     .size(dp(22.))
                     .child(icon("x", 13., palette().soft))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.active = i;
-                            s.panes[i].current = j;
-                            s.run(Close, w, cx)
-                        }),
-                    ),
+                    .on_activate(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.active = i;
+                        s.panes[i].current = j;
+                        s.run(Close, w, cx)
+                    })),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -835,16 +832,12 @@ impl Browser {
                 };
                 button((glyph, i))
                     .child(icon(glyph, 14., palette().soft))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_, _, _, cx| {
-                            let dx =
-                                handle.bounds().size.width * if forward { -0.85 } else { 0.85 };
-                            let x = (handle.offset().x + dx).clamp(-handle.max_offset().x, px(0.));
-                            handle.set_offset(point(x, px(0.)));
-                            cx.notify();
-                        }),
-                    )
+                    .on_activate(cx.listener(move |_, _, _, cx| {
+                        let dx = handle.bounds().size.width * if forward { -0.85 } else { 0.85 };
+                        let x = (handle.offset().x + dx).clamp(-handle.max_offset().x, px(0.));
+                        handle.set_offset(point(x, px(0.)));
+                        cx.notify();
+                    }))
             };
             strip = strip
                 .child(page(false))
@@ -887,7 +880,7 @@ impl Browser {
             && self.pane_width(w, i) / units(1.)
                 >= if self.workspace.custom() { 840. } else { 760. }
     }
-    fn breadcrumb(&self, i: usize, space: f32, cx: &Context<Self>) -> Div {
+    fn breadcrumb(&self, i: usize, space: f32, cx: &Context<Self>) -> Stateful<Div> {
         let t = self.display_tab(i);
         let mut crumbs = row()
             .flex_1()
@@ -992,14 +985,13 @@ impl Browser {
                 crumbs = crumbs.child(icon("chevron-right", 13., palette().soft))
             }
         }
-        crumbs.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |s, _, w, cx| {
+        crumbs
+            .id(("location", i))
+            .on_activate(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
                 s.active = i;
                 s.run(Location, w, cx)
-            }),
-        )
+            }))
     }
     fn searching(&self, i: usize) -> bool {
         self.dialog == Some(Filter) && self.active == i
@@ -1045,14 +1037,11 @@ impl Browser {
                         .gap_1()
                         .child(icon("arrow-up", 15., palette().soft))
                         .child("Restore")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                s.active = i;
-                                s.run(RestoreTrash, w, cx);
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.active = i;
+                            s.run(RestoreTrash, w, cx);
+                        })),
                 )
             })
             .when(trash, |d| {
@@ -1070,14 +1059,11 @@ impl Browser {
                         .tooltip(|w, cx| {
                             gpui::component::tooltip::Tooltip::new("Clear Trash").build(w, cx)
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                s.active = i;
-                                s.run(ClearTrash, w, cx);
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.active = i;
+                            s.run(ClearTrash, w, cx);
+                        })),
                 )
             })
             .when(t.access == admin::Access::Listing, |d| {
@@ -1090,13 +1076,10 @@ impl Browser {
                             )
                             .build(w, cx)
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.load(i, true, cx);
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.load(i, true, cx);
+                        })),
                 )
             })
             .when(!status.is_empty(), |d| {
@@ -1132,14 +1115,11 @@ impl Browser {
                         } else {
                             g.changes.len().to_string()
                         }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                s.active = i;
-                                s.run(Git, w, cx)
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.active = i;
+                            s.run(Git, w, cx)
+                        })),
                 )
             })
             .when(!t.filter.is_empty(), |d| d.child(self.tool(Filter, i, cx)))
@@ -1161,14 +1141,11 @@ impl Browser {
                         .child(small(dirs.to_string()).mr_1())
                         .child(icon("file", 13., palette().soft))
                         .child(small((t.ids.len() - dirs).to_string()))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                s.active = i;
-                                s.run(Filter, w, cx)
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.active = i;
+                            s.run(Filter, w, cx)
+                        })),
                 )
             })
             .when(!trash, |d| d.child(self.tool(Dock, i, cx)))
@@ -1197,14 +1174,11 @@ impl Browser {
                     0x72bed9,
                 ))
                 .tooltip(|w, cx| gpui::component::tooltip::Tooltip::new("Sort by").build(w, cx))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, w, cx| {
-                        cx.stop_propagation();
-                        s.active = i;
-                        s.run(SortBy, w, cx)
-                    }),
-                ),
+                .on_activate(cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.active = i;
+                    s.run(SortBy, w, cx)
+                })),
         )
         .when(!trash && room >= 530., |d| {
             d.child(self.tool(Pin, i, cx))
@@ -1276,20 +1250,17 @@ impl Browser {
                             palette().text,
                         ))
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            s.settings.reverse = if on {
-                                !s.settings.reverse
-                            } else {
-                                matches!(sort, Sort::Modified | Sort::Size)
-                            };
-                            s.settings.sort = sort;
-                            s.dismiss(w, cx);
-                            s.persist(cx);
-                            s.reproject(cx)
-                        }),
-                    ),
+                    .on_activate(cx.listener(move |s, _, w, cx| {
+                        s.settings.reverse = if on {
+                            !s.settings.reverse
+                        } else {
+                            matches!(sort, Sort::Modified | Sort::Size)
+                        };
+                        s.settings.sort = sort;
+                        s.dismiss(w, cx);
+                        s.persist(cx);
+                        s.reproject(cx)
+                    })),
             );
         }
         menu = menu.child(
@@ -1305,13 +1276,10 @@ impl Browser {
                         .w_auto()
                         .px_1()
                         .child(small("Reset"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, _, cx| {
-                                s.settings.columns = default_columns();
-                                s.persist(cx)
-                            }),
-                        ),
+                        .on_activate(cx.listener(|s, _, _, cx| {
+                            s.settings.columns = default_columns();
+                            s.persist(cx)
+                        })),
                 ),
         );
         for (idx, c) in self.settings.columns.into_iter().enumerate() {
@@ -1356,16 +1324,13 @@ impl Browser {
                     line = line.child(
                         button((id, idx))
                             .child(icon(id, 14., palette().soft))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, _, cx| {
-                                    let field = &mut s.settings.columns[idx];
-                                    field.width =
-                                        field.width.saturating_add_signed(step).clamp(48, 480);
-                                    field.show = true;
-                                    s.persist(cx)
-                                }),
-                            ),
+                            .on_activate(cx.listener(move |s, _, _, cx| {
+                                let field = &mut s.settings.columns[idx];
+                                field.width =
+                                    field.width.saturating_add_signed(step).clamp(48, 480);
+                                field.show = true;
+                                s.persist(cx)
+                            })),
                     );
                 }
                 line = line.child(
@@ -1379,13 +1344,10 @@ impl Browser {
                                 palette().soft
                             },
                         ))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
-                                s.settings.columns[idx].show = !c.show;
-                                s.persist(cx)
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, _, cx| {
+                            s.settings.columns[idx].show = !c.show;
+                            s.persist(cx)
+                        })),
                 );
             }
             menu = menu.child(line)
@@ -1773,8 +1735,7 @@ impl Browser {
                         gpui::component::tooltip::Tooltip::new("Make executable for your user")
                             .build(w, cx)
                     })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
+                    .on_activate(move |_, _, cx| {
                         let _ = view.update(cx, |s, cx| s.change_execute(path.clone(), stamp, cx));
                         cx.stop_propagation()
                     })
@@ -2261,13 +2222,10 @@ impl Browser {
                         .w_auto()
                         .px_3()
                         .child("Retry")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.load_target((i != PREVIEW).then_some(i), true, cx);
-                            }),
-                        ),
+                        .on_activate(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.load_target((i != PREVIEW).then_some(i), true, cx);
+                        })),
                 )
                 .when(local, |d| {
                     d.child(
@@ -2286,13 +2244,10 @@ impl Browser {
                                 )
                                 .build(w, cx)
                             })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    s.request_access(i, cx);
-                                }),
-                            ),
+                            .on_activate(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.request_access(i, cx);
+                            })),
                     )
                 });
             return d.child(
@@ -2624,6 +2579,7 @@ impl Tab {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        click::configure(self.settings.click_on_down);
         w.set_background_appearance(self.settings.effects.window());
         if self.editor.is_some()
             && self
@@ -3047,12 +3003,12 @@ impl Browser {
             (
                 Preset::Default,
                 "Default",
-                "Double-click folders · One list · Terminal on output",
+                "Mouse up · Double-click folders · One list · Terminal on output",
             ),
             (
                 Preset::Advanced,
                 "Advanced",
-                "Compact rows · Single-click folders · Auto split · No automatic terminal · Detach on close",
+                "Mouse down · Single-click folders · Compact · Auto split · No automatic terminal",
             ),
         ];
         let choices = choices.map(|(preset, label, hint)| {
@@ -3061,15 +3017,12 @@ impl Browser {
             segment((id, preset as usize), label)
                 .when(active, |d| d.bg(self.tint()))
                 .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| {
-                        if active {
-                            return;
-                        }
-                        s.select_preset(preset, cx);
-                    }),
-                )
+                .on_activate(cx.listener(move |s, _, _, cx| {
+                    if active {
+                        return;
+                    }
+                    s.select_preset(preset, cx);
+                }))
         });
         (choices, matched)
     }
@@ -3114,10 +3067,7 @@ impl Browser {
             .when(!p.enabled, |d| d.bg(self.tint()))
             .when(p.busy, |d| d.opacity(0.5))
             .when(!p.busy, |d| {
-                d.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| s.service_action(action, cx)),
-                )
+                d.on_activate(cx.listener(move |s, _, _, cx| s.service_action(action, cx)))
             });
         let line = row()
             .h(dp(40.))
@@ -3252,35 +3202,29 @@ impl Browser {
                 .tooltip(move |w, cx| {
                     gpui::component::tooltip::Tooltip::new(action.details().1).build(w, cx)
                 })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, w, cx| s.run(action, w, cx)),
-                );
+                .on_activate(cx.listener(move |s, _, w, cx| s.run(action, w, cx)));
             let adjust = |id: &'static str, delta: f32| {
-                button((id, interface as usize)).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| {
-                        let fonts = &mut s.settings.fonts;
-                        let target = if interface {
-                            &mut fonts.interface_size
-                        } else {
-                            &mut fonts.monospace_size
-                        };
-                        *target = if delta == 0. {
-                            default
-                        } else {
-                            *target + delta
-                        };
-                        fonts.clamp_sizes();
-                        if interface {
-                            appearance::apply(&s.settings, cx);
-                        } else {
-                            s.dock.font = None;
-                            s.dock.base_size = Some(fonts.monospace_size);
-                        }
-                        s.persist(cx);
-                    }),
-                )
+                button((id, interface as usize)).on_activate(cx.listener(move |s, _, _, cx| {
+                    let fonts = &mut s.settings.fonts;
+                    let target = if interface {
+                        &mut fonts.interface_size
+                    } else {
+                        &mut fonts.monospace_size
+                    };
+                    *target = if delta == 0. {
+                        default
+                    } else {
+                        *target + delta
+                    };
+                    fonts.clamp_sizes();
+                    if interface {
+                        appearance::apply(&s.settings, cx);
+                    } else {
+                        s.dock.font = None;
+                        s.dock.base_size = Some(fonts.monospace_size);
+                    }
+                    s.persist(cx);
+                }))
             };
             fonts.add(
                 row()
@@ -3334,10 +3278,7 @@ impl Browser {
                 segment(("smoothing", mode as usize), label)
                     .when(s.fonts.smoothing == mode, |d| d.bg(self.tint()))
                     .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |b, _, _, cx| select(b, mode, cx)),
-                    )
+                    .on_activate(cx.listener(move |b, _, _, cx| select(b, mode, cx)))
             });
             fonts.add(groups.line(
                 Some("format-text"),
@@ -3379,8 +3320,7 @@ impl Browser {
                     ))
                     .child(small(text::scheme(&s.syntax_theme).1).text_color(rgb(palette().text)))
                     .child(icon("chevron-right", 15., palette().soft))
-                    .on_mouse_down(
-                        MouseButton::Left,
+                    .on_activate(
                         cx.listener(move |s, _, w, cx| s.popup(SyntaxTheme, filter.clone(), w, cx)),
                     ),
             );
@@ -3602,13 +3542,39 @@ impl Browser {
                                 d.bg(rgb(tick)).child(icon("check", 14., 0xffffff))
                             }),
                     )
-                    .when(!locked, |d| d.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |b, _, _, cx| {
+                    .when(!locked, |d| d.on_activate(cx.listener(move |b, _, _, cx| {
                             toggle(b, cx);
                         }),
                     )),
             );
+        }
+        if "click on mouse up mouse down button press release timing activate pointer"
+            .contains(&query)
+        {
+            let select = |b: &mut Browser, down: bool, cx: &mut Context<Browser>| {
+                if b.settings.click_on_down != down {
+                    b.settings.click_on_down = down;
+                    b.persist(cx);
+                }
+            };
+            opening.add(groups.line(
+                Some("mouse"),
+                self.setting_label("Click on", s.click_on_down != defaults.click_on_down, cx,
+                    move |b, _, cx| select(b, setting_defaults().click_on_down, cx)),
+                [(false, "Mouse up"), (true, "Mouse down")].map(|(on, title)| {
+                    segment(("click-on", on as usize), title)
+                        .when(s.click_on_down == on, |d| d.bg(self.tint()))
+                        .tooltip(move |w, cx| {
+                            let text = if on {
+                                "Act on press. File names and icons select immediately and open on release so you can drag."
+                            } else {
+                                "Act on release. Move off a button to cancel."
+                            };
+                            gpui::component::tooltip::Tooltip::new(text).build(w,cx)
+                        })
+                        .on_activate(cx.listener(move |b, _, _, cx| select(b,on,cx)))
+                }),
+            ));
         }
         if standby::available()
             && "background service prewarm at login user service startup fast startup fast reopening systemd runit openrc autostart"
@@ -3645,16 +3611,13 @@ impl Browser {
                 segment(label, label)
                     .when(s.pin_mode == mode, |d| d.bg(self.tint()))
                     .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint).build(w, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |b, _, _, cx| {
-                            if b.settings.pin_mode != mode {
-                                b.settings.pin_mode = mode;
-                                b.persist(cx);
-                                b.refresh_folder_order(cx);
-                            }
-                        }),
-                    )
+                    .on_activate(cx.listener(move |b, _, _, cx| {
+                        if b.settings.pin_mode != mode {
+                            b.settings.pin_mode = mode;
+                            b.persist(cx);
+                            b.refresh_folder_order(cx);
+                        }
+                    }))
             });
             sorting.add(groups.line(
                 Some("pin"),
@@ -3688,10 +3651,7 @@ impl Browser {
                 [(true, "Folders"), (false, "Files")].map(|(on, label)| {
                     segment(("archives", on as usize), label)
                         .when(s.archives_as_folders == on, |d| d.bg(self.tint()))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |b, _, _, cx| select(b, on, cx)),
-                        )
+                        .on_activate(cx.listener(move |b, _, _, cx| select(b, on, cx)))
                 }),
             ));
         }
@@ -3714,16 +3674,13 @@ impl Browser {
                             .build(w, cx)
                         })
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |b, _, w, cx| {
-                            b.settings.folder_layout = layout;
-                            b.persist(cx);
-                            if let Some(j) = b.tab().cursor {
-                                b.reveal(j, w);
-                            }
-                        }),
-                    )
+                    .on_activate(cx.listener(move |b, _, w, cx| {
+                        b.settings.folder_layout = layout;
+                        b.persist(cx);
+                        if let Some(j) = b.tab().cursor {
+                            b.reveal(j, w);
+                        }
+                    }))
             });
             sorting.add(groups.line(
                 Some("columns-2"),
@@ -3760,16 +3717,13 @@ impl Browser {
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |b, _, w, cx| {
-                                b.settings.split_on_overflow = automatic;
-                                b.persist(cx);
-                                if let Some(j) = b.tab().cursor {
-                                    b.reveal(j, w);
-                                }
-                            }),
-                        )
+                        .on_activate(cx.listener(move |b, _, w, cx| {
+                            b.settings.split_on_overflow = automatic;
+                            b.persist(cx);
+                            if let Some(j) = b.tab().cursor {
+                                b.reveal(j, w);
+                            }
+                        }))
                 });
                 sorting.add(groups.line(
                     None,
@@ -3955,10 +3909,7 @@ impl Browser {
                             .w_auto()
                             .px_2()
                             .child("Cancel")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                            ),
+                            .on_activate(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                     )
                     .child(
                         button("trash")
@@ -3966,10 +3917,7 @@ impl Browser {
                             .px_2()
                             .text_color(rgb(0xff897a))
                             .child("Move to trash")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.submit(w, cx)),
-                            ),
+                            .on_release(cx.listener(|s, _, w, cx| s.submit(w, cx))),
                     ),
             );
         div()
@@ -4009,10 +3957,7 @@ impl Browser {
                     .tooltip(|w, cx| {
                         gpui::component::tooltip::Tooltip::new("Back    Esc").build(w, cx)
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.picker_back(w, cx)),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| s.picker_back(w, cx))),
             )
         } else if location {
             top.child(folder_for(
@@ -4034,15 +3979,12 @@ impl Browser {
             top = top.child(
                 button("parent")
                     .child(icon("arrow-up", 16., palette().soft))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| {
-                            let p = PathBuf::from(&s.query);
-                            if let Some(p) = p.parent() {
-                                s.set_location(p.to_owned(), w, cx)
-                            }
-                        }),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| {
+                        let p = PathBuf::from(&s.query);
+                        if let Some(p) = p.parent() {
+                            s.set_location(p.to_owned(), w, cx)
+                        }
+                    })),
             );
         }
         if a == Doctor {
@@ -4053,10 +3995,7 @@ impl Browser {
             .child(
                 button("dismiss-picker")
                     .child(icon("x", 15., palette().soft))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
             );
         let mut panel = col()
             .w(px(width))
@@ -4286,9 +4225,9 @@ impl Browser {
                                         .font(face.font(sample))
                                         .child(a.font_sample()),
                                 )
-                                .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                                .on_activate(move |e, w, cx| {
                                     let _ = view.update(cx, |s, cx| {
-                                        if e.click_count > 1 {
+                                        if e.click_count() > 1 {
                                             s.choose_font(a, name.clone(), w, cx);
                                         } else {
                                             s.motion.stop();
@@ -4358,7 +4297,7 @@ impl Browser {
                                         ),
                                 );
                             }
-                            return line.on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                            return line.on_activate(move |_, w, cx| {
                                 let _ = view.update(cx, |s, cx| s.choose_scheme(index, w, cx));
                             });
                         }
@@ -4368,9 +4307,9 @@ impl Browser {
                                 .on_hover(prefetch::hover(view.clone(), p.clone(), None))
                                 .child(folder_for(&places, &mounts, &p, 16.))
                                 .child(div().flex_1().truncate().child(label(&p)))
-                                .on_mouse_down(MouseButton::Left, move |ev, w, cx| {
+                                .on_activate(move |ev, w, cx| {
                                     let _ = view.update(cx, |s, cx| {
-                                        s.choose_dir(p.clone(), ev.modifiers.control, w, cx)
+                                        s.choose_dir(p.clone(), ev.modifiers().control, w, cx)
                                     });
                                 });
                         }
@@ -4407,7 +4346,7 @@ impl Browser {
                             )
                             .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))));
                         if enabled {
-                            line = line.on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                            line = line.on_activate(move |_, w, cx| {
                                 let _ = view.update(cx, |s, cx| {
                                     s.highlight = i;
                                     s.run(act, w, cx)
@@ -4878,7 +4817,7 @@ impl Browser {
                                 .ml_1()
                                 .size(dp(25.))
                                 .child(icon("chevron-left", 16., palette().soft))
-                                .on_click(cx.listener(|s, _, w, cx| s.formats_back(w, cx))),
+                                .on_activate(cx.listener(|s, _, w, cx| s.formats_back(w, cx))),
                         )
                     })
                     .child(
@@ -4906,8 +4845,7 @@ impl Browser {
                         range
                             .map(|i| {
                                 let ext = formats[i];
-                                s.format_row(family, ext, i, i == active).on_mouse_down(
-                                    MouseButton::Left,
+                                s.format_row(family, ext, i, i == active).on_activate(
                                     cx.listener(move |s, _, w, cx| s.submit_format(ext, w, cx)),
                                 )
                             })
@@ -4971,7 +4909,7 @@ impl Browser {
                                 })
                             })
                             .when(warning.is_none(), |d| {
-                                d.on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                                d.on_activate(move |_, w, cx| {
                                     let _ = view.update(cx, |s, cx| s.run(act, w, cx));
                                 })
                             })
@@ -5117,20 +5055,17 @@ impl Browser {
                                     if on { palette().text } else { palette().soft },
                                 ))
                                 .when(on, |d| {
-                                    d.on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, _, w, cx| {
-                                            s.folder_action(
-                                                key,
-                                                Modifiers {
-                                                    control: true,
-                                                    ..Default::default()
-                                                },
-                                                w,
-                                                cx,
-                                            );
-                                        }),
-                                    )
+                                    d.on_activate(cx.listener(move |s, _, w, cx| {
+                                        s.folder_action(
+                                            key,
+                                            Modifiers {
+                                                control: true,
+                                                ..Default::default()
+                                            },
+                                            w,
+                                            cx,
+                                        );
+                                    }))
                                 })
                         }),
                     ),
@@ -5215,16 +5150,13 @@ impl Browser {
                             .tooltip(move |w, cx| {
                                 gpui::component::tooltip::Tooltip::new(label).build(w, cx)
                             })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, _, _, cx| {
-                                    if factor == 0. {
-                                        s.model.reset(cx)
-                                    } else {
-                                        s.model.zoom(factor, cx)
-                                    }
-                                }),
-                            )
+                            .on_activate(cx.listener(move |s, _, _, cx| {
+                                if factor == 0. {
+                                    s.model.reset(cx)
+                                } else {
+                                    s.model.zoom(factor, cx)
+                                }
+                            }))
                     }),
                 ),
         )
@@ -5306,13 +5238,10 @@ impl Browser {
                     },
                 ))
                 .when(enabled, |d| {
-                    d.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| {
-                            s.media.turn(next);
-                            cx.notify()
-                        }),
-                    )
+                    d.on_activate(cx.listener(move |s, _, _, cx| {
+                        s.media.turn(next);
+                        cx.notify()
+                    }))
                 })
         };
         panel
@@ -5374,16 +5303,16 @@ impl Browser {
         };
         let toggle = |cmd| {
             let path = e.path.clone();
-            cx.listener(move |s, _: &MouseDownEvent, _, cx| s.player.control(path.clone(), cmd, cx))
+            cx.listener(move |s, _: &ClickEvent, _, cx| s.player.control(path.clone(), cmd, cx))
         };
         let measure = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let bounds_video = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let seek = |bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>| {
             let path = e.path.clone();
-            cx.listener(move |s, ev: &MouseDownEvent, _, cx| {
+            cx.listener(move |s, ev: &ClickEvent, _, cx| {
                 let area = bounds.get();
                 if duration > 0. && area.size.width > px(0.) {
-                    let pos = (f32::from(ev.position.x - area.origin.x)
+                    let pos = (f32::from(ev.position().x - area.origin.x)
                         / f32::from(area.size.width))
                     .clamp(0., 1.);
                     s.player
@@ -5395,6 +5324,7 @@ impl Browser {
         let bar_seek = seek(bounds_video.clone());
         let video = if audio {
             col()
+                .id("audio-preview")
                 .flex_1()
                 .min_h_0()
                 .justify_center()
@@ -5428,7 +5358,8 @@ impl Browser {
                                 .border_r_1()
                                 .border_color(rgb(palette().text)),
                         )
-                        .on_mouse_down(MouseButton::Left, wave_seek),
+                        .id("audio-seek")
+                        .on_activate(wave_seek),
                 )
         } else {
             row()
@@ -5451,7 +5382,8 @@ impl Browser {
                             .child(icon("play", 30., 0xffffff)),
                     )
                 })
-                .on_mouse_down(MouseButton::Left, toggle(Control::Play))
+                .id("video-toggle")
+                .on_activate(toggle(Control::Play))
         };
         panel
             .child(video)
@@ -5480,7 +5412,7 @@ impl Browser {
                             .bg(rgb(palette().line))
                             .child(div().h_full().w(relative(progress)).bg(rgb(self.accent()))),
                     )
-                    .on_mouse_down(MouseButton::Left, bar_seek),
+                    .on_activate(bar_seek),
             )
             .child(
                 footer()
@@ -5497,7 +5429,7 @@ impl Browser {
                                 17.,
                                 palette().text,
                             ))
-                            .on_mouse_down(MouseButton::Left, toggle(Control::Play)),
+                            .on_activate(toggle(Control::Play)),
                     )
                     .when_else(
                         duration > 0.,
@@ -5518,7 +5450,7 @@ impl Browser {
                                 16.,
                                 palette().text,
                             ))
-                            .on_mouse_down(MouseButton::Left, toggle(Control::Mute)),
+                            .on_activate(toggle(Control::Mute)),
                     ),
             )
     }
@@ -5823,10 +5755,7 @@ impl Browser {
         let arrow = |step: isize, name| {
             button(name)
                 .child(icon(name, 18., palette().text))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, w, cx| s.cycle(step, w, cx)),
-                )
+                .on_activate(cx.listener(move |s, _, w, cx| s.cycle(step, w, cx)))
         };
         row()
             .absolute()
@@ -5883,16 +5812,13 @@ impl Browser {
                                         })
                                         .hover(|d| d.bg(rgb(palette().hover)))
                                         .child(visual)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |s, _, w, cx| {
-                                                if s.tools.inspect.is_some() {
-                                                    s.show_result(j, w, cx)
-                                                } else {
-                                                    s.show_index(j, cx)
-                                                }
-                                            }),
-                                        )
+                                        .on_activate(cx.listener(move |s, _, w, cx| {
+                                            if s.tools.inspect.is_some() {
+                                                s.show_result(j, w, cx)
+                                            } else {
+                                                s.show_index(j, cx)
+                                            }
+                                        }))
                                 })),
                             cx,
                         ),
@@ -5954,18 +5880,14 @@ impl Browser {
                     .child(
                         button("git-refresh")
                             .child(icon("refresh-cw", 15., palette().text))
-                            .on_mouse_down(
-                                MouseButton::Left,
+                            .on_activate(
                                 cx.listener(|s, _, _, cx| s.refresh_git(s.active, true, cx)),
                             ),
                     )
                     .child(
                         button("close-git")
                             .child(icon("x", 15., palette().text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.dismiss(w, cx)),
-                            ),
+                            .on_activate(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                     ),
             )
             .child(
@@ -5984,14 +5906,11 @@ impl Browser {
                             .h_full()
                             .when(!enabled, |d| d.opacity(0.4))
                             .when(enabled, |d| {
-                                d.on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, _, cx| {
-                                        s.git_page = page;
-                                        s.refresh_git(s.active, true, cx);
-                                        cx.notify()
-                                    }),
-                                )
+                                d.on_activate(cx.listener(move |s, _, _, cx| {
+                                    s.git_page = page;
+                                    s.refresh_git(s.active, true, cx);
+                                    cx.notify()
+                                }))
                             })
                         }),
                 ),
@@ -6034,16 +5953,13 @@ impl Browser {
                                 .child(div().flex_1().truncate().child(
                                     p.strip_prefix(&g.root).unwrap_or(p).display().to_string(),
                                 ))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, w, cx| {
-                                        s.dismiss(w, cx);
-                                        if let Some(parent) = dst.parent() {
-                                            s.go(parent.to_owned(), true, cx);
-                                            s.tab_mut().selection = HashSet::from([dst.clone()]);
-                                        }
-                                    }),
-                                ),
+                                .on_activate(cx.listener(move |s, _, w, cx| {
+                                    s.dismiss(w, cx);
+                                    if let Some(parent) = dst.parent() {
+                                        s.go(parent.to_owned(), true, cx);
+                                        s.tab_mut().selection = HashSet::from([dst.clone()]);
+                                    }
+                                })),
                         );
                     }
                     if g.changes.len() > 1000 {
@@ -6075,7 +5991,7 @@ impl Browser {
                                 .child(div().truncate().flex_1().child(title.clone()))
                                 .child(small(author.clone()).w(dp(124.)))
                                 .child(small(when.clone()).w(dp(110.)))
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                .on_activate(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
                                 }),
                         );
@@ -6091,13 +6007,10 @@ impl Browser {
                                 .child(icon("source-repository", 15., palette().soft))
                                 .child(div().w(dp(156.)).truncate().child(branch.clone()))
                                 .child(small(path.display().to_string()).flex_1())
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, w, cx| {
-                                        s.dismiss(w, cx);
-                                        s.new_tab(dst.clone(), cx)
-                                    }),
-                                ),
+                                .on_activate(cx.listener(move |s, _, w, cx| {
+                                    s.dismiss(w, cx);
+                                    s.new_tab(dst.clone(), cx)
+                                })),
                         );
                     }
                 }
@@ -6203,10 +6116,7 @@ impl Browser {
             .child(
                 button("edit-close")
                     .child(icon("x", 15., palette().text))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| s.end_edit(w, cx)),
-                    ),
+                    .on_activate(cx.listener(|s, _, w, cx| s.end_edit(w, cx))),
             )
             .child(chrome::drag_area(
                 small(ed.entry.name.clone()).flex_1(),
@@ -6221,13 +6131,10 @@ impl Browser {
                         .w_auto()
                         .px_2()
                         .child("Keep editing")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, _, cx| {
-                                s.editor.as_mut().unwrap().discard = false;
-                                cx.notify()
-                            }),
-                        ),
+                        .on_activate(cx.listener(|s, _, _, cx| {
+                            s.editor.as_mut().unwrap().discard = false;
+                            cx.notify()
+                        })),
                 )
                 .child(
                     button("discard")
@@ -6235,10 +6142,7 @@ impl Browser {
                         .px_2()
                         .text_color(rgb(0xff9088))
                         .child("Discard")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, w, cx| s.end_edit(w, cx)),
-                        ),
+                        .on_release(cx.listener(|s, _, w, cx| s.end_edit(w, cx))),
                 );
         } else {
             if ed.saving_as {
@@ -6257,10 +6161,7 @@ impl Browser {
                         .bg(rgb(self.accent()))
                         .child(icon("content-save", 14., 0xffffff))
                         .child(if ed.saving_as { "Save copy" } else { "Save" })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|s, _, w, cx| s.save_edit(w, cx)),
-                        ),
+                        .on_activate(cx.listener(|s, _, w, cx| s.save_edit(w, cx))),
                 )
                 .when(!ed.saving_as, |d| {
                     d.child(
@@ -6268,10 +6169,7 @@ impl Browser {
                             .w_auto()
                             .px_2()
                             .child("Save as…")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, w, cx| s.edit_as(w, cx)),
-                            ),
+                            .on_activate(cx.listener(|s, _, w, cx| s.edit_as(w, cx))),
                     )
                 });
         }
@@ -6295,26 +6193,23 @@ impl Browser {
                         })
                         .when(ed.tool == tool, |d| d.bg(rgb(self.accent())))
                         .child(icon(glyph, 17., palette().text))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, w, cx| {
-                                let ed = s.editor.as_mut().unwrap();
-                                ed.tool = tool;
-                                ed.drag.clear();
-                                ed.saving_as = false;
-                                ed.discard = false;
-                                if tool == Tool::Text {
-                                    ed.input.update(cx, |input, cx| {
-                                        input.set_value("", w, cx);
-                                        input.set_placeholder("Text to place…", w, cx);
-                                        input.focus(w, cx)
-                                    })
-                                } else {
-                                    s.focus.focus(w, cx)
-                                }
-                                cx.notify()
-                            }),
-                        )
+                        .on_activate(cx.listener(move |s, _, w, cx| {
+                            let ed = s.editor.as_mut().unwrap();
+                            ed.tool = tool;
+                            ed.drag.clear();
+                            ed.saving_as = false;
+                            ed.discard = false;
+                            if tool == Tool::Text {
+                                ed.input.update(cx, |input, cx| {
+                                    input.set_value("", w, cx);
+                                    input.set_placeholder("Text to place…", w, cx);
+                                    input.focus(w, cx)
+                                })
+                            } else {
+                                s.focus.focus(w, cx)
+                            }
+                            cx.notify()
+                        }))
                 }),
             )
             .child(div().w(px(1.)).h(dp(19.)).bg(rgb(palette().line)).mx_1());
@@ -6337,13 +6232,10 @@ impl Browser {
                                 .rounded_full()
                                 .bg(rgb(c))
                                 .when(ed.color == c, |d| d.border_2().border_color(rgb(0xb6bfce)))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, _, cx| {
-                                        s.editor.as_mut().unwrap().color = c;
-                                        cx.notify()
-                                    }),
-                                )
+                                .on_activate(cx.listener(move |s, _, _, cx| {
+                                    s.editor.as_mut().unwrap().color = c;
+                                    cx.notify()
+                                }))
                         }),
                 )
                 .children([2., 5., 10.].into_iter().enumerate().map(|(i, weight)| {
@@ -6356,13 +6248,10 @@ impl Browser {
                                 .bg(rgb(palette().text))
                                 .size(px(weight + 1.)),
                         )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| {
-                                s.editor.as_mut().unwrap().weight = weight;
-                                cx.notify()
-                            }),
-                        )
+                        .on_activate(cx.listener(move |s, _, _, cx| {
+                            s.editor.as_mut().unwrap().weight = weight;
+                            cx.notify()
+                        }))
                 }));
         }
         tools = tools.child(div().flex_1()).children(
@@ -6374,10 +6263,7 @@ impl Browser {
                 button(glyph)
                     .when(off, |d| d.opacity(0.32))
                     .child(icon(glyph, 17., palette().text))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| s.edit_undo(redo, cx)),
-                    )
+                    .on_activate(cx.listener(move |s, _, _, cx| s.edit_undo(redo, cx)))
             }),
         );
         let (a, b) = ed.size;
@@ -6485,38 +6371,38 @@ impl Browser {
                     ),
             );
         }
-        let bottom = row()
-            .h(dp(40.))
-            .bg(rgb(palette().side))
-            .flex_shrink_0()
-            .px_2()
-            .gap_1()
-            .children(
-                [
-                    ("Rotate", Edit::Rotate),
-                    ("Mono", Edit::Gray),
-                    ("Brighten", Edit::Brighten),
-                    ("Contrast", Edit::Contrast),
-                    ("Invert", Edit::Invert),
-                ]
-                .map(|(label, edit)| {
-                    button(label).w_auto().px_2().child(label).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| s.edit_add(edit.clone(), cx)),
-                    )
-                }),
-            )
-            .child(div().flex_1())
-            .child(
-                small(if self.busy {
-                    "Saving…".into()
-                } else if ed.working {
-                    "Rendering…".into()
-                } else {
-                    ed.error.clone()
-                })
-                .text_color(rgb(0xffad97)),
-            );
+        let bottom =
+            row()
+                .h(dp(40.))
+                .bg(rgb(palette().side))
+                .flex_shrink_0()
+                .px_2()
+                .gap_1()
+                .children(
+                    [
+                        ("Rotate", Edit::Rotate),
+                        ("Mono", Edit::Gray),
+                        ("Brighten", Edit::Brighten),
+                        ("Contrast", Edit::Contrast),
+                        ("Invert", Edit::Invert),
+                    ]
+                    .map(|(label, edit)| {
+                        button(label).w_auto().px_2().child(label).on_activate(
+                            cx.listener(move |s, _, _, cx| s.edit_add(edit.clone(), cx)),
+                        )
+                    }),
+                )
+                .child(div().flex_1())
+                .child(
+                    small(if self.busy {
+                        "Saving…".into()
+                    } else if ed.working {
+                        "Rendering…".into()
+                    } else {
+                        ed.error.clone()
+                    })
+                    .text_color(rgb(0xffad97)),
+                );
         col()
             .size_full()
             .bg(rgb(palette().bg))
@@ -6757,7 +6643,7 @@ impl Browser {
                     }),
             )
             .child(info)
-            .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+            .on_activate(cx.listener(move |s, event: &ClickEvent, w, cx| {
                 if event.is_right_click() {
                     return;
                 }
@@ -6838,7 +6724,7 @@ impl Browser {
                     .child(icon(glyph, 15., fg))
                     .when(!side, |d| d.child(txt))
                     .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(txt).build(w, cx))
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    .on_activate(cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.volume_action(&action, w, cx)
                     })),
@@ -6883,15 +6769,12 @@ impl Browser {
                         15.,
                         palette().soft,
                     ))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| {
-                            if let Some(t) = &mut s.transfer {
-                                t.collapsed = !t.collapsed;
-                                cx.notify()
-                            }
-                        }),
-                    ),
+                    .on_activate(cx.listener(|s, _, _, cx| {
+                        if let Some(t) = &mut s.transfer {
+                            t.collapsed = !t.collapsed;
+                            cx.notify()
+                        }
+                    })),
             );
         }
         header = header.child(
@@ -6905,19 +6788,16 @@ impl Browser {
                     })
                     .build(w, cx)
                 })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        if let Some(t) = &s.transfer {
-                            if t.outcome.is_some() {
-                                s.transfer = None
-                            } else {
-                                t.cancel()
-                            }
+                .on_activate(cx.listener(|s, _, _, cx| {
+                    if let Some(t) = &s.transfer {
+                        if t.outcome.is_some() {
+                            s.transfer = None
+                        } else {
+                            t.cancel()
                         }
-                        cx.notify()
-                    }),
-                ),
+                    }
+                    cx.notify()
+                })),
         );
         panel = panel.child(header);
         if error {
@@ -7051,7 +6931,7 @@ impl Browser {
                             .w_auto()
                             .px_3()
                             .child(if r.blocked { "Close" } else { "Cancel" })
-                            .on_click(cx.listener(|s, _, _, cx| s.answer_review(false, cx))),
+                            .on_activate(cx.listener(|s, _, _, cx| s.answer_review(false, cx))),
                     )
                     .when(!r.blocked, |d| {
                         d.child(
@@ -7068,7 +6948,7 @@ impl Browser {
                                     gpui::component::tooltip::Tooltip::new("Confirm    Ctrl+Enter")
                                         .build(w, cx)
                                 })
-                                .on_click(cx.listener(|s, _, _, cx| s.answer_review(true, cx))),
+                                .on_release(cx.listener(|s, _, _, cx| s.answer_review(true, cx))),
                         )
                     }),
             );
