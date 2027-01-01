@@ -535,7 +535,8 @@ impl Browser {
                         s.clear_task_review(w, cx);
                     }))
                     .child(
-                        pill("task-apply", "Confirm", cx, |s, _, cx| s.task_confirm(cx))
+                        action("task-apply", "Confirm", false)
+                            .on_release(cx.listener(|s, _, _, cx| s.task_confirm(cx)))
                             .text_color(rgb(0xe88473)),
                     ),
             );

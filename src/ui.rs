@@ -772,6 +772,7 @@ impl Browser {
                     } else {
                         225.
                     },
+                    true,
                     cx,
                 )
             } else {
@@ -880,7 +881,13 @@ impl Browser {
             && self.pane_width(w, i) / units(1.)
                 >= if self.workspace.custom() { 840. } else { 760. }
     }
-    fn breadcrumb(&self, i: usize, space: f32, cx: &Context<Self>) -> Stateful<Div> {
+    fn breadcrumb(
+        &self,
+        i: usize,
+        space: f32,
+        draggable: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let t = self.display_tab(i);
         let mut crumbs = row()
             .flex_1()
@@ -950,36 +957,40 @@ impl Browser {
                     })
                     .child(self.folder_label(p))
                     .map(|d| folder_actions(d, cx.weak_entity(), path.clone(), Some(i)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    .map(|d| {
+                        let follow = cx.listener(move |s, event: &ClickEvent, w, cx| {
+                            if let ClickEvent::Mouse(e) = event
+                                && (e.up.button != MouseButton::Left
+                                    || s.workspace.dragging()
+                                    || (e.up.position - e.down.position).magnitude()
+                                        > f64::from(units(6.)))
+                            {
+                                return;
+                            }
                             cx.stop_propagation();
                             s.active = i;
                             s.focus.focus(w, cx);
-                            if s.combined(i, w) {
-                                s.workspace.begin(Item::Files(i), e.position)
+                            if j == 0 {
+                                s.run(Location, w, cx)
+                            } else {
+                                s.go(path.clone(), true, cx)
                             }
-                        }),
-                    )
-                    .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
-                        cx.stop_propagation();
-                        if event.is_right_click() {
-                            return;
-                        }
-                        if let ClickEvent::Mouse(e) = event
-                            && (e.up.position.x - e.down.position.x).abs()
-                                + (e.up.position.y - e.down.position.y).abs()
-                                > dp(6.)
-                        {
-                            return;
-                        }
-                        s.active = i;
-                        if j == 0 {
-                            s.run(Location, w, cx)
+                        });
+                        if draggable {
+                            d.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    s.active = i;
+                                    s.focus.focus(w, cx);
+                                    s.workspace.begin(Item::Files(i), e.position)
+                                }),
+                            )
+                            .on_click(follow)
                         } else {
-                            s.go(path.clone(), true, cx)
+                            d.on_activate(follow)
                         }
-                    })),
+                    }),
             );
             if j > 0 {
                 crumbs = crumbs.child(icon("chevron-right", 13., palette().soft))
@@ -1008,7 +1019,7 @@ impl Browser {
             .when(room >= 430., |d| d.child(self.tool(Forward, i, cx)))
             .when(room >= 300., |d| d.child(self.tool(Up, i, cx)))
             .child(div().w(px(1.)).h(dp(16.)).bg(rgb(palette().line)))
-            .child(self.breadcrumb(i, room - if room >= 580. { 510. } else { 340. }, cx));
+            .child(self.breadcrumb(i, room - if room >= 580. { 510. } else { 340. }, false, cx));
         self.toolbar_end(bar, i, room, cx)
     }
     fn toolbar_end(&self, bar: Div, i: usize, room: f32, cx: &Context<Self>) -> Div {
@@ -1411,7 +1422,7 @@ impl Browser {
         let note = draft.and_then(create::Draft::note);
         let invalid = draft.is_some_and(|d| d.error.is_some());
         let selected = t.selection.contains(&e.path);
-        let single_click = self.settings.single_click(t.pins.folder(e));
+        let hit = drag::Row::new(t, i, j);
         let pinned = t.pins.folder(e) && t.pins.contains(&e.path);
         let pin_boundary = self.settings.pin_mode != PinMode::IconOnly
             && pinned
@@ -1563,47 +1574,18 @@ impl Browser {
             d.on_mouse_down(MouseButton::Left, move |ev, w, cx| {
                 cx.stop_propagation();
                 let _ = entity.update(cx, |s, cx| {
-                    s.arm_marquee(i, ev, w);
-                    if i == PREVIEW {
-                        if let Some(t) = s.folder_preview.as_mut() {
-                            if ev.modifiers.control
-                                || ev.modifiers.shift
-                                || !t.selection.contains(&t.entry(j).path)
-                            {
-                                t.pick(j, ev.modifiers.control, ev.modifiers.shift);
-                            }
-                            if ev.click_count == 2 {
-                                s.pinned = Some(t.entry(j).clone());
-                            }
-                        }
-                        cx.notify();
-                        return;
-                    }
-                    s.focus.focus(w, cx);
-                    s.active = i;
-                    s.message.clear();
-                    let m = ev.modifiers;
-                    if m.control || m.shift || !s.tab().selection.contains(&s.tab().entry(j).path) {
-                        s.tab_mut().pick(j, m.control, m.shift);
-                    }
-                    // A second click can land on a different row after a folder
-                    // opens or a listing reorders. Never launch that new target.
-                    let t = s.tab_mut();
-                    let previous = t.last_click.take();
-                    if !m.control && !m.shift && !single_click {
-                        if ev.click_count == 1 {
-                            t.last_click = Some(t.entry(j).path.clone());
-                        } else if ev.click_count == 2 && previous.as_ref() == Some(&t.entry(j).path)
-                        {
-                            s.open(j, w, cx);
-                        }
-                    }
-                    cx.notify()
+                    hit.press(s, false, ev, w, cx);
                 });
+            })
+            .on_mouse_up(MouseButton::Left, move |ev, w, cx| {
+                let _ = click.update(cx, |s, cx| hit.release(s, ev, w, cx));
             })
             .on_mouse_down(MouseButton::Right, move |ev, w, cx| {
                 cx.stop_propagation();
                 let _ = right.update(cx, |s, cx| {
+                    if !s.view_tab_mut(i).is_some_and(|t| hit.valid(t)) {
+                        return;
+                    }
                     if i == PREVIEW {
                         if let Some(t) = &s.folder_preview
                             && j < t.ids.len()
@@ -1781,8 +1763,7 @@ impl Browser {
                 if drafting {
                     d.into_any_element()
                 } else {
-                    drag::source(d.id((id, j)), source.clone(), i, e.path.clone(), e.dir)
-                        .into_any_element()
+                    drag::source(d.id((id, j)), source.clone(), hit).into_any_element()
                 }
             })
         };
@@ -2104,44 +2085,6 @@ impl Browser {
                     if permission == Some(false) {
                         let _ = hover.update(cx, |_, cx| cx.notify());
                     }
-                })
-                .on_click(move |event, w, cx| {
-                    let ClickEvent::Mouse(event) = event else {
-                        return;
-                    };
-                    let m = event.down.modifiers;
-                    if event.down.button != MouseButton::Left
-                        || m.control
-                        || m.shift
-                        || event.down.click_count != 1
-                    {
-                        return;
-                    }
-                    let _ = click.update(cx, |s, cx| {
-                        if s.marquee.as_ref().is_some_and(|m| m.active)
-                            || (event.up.position - event.down.position).magnitude() >= 4.
-                        {
-                            return;
-                        }
-                        let t = if i == PREVIEW {
-                            let Some(t) = s.folder_preview.as_mut() else {
-                                return;
-                            };
-                            t
-                        } else {
-                            s.panes[i].tab_mut()
-                        };
-                        if j >= t.ids.len() {
-                            return;
-                        }
-                        if t.selection.len() > 1 {
-                            t.pick(j, false, false);
-                            cx.notify();
-                        }
-                        if i != PREVIEW && single_click {
-                            s.open(j, w, cx);
-                        }
-                    });
                 }),
         )
         .into_any_element()
@@ -2675,6 +2618,7 @@ impl Render for Browser {
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
                 s.motion.stop();
+                s.file_press = None;
                 s.marquee = None;
                 if s.text.selection.take().is_some() {
                     cx.notify()
@@ -2726,6 +2670,7 @@ impl Render for Browser {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
+                    s.file_press = None;
                     if s.marquee.take().is_some() {
                         cx.notify();
                     }
@@ -2735,6 +2680,7 @@ impl Render for Browser {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.resizing = false;
+                    s.file_press = None;
                     s.marquee = None;
                     s.folder_drag = None;
                     s.resizing_preview = false;

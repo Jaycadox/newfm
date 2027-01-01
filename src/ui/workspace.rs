@@ -80,6 +80,9 @@ impl Workspace {
             self.roots.get_mut(&id).unwrap().select(item)
         }
     }
+    pub(super) fn dragging(&self) -> bool {
+        self.moving.is_some_and(|(_, _, moving)| moving)
+    }
     pub fn begin(&mut self, item: Item, p: Point<Pixels>) {
         self.moving = Some((item, p, false))
     }
@@ -691,7 +694,7 @@ impl Browser {
                 let width = room;
                 (
                     width,
-                    self.breadcrumb(i, width - 56., cx).into_any_element(),
+                    self.breadcrumb(i, width - 56., true, cx).into_any_element(),
                 )
             }
             Preview if active && self.settings.combine_toolbar => {

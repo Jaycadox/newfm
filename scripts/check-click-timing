@@ -53,3 +53,61 @@ timing_release 68 383
 wtype -k Shift_L -s 100 -k Escape -s 380
 grim timing-back.png
 finish_sample
+
+# Test the same detail row on the icon, text and blank part of the name
+# column. Double click applies to files, single click to folders.
+"$app" "$HOME/Timing" >"$tmp/timing-restart.log" 2>&1 &
+pid=$!
+sleep .9
+timing_press 410 78
+test "$(timing_selected)" = "$HOME/Timing/Child/selected.txt"
+timing_release 410 78
+test "$(timing_selected)" = "$HOME/Timing/Child/selected.txt"
+timing_back() { wtype -k Shift_L -s 100 -k Escape -s 420; }
+timing_back
+for x in 220 256; do
+    timing_press "$x" 78
+    test "$(timing_selected)" = "$HOME/Timing/Child"
+    timing_release "$x" 78
+    test "$(timing_selected)" = "$HOME/Timing/Child/selected.txt"
+    timing_back
+done
+timing_press 442 106
+# Don't insert a virtual keyboard while the virtual pointer is dragging.
+# Sway sends a synthetic motion with the button released on device changes.
+grim timing-held.png
+python - <<'PY'
+from PIL import Image
+im=Image.open("timing-held.png").convert("RGB")
+assert im.getpixel((520,106)) == (0,122,163)
+PY
+move_cursor 416 134
+timing_release 416 134
+printf '%s\n' "$HOME"/Timing/{First,Second} > "$tmp/timing-selection"
+timing_selected | diff - "$tmp/timing-selection"
+# A press on either selected name exports both paths. Releasing over the
+# target must not enter the target or disturb the source selection.
+timing_press 248 106
+move_cursor 232 94
+move_cursor 257 78
+timing_release 257 78
+test -e "$HOME/Timing/Child/First"
+test -e "$HOME/Timing/Child/Second"
+timing_selected | diff - "$tmp/timing-selection"
+finish_sample
+# Default release timing and a row that is replaced between down and up.
+printf '{"setup_dismissed":true,"sort":"Name","reverse":false,"single_click_folders":true}' >"$timing_settings"
+mkdir "$HOME/Changing" "$HOME/Changing/Zed"
+touch "$HOME/Changing/Zed/wrong"
+"$app" "$HOME/Changing" >"$tmp/timing-stale.log" 2>&1 &
+pid=$!
+sleep .9
+timing_press 415 78
+test "$(timing_selected)" = "$HOME/Changing/Zed"
+mkdir "$HOME/Changing/Alpha"
+touch "$HOME/Changing/Alpha/wrong"
+sleep .5
+timing_release 415 78
+click_at 417 106
+test "$(timing_selected)" = "$HOME/Changing/Zed/wrong"
+finish_sample

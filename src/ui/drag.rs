@@ -36,36 +36,186 @@ impl Tab {
     }
 }
 
-pub(super) fn source(
-    d: Stateful<Div>,
-    view: WeakEntity<Browser>,
-    i: usize,
+/// A virtual row is reusable. Both the projection and the path must still
+/// match before a held press can open or export anything.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Row {
+    pane: usize,
+    index: usize,
+    id: usize,
+    request: u64,
+}
+pub(crate) struct Press {
+    row: Row,
+    window: WindowId,
     path: PathBuf,
-    dir: bool,
-) -> Stateful<Div> {
-    d.on_drag(Dragged::default(), move |drag, _, _, cx| {
+    down: MouseDownEvent,
+    source: bool,
+    open: bool,
+    remember: bool,
+    select: bool,
+}
+impl Row {
+    pub(super) fn new(t: &Tab, pane: usize, index: usize) -> Self {
+        Self {
+            pane,
+            index,
+            id: t.ids[index],
+            request: t.request,
+        }
+    }
+
+    pub(super) fn valid(self, t: &Tab) -> bool {
+        self.request == t.request
+            && t.ids.get(self.index) == Some(&self.id)
+            && self.id < t.data.len()
+    }
+
+    pub(super) fn press(
+        self,
+        s: &mut Browser,
+        source: bool,
+        ev: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Browser>,
+    ) {
+        let early = s.settings.click_on_down;
+        s.file_press = None;
+        let Some(t) = s.view_tab_mut(self.pane).filter(|t| self.valid(t)) else {
+            return;
+        };
+        let j = self.index;
+        let path = t.entry(j).path.clone();
+        let folder = t.pins.folder(t.entry(j));
+        let previous = t.last_click.take();
+        let m = ev.modifiers;
+        if self.pane != PREVIEW {
+            s.active = self.pane;
+            s.message.clear();
+            s.focus.focus(w, cx);
+        }
+        let single = self.pane != PREVIEW && s.settings.single_click(folder);
+        let plain = !m.shift && !m.control && !m.alt && !m.platform;
+        let open = plain
+            && if single {
+                ev.click_count == 1
+            } else {
+                ev.click_count == 2 && previous.as_ref() == Some(&path)
+            };
+        // A modified rectangle toggles against the selection *before* this
+        // press. A name or icon starts a file drag and never arms a rectangle.
+        let immediate = open && early && !source;
+        if !source && !immediate {
+            s.arm_marquee(self.pane, ev, w);
+        }
+        let pick = source || early;
+        if pick
+            && let Some(t) = s.view_tab_mut(self.pane)
+            && (m.shift || m.control || !source || !t.selection.contains(&path))
+        {
+            t.pick(j, m.control, m.shift);
+        }
+        // Pressing outside the drag target can activate immediately. Names
+        // and icons select now but keep the entire drag selection intact.
+        if immediate {
+            self.open(s, w, cx);
+        } else {
+            s.file_press = Some(Press {
+                row: self,
+                window: w.window_handle().window_id(),
+                path,
+                down: ev.clone(),
+                source,
+                open,
+                remember: plain && !single && ev.click_count == 1,
+                select: !pick,
+            });
+        }
+        cx.notify();
+    }
+
+    fn open(self, s: &mut Browser, w: &mut Window, cx: &mut Context<Browser>) {
+        if self.pane == PREVIEW {
+            s.pinned = Some(s.view_tab(PREVIEW).entry(self.index).clone());
+        } else {
+            s.open(self.index, w, cx);
+        }
+    }
+
+    pub(super) fn release(
+        self,
+        s: &mut Browser,
+        ev: &MouseUpEvent,
+        w: &mut Window,
+        cx: &mut Context<Browser>,
+    ) {
+        let Some(press) = s.file_press.take() else {
+            return;
+        };
+        if cx.has_active_drag()
+            || s.marquee.as_ref().is_some_and(|m| m.active)
+            || (ev.position - press.down.position).magnitude() >= 4.
+            || self.pane != PREVIEW && self.pane != s.active
+        {
+            return;
+        }
+        let Some(t) = press.tab(self, s, w) else {
+            return;
+        };
+        let m = press.down.modifiers;
+        if press.select || (press.source && !m.control && !m.shift && t.selection.len() > 1) {
+            t.pick(self.index, m.control, m.shift);
+            cx.notify();
+        }
+        if press.remember {
+            t.last_click = Some(press.path);
+        } else if press.open && !ev.modifiers.control && !ev.modifiers.shift {
+            self.open(s, w, cx);
+            cx.notify();
+        }
+    }
+}
+
+impl Press {
+    fn tab<'a>(&self, row: Row, s: &'a mut Browser, w: &Window) -> Option<&'a mut Tab> {
+        if row != self.row || self.window != w.window_handle().window_id() {
+            return None;
+        }
+        s.view_tab_mut(row.pane)
+            .filter(|t| row.valid(t) && self.path == t.entry(row.index).path)
+    }
+}
+
+pub(super) fn source(d: Stateful<Div>, view: WeakEntity<Browser>, row: Row) -> Stateful<Div> {
+    let down = view.clone();
+    d.on_mouse_down(MouseButton::Left, move |ev, w, cx| {
+        cx.stop_propagation();
+        let _ = down.update(cx, |s, cx| row.press(s, true, ev, w, cx));
+    })
+    .on_drag(Dragged::default(), move |drag, _, w, cx| {
         let files = drag.0.get_or_init(|| {
-            if let Some(s) = view.upgrade() {
-                let s = s.read(cx);
-                let tab = if i == PREVIEW {
-                    s.folder_preview.as_ref()
-                } else {
-                    s.panes.get(i).map(Pane::tab)
-                };
-                if let Some(t) = tab {
-                    return t.drag_files(&path, dir);
-                }
-            }
-            FileDragPaths::new([(path.clone(), dir)])
+            view.update(cx, |s, _| {
+                let press = s.file_press.take().filter(|p| p.source)?;
+                let t = press.tab(row, s, w)?;
+                Some(t.drag_files(&press.path, t.entry(row.index).dir))
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default()
         });
         let title = match files.entries() {
+            [] => "Selection changed".into(),
             [(p, _)] => label(p),
             many => format!("{} items", many.len()),
         };
         cx.new(|_| Badge(title))
     })
     .external_drag_payload(|drag: &Dragged, _, _| {
-        drag.0.get().cloned().map(ExternalDragPayload::Files)
+        drag.0
+            .get()
+            .filter(|files| !files.entries().is_empty())
+            .cloned()
+            .map(ExternalDragPayload::Files)
     })
 }
 

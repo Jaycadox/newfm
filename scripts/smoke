@@ -600,7 +600,6 @@ source scripts/check-create
 source scripts/check-editor
 source scripts/check-terminals
 source scripts/check-clicks
-source scripts/check-click-timing
 source scripts/check-single-entry
 source scripts/check-hover-preview
 source scripts/check-pins
@@ -612,6 +611,7 @@ source scripts/check-sidebar-order
 source scripts/check-access
 source scripts/check-safety
 source scripts/check-media
+source scripts/check-click-timing
 source scripts/check-native-previews
 source scripts/check-model
 source scripts/check-archives
