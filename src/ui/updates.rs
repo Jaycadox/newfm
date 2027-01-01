@@ -52,6 +52,9 @@ impl Browser {
             let _ = view.update(cx, |s, cx| {
                 let u = &mut s.updates;
                 u.inspecting = false;
+                if u.switching {
+                    return;
+                }
                 match result {
                     Ok((source, ready)) => {
                         u.source = Some(source);
@@ -186,6 +189,7 @@ impl Browser {
         let snapshot = match Session::capture(self, w, cx) {
             Ok(snapshot) => snapshot,
             Err(e) => {
+                self.dock.resume_readers();
                 self.updates.failed(e);
                 cx.notify();
                 return;
@@ -201,7 +205,7 @@ impl Browser {
         });
         let work = cx.background_executor().spawn(async move {
             let bytes = serde_json::to_vec(&snapshot)?;
-            update::handoff::replace(&action, &ticket, &bytes)
+            update::handoff::replace(&action, &ticket, &bytes, &snapshot.terminals.handles)
         });
         cx.spawn(async move |view, cx| {
             let result = work.await;
@@ -211,6 +215,7 @@ impl Browser {
                     cx.quit();
                 }
                 Err(e) => {
+                    s.dock.resume_readers();
                     s.updates.failed(format!("{e:#}"));
                     s.inspect_installation(cx);
                     cx.notify();
@@ -466,6 +471,10 @@ pub(crate) fn reveal(resume: update::handoff::Resume, browser: &Entity<Browser>,
                 cx.quit();
                 return;
             }
+            let _ = view.update(cx, |b, cx| {
+                b.dock.resume_readers();
+                cx.notify();
+            });
             if standby::available() && !cfg!(feature = "ui-test") {
                 cx.background_executor()
                     .spawn(async {

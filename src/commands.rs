@@ -823,6 +823,7 @@ impl Browser {
             self.dismiss_tool_menu(w)
         }
         self.context_menu = None;
+        let terminal = self.dock.return_focus.take();
         if let Some(k) = self
             .tools
             .return_to
@@ -830,6 +831,11 @@ impl Browser {
             .filter(|k| self.workspace.active_here(w, Item::Tool(*k)))
         {
             self.tools.focus(k, w, cx);
+        } else if terminal == Some(self.dock.active)
+            && self.dock.current().is_some()
+            && self.workspace.active_here(w, Item::Shell(self.dock.active))
+        {
+            self.term_focus.focus(w, cx)
         } else {
             self.focus.focus(w, cx)
         }
@@ -837,7 +843,10 @@ impl Browser {
     }
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_none() {
-            self.tools.return_to = self.tools.focused(w, cx)
+            self.tools.return_to = self.tools.focused(w, cx);
+            if a == Settings && self.term_focus.is_focused(w) {
+                self.dock.return_focus = Some(self.dock.active);
+            }
         }
         if a == SyntaxTheme
             && let Some(parent) = self.picker_page()
@@ -1960,6 +1969,7 @@ impl Browser {
         }
         if self.dialog.is_none() && self.term_focus.is_focused(w) && self.dock.visible {
             match (m.control, m.shift, key) {
+                (true, false, "," | "comma") => self.popup(Settings, String::new(), w, cx),
                 (true, _, "+" | "=" | "-" | "0") => self.dock.zoom(key),
                 (true, true, "t" | "d") if self.workspace.custom() => self.layout_shell(
                     Item::Shell(self.dock.active),

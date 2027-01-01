@@ -1,4 +1,4 @@
-//! Persist only navigation state for a user-requested handoff. Directory
+//! Transfer navigation and terminal state for a requested handoff. Directory
 //! data, authentication, editor buffers and operation plans stay out.
 use super::*;
 use crate::layout::{Item, Node};
@@ -188,6 +188,8 @@ struct Surface {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Session {
+    #[serde(default)]
+    pub(super) terminals: crate::terminal::Snapshot,
     windows: Vec<Surface>,
     panes: Vec<Group>,
     active: usize,
@@ -214,10 +216,6 @@ impl Session {
         ensure!(
             b.code.is_none() && b.editor.is_none(),
             "Finish editing before restarting"
-        );
-        ensure!(
-            b.dock.sessions.is_empty(),
-            "Close terminal sessions before restarting. Their processes will stay running until you choose."
         );
         ensure!(
             b.creation.is_none()
@@ -270,6 +268,7 @@ impl Session {
             })
             .collect();
         let session = Self {
+            terminals: b.dock.snapshot()?,
             windows,
             panes,
             active: b.active,
@@ -313,7 +312,7 @@ impl Session {
         let mut valid = |item: &Item| {
             seen.insert(*item)
                 && match item {
-                    Item::Shell(_) => false,
+                    Item::Shell(id) => self.terminals.contains(*id),
                     Item::Files(n) => *n < self.panes.len(),
                     Item::Tool(k) => self.tools.iter().any(|v| v.kind == *k),
                     _ => true,
@@ -353,9 +352,10 @@ impl Session {
         );
         Ok(())
     }
-    pub(crate) fn decode(data: &[u8]) -> Result<Self> {
-        let session: Self = serde_json::from_slice(data)?;
+    pub(crate) fn decode(data: &[u8], handles: Vec<std::os::fd::OwnedFd>) -> Result<Self> {
+        let mut session: Self = serde_json::from_slice(data)?;
         session.validate()?;
+        session.terminals.receive(handles)?;
         Ok(session)
     }
     pub(crate) fn paths(&self) -> Vec<PathBuf> {
@@ -392,6 +392,7 @@ impl Session {
             .as_ref()
             .and_then(|e| e.path.parent())
             .map(PathBuf::from);
+        self.terminals.install(&mut b.dock, cx);
         b.restore_pages(self.tools, w, cx);
         b.tools.inspect = self.tool_preview.map(|(k, n)| (k, Entry::read(n.path())));
         b.active = self.active;

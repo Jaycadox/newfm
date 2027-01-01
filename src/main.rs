@@ -1339,7 +1339,7 @@ fn main() {
         }
         if mode == "--install" || mode == "--newfm-install-worker" {
             let result = if mode == "--install" {
-                update::handoff::run(&update::Action::Install, None, &[])
+                update::handoff::run(&update::Action::Install, None, &[], &[])
             } else {
                 update::handoff::worker()
             };
@@ -1458,7 +1458,7 @@ fn main() {
         return;
     }
     let start = Instant::now();
-    let resume = if update::handoff::restoring() {
+    let mut resume = if update::handoff::restoring() {
         match update::handoff::Resume::receive() {
             Ok(r) => Some(r),
             Err(e) => {
@@ -1469,8 +1469,8 @@ fn main() {
     } else {
         None
     };
-    let session = if let Some(saved) = resume.as_ref().filter(|r| !r.data.is_empty()) {
-        match ui::updates::Session::decode(&saved.data) {
+    let session = if let Some(saved) = resume.as_mut().filter(|r| !r.data.is_empty()) {
+        match ui::updates::Session::decode(&saved.data, std::mem::take(&mut saved.handles)) {
             Ok(s) => Some(s),
             Err(e) => {
                 saved.incompatible();

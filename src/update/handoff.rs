@@ -2,6 +2,7 @@
 //! processes. No session file, command line of paths or replay on startup.
 //! A detached worker owns the transaction until the new window replies.
 use super::*;
+mod handles;
 use std::{
     io,
     os::{
@@ -13,6 +14,12 @@ use std::{
 const MAX_STATE: usize = 16 << 20;
 const WAIT: Duration = Duration::from_secs(30);
 const ACK: u8 = 0x5a;
+// An older client can still transfer a workspace. Never accept its normal
+// acknowledgement when it would silently drop a terminal.
+const ACK_TERMINALS: u8 = 0x5b;
+fn ack(handles: usize) -> u8 {
+    if handles == 0 { ACK } else { ACK_TERMINALS }
+}
 const WRONG_RELEASE: u8 = 0x51;
 const UNKNOWN_WORKSPACE: u8 = 0x52;
 
@@ -21,11 +28,15 @@ struct Expected {
     revision: String,
     format: Format,
     installed: bool,
+    #[serde(default)]
+    handles: usize,
 }
 pub struct Resume {
     socket: UnixStream,
     pub data: Vec<u8>,
     pub installed: bool,
+    pub handles: Vec<OwnedFd>,
+    ack: u8,
 }
 fn send(s: &mut UnixStream, bytes: &[u8]) -> Result<()> {
     ensure!(
@@ -66,6 +77,7 @@ impl Resume {
         let mut socket = connection()?;
         let expected: Expected = serde_json::from_slice(&read(&mut socket, 4096)?)?;
         let data = read(&mut socket, MAX_STATE)?;
+        let handles = handles::receive(&socket, expected.handles)?;
         if expected.revision != REVISION || expected.format != Format::current() {
             let _ = socket.write_all(&[WRONG_RELEASE]);
             bail!("The new executable did not match the release");
@@ -74,25 +86,31 @@ impl Resume {
             socket,
             data,
             installed: expected.installed,
+            ack: ack(handles.len()),
+            handles,
         })
     }
     pub(crate) fn incompatible(&self) {
         let _ = (&self.socket).write_all(&[UNKNOWN_WORKSPACE]);
     }
     pub fn ready(mut self) -> bool {
-        let ok = self.socket.write_all(&[ACK]).is_ok();
+        let ok = self.socket.write_all(&[self.ack]).is_ok();
         let _ = self.socket.shutdown(std::net::Shutdown::Both);
         ok
     }
 }
 
 /// Run on a background executor. The old UI remains usable on failure.
-pub fn replace(action: &Action, ticket: &Ticket, state: &[u8]) -> Result<()> {
+pub fn replace(action: &Action, ticket: &Ticket, state: &[u8], handles: &[OwnedFd]) -> Result<()> {
     let (mut socket, input) = parent()?;
     let mut worker = crate::worker::spawn("--newfm-install-worker", "v1", input)?;
     let result = (|| {
-        send(&mut socket, &serde_json::to_vec(&(action, ticket))?)?;
+        send(
+            &mut socket,
+            &serde_json::to_vec(&(action, ticket, handles.len()))?,
+        )?;
         send(&mut socket, state)?;
+        handles::send(&socket, handles)?;
         socket.set_read_timeout(Some(Duration::from_secs(180)))?;
         let message = read(&mut socket, 8192).context("The installer stopped unexpectedly")?;
         ensure!(message.is_empty(), "{}", String::from_utf8_lossy(&message));
@@ -104,9 +122,11 @@ pub fn replace(action: &Action, ticket: &Ticket, state: &[u8]) -> Result<()> {
 }
 pub fn worker() -> Result<()> {
     let mut socket = connection()?;
-    let (action, ticket): (Action, Ticket) = serde_json::from_slice(&read(&mut socket, 4096)?)?;
+    let (action, ticket, count): (Action, Ticket, usize) =
+        serde_json::from_slice(&read(&mut socket, 4096)?)?;
     let state = read(&mut socket, MAX_STATE)?;
-    let result = run(&action, Some(&ticket), &state);
+    let handles = handles::receive(&socket, count)?;
+    let result = run(&action, Some(&ticket), &state, &handles);
     if let Err(e) = &result {
         let _ = send(
             &mut socket,
@@ -121,12 +141,18 @@ pub fn worker() -> Result<()> {
     }
     result
 }
-pub fn run(action: &Action, ticket: Option<&Ticket>, state: &[u8]) -> Result<()> {
+pub fn run(
+    action: &Action,
+    ticket: Option<&Ticket>,
+    state: &[u8],
+    handles: &[OwnedFd],
+) -> Result<()> {
     let mut staged = install::stage(action, ticket)?;
     let expected = Expected {
         format: staged.format,
         revision: staged.revision.clone(),
         installed: matches!(action, Action::Install),
+        handles: handles.len(),
     };
     let result = (|| -> Result<()> {
         staged.activate()?;
@@ -152,12 +178,13 @@ pub fn run(action: &Action, ticket: Option<&Ticket>, state: &[u8]) -> Result<()>
         let result = (|| -> Result<()> {
             send(&mut socket, &serde_json::to_vec(&expected)?)?;
             send(&mut socket, state)?;
+            handles::send(&socket, handles)?;
             let mut reply = [0u8; 1];
             if socket.read_exact(&mut reply).is_err() {
                 bail!("The new window didn’t open. Your original files and workspace are intact.");
             }
             match reply[0] {
-                ACK => Ok(()),
+                code if code == ack(handles.len()) => Ok(()),
                 WRONG_RELEASE => {
                     staged.discard_download();
                     bail!("The release changed. Check for updates again.")

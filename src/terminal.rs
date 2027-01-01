@@ -1,5 +1,9 @@
 use super::*;
+mod connection;
+mod handoff;
 use crate::transfers::Input as ConsoleInput;
+use connection::{Channel, Start, connect};
+pub(crate) use handoff::Snapshot;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::{
     io::{Read, Write},
@@ -38,10 +42,12 @@ pub struct Dock {
     pub panes: Vec<usize>,
     pub sessions: std::collections::BTreeMap<usize, Shell>,
     pub prompt: Option<Prompt>,
+    pub return_focus: Option<usize>,
     next: usize,
+    starting: usize,
 }
 // Let the VT parser assemble fragmented requests, including ones split across reads.
-struct Replies(std::sync::mpsc::Sender<ConsoleInput>);
+struct Replies(Option<connection::Input>);
 impl vt100::Callbacks for Replies {
     fn unhandled_csi(
         &mut self,
@@ -62,7 +68,9 @@ impl vt100::Callbacks for Replies {
             }
             _ => return,
         };
-        let _ = self.0.send(ConsoleInput::Text(response));
+        if let Some(sender) = &self.0 {
+            let _ = sender.send(ConsoleInput::Text(response));
+        }
     }
 }
 pub struct Shell {
@@ -71,10 +79,11 @@ pub struct Shell {
     pub exit: Option<u32>,
     pub revealed: bool,
     // Runtime workers own their PTY across browser restarts.
-    master: Option<Box<dyn MasterPty + Send>>,
+    channel: Channel,
+    gate: Arc<connection::Gate>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     pidfd: Option<std::os::fd::OwnedFd>,
-    input: std::sync::mpsc::Sender<ConsoleInput>,
+    input: connection::Input,
     parser: Arc<Mutex<vt100::Parser<Replies>>>,
 }
 
@@ -82,7 +91,11 @@ impl Shell {
     pub fn title(&self) -> String {
         let mut title = label(self.program.as_ref().unwrap_or(&self.dir));
         if let Some(status) = self.exit {
-            title.push_str(&format!(" · exit {status}"));
+            if status == connection::FINISHED {
+                title.push_str(" · finished");
+            } else {
+                title.push_str(&format!(" · exit {status}"));
+            }
         }
         title
     }
@@ -93,10 +106,10 @@ impl Shell {
     fn detach(&mut self) -> anyhow::Result<()> {
         // Keep the master open and drain further writes even after NewFM exits.
         // The helper exits at PTY EOF and never receives a shell command.
-        let Some(master) = &self.master else {
+        let Channel::Local(master) = &self.channel else {
             return Ok(());
         };
-        let fd = duplicate(&**master)?;
+        let fd = master.try_clone()?;
         let mut drain = Command::new("/usr/bin/cat")
             .stdin(fd)
             .stdout(std::process::Stdio::null())
@@ -112,8 +125,13 @@ impl Shell {
 }
 impl Drop for Shell {
     fn drop(&mut self) {
-        if self.exit.is_some() {
+        // A parked session belongs to the other window on success, and to
+        // the original one after rollback. Never signal it from this copy.
+        if !self.gate.close() || self.exit.is_some() {
             return;
+        }
+        if let Channel::Worker(link) = &self.channel {
+            let _ = link.0.shutdown(std::net::Shutdown::Read);
         }
         if let Some(fd) = self.pidfd.take() {
             use rustix::process::{Signal, pidfd_send_signal};
@@ -215,7 +233,7 @@ fn start_runtime(
 ) -> anyhow::Result<Option<Started>> {
     let connected = mode != ProgramTerminal::Never;
     let dir = plan.cwd.clone();
-    let (_, mut stream) = transfers::submit(
+    let (_, stream) = transfers::submit(
         activation::Tool::Windows,
         label(&title),
         plan,
@@ -228,52 +246,14 @@ fn start_runtime(
     if !connected {
         return Ok(None);
     }
-    let mut writer = transfers::Link(stream.0.try_clone()?);
-    let (input, keys) = std::sync::mpsc::channel::<ConsoleInput>();
-    let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
-        size.rows.try_into()?,
-        size.cols.try_into()?,
-        3000,
-        Replies(input.clone()),
-    )));
-    let output = parser.clone();
-    let (tx, rx) = async_channel::bounded(1);
-    let (exit, done) = async_channel::bounded(1);
-    thread::spawn(move || {
-        while let Ok(Some(data)) = stream.receive() {
-            if tx.is_closed() {
-                return;
-            }
-            output.lock().unwrap().process(&data);
-            let _ = tx.try_send(());
-        }
-        let mut code = [0; 4];
-        if stream.0.read_exact(&mut code).is_ok() {
-            let _ = exit.try_send(u32::from_le_bytes(code));
-        }
-    });
-    thread::spawn(move || {
-        for key in keys {
-            if writer.send(&key).is_err() {
-                break;
-            }
-        }
-    });
-    Ok(Some(Started {
-        shell: Shell {
-            dir,
-            program: Some(title),
-            revealed: mode == ProgramTerminal::Always,
-            exit: None,
-            master: None,
-            killer: None,
-            pidfd: None,
-            input,
-            parser,
-        },
-        output: rx,
-        done,
-    }))
+    Ok(Some(connect(
+        dir,
+        Some(title),
+        mode == ProgramTerminal::Always,
+        size,
+        Channel::Worker(stream),
+        Start::Fresh(None),
+    )?))
 }
 fn start(
     dir: PathBuf,
@@ -314,65 +294,20 @@ fn start_plan(
     cmd.cwd(&dir);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    let mut reader = pair.master.try_clone_reader()?;
-    // portable-pty's writer injects a newline and EOF on drop, which would
-    // submit pending input when detaching a program.
-    let mut writer = fs::File::from(duplicate(&*pair.master)?);
-    let mut child = pair.slave.spawn_command(cmd)?;
-    drop(pair.slave);
-    let pidfd = child
-        .process_id()
-        .and_then(|id| rustix::process::Pid::from_raw(id as i32))
-        .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok());
-    let killer = Some(child.clone_killer());
-    let (input, keys) = std::sync::mpsc::channel::<ConsoleInput>();
-    let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
-        size.rows.try_into()?,
-        size.cols.try_into()?,
-        3000,
-        Replies(input.clone()),
-    )));
-    let output = parser.clone();
-    let (tx, rx) = async_channel::bounded(1);
-    thread::spawn(move || {
-        let mut buf = [0; 16384];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.is_closed() {
-                break;
-            }
-            output.lock().unwrap().process(&buf[..n]);
-            let _ = tx.try_send(());
-        }
-    });
-    thread::spawn(move || {
-        for key in keys {
-            if let ConsoleInput::Text(key) = key
-                && writer.write_all(key.as_bytes()).is_err()
-            {
-                break;
-            }
-        }
-    });
-    let (exit, done) = async_channel::bounded(1);
-    thread::spawn(move || {
-        let code = child.wait().map_or(1, |s| s.exit_code());
-        let _ = exit.try_send(code);
-    });
-    Ok(Started {
-        shell: Shell {
-            dir,
-            revealed: program.is_none(),
-            program,
-            exit: None,
-            master: Some(pair.master),
-            killer,
-            pidfd,
-            input,
-            parser,
-        },
-        output: rx,
-        done,
-    })
+    // portable-pty's built-in writer injects a newline and EOF on drop.
+    // Own a plain descriptor so closing a window never submits pending text.
+    let master = fs::File::from(duplicate(&*pair.master)?);
+    let child = pair.slave.spawn_command(cmd)?;
+    drop(pair);
+    let revealed = program.is_none();
+    connect(
+        dir,
+        program,
+        revealed,
+        size,
+        Channel::Local(master),
+        Start::Fresh(Some(child)),
+    )
 }
 
 impl Dock {
@@ -500,20 +435,33 @@ impl Dock {
         Ok(())
     }
     fn attach(&mut self, job: Started, split: bool, cx: &mut Context<Browser>) {
+        self.next += 1;
+        self.attach_id(self.next, job, Some(split), cx)
+    }
+    fn attach_id(
+        &mut self,
+        id: usize,
+        job: Started,
+        split: Option<bool>,
+        cx: &mut Context<Browser>,
+    ) {
         let Started {
             shell,
             output,
             done,
         } = job;
-        self.next += 1;
-        let id = self.next;
+        self.next = self.next.max(id);
         let reveal = shell.revealed;
+        let complete = shell.exit.is_some();
         self.sessions.insert(id, shell);
-        if reveal {
+        if reveal && let Some(split) = split {
             if split {
                 self.panes.push(id);
             }
             self.select(id);
+        }
+        if complete {
+            return;
         }
         cx.spawn(async move |this, cx| {
             // Drain pending output first so a short command can't disappear
@@ -556,7 +504,7 @@ impl Dock {
                 };
                 sh.exit = Some(code);
                 if !sh.revealed || sh.program.is_none() {
-                    if code != 0 && sh.program.is_some() {
+                    if code != 0 && code != connection::FINISHED && sh.program.is_some() {
                         s.message = sh.title();
                     }
                     dock.remove(id);
@@ -579,7 +527,7 @@ impl Dock {
             .sessions
             .iter()
             .filter(|(k, s)| {
-                id.is_none_or(|id| id == **k) && s.running() && (s.master.is_some() || s.revealed)
+                id.is_none_or(|id| id == **k) && s.running() && (s.channel.local() || s.revealed)
             })
             .map(|(&k, _)| k)
             .collect();
@@ -602,7 +550,7 @@ impl Dock {
                 sh.detach()?;
             } else if action == CloseAction::Terminate
                 && let Some(sh) = self.sessions.get(&k)
-                && sh.master.is_none()
+                && !sh.channel.local()
                 && sh.running()
             {
                 let _ = sh.input.send(ConsoleInput::Terminate);
@@ -661,6 +609,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let size = self.dock.dimensions(w, self.dock.share(self.dock.active));
+        self.dock.starting += 1;
         let task = cx.background_executor().spawn(async move {
             plan.prepare_prefix()?;
             if plan.env.contains_key("GAMEID") {
@@ -691,6 +640,7 @@ impl Browser {
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |s, cx| {
+                s.dock.starting -= 1;
                 match result {
                     Ok(Some(job)) => s.dock.attach(job, false, cx),
                     Ok(None) => {}
@@ -705,6 +655,7 @@ impl Browser {
     }
     pub fn launch_file(&mut self, path: PathBuf, mode: LaunchMode, cx: &mut Context<Self>) {
         self.animate_open(&path, cx);
+        self.dock.starting += 1;
         let default_terminal = self.settings.program_terminal;
         let task = cx.background_executor().spawn(async move {
             use std::os::unix::fs::PermissionsExt;
@@ -755,6 +706,7 @@ impl Browser {
         cx.spawn(async move |view, cx| {
             let result: anyhow::Result<Launch> = task.await;
             let _ = view.update(cx, |s, cx| {
+                s.dock.starting -= 1;
                 match result {
                     Ok(Launch::Independent) => {}
                     Ok(Launch::Program(job)) => s.dock.attach(job, false, cx),
@@ -878,14 +830,7 @@ impl Shell {
     pub fn lines(&self, focused: bool, size: PtySize) -> Vec<StyledText> {
         let mut p = self.parser.lock().unwrap();
         let dims = (size.rows.try_into().unwrap(), size.cols.try_into().unwrap());
-        if p.screen().size() != dims
-            && match &self.master {
-                Some(master) => master.resize(size).is_ok(),
-                None => self
-                    .input
-                    .send(ConsoleInput::Resize(size.rows, size.cols))
-                    .is_ok(),
-            }
+        if p.screen().size() != dims && self.gate.active() && self.channel.resize(size, &self.input)
         {
             p.screen_mut().set_size(dims.0, dims.1)
         }
@@ -1044,12 +989,13 @@ mod tests {
     }
     #[test]
     fn fragmented_fish_queries() {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) =
+            super::connection::Input::channel(super::connection::Gate::new(false).unwrap());
         let mut parser = vt100::Parser::new_with_callbacks(
             10.try_into().unwrap(),
             30.try_into().unwrap(),
             0,
-            Replies(tx),
+            Replies(Some(tx)),
         );
         for byte in b"abc\x1b[6n\x1b[0c\x1b[c" {
             parser.process(&[*byte]);

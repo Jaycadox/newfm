@@ -632,6 +632,7 @@ source scripts/check-catalog-live
 source scripts/check-catalog-service
 source scripts/check-tool-ready
 source scripts/check-install
+source scripts/check-terminal-handoff
 if [[ -n ${2:-} ]]; then
     production=$(realpath "$2")
     source scripts/check-coexist

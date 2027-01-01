@@ -1,0 +1,75 @@
+# Two real terminal sessions, one command not yet submitted. Validate the
+# shell PID, PTY and process environment after the old browser has exited.
+(
+set -euo pipefail
+root="$tmp/handoff"
+export HOME="$root/Home" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
+export XDG_RUNTIME_DIR="$root/run" WAYLAND_DISPLAY="$tmp/wayland-1" NEWFM_INDEX_ROOT=@home
+export NEWFM_NO_STANDBY=1 NEWFM_TIMING=1
+unset APPDIR APPIMAGE NEWFM_LAUNCHER
+mkdir -m700 -p "$HOME/Location" "$XDG_CONFIG_HOME/newfm" "$XDG_RUNTIME_DIR"
+echo '{"setup_dismissed":true,"fast_reopen":false}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+cat >"$HOME/identity" <<'SH'
+printf '%s\n' "$PPID" "$NFM_STATE" "$(tty)" > "$HOME/$1"
+SH
+tty_keys(){ wtype -k Shift_L -s 85 "$@" -s 245; }
+pid='' next=''
+end_pty(){
+    if [[ -n $pid ]];then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    if [[ $next =~ ^[0-9]+$ && /proc/$next/exe -ef $XDG_DATA_HOME/newfm/application/newfm ]];then
+        swaymsg "[pid=$next] kill" >/dev/null 2>&1 || true
+    fi
+}
+trap end_pty EXIT
+"$app" "$HOME/Location" >terminal-handoff.log 2>&1 &
+pid=$!
+sleep 1
+tty_keys -M ctrl -k grave -m ctrl -s 550 -d 7 'export NFM_STATE=left' -k Return -s 120 -d 6 'sh ~/identity before-left' -k Return
+# Keep the left PTY writing during handoff. A paused reader must not
+# deadlock the UI, double-submit a line or cause the subprocess to exit.
+cat >"$HOME/feed" <<'SH'
+i=0
+while [ "$i" -lt 170 ]; do
+    printf 'live output %s\n' "$i"
+    i=$((i + 1))
+    sleep .02
+done
+printf '%s\n' "$PPID" > "$HOME/finished"
+SH
+tty_keys -d 6 'sh ~/feed' -k Return
+tty_keys -M ctrl -M shift -k d -m shift -m ctrl -s 480 -d 7 'export NFM_STATE=right' -k Return -s 120 -d 6 'sh ~/identity before-right' -k Return
+grep -qx left "$HOME/before-left"
+grep -qx right "$HOME/before-right"
+tty_keys -d 6 'sh ~/identity after-right'
+grim restart-terminals-before.png
+tty_keys -M ctrl -k comma -m ctrl -s 230 -d 10 'install'
+sleep .3
+grim restart-terminals-settings.png
+click_at 895 424
+for _ in {1..120}; do kill -0 "$pid" 2>/dev/null || break; sleep .05; done
+if kill -0 "$pid" 2>/dev/null; then
+    grim restart-terminals-failed.png
+    cat terminal-handoff.log
+    exit 1
+fi
+wait "$pid"
+pid=''
+sleep .4
+next=$(swaymsg -t get_tree -r | python3 -c 'import sys,json
+def visit(v):
+    if v.get("app_id")=="newfm": print(v["pid"])
+    for n in v["nodes"]+v.get("floating_nodes",[]):visit(n)
+visit(json.load(sys.stdin))')
+test /proc/"$next"/exe -ef "$XDG_DATA_HOME/newfm/application/newfm"
+tty_keys -k Escape
+grim restart-terminals-after.png
+test ! -e "$HOME/after-right"
+tty_keys -k Return
+cmp "$HOME/before-right" "$HOME/after-right"
+for _ in {1..110};do test -s "$HOME/finished" && break; sleep .04;done
+test "$(head -1 "$HOME/before-left")" = "$(cat "$HOME/finished")"
+click_at 410 711
+tty_keys -d 6 'sh ~/identity after-left' -k Return
+cmp "$HOME/before-left" "$HOME/after-left"
+echo 'Both shells, PTYs, environment and pending input survived a window restart'
+)
