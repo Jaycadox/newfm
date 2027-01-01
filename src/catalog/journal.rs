@@ -88,6 +88,8 @@ pub(super) fn checkpoint(
 ) -> Result<()> {
     let writer = cache::private("building", OFlags::CREATE | OFlags::RDWR)?;
     writer.try_lock()?;
+    // A checkpoint rewrites changed records without re-enumerating files.
+    writer.set_len(0)?;
     if index.save(since, generation)?
         && let Some(_guard) = generation.guard()?
     {

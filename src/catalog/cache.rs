@@ -1,5 +1,7 @@
 use super::*;
+mod progress;
 mod retention;
+pub use progress::{ScanProgress, scan_progress};
 pub use retention::{Generation, forget, size};
 use std::{
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt},
@@ -143,18 +145,34 @@ impl Catalog {
                 writer = Some(lock);
             }
         }
+        let started = Instant::now();
+        let total = writer.as_ref().map_or(0, |_| progress::expected(root));
+        let publish = |items, saving| {
+            if let Some(lock) = &writer {
+                ScanProgress {
+                    items,
+                    total,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    saving,
+                }
+                .write(lock);
+            }
+        };
+        publish(0, false);
         let last = std::cell::Cell::new(Instant::now());
         let since = SystemTime::now();
         let c = Self::scan(root, progress, || {
-            if let Some(lock) = &writer
-                && last.get().elapsed() > Duration::from_millis(400)
-            {
+            if writer.is_some() && last.get().elapsed() > Duration::from_millis(300) {
                 last.set(Instant::now());
-                let _ =
-                    lock.write_all_at(&(progress.load(Ordering::Relaxed) as u64).to_le_bytes(), 0);
+                publish(
+                    (progress.load(Ordering::Relaxed) as u64).saturating_sub(1),
+                    false,
+                );
             }
             live()
         })?;
+        progress.store(c.len() - 1, Ordering::Relaxed);
+        publish((c.len() - 1) as u64, true);
         Ok(Acquired {
             index: std::sync::Arc::new(c),
             since,

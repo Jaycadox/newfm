@@ -2990,6 +2990,7 @@ impl Browser {
             let panel = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.prewarm = panel;
+                s.watch_index_size(cx);
                 cx.notify()
             });
         })

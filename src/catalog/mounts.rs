@@ -21,6 +21,32 @@ impl Mounts {
         };
         Self::parse(&table, crate::prefetch::fast_drive)
     }
+    pub(super) fn used_inodes(&self) -> u64 {
+        let Ok(root) = Catalog::open_root(Path::new("/")) else {
+            return 0;
+        };
+        let mut seen = HashSet::new();
+        let mut total = 0u64;
+        let mut account = |fd: &OwnedFd| {
+            if let Ok(meta) = rfs::fstat(fd)
+                && seen.insert(meta.st_dev)
+                && let Ok(stat) = rfs::fstatvfs(fd)
+            {
+                total = total.saturating_add(stat.f_files.saturating_sub(stat.f_ffree));
+            }
+        };
+        account(&root);
+        for path in self.0.keys() {
+            if let Ok(fd) = self.open(
+                &root,
+                path.strip_prefix("/").unwrap(),
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            ) {
+                account(&fd);
+            }
+        }
+        total
+    }
     fn parse(table: &str, fast: impl Fn(&str, &str, &str) -> bool) -> Self {
         let mut found = HashMap::new();
         let mut seen = HashSet::new();

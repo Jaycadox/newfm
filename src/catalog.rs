@@ -559,7 +559,7 @@ pub use query::{Query, Results, Sort};
 pub use tree::Area;
 
 mod cache;
-pub use cache::{Generation, forget, size as saved_size};
+pub use cache::{Generation, ScanProgress, forget, scan_progress, size as saved_size};
 
 // The supervisor owns the indexer, independently of parked GPU renderers.
 // It remains cancellable when preferences change or the service exits.

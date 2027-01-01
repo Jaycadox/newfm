@@ -105,6 +105,10 @@ impl Browser {
         requested: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        if root == catalog::system_root() && self.prewarm.enabled && !self.settings.setup_dismissed
+        {
+            self.watch_index_size(cx);
+        }
         let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
         r.leave_duplicates();
         if let Some(view) = &mut r.content {

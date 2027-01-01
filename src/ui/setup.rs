@@ -42,6 +42,7 @@ impl Browser {
         if !self.settings.setup_dismissed {
             self.dismiss(w, cx);
             self.show_places(w, cx);
+            self.watch_index_size(cx);
         }
         self.refresh_doctor(cx);
         self.persist(cx);
@@ -110,9 +111,14 @@ impl Browser {
             let enabled = self.prewarm.enabled;
             let error = self.prewarm.error.clone();
             let failed = error.is_some();
+            let scan = (enabled && !failed).then(|| self.scan_meter()).flatten();
+            let indexing = scan.is_some();
             tile = tile.child(
                 line("setup-service")
-                    .child(div().flex_1().truncate().child("Background service"))
+                    .when(!indexing, |d| {
+                        d.child(div().flex_1().truncate().child("Background service"))
+                    })
+                    .children(scan)
                     .when(failed, |d| {
                         d.child(small("Retry").text_color(rgb(if p.light {
                             0xb62020
@@ -120,7 +126,9 @@ impl Browser {
                             0xff8982
                         })))
                     })
-                    .when(enabled && !failed, |d| d.child(icon("check", 15., p.soft)))
+                    .when(enabled && !failed && !indexing, |d| {
+                        d.child(icon("check", 15., p.soft))
+                    })
                     .when(!enabled && !failed, |d| {
                         d.child(div().rounded(dp(4.)).px_1().bg(self.tint()).child("Enable"))
                     })
