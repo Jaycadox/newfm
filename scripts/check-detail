@@ -1,0 +1,47 @@
+# The editable filename can be between two groups of static metadata.
+# Moving a field should translate its pixels without changing its rendering.
+(
+export HOME="$tmp/detail-home" XDG_CONFIG_HOME="$tmp/detail-config"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm"
+truncate -s 1639715576 "$HOME/movie.mov"
+touch "$HOME/long.averylongextensionname" "$HOME/utf8.日本語"
+touch -d '2025-03-01 16:25:00' "$HOME"/*
+for scale in 100 125; do
+    for order in right both; do
+        python - "$scale" "$order" "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
+import sys,json
+scale,order,path=sys.argv[1:]
+fields=[("Name",0),("Kind",96),("Modified",160),("Size",80),("Extension",88),("Permissions",96),("Git",128)]
+if order=="both": fields[0],fields[1]=fields[1],fields[0]
+columns=[dict(field=k,width=w,show=i<4) for i,(k,w) in enumerate(fields)]
+with open(path,"w") as f: json.dump(dict(ui_scale=int(scale),columns=columns,setup_dismissed=True,no_previews=True),f)
+PY
+        "$app" "$HOME" >"$tmp/detail.log" 2>&1 &
+        pid=$!
+        sleep .8
+        grim "detail-$scale-$order.png"
+        kill "$pid"; wait "$pid" || true
+        pid=
+    done
+done
+python - <<'PY'
+from PIL import Image,ImageChops
+for scale in (100,125):
+    right,both=[Image.open(f'detail-{scale}-{v}.png').convert('RGB') for v in ('right','both')]
+    s=scale/100
+    # The left side bar grows with the UI scale. Resolve its one-pixel
+    # edge from the image so this also checks the actual column placement.
+    mid=next(x for x in range(140,300) if all(both.getpixel((x,y))==(52,55,56) for y in range(0,850,10)))
+    left=round(mid+1+14*s)
+    edge=round(right.width-1-14*s)
+    top,bottom=round(66*s), round(147*s)
+    w=round(96*s)
+    start=edge-round(336*s)
+    before=right.crop((start,top,start+w,bottom))
+    after=both.crop((left,top,left+w,bottom))
+    assert sum(before.convert("L").histogram()[90:])>100
+    assert ImageChops.difference(before,after).getbbox() is None, (scale,mid,left,start)
+    fixed=(start+w,top,edge,bottom)
+    assert ImageChops.difference(right.crop(fixed),both.crop(fixed)).getbbox() is None
+PY
+)

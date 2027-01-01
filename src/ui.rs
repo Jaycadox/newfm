@@ -7,6 +7,7 @@ pub(crate) mod archive_panel;
 mod chrome;
 pub(crate) mod code;
 pub(crate) mod database_view;
+mod detail;
 mod dock;
 pub(crate) mod drag;
 pub(crate) mod property_panel;
@@ -1973,9 +1974,11 @@ impl Browser {
                         mount_usage(d, v, room, scale, selected)
                     }),
             );
+            let mut fields = detail::Fields::default();
             for c in layout.into_iter().filter(|c| c.show) {
                 let text = match c.field {
                     Field::Name => {
+                        line = fields.append_to(line);
                         if let Some(n) = name.take() {
                             line = line.child(n)
                         }
@@ -1992,18 +1995,16 @@ impl Browser {
                     Field::Permissions => format!("{:04o}", e.mode & 0o7777),
                     Field::Git => git.map_or("", |g| g.label()).to_string(),
                 };
-                line = line.child(
-                    small(text)
-                        .when(invalid && c.field == Field::Modified, |d| {
-                            d.text_color(rgb(0xff9585))
-                        })
-                        .when(selected && t.cursor == Some(j), |d| {
-                            d.text_color(rgb(0xffffff))
-                        })
-                        .w(dp(c.width as f32))
-                        .when(c.field == Field::Size, |d| d.text_right().pr_1()),
-                );
+                let color = if selected && t.cursor == Some(j) {
+                    0xffffff
+                } else if invalid && c.field == Field::Modified {
+                    0xff9585
+                } else {
+                    palette().soft
+                };
+                fields.push(c, text, color);
             }
+            let line = fields.append_to(line);
             line.when_some(note.filter(|_| note_column.is_none()), |d, n| {
                 d.child(
                     small(n)

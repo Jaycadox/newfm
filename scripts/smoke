@@ -637,6 +637,7 @@ source scripts/check-convert
 source scripts/check-convert-streams
 source scripts/check-tasks
 source scripts/check-openrc
+source scripts/check-detail
 source scripts/check-packages
 source scripts/check-boot
 source scripts/check-boot-review
