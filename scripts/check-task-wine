@@ -1,0 +1,85 @@
+# Isolated names, a local Steam manifest and two concurrent simulated Wine
+# servers. Only our own sleeping fixtures receive any signals.
+(
+export HOME="$tmp/wine-home" XDG_CONFIG_HOME="$tmp/wine-config" XDG_DATA_HOME="$tmp/wine-data"
+steam="$HOME/.local/share/Steam"
+game="$steam/steamapps/common/Lunar Atlas"
+prefix="$steam/steamapps/compatdata/448811/pfx"
+other="$HOME/NFM-Paint"
+mkdir -p "$game" "$prefix" "$other/drive_c/Apps" "$steam/appcache/librarycache/448811" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+printf '"AppState" {\n "appid" "448811"\n "name" "Lunar Atlas"\n "installdir" "Lunar Atlas"\n}\n' >"$steam/steamapps/appmanifest_448811.acf"
+magick -size 48x48 xc:'#87d222' "$steam/appcache/librarycache/448811/icon.png"
+cc -O2 -o "$HOME/wine-preloader" -x c - <<'SOURCE'
+#include <sys/prctl.h>
+#include <unistd.h>
+int main(int argc,char **argv) {
+    if (argc!=2 || prctl(PR_SET_NAME,argv[1])) return 1;
+    sleep(90);
+    return 0;
+}
+SOURCE
+cp "$HOME/wine-preloader" "$HOME/wineserver"
+if command -v x86_64-w64-mingw32-windres >/dev/null && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    (
+        cd "$other/drive_c/Apps"
+        magick -size 64x64 xc:'#10bdee' paint.ico
+        echo '1 ICON "paint.ico"' >paint.rc
+        echo 'int main(){return 0;}' >paint.c
+        x86_64-w64-mingw32-windres paint.rc paint.o
+        x86_64-w64-mingw32-gcc paint.c paint.o -o NfmPaint.exe
+    )
+fi
+jobs=()
+stop_prefixes(){ for j in "${jobs[@]}"; do kill "$j" 2>/dev/null || true; done; }
+trap stop_prefixes EXIT
+for base in "$prefix" "$other"; do
+    WINEPREFIX="$base" "$HOME/wineserver" wineserver &
+    jobs+=($!)
+    for comm in svchost.exe services.exe explorer.exe; do
+        (export WINEPREFIX="$base"; exec -a "C:\\windows\\system32\\$comm" "$HOME/wine-preloader" "$comm") &
+        jobs+=($!)
+    done
+done
+(export WINEPREFIX="$other"; exec -a 'C:\Apps\NfmPaint.exe' "$HOME/wine-preloader" NfmPaint.exe) &
+jobs+=($!)
+(export STEAM_COMPAT_DATA_PATH="$(dirname "$prefix")"; exec -a "$game/Atlas.exe" "$HOME/wine-preloader" Atlas.exe) &
+atlas=$!
+jobs+=($atlas)
+"$app" --tasks >"$tmp/wine-task-log" 2>&1 &
+jobs+=($!)
+wine_keys(){ wtype -k Shift_L -s 120 "$@" -s 360; }
+sleep 2.3
+wine_keys -d 20 'wine'
+click_at 256 84
+sleep .65
+grim wine-prefixes.png
+wine_keys -M ctrl -k f -m ctrl -s 140 -d 10 'lunar atlas' -s 160 -k Down -s 100 -k Right
+grim wine-atlas.png
+wine_keys -k Down
+sleep .4
+grim wine-inspector.png
+wine_keys -k Escape
+wine_keys -M ctrl -k f -m ctrl -s 140 -d 10 'nfmpaint' -s 250 -k Down -s 100 -k Right
+grim wine-paint.png
+kill "$atlas"
+wait "$atlas" || true
+move_cursor 810 49
+sleep 1.5
+wine_keys -M ctrl -k f -m ctrl -s 140 -d 10 '448811'
+grim wine-after-game.png
+python - "$other/drive_c/Apps/NfmPaint.exe" <<'PY'
+from PIL import Image
+import os,sys
+def art(file, rgb):
+    im=Image.open("wine-"+file+".png").convert("RGB")
+    return sum(max(abs(c-t) for c,t in zip(px,rgb))<6 for px in im.crop((206,97,288,253)).getdata())
+game=(135,210,34)
+paint=(16,189,238)
+assert art("atlas",game)>1300 and art("atlas",paint)==0
+if os.path.isfile(sys.argv[1]):
+    assert art("paint",paint)>1300 and art("paint",game)==0
+assert art("after-game",game)==0
+PY
+cat "$tmp/wine-task-log"
+)

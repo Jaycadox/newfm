@@ -548,6 +548,14 @@ impl Runtimes {
             {
                 plan.set("STEAM_COMPAT_INSTALL_PATH", &game.directory);
             }
+            // Wine may rewrite argv[0] to a DOS path, or truncate a long
+            // name. Tasks uses this display hint only for the matching EXE.
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                plan.set("NEWFM_WINDOWS_PROGRAM", path);
+            }
             // UMU treats WINEPREFIX as STEAM_COMPAT_DATA_PATH. Passing the
             // inner pfx/ makes UMU create pfx/pfx and new tracking files.
             if compat.is_some() && engine != Engine::Wine && self.umu.is_some() {

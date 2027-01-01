@@ -156,6 +156,7 @@ pub fn scan(
     with_io: bool,
     refresh: bool,
     apps: &std::sync::Arc<crate::apps::Database>,
+    steam: &crate::steam::Steam,
 ) -> HashMap<u32, Process> {
     let hz = sysconf(libc::_SC_CLK_TCK, 100) as f64;
     let page = sysconf(libc::_SC_PAGESIZE, 4096);
@@ -198,7 +199,7 @@ pub fn scan(
     }
     if with_io {
         services::supervisors(&mut result);
-        families::assign(&mut result, apps);
+        families::assign(&mut result, apps, steam);
     }
     result
 }
@@ -346,7 +347,7 @@ pub fn arrange(
             return false;
         }
         terms.is_empty() || {
-            let text = format!(
+            let mut text = format!(
                 "{} {} {} {} {} {}",
                 p.name,
                 p.id.pid,
@@ -356,6 +357,18 @@ pub fn arrange(
                 p.title(s)
             )
             .to_lowercase();
+            if let Some(win) = p.windows() {
+                text.push_str(if win.proton {
+                    " wine proton "
+                } else {
+                    " wine "
+                });
+                text.push_str(&win.prefix.to_string_lossy().to_lowercase());
+                if let Some(path) = &win.program {
+                    text.push(' ');
+                    text.push_str(&path.to_string_lossy().to_lowercase());
+                }
+            }
             terms.iter().all(|q| {
                 text.contains(q)
                     || (p.kernel && "kernel".contains(q))

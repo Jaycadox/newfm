@@ -653,6 +653,7 @@ source scripts/check-tasks
 source scripts/check-kernel
 source scripts/check-task-services
 source scripts/check-task-apps
+source scripts/check-task-wine
 source scripts/check-task-hover
 source scripts/check-task-menus
 source scripts/check-power

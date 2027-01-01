@@ -14,7 +14,11 @@ impl Browser {
         let id = p.id;
         let detail = v.detail.as_ref().filter(|d| d.id == id);
         let icon_key = p.icon(snap);
-        let title = p.title(snap).to_string();
+        let title = if p.family.as_ref().is_some_and(|f| f.primary != p.id) {
+            p.name.clone()
+        } else {
+            p.title(snap).to_string()
+        };
         let own = p.ours();
         let accessible = own || id.pid == std::process::id();
         let sub = format!("{}  ·  {}", snap.user(p.uid), p.state_name());
@@ -193,11 +197,23 @@ impl Browser {
                 details = details.child(copyable(field, name.into(), value, cx).h(dp(22.)))
             }
             for (i, title, path, dir) in [
-                ("executable", "Executable", d.exe.as_ref(), false),
-                ("working-dir", "Working folder", d.cwd.as_ref(), true),
+                (
+                    "win-program",
+                    "Windows app",
+                    p.windows().and_then(|w| w.program.as_deref()),
+                    false,
+                ),
+                (
+                    "win-prefix",
+                    "Prefix",
+                    p.windows().map(|w| w.prefix.as_ref()),
+                    true,
+                ),
+                ("executable", "Executable", d.exe.as_deref(), false),
+                ("working-dir", "Working folder", d.cwd.as_deref(), true),
             ] {
                 let Some(path) = path else { continue };
-                let reveal = path.clone();
+                let reveal = path.to_owned();
                 let text = path.display().to_string();
                 let tooltip = text.clone();
                 let mut line = row()
@@ -222,8 +238,8 @@ impl Browser {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                             }),
                     );
-                if !dir && distribution::files::package_location(path) {
-                    let bin = path.clone();
+                if i == "executable" && distribution::files::package_location(path) {
+                    let bin = path.to_owned();
                     line = line.child(
                         glyph(
                             "task-package",
@@ -235,7 +251,12 @@ impl Browser {
                         ),
                     );
                 }
-                let name = if dir { "task-folder" } else { "task-bin" };
+                let name = match i {
+                    "win-program" => "task-windows-executable",
+                    "win-prefix" => "task-wine-prefix",
+                    "working-dir" => "task-folder",
+                    _ => "task-bin",
+                };
                 details = details.child(line.child(
                     glyph(name, "folder-open", "Show in Files").on_activate(
                         cx.listener(move |s, _, w, cx| s.reveal_path(reveal.clone(), dir, w, cx)),

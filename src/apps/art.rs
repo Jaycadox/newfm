@@ -8,6 +8,37 @@ pub enum Icon {
     NewFM,
     Game(PathBuf, u32),
     Desktop(Arc<str>),
+    Windows(Arc<WindowsArt>),
+}
+#[derive(Clone, Hash, Debug, PartialEq, Eq)]
+pub struct WindowsArt {
+    game: Option<(PathBuf, u32)>,
+    program: Option<PathBuf>,
+}
+impl WindowsArt {
+    fn image(&self) -> Option<Arc<RenderImage>> {
+        if let Some((client, id)) = &self.game
+            && let Some(image) = crate::steam::art(client, &home(), *id)
+        {
+            return Some(image);
+        }
+        if let Some(path) = &self.program
+            && path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+            && let Some(file) = Metadata::snapshot().file(path)
+            && let Some(icon) = thumbs::windows_icon_file(&file)
+        {
+            return thumbs::render(icon.thumbnail(48, 48).to_rgba8());
+        }
+        load("wine").or_else(|| {
+            thumbs::render(
+                image::load_from_memory(include_bytes!("../../assets/windows/exe-32.png"))
+                    .ok()?
+                    .to_rgba8(),
+            )
+        })
+    }
 }
 impl gpui::Asset for Artwork {
     type Source = Icon;
@@ -21,6 +52,7 @@ impl gpui::Asset for Artwork {
                 }
                 Icon::Game(client, id) => crate::steam::art(&client, &home(), id),
                 Icon::Desktop(name) => load(&name),
+                Icon::Windows(art) => art.image(),
             }
             .ok_or_else(|| gpui::ImageCacheError::Asset("No installed icon".into()))
         }
@@ -34,6 +66,9 @@ impl Default for RecentlyUsed {
     }
 }
 impl Icon {
+    pub fn windows(game: Option<(PathBuf, u32)>, program: Option<PathBuf>) -> Self {
+        Self::Windows(Arc::new(WindowsArt { game, program }))
+    }
     pub fn desktop(name: &str) -> Option<Self> {
         if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
             return None;

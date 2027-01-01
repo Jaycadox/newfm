@@ -6,15 +6,25 @@ use super::*;
 use crate::apps::{Database, Icon};
 use std::sync::Arc;
 mod browser;
+mod wine;
 
 #[derive(Debug)]
 pub(super) enum Source {
     Browser(&'static browser::Browser),
     Child,
+    Wine(wine::Wine),
+}
+#[derive(Debug)]
+pub struct Windows {
+    pub prefix: Arc<Path>,
+    pub program: Option<PathBuf>,
+    pub proton: bool,
 }
 #[derive(Debug)]
 pub struct Family {
     pub anchor: Identity,
+    pub primary: Identity,
+    pub windows: Option<Windows>,
     pub title: Arc<str>,
     pub icon: Option<Icon>,
 }
@@ -37,6 +47,11 @@ pub(super) fn identify(p: &mut Process, old: Option<&Process>, uid: u32, apps: &
             return;
         }
         if let Some(bin) = exe.file_name().and_then(|s| s.to_str()) {
+            if let Some(info) = wine::probe(p, bin) {
+                p.source = Some(Arc::new(Source::Wine(info)));
+                p.app = None;
+                return;
+            }
             p.app = apps.id(bin).or(p.app);
         }
     }
@@ -45,7 +60,12 @@ pub(super) fn identify(p: &mut Process, old: Option<&Process>, uid: u32, apps: &
     }
 }
 
-pub(super) fn assign(tasks: &mut HashMap<u32, Process>, apps: &Database) {
+pub(super) fn assign(
+    tasks: &mut HashMap<u32, Process>,
+    apps: &Database,
+    steam: &crate::steam::Steam,
+) {
+    let mut prefixes = HashMap::<(u32, Arc<Path>), Vec<Identity>>::new();
     let mut browsers = HashMap::<(u32, &str), (&browser::Browser, Vec<Identity>)>::new();
     for p in tasks.values() {
         let mut parent = p;
@@ -70,9 +90,19 @@ pub(super) fn assign(tasks: &mut HashMap<u32, Process>, apps: &Database) {
                     };
                     parent = next;
                 }
-                None => break,
+                Some(Source::Wine(w)) if parent.id == p.id => {
+                    prefixes
+                        .entry((p.uid, w.prefix.clone()))
+                        .or_default()
+                        .push(p.id);
+                    break;
+                }
+                _ => break,
             }
         }
+    }
+    if !prefixes.is_empty() {
+        wine::assign(tasks, prefixes, steam);
     }
     for (browser, members) in browsers.into_values() {
         let anchor = *members
@@ -89,6 +119,8 @@ pub(super) fn assign(tasks: &mut HashMap<u32, Process>, apps: &Database) {
             .unwrap();
         let family = Arc::new(Family {
             anchor,
+            primary: anchor,
+            windows: None,
             title: browser.title.into(),
             icon: browser.artwork(apps),
         });
@@ -98,6 +130,9 @@ pub(super) fn assign(tasks: &mut HashMap<u32, Process>, apps: &Database) {
     }
 }
 impl Process {
+    pub fn windows(&self) -> Option<&Windows> {
+        self.family.as_ref()?.windows.as_ref()
+    }
     pub fn title<'a>(&'a self, s: &'a Snapshot) -> &'a str {
         if let Some(f) = &self.family {
             return &f.title;
@@ -161,7 +196,7 @@ mod tests {
                 },
             );
         }
-        assign(&mut s.processes, &s.applications);
+        assign(&mut s.processes, &s.applications, &Default::default());
         let list = |q: &str, b: &Branches| {
             arrange(
                 &s,

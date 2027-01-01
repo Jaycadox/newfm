@@ -219,6 +219,7 @@ impl Browser {
         let scope = v.files.as_ref().map(|d| d.scope.clone());
         let graphics = page == View::Processes && v.drill.is_none() && scope.is_none();
         let energy = v.power.clone();
+        let steam = self.steam.clone();
         let service = v.service.clone();
         let threads = v.drill.as_ref().map(|d| (d.owner, d.sample.clone()));
         v.manual = false;
@@ -229,6 +230,7 @@ impl Browser {
                 selected,
                 manual && scope.is_none(),
                 energy.as_ref(),
+                &steam,
             );
             if let Some((id, unit)) = service
                 && let Some(p) = sample.processes.get_mut(&id.pid).filter(|p| p.id == id)

@@ -200,7 +200,14 @@ mod tests {
         let mut prev = Snapshot::default();
         let mut times = vec![];
         for _ in 0..9 {
-            let mut next = Snapshot::read(Some(&prev), Page::Processes, None, false, None);
+            let mut next = Snapshot::read(
+                Some(&prev),
+                Page::Processes,
+                None,
+                false,
+                None,
+                &Default::default(),
+            );
             let start = Instant::now();
             next.gpu_processes(Some(&prev));
             times.push(start.elapsed());

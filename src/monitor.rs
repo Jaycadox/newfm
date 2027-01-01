@@ -233,6 +233,7 @@ impl Snapshot {
         selected: Option<Identity>,
         refresh: bool,
         energy: Option<&power::Access>,
+        steam: &crate::steam::Steam,
     ) -> Self {
         let now = Instant::now();
         let seconds = last
@@ -290,6 +291,7 @@ impl Snapshot {
                     page == Page::Processes,
                     refresh,
                     &snap.applications,
+                    steam,
                 );
                 snap.tasks = snap.processes.values().map(|p| p.threads).sum();
                 if page == Page::Processes {
@@ -337,7 +339,7 @@ mod tests {
     }
     #[test]
     fn actual_machine_snapshot() {
-        let p = Snapshot::read(None, Page::Processes, None, true, None);
+        let p = Snapshot::read(None, Page::Processes, None, true, None, &Default::default());
         assert!(
             p.memory.total > 0
                 && !p.cpus.is_empty()
@@ -359,7 +361,14 @@ fn monitor_cost() {
         let groups = crate::files::Settings::default().task_groups();
         for i in 0..17 {
             let start = Instant::now();
-            let mut next = Snapshot::read(Some(&previous), page, None, i == 0, None);
+            let mut next = Snapshot::read(
+                Some(&previous),
+                page,
+                None,
+                i == 0,
+                None,
+                &Default::default(),
+            );
             if page == Page::Processes {
                 next.gpu_processes(Some(&previous));
             }

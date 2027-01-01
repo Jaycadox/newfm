@@ -318,6 +318,19 @@ impl Browser {
                         .cursor_pointer()
                         .when(selected, |d| d.bg(s.tint()))
                         .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))));
+                    if matches!(group, Some(Group::App(_)))
+                        && let Some(info) = p.windows()
+                    {
+                        let prefix = info.prefix.clone();
+                        let engine = if info.proton { "Proton" } else { "Wine" };
+                        d = d.tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(format!(
+                                "{engine} · {}",
+                                prefix.display()
+                            ))
+                            .build(w, cx)
+                        });
+                    }
                     for &(key, w) in &cols {
                         use Order::*;
                         d = d.child(match key {
