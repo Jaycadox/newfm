@@ -84,6 +84,67 @@ pub fn extension(p: &Path) -> String {
         .to_ascii_lowercase()
 }
 impl Source {
+    /// The context menu and the in-dialog chooser have identical aliases,
+    /// even for operations that change category (e.g. video to audio).
+    pub fn choices(self, query: &str) -> Vec<&'static str> {
+        let text = query.trim().trim_start_matches('.').to_ascii_lowercase();
+        let mut choices = self
+            .formats()
+            .iter()
+            .copied()
+            .filter(|&ext| {
+                let hint = self.hint(ext).to_ascii_lowercase();
+                text.split_ascii_whitespace()
+                    .all(|term| ext.contains(term) || hint.contains(term))
+            })
+            .collect::<Vec<_>>();
+        choices.sort_by_key(|ext| (!ext.starts_with(&text), *ext != text));
+        choices
+    }
+    pub fn hint(self, ext: &str) -> &'static str {
+        match ext {
+            "jpg" if self == Video => "Still frame · JPEG",
+            "png" if self == Video => "Still frame · PNG",
+            "gif" | "webp" if self == Video => "Animation",
+            _ if self == Video && media::audio(ext) => "Extract audio",
+            "jpg" => "JPEG image",
+            "png" => "Lossless image",
+            "tiff" => "TIFF image",
+            "qoi" => "Quite OK Image",
+            "webp" => "Web image",
+            "bmp" => "Bitmap",
+            "ico" => "Windows icon",
+            "gif" => "Indexed image",
+            "tga" => "Targa image",
+            "ppm" => "Portable pixmap",
+            "pdf" => "PDF document",
+            "odt" => "OpenDocument text",
+            "ods" => "OpenDocument spreadsheet",
+            "odp" => "OpenDocument slides",
+            "txt" => "Plain text",
+            "html" => "Web page",
+            "rtf" => "Rich text",
+            "doc" | "docx" => "Word document",
+            "xls" | "xlsx" => "Excel spreadsheet",
+            "ppt" | "pptx" => "PowerPoint slides",
+            "csv" => "Comma-separated values",
+            "tsv" => "Tab-separated values",
+            "json" => "JSON data",
+            "jsonl" => "JSON Lines · NDJSON",
+            "toml" => "TOML configuration",
+            "mkv" => "Matroska video",
+            "mp4" => "MPEG-4 video",
+            "mov" => "QuickTime video",
+            "webm" => "Web video",
+            "avi" => "AVI video",
+            "wav" | "aiff" => "PCM audio",
+            "flac" => "Lossless audio",
+            "m4a" => "MPEG-4 audio",
+            "ogg" => "Vorbis audio",
+            "wma" => "Windows Media Audio",
+            _ => "Audio",
+        }
+    }
     pub fn formats(self) -> &'static [&'static str] {
         match self {
             Image => &[

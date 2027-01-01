@@ -71,6 +71,17 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.index_action_format(k, path, cmd, None, w, cx)
+    }
+    pub fn index_action_format(
+        &mut self,
+        k: Kind,
+        path: PathBuf,
+        cmd: Cmd,
+        format: Option<&'static str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.tools.pages.get_mut(&k) else {
             return;
         };
@@ -116,7 +127,7 @@ impl Browser {
                         return;
                     }
                     match result {
-                        Ok(entry) => s.perform_index_action(k, entry, cmd, pos, w, cx),
+                        Ok(entry) => s.perform_index_action(k, entry, cmd, format, pos, w, cx),
                         Err(e) => {
                             if let Some(p) = s.tools.pages.get_mut(&k) {
                                 p.report.status = if k == Software {
@@ -138,6 +149,7 @@ impl Browser {
         k: Kind,
         entry: Entry,
         cmd: Cmd,
+        format: Option<&'static str>,
         pos: Point<Pixels>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -232,7 +244,7 @@ impl Browser {
             Open if entry.dir => self.reveal_path(entry.path, true, w, cx),
             Open => self.open_entry(entry, w, cx),
             ConvertFiles if convert::supported(&entry) => {
-                self.convert_files(vec![entry.path], w, cx)
+                self.convert_to(vec![entry.path], format, w, cx)
             }
             WindowsOptions if runner::windows(&entry) => {
                 self.open_tool(Windows, Side::Tab, Some(entry.path), w, cx)

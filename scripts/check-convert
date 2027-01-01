@@ -11,14 +11,14 @@ sleep 1
 export_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
 export_keys -M ctrl -k p -m ctrl -s 200 -d 15 'convert files' -s 200 -k Return
 grim export-panel.png
-move_cursor 890 105
-echo '890 105 1' >&3
+move_cursor 802 270
+echo '802 270 1' >&3
 sleep .15
-move_cursor 1150 285
-echo '1150 285 0' >&3
+move_cursor 976 390
+echo '976 390 0' >&3
 sleep .2
-click_at 973 385
-click_at 1250 414
+click_at 1015 459
+click_at 1070 489
 grim export-edited.png
 export_keys -M ctrl -k Return -m ctrl
 sleep .8

@@ -2611,7 +2611,7 @@ impl Render for Browser {
         self.layout_sync(w, cx);
         let tiled = self.tiled(w);
         let divs = if tiled { self.arrange(w) } else { vec![] };
-        if tiled && !self.full {
+        if (tiled && !self.full) || self.tools.has_sheet() {
             self.live_tools(w, cx)
         }
         if self.workspace.input_window == Some(w.window_handle().window_id()) {
@@ -2920,6 +2920,7 @@ impl Render for Browser {
         }
         root = self.layout_events(root, cx);
         root = self.layout_menu(root, w, cx);
+        root = root.children(self.action_sheet(w, cx));
         if let Some(a) = self.dialog
             && self
                 .workspace
@@ -4782,13 +4783,40 @@ impl Browser {
         }
         panel
     }
+    fn format_row(
+        &self,
+        family: convert::Source,
+        ext: &'static str,
+        index: usize,
+        active: bool,
+    ) -> Stateful<Div> {
+        let draft = Entry::draft(std::path::Path::new(""), &format!("output.{ext}"), false);
+        row()
+            .id(("target-format", index))
+            .h(dp(28.))
+            .px_2()
+            .gap_2()
+            .w_full()
+            .rounded(dp(3.))
+            .cursor_pointer()
+            .when(active, |d| d.bg(self.tint()))
+            .hover(|d| d.bg(rgb(palette().hover)))
+            .child(self.file_icon(&draft, 16.))
+            .child(div().flex_1().child(ext.to_ascii_uppercase()))
+            .child(small(family.hint(ext)).truncate())
+    }
     fn context_menu(&self, pos: Point<Pixels>, w: &Window, cx: &Context<Self>) -> Div {
-        let acts = self
-            .matches()
-            .into_iter()
-            .map(|a| (a, self.action_name(a)))
-            .collect::<Vec<_>>();
-        let n = acts.len();
+        let family = self.format_source();
+        let acts = if family.is_none() {
+            self.matches()
+                .into_iter()
+                .map(|a| (a, self.action_name(a)))
+                .collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
+        let formats = self.format_choices();
+        let n = acts.len() + formats.len();
         let active = self.highlight;
         let entity = cx.weak_entity();
         let color = self.accent();
@@ -4819,15 +4847,57 @@ impl Browser {
                     .h(dp(36.))
                     .border_b_1()
                     .border_color(rgb(palette().line))
+                    .when(family.is_some(), |d| {
+                        d.child(
+                            button("formats-back")
+                                .ml_1()
+                                .size(dp(25.))
+                                .child(icon("chevron-left", 16., palette().soft))
+                                .on_click(cx.listener(|s, _, w, cx| s.formats_back(w, cx))),
+                        )
+                    })
                     .child(
                         Input::new(&self.input)
+                            .flex_1()
+                            .min_w_0()
                             .prefix(icon("search", 14., palette().soft))
                             .appearance(false)
                             .cleanable(true),
                     ),
             );
         if n == 0 {
-            body = body.child(small("No matching actions").m_2())
+            body = body.child(
+                small(if family.is_some() {
+                    "No matching formats"
+                } else {
+                    "No matching actions"
+                })
+                .m_2(),
+            )
+        } else if let Some(family) = family {
+            let list = uniform_list("context-targets", n, move |range, _, cx| {
+                entity
+                    .update(cx, |s, cx| {
+                        range
+                            .map(|i| {
+                                let ext = formats[i];
+                                s.format_row(family, ext, i, i == active).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, _, w, cx| s.submit_format(ext, w, cx)),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .track_scroll(&self.menu_scroll)
+            .size_full();
+            body = body.child(div().m_1().h(px(height)).child(self.list_view(
+                Surface::Picker,
+                &self.menu_scroll,
+                list,
+                cx,
+            )));
         } else {
             let list = uniform_list("context-actions", n, move |range, _, _| {
                 range
@@ -4856,6 +4926,9 @@ impl Browser {
                                 },
                             ))
                             .child(div().flex_1().truncate().child(title))
+                            .when(act == ConvertFiles, |d| {
+                                d.child(icon("chevron-right", 15., palette().soft))
+                            })
                             .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))))
                             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                                 let _ = view.update(cx, |s, cx| s.run(act, w, cx));

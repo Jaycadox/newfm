@@ -640,6 +640,7 @@ source scripts/check-windows
 source scripts/check-steam-prefix
 source scripts/check-runner-install
 source scripts/check-convert
+source scripts/check-convert-as
 source scripts/check-convert-batch
 source scripts/check-convert-animation
 source scripts/check-convert-streams

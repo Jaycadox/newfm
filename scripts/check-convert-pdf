@@ -24,14 +24,14 @@ pdf_key(){ wtype -k Shift_L -s 80 "$@" -s 420; }
 pdf_start(){ pdf_key -M ctrl -k Return -m ctrl; }
 open_pdf Sample
 grim pdf-single.png
-click_at 810 198
+click_at 719 304
 sleep .3
-move_cursor 909 117
-echo '909 117 1' >&3; sleep .12
-move_cursor 1195 242
-echo '1195 242 0' >&3; sleep .2
+move_cursor 815 337
+echo '815 337 1' >&3; sleep .12
+move_cursor 990 413
+echo '990 413 0' >&3; sleep .2
 grim pdf-crop.png
-click_at 450 309
+click_at 460 416
 pdf_key -M ctrl -k a -k c -m ctrl
 crop=$(wl-paste -n)
 pdf_start
@@ -48,10 +48,10 @@ assert im.getpixel((30,40))[1]>140
 PY
 close_pdf
 open_pdf Sample
-click_at 392 271
+click_at 467 380
 pdf_key -d 8 2304
-click_at 368 200
-click_at 547 200
+click_at 447 304
+click_at 591 304
 pdf_key -d 10 '2,3-4'
 grim pdf-range.png
 pdf_start
@@ -74,11 +74,11 @@ pdf_start
 test "$before" = "$(stat -c '%i %s %Y' "$dest/002.png")"
 close_pdf
 open_pdf Book
-click_at 413 198
+click_at 494 304
 pdf_start
 grim pdf-progress.png
 compgen -G "$HOME/.newfm-export-*/output.png/001.png" >/dev/null
-click_at 1322 51
+click_at 912 453
 for _ in {1..90}; do compgen -G "$HOME/.newfm-export-*" >/dev/null || break; sleep .08; done
 grim pdf-cancelled.png
 if compgen -G "$HOME/.newfm-export-*" >/dev/null; then exit 1; fi

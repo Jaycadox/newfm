@@ -66,7 +66,7 @@ commands! {
  SystemSearch,"System search","search","ctrl-shift-f";
  DiskUsage,"Disk usage","hard-drive","";
  Storage,"Storage","hard-drive","ctrl-shift-d";
- BootMedia,"Boot media","usb-flash-drive","";
+ BootMedia,"Write disk image…","usb-flash-drive","";
  MountVolume,"Mount","plus","";
  UnmountVolume,"Unmount","eject","";
  IndexVolume,"One-time index","search","";
@@ -123,7 +123,13 @@ struct VolumeActions {
     device: Option<flash::Device>,
     ticket: Arc<()>,
 }
+struct Formats {
+    family: convert::Source,
+    previous: (String, usize, UniformListScrollHandle),
+    paths: Vec<PathBuf>,
+}
 pub struct ActionMenu {
+    formats: Option<Formats>,
     batch: Option<ui::tools::Batch>,
     result: Option<(ui::tools::Kind, Box<Entry>)>,
     volume: Option<Box<VolumeActions>>,
@@ -246,6 +252,9 @@ impl Browser {
                 _ => "Pause indexing",
             };
         }
+        if cmd == ConvertFiles && self.context_menu.is_some() {
+            return "Convert";
+        }
         if cmd == CopyPath
             && self
                 .context_menu
@@ -289,6 +298,75 @@ impl Browser {
             }
         } else {
             cmd.name()
+        }
+    }
+    pub fn format_source(&self) -> Option<convert::Source> {
+        self.context_menu
+            .as_ref()?
+            .formats
+            .as_ref()
+            .map(|f| f.family)
+    }
+    pub fn format_choices(&self) -> Vec<&'static str> {
+        let Some(family) = self.format_source() else {
+            return vec![];
+        };
+        family.choices(&self.query)
+    }
+    fn choose_format(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.context_menu.as_ref() else {
+            return;
+        };
+        let (family, paths) = if let Some(batch) = &menu.batch {
+            (batch.source(), vec![])
+        } else if let Some((_, entry)) = &menu.result {
+            (convert::source(&entry.ext), vec![])
+        } else {
+            let paths = self.selected();
+            (
+                paths
+                    .first()
+                    .and_then(|p| convert::source(&convert::extension(p))),
+                paths,
+            )
+        };
+        let Some(family) = family else {
+            return;
+        };
+        let previous = (self.query.clone(), self.highlight, self.menu_scroll.clone());
+        self.context_menu.as_mut().unwrap().formats = Some(Formats {
+            family,
+            paths,
+            previous,
+        });
+        self.popup(Palette, String::new(), w, cx);
+    }
+    pub fn formats_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.context_menu.as_mut().and_then(|m| m.formats.take()) else {
+            return;
+        };
+        self.popup(Palette, f.previous.0, w, cx);
+        self.highlight = f.previous.1;
+        self.menu_scroll = f.previous.2;
+    }
+    pub fn submit_format(&mut self, ext: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut menu) = self.context_menu.take() else {
+            return;
+        };
+        let Some(f) = menu.formats.take() else {
+            return;
+        };
+        self.dismiss(w, cx);
+        if !f.family.formats().contains(&ext) {
+            return;
+        }
+        if let Some(mut batch) = menu.batch {
+            batch.format = Some(ext);
+            self.apply_result_batch(batch, ConvertFiles, w, cx);
+        } else if let Some((k, e)) = menu.result {
+            self.index_action_format(k, e.path, ConvertFiles, Some(ext), w, cx);
+        } else {
+            self.convert_to(f.paths, Some(ext), w, cx);
         }
     }
     pub fn matches(&self) -> Vec<Cmd> {
@@ -460,6 +538,7 @@ impl Browser {
         let ticket = Arc::new(());
         let token = Arc::downgrade(&ticket);
         self.context_menu = Some(ActionMenu {
+            formats: None,
             batch: None,
             result: None,
             position,
@@ -502,6 +581,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = Some(ActionMenu {
+            formats: None,
             batch: Some(batch),
             result: None,
             volume: None,
@@ -524,6 +604,7 @@ impl Browser {
             return;
         }
         self.context_menu = Some(ActionMenu {
+            formats: None,
             position,
             batch: None,
             result: Some((k, Box::new(entry))),
@@ -557,6 +638,7 @@ impl Browser {
         let executable = (folder.is_none() && self.available(WithTerminal))
             .then(|| self.tab().inspected().unwrap().path.clone());
         self.context_menu = Some(ActionMenu {
+            formats: None,
             batch: None,
             result: None,
             position,
@@ -751,6 +833,7 @@ impl Browser {
                         InterfaceFont => "Interface font…",
                         MonoFont => "Monospace font…",
                         SyntaxTheme => "Search syntax themes…",
+                        Palette if self.format_source().is_some() => "Convert to…",
                         Palette if self.context_menu.is_some() => "Search actions…",
                         Palette => "Command palette…",
                         Filter => "Search this folder…",
@@ -871,6 +954,12 @@ impl Browser {
             return;
         }
         if a == Palette {
+            if self.format_source().is_some() {
+                if let Some(&ext) = self.format_choices().get(self.highlight) {
+                    self.submit_format(ext, w, cx);
+                }
+                return;
+            }
             if let Some(&act) = self.matches().get(self.highlight)
                 && self.available(act)
             {
@@ -996,6 +1085,10 @@ impl Browser {
         }
     }
     fn dispatch_command(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
+        if a == ConvertFiles && self.context_menu.is_some() {
+            self.choose_format(w, cx);
+            return;
+        }
         if a == IndexVolume {
             use catalog::manual::{Control, Phase};
             if let Some((_, state, false, _)) = self.menu_index() {
@@ -1608,6 +1701,9 @@ impl Browser {
             w.prevent_default();
             return;
         }
+        if self.sheet_keys(e, w, cx) {
+            return;
+        }
         if let Some(ed) = &self.editor {
             match key {
                 "escape" => self.end_edit(w, cx),
@@ -1832,6 +1928,14 @@ impl Browser {
             cx.stop_propagation();
             return;
         }
+        if self.format_source().is_some()
+            && (key == "escape" || key == "left" && self.query.is_empty())
+        {
+            self.formats_back(w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if key == "escape" {
             if self.dialog == Some(Filter) {
                 self.tab_mut().filter.clear();
@@ -1867,14 +1971,19 @@ impl Browser {
                 w.prevent_default();
                 return;
             }
-            if self.context_menu.is_some() && m.alt && key == "enter" && self.available(Properties)
+            if self.context_menu.is_some()
+                && self.format_source().is_none()
+                && m.alt
+                && key == "enter"
+                && self.available(Properties)
             {
                 self.run(Properties, w, cx);
                 cx.stop_propagation();
                 w.prevent_default();
                 return;
             }
-            if self.context_menu.is_some() && m.control && !m.alt {
+            if self.context_menu.is_some() && self.format_source().is_none() && m.control && !m.alt
+            {
                 let command = match (key, m.shift) {
                     ("enter", false) => Some(Other),
                     ("c", true) => Some(CopyPath),
@@ -1889,6 +1998,16 @@ impl Browser {
                     w.prevent_default();
                     return;
                 }
+            }
+            if key == "right"
+                && self.context_menu.is_some()
+                && self.format_source().is_none()
+                && self.matches().get(self.highlight) == Some(&ConvertFiles)
+            {
+                self.choose_format(w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
             }
             if a == Filter && matches!(key, "up" | "down") {
                 self.move_result(if key == "up" { -1 } else { 1 }, w, cx);
@@ -1939,6 +2058,8 @@ impl Browser {
                     self.storage_matches().len()
                 } else if a == Location {
                     self.suggestions.len()
+                } else if self.format_source().is_some() {
+                    self.format_choices().len()
                 } else {
                     self.matches().len()
                 }
@@ -2047,7 +2168,7 @@ impl Cmd {
             ),
             BootMedia => (
                 "Tools",
-                "Flash a disk image, ISO or Windows installer to a USB drive, SD card or blank disc.",
+                "Create boot media from a disk image, ISO or Windows installer to a USB drive, SD card or blank disc.",
             ),
             MountVolume => ("Storage", "Mount this volume."),
             IndexVolume => (
@@ -2283,7 +2404,13 @@ impl Browser {
                     } else {
                         t.selection
                             .iter()
-                            .all(|p| convert::source(&convert::extension(p)).is_some())
+                            .next()
+                            .and_then(|p| convert::source(&convert::extension(p)))
+                            .is_some_and(|family| {
+                                t.selection.iter().all(|p| {
+                                    convert::source(&convert::extension(p)) == Some(family)
+                                })
+                            })
                     }
             }
             InstallLocal => {

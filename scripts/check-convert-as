@@ -1,0 +1,32 @@
+# Enter from a file context menu. Verify that changing the destination
+# navigates folders, and that a grey file can never become the destination.
+(
+export HOME="$tmp/convert-as-home" XDG_CONFIG_HOME="$tmp/convert-as-config" XDG_CACHE_HOME="$tmp/convert-as-cache"
+mkdir -p "$HOME/Photos" "$HOME/Exports" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+magick -size 248x160 gradient:green-yellow "$HOME/Photos/Still.png"
+echo 'Untouched' >"$HOME/Exports/Other.jpg"
+"$app" "$HOME/Photos" >convert-as.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+as_keys(){ wtype -k Shift_L -s 100 "$@" -s 340; }
+move_cursor 278 77
+echo '278 77 5' >&3; sleep .1; echo '278 77 4' >&3; sleep .25
+as_keys -d 10 convert -s 120 -k Return
+grim convert-menu.png
+as_keys -d 10 jpeg -s 120 -k Return
+grim convert-jpeg.png
+as_keys -M ctrl -k s -m ctrl
+as_keys -M alt -k Up -m alt
+as_keys -d 10 Exports -k Return
+grim convert-destination.png
+as_keys -k Return -s 150 -k Tab -s 100 -M ctrl -k a -m ctrl -d 5 'Magazine.jpg' -s 150 -k Return
+grim convert-chosen.png
+as_keys -M ctrl -k Return -m ctrl
+sleep .3
+grim convert-created.png
+test "$(magick identify -format '%m %wx%h' "$HOME/Exports/Magazine.jpg")" = 'JPEG 248x160'
+test "$(cat "$HOME/Exports/Other.jpg")" = 'Untouched'
+test ! -e "$HOME/Photos/Still.jpg"
+)

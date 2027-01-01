@@ -202,7 +202,7 @@ impl Browser {
                 let size = frame.size(0);
                 size.width.0 as f32 / size.height.0 as f32
             };
-            let width = room.min(440. * aspect);
+            let width = room.min(208. * aspect);
             let height = width / aspect;
             let mut picture = div()
                 .relative()

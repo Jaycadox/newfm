@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    flash::{self, Device, Image, Options, Request, Target},
+    flash::{Device, Image, Options, Request, Target},
     job::Progress,
 };
 #[derive(Default)]
@@ -12,8 +12,6 @@ pub(super) struct Studio {
     compare: bool,
     options: Options,
     source: Option<Image>,
-    picking: Option<PathBuf>,
-    entries: Vec<(PathBuf, bool)>,
     reading: bool,
     loading: bool,
     ticket: Arc<()>,
@@ -52,7 +50,6 @@ impl Browser {
         if self.tools.media.running.is_some() {
             return;
         }
-        let path = path.or_else(|| self.boot_image());
         self.tools.media = Studio::default();
         self.form_fields(
             Media,
@@ -71,6 +68,8 @@ impl Browser {
         self.set_tool_input(Media, String::new(), w, cx);
         if let Some(path) = path {
             self.media_inspect(path, w, cx)
+        } else {
+            self.choose_input(Media, w, cx);
         }
         self.media_poll(cx);
     }
@@ -85,10 +84,8 @@ impl Browser {
         st.reset_review();
         st.ticket = Arc::new(());
         st.reading = false;
-        st.picking = None;
-        st.entries.clear();
     }
-    fn media_inspect(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn media_inspect(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
         if self.tools.media.running.is_some() || self.tools.media.review {
             return;
         }
@@ -126,62 +123,6 @@ impl Browser {
         })
         .detach();
         cx.notify()
-    }
-    fn media_browse(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        self.reset_tool_position(Media);
-        let st = &mut self.tools.media;
-        if st.running.is_some() || st.review {
-            return;
-        }
-        st.reset_review();
-        st.picking = Some(dir.clone());
-        st.entries.clear();
-        st.ticket = Arc::new(());
-        st.reading = true;
-        let ticket = Arc::downgrade(&st.ticket);
-        let job = cx.background_executor().spawn(async move {
-            let result = (|| -> std::io::Result<_> {
-                let mut entries = vec![];
-                for d in fs::read_dir(dir)?.flatten() {
-                    if ticket.strong_count() == 0 {
-                        break;
-                    }
-                    let Ok(t) = d.file_type() else { continue };
-                    if t.is_dir() || (t.is_file() && flash::supported(&d.path())) {
-                        entries.push((d.path(), t.is_dir()))
-                    }
-                }
-                entries.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-                Ok(entries)
-            })();
-            (result, ticket)
-        });
-        cx.spawn(async move |view, cx| {
-            let (result, ticket) = job.await;
-            if ticket.strong_count() == 0 {
-                return;
-            }
-            let _ = view.update(cx, |s, cx| {
-                let st = &mut s.tools.media;
-                st.reading = false;
-                match result {
-                    Ok(v) => st.entries = v,
-                    Err(e) => st.problem(e.to_string()),
-                }
-                cx.notify()
-            });
-        })
-        .detach();
-        cx.notify()
-    }
-    fn media_pick(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some((path, dir)) = self.tools.media.entries.get(i).cloned() {
-            if dir {
-                self.media_browse(path, cx)
-            } else {
-                self.media_inspect(path, w, cx)
-            }
-        }
     }
     pub(super) fn media_poll(&mut self, cx: &mut Context<Self>) {
         let st = &mut self.tools.media;
@@ -228,15 +169,11 @@ impl Browser {
         })
         .detach()
     }
-    pub fn media_select(&mut self, drive: Device, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn media_select(&mut self, drive: Device, _w: &mut Window, cx: &mut Context<Self>) {
         let st = &mut self.tools.media;
         if st.running.is_some() {
             return;
         }
-        if st.picking.is_some() {
-            self.media_escape(w, cx);
-        }
-        let st = &mut self.tools.media;
         st.reset_review();
         st.to_file = false;
         st.drive = Some(drive);
@@ -249,20 +186,11 @@ impl Browser {
     }
     pub(super) fn media_escape(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let st = &mut self.tools.media;
-        if st.running.is_some() {
-            return true;
-        }
-        if st.review {
-            st.reset_review()
-        } else if st.picking.take().is_some() {
-            st.ticket = Arc::new(());
-            st.entries.clear();
-            st.reading = false;
-            st.reset_review();
-        } else {
+        if !st.review || st.running.is_some() {
             return false;
         }
-        self.tools.focus(Media, w, cx);
+        st.reset_review();
+        self.focus.focus(w, cx);
         cx.notify();
         true
     }
@@ -273,42 +201,18 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let st = &self.tools.media;
-        if st.running.is_some() || st.review {
-            return true;
-        }
-        let p = &self.tools.pages[&Media];
-        if let Some(dir) = &st.picking {
-            let i = p.selected;
-            match key {
-                "up" => self.scroll_tool_to(Media, i.saturating_sub(1)),
-                "down" => {
-                    self.scroll_tool_to(Media, (i + 1).min(st.entries.len().saturating_sub(1)))
-                }
-                "enter" => self.media_pick(i, w, cx),
-                "backspace" => self.media_browse(dir.parent().unwrap_or(dir).to_owned(), cx),
-                _ => return false,
-            }
-            cx.notify()
-        } else if key == "enter" && !m.control {
-            self.media_path(w, cx);
-        } else {
+        if key != "enter" {
             return false;
         }
-        true
-    }
-    fn media_path(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.tools.pages[&Media].text.trim();
-        let path = if let Some(local) = raw.strip_prefix("~/") {
-            home().join(local)
-        } else {
-            self.tab().path.join(raw)
-        };
-        if raw.is_empty() || raw.ends_with('/') {
-            self.media_browse(path, cx)
-        } else {
-            self.media_inspect(path, w, cx)
+        if self.tools.media.running.is_some() || self.tools.media.review {
+            return true;
         }
+        if self.tools.media.source.is_none() {
+            self.choose_input(Media, w, cx);
+        } else if m.control {
+            self.media_review(w, cx);
+        }
+        true
     }
     fn media_review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.tools.media.ready() || self.tools.media.running.is_some() {
@@ -418,7 +322,7 @@ impl Browser {
                     .await;
                 if !view
                     .update(cx, |s, cx| {
-                        if s.workspace.visible_anywhere(Item::Tool(Media)) {
+                        if s.tools.media.running.is_some() {
                             cx.notify()
                         }
                         s.tools.media.running.is_some()
@@ -453,106 +357,98 @@ fn notice(msg: impl Into<SharedString>, tone: u32) -> Div {
         )
 }
 fn primary(id: &'static str, title: &'static str, tone: u32, enabled: bool) -> Stateful<Div> {
-    action(id, title, false)
-        .h(dp(29.))
-        .px_3()
-        .bg(rgb(tone).opacity(if enabled { 0.19 } else { 0.05 }))
-        .text_color(rgb(if enabled { tone } else { palette().soft }))
-        .font_weight(FontWeight::SEMIBOLD)
-        .when(!enabled, |d| d.opacity(0.55).cursor_default())
+    primary_button(id, title, enabled).when(enabled, |d| d.bg(rgb(tone)))
 }
 impl Browser {
-    pub(super) fn boot_panel(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn boot_height(&self) -> f32 {
+        let st = &self.tools.media;
+        let review = st.review;
+        let extra = if st.error || !st.note.is_empty() {
+            56.
+        } else {
+            0.
+        } + if st.source.as_ref().is_some_and(Image::windows) && !st.disc() {
+            if review || st.running.is_some() {
+                88.
+            } else {
+                166.
+            }
+        } else {
+            0.
+        } + if st.compare { 38. } else { 0. }
+            + if st.source.as_ref().is_some_and(|im| !im.caution.is_empty()) {
+                49.
+            } else {
+                0.
+            };
+        let base = if st.running.is_some() {
+            229.
+        } else if review {
+            362.
+        } else if st.to_file {
+            236.
+        } else {
+            213. + 46. * st.devices.len().clamp(1, 4) as f32
+                + if st.drive.is_some() { 54. } else { 0. }
+        };
+        (base + extra).min(642.)
+    }
+    pub(super) fn boot_panel(&self, _width: f32, cx: &Context<Self>) -> Div {
         let p = palette();
         let page = &self.tools.pages[&Media];
         let st = &self.tools.media;
-        let mut view = col();
-        if let Some(dir) = &st.picking {
-            let up = dir.parent().unwrap_or(dir).to_path_buf();
-            let bar = bar()
-                .child(
-                    glyph("media-parent", "arrow-up", "Parent folder")
-                        .on_click(cx.listener(move |s, _, _, cx| s.media_browse(up.clone(), cx))),
-                )
-                .child(
-                    glyph("media-home", "house", "Home")
-                        .on_click(cx.listener(|s, _, _, cx| s.media_browse(home(), cx))),
-                )
-                .child(div().flex_1().truncate().child(dir.display().to_string()))
-                .child(pill("media-exit-browser", "Cancel", cx, |s, w, cx| {
-                    s.media_escape(w, cx);
-                }));
-            view = view.child(bar);
-            if st.entries.is_empty() {
-                return view.child(empty_note(if st.reading {
-                    "Reading folder…".into()
-                } else if st.error {
-                    st.note.clone()
-                } else {
-                    "No disk images or subfolders".into()
-                }));
-            }
-            return view.child(
-                self.tool_list(Media, st.entries.len(), cx, move |s, i, _, cx| {
-                    let Some((path, folder)) = s.tools.media.entries.get(i) else {
-                        return div().into_any_element();
-                    };
-                    row()
-                        .id(("media-entry", i))
-                        .w(dp(width))
-                        .h(dp(28.))
-                        .px_3()
-                        .gap_2()
-                        .when(s.tools.pages[&Media].selected == i, |d| d.bg(s.tint()))
-                        .child(icon(
-                            if *folder { "folder" } else { "hard-drive" },
-                            17.,
-                            if *folder { 0xeab659 } else { p.soft },
-                        ))
-                        .child(div().flex_1().truncate().child(label(path)))
-                        .when(*folder, |d| d.child(icon("chevron-right", 15., p.soft)))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(p.hover)))
-                        .on_click(cx.listener(move |s, _, w, cx| s.media_pick(i, w, cx)))
-                        .into_any_element()
-                }),
-            );
-        }
         let locked = st.running.is_some() || st.review;
-        let header = if locked {
-            bar()
-                .child(icon("hard-drive", 16., p.soft))
-                .child(div().flex_1().truncate().child(page.text.clone()))
-        } else {
-            let dir = st
-                .source
-                .as_ref()
-                .and_then(|im| im.path.parent())
-                .unwrap_or_else(|| self.tab().path.as_ref())
-                .to_owned();
-            bar()
-                .child(
-                    row()
-                        .flex_1()
-                        .px_1()
-                        .h(dp(28.))
-                        .bg(rgb(p.bar))
-                        .rounded(dp(4.))
-                        .child(
-                            Input::new(&page.input)
-                                .prefix(icon("hard-drive", 16., p.soft))
-                                .appearance(false)
-                                .flex_1(),
-                        ),
+        let source = st
+            .source
+            .as_ref()
+            .map(|im| label(&im.path))
+            .or_else(|| (!page.text.is_empty()).then(|| label(&PathBuf::from(&page.text))));
+        let hint = source
+            .clone()
+            .unwrap_or_else(|| "Choose a disk image…".into());
+        let path = page.text.clone();
+        let header = bar()
+            .px_3()
+            .h(dp(44.))
+            .gap_2()
+            .child(icon(
+                if st.disc() { "disc" } else { "usb-flash-drive" },
+                18.,
+                p.soft,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(hint)
+                    .id("media-title")
+                    .tooltip(move |w, cx| {
+                        gpui::component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                    })
+                    .when(!locked, |d| {
+                        d.cursor_pointer()
+                            .hover(|d| d.text_color(rgb(p.accent)))
+                            .on_click(cx.listener(|s, _, w, cx| s.choose_input(Media, w, cx)))
+                    }),
+            )
+            .when(!locked, |d| {
+                d.child(
+                    action(
+                        "browse-iso",
+                        if source.is_some() {
+                            "Change…"
+                        } else {
+                            "Browse…"
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.choose_input(Media, w, cx))),
                 )
-                .child(pill("media-browse", "Browse", cx, move |s, _, cx| {
-                    s.media_browse(dir.clone(), cx)
-                }))
-                .child(pill("media-load", "Inspect", cx, |s, w, cx| {
-                    s.media_path(w, cx)
-                }))
-        };
-        view = view.child(header);
+            })
+            .child(self.sheet_close(Media, cx));
+        let mut view = col().child(header);
         let mut body = col().px_3().py_2().gap_1();
         if let Some(im) = &st.source {
             body = body.child(
@@ -676,14 +572,6 @@ impl Browser {
             }
         } else if st.reading {
             body = body.child(section("Inspecting image…"))
-        } else if page.text.is_empty() {
-            body = body.child(
-                row()
-                    .h(dp(31.))
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(small("Choose an image or open one from its context menu.")),
-            )
         }
         if !locked {
             body =
@@ -734,12 +622,24 @@ impl Browser {
                         }),
                 );
             if st.to_file {
-                body = body.child(
-                    row()
-                        .h(dp(38.))
-                        .flex_shrink_0()
-                        .child(self.form_field(Media, 0, "Save to")),
-                )
+                body =
+                    body.child(
+                        row()
+                            .h(dp(38.))
+                            .flex_shrink_0()
+                            .gap_1()
+                            .child(self.form_field(Media, 0, "Save to"))
+                            .child(
+                                glyph(
+                                    "choose-image-file",
+                                    "folder-open",
+                                    "Choose a new image name and folder",
+                                )
+                                .on_click(cx.listener(
+                                    |s, _, w, cx| s.pick_field(Pick::Save(Media, 0), w, cx),
+                                )),
+                            ),
+                    )
             } else {
                 if activation::allow_fixed_disks() {
                     body=body.child(notice("Fixed disks enabled for this launch. Verify the model, capacity and all partitions before continuing.",0xee6565))
@@ -809,30 +709,32 @@ impl Browser {
         if !st.to_file
             && let Some(d) = &st.drive
         {
-            body = body.child(
-                row()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(p.line))
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(format!("{}  ·  {}", d.model, d.path())),
-                    )
-                    .when(!d.optical, |r| r.child(small(bytes(d.size)))),
-            );
-            if !d.serial.is_empty() {
-                body = body.child(info_pair("Serial", d.serial.clone()))
+            if locked {
+                body = body.child(
+                    row()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(rgb(p.line))
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(format!("{}  ·  {}", d.model, d.path())),
+                        )
+                        .when(!d.optical, |r| r.child(small(bytes(d.size)))),
+                );
+                if !d.serial.is_empty() {
+                    body = body.child(info_pair("Serial", d.serial.clone()))
+                }
+                body = body.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(text_dp(12.))
+                        .child(d.details()),
+                );
             }
-            body = body.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(text_dp(12.))
-                    .child(d.details()),
-            );
             if !d.warning.is_empty() {
                 body = body.child(notice(d.warning.clone(), 0xf16d63))
             }
@@ -881,12 +783,13 @@ impl Browser {
                     )
                     .when_some(st.output.clone(), |d, path| {
                         d.child(pill("media-reveal", "Show file", cx, move |s, w, cx| {
+                            s.end_sheet(w, cx);
                             s.reveal_path(path.clone(), false, w, cx)
                         }))
                     }),
             )
         }
-        let mut bottom = bar().border_t_1().border_b_0().py_2();
+        let mut bottom = bar().border_t_1().border_b_0().py_2().px_3();
         if let Some(progress) = &st.running {
             let (msg, f) = progress.status();
             let job = progress.clone();

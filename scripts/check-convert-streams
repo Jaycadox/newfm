@@ -14,10 +14,10 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep 1
 stream_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
 stream_keys -M ctrl -k p -m ctrl -s 200 -d 15 'convert files' -s 200 -k Return
-click_at 425 129
+stream_keys -M ctrl -k f -m ctrl -s 150 -d 10 mkv -s 180 -k Return
 grim convert-streams.png
-click_at 336 511
-click_at 539 263
+click_at 391 508
+click_at 591 256
 grim convert-remux.png
 stream_keys -M ctrl -k Return -m ctrl
 sleep .4

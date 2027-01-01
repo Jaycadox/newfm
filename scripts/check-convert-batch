@@ -19,16 +19,19 @@ batch_keys -M ctrl -k a -m ctrl
 grim batch-selected.png
 move_cursor 480 115
 echo '480 115 5' >&3; sleep .1; echo '480 115 4' >&3; sleep .25
-batch_keys -d 15 'convert files' -s 180 -k Return
+batch_keys -d 15 'convert' -s 180 -k Return
+grim batch-choices.png
+batch_keys -k Escape
+batch_keys -k Return -s 180 -d 10 'png' -s 180 -k Return
 sleep .65
 grim batch-plan.png
-click_at 427 336
+click_at 574 426
 sleep .3
 batch_keys -M ctrl -k Return -m ctrl
 grim batch-skipped.png
 test ! -e "$HOME/A/photo (2).png"
 test "$(cat "$HOME/A/photo.png")" = untouched
-click_at 339 368
+click_at 504 443
 sleep .3
 batch_keys -M ctrl -k Return -m ctrl
 sleep .6

@@ -489,6 +489,7 @@ impl Browser {
         if id == self.workspace.main {
             return self.can_close(cx);
         }
+        self.leave_actions(w, cx);
         self.return_surface(id, cx);
         true
     }

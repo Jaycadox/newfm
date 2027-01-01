@@ -4,8 +4,12 @@ use crate::layout::Side;
 use std::collections::HashMap;
 mod boot;
 mod export;
+mod picker;
 mod search;
+mod sheet;
+use picker::Pick;
 pub(crate) use search::Batch;
+use sheet::primary_button;
 mod services;
 mod software;
 mod tasks;
@@ -14,6 +18,13 @@ mod windows;
 pub use crate::activation::Tool as Kind;
 use Kind::*;
 impl Kind {
+    pub(super) fn tabs() -> Vec<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|k| !matches!(k, Convert | Media))
+            .collect()
+    }
     pub fn command(self) -> Cmd {
         match self {
             Search => SystemSearch,
@@ -39,7 +50,7 @@ impl Kind {
             Tasks => "Filter processes, users or PIDs…",
             Services => "Filter services…",
             Software => "Search packages…",
-            Convert => "Source file path…",
+            Convert => "Convert to…",
             Media => "Disk image path · ISO, IMG, RAW, DD…",
             Windows => "Executable path or search Steam games…",
         }
@@ -47,6 +58,9 @@ impl Kind {
 }
 #[derive(Default)]
 pub struct Tools {
+    sheet: Option<sheet::Sheet>,
+    minimized: Option<Kind>,
+    picker: Option<picker::Picker>,
     pages: HashMap<Kind, Page>,
     pub return_to: Option<Kind>,
     pub inspect: Option<(Kind, Entry)>,
@@ -67,6 +81,9 @@ struct Page {
     body: ScrollHandle,
 }
 impl Tools {
+    pub(super) fn has_sheet(&self) -> bool {
+        self.sheet.is_some()
+    }
     pub fn running(&self, k: Kind) -> bool {
         k == Convert && self.export.running.is_some() || k == Media && self.media.running.is_some()
     }
@@ -74,6 +91,13 @@ impl Tools {
         Kind::ALL.iter().any(|&k| self.running(k))
     }
     pub fn close(&mut self, k: Kind, cx: &mut App) {
+        if self.sheet.is_some_and(|s| s.kind == k) {
+            self.sheet = None;
+            self.picker = None;
+        }
+        if self.minimized == Some(k) {
+            self.minimized = None;
+        }
         if k == Convert {
             if let Some(im) = self.export.visual.frame.take() {
                 cx.drop_image(im, None)
@@ -201,11 +225,48 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dismiss(w, cx);
-        self.customize(w);
+        if k == Convert {
+            let files = match path {
+                Some(file) => vec![file],
+                None if self.available(ConvertFiles) => self.selected(),
+                None => vec![],
+            };
+            self.convert_files(files, w, cx);
+            return;
+        }
+        let new = self.prepare_tool(k, side, matches!(k, Media), w, cx);
+        match k {
+            Media => self.media_open(path, w, cx),
+            Services if new => self.units_refresh(true, cx),
+            Software if new || path.is_some() => {
+                self.leave_manifest(w, cx);
+                self.software_open(path, cx)
+            }
+            Windows if new || path.is_some() => self.windows_load(path, w, cx),
+            Search | Usage if new || path.is_some() => {
+                let root = path.unwrap_or_else(crate::catalog::system_root);
+                self.choose_scope(k, root, cx);
+            }
+            _ => {}
+        }
+    }
+    fn prepare_tool(
+        &mut self,
+        k: Kind,
+        side: Side,
+        contextual: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.dialog.is_some() {
+            self.dismiss(w, cx);
+        }
+        if !contextual {
+            self.customize(w);
+        }
         let target = Item::Files(self.local_pane(w));
         let item = Item::Tool(k);
-        let new = self.workspace.owner(item).is_none();
+        let new = !self.tools.pages.contains_key(&k);
         if new {
             let input = cx.new(|cx| InputState::new(w, cx).placeholder(k.placeholder()));
             cx.subscribe(&input, move |s, i, ev, cx| {
@@ -227,7 +288,7 @@ impl Browser {
                 match k {
                     Search | Usage => s.query_index(k, cx),
                     Windows => s.tools.wine.games_page = 0,
-                    Convert => {}
+                    Convert => p.scroll.scroll_to_item(0, ScrollStrategy::Top),
                     Media => s.media_edited(),
                     Tasks => s.task_filter(cx),
                     Services => s.units_filter(cx),
@@ -248,6 +309,12 @@ impl Browser {
                     body: Default::default(),
                 },
             );
+        }
+        if contextual {
+            self.start_sheet(k, w, cx);
+            return new;
+        }
+        if new {
             self.workspace.add(target, item, side);
         }
         if let Some(id) = self.workspace.owner(item)
@@ -258,31 +325,7 @@ impl Browser {
         } else {
             self.layout_select(item, w, cx);
         }
-        match k {
-            Convert if new || path.is_some() => {
-                let mut files = if let Some(path) = path {
-                    vec![path]
-                } else if self.available(ConvertFiles) {
-                    self.selected()
-                } else {
-                    vec![]
-                };
-                files.sort();
-                self.export_load(files, w, cx)
-            }
-            Media if new || path.is_some() => self.media_open(path, w, cx),
-            Services if new => self.units_refresh(true, cx),
-            Software if new || path.is_some() => {
-                self.leave_manifest(w, cx);
-                self.software_open(path, cx)
-            }
-            Windows if new || path.is_some() => self.windows_load(path, w, cx),
-            Search | Usage if new || path.is_some() => {
-                let root = path.unwrap_or_else(crate::catalog::system_root);
-                self.choose_scope(k, root, cx);
-            }
-            _ => {}
-        }
+        new
     }
     pub fn tool_keys(
         &mut self,
@@ -526,6 +569,8 @@ impl Browser {
                     .min_w_0()
                     .h(dp(29.))
                     .bg(rgb(palette().bar))
+                    .border_1()
+                    .border_color(rgb(palette().line))
                     .rounded(dp(4.))
                     .px_1()
                     .child(Input::new(input).appearance(false)),
@@ -615,7 +660,9 @@ impl Timer {
                     _ => return,
                 };
                 timer.pending = false;
-                if s.workspace.visible_anywhere(Item::Tool(k)) {
+                if s.workspace.visible_anywhere(Item::Tool(k))
+                    || s.tools.sheet.is_some_and(|v| v.kind == k)
+                {
                     cx.notify()
                 }
             });
@@ -626,7 +673,11 @@ impl Timer {
 }
 impl Browser {
     pub(super) fn live_tools(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if self.workspace.rect(w, Item::Tool(Media)).is_some() {
+        if self
+            .tools
+            .sheet
+            .is_some_and(|s| s.kind == Media && s.window == w.window_handle().window_id())
+        {
             self.media_poll(cx)
         }
         if self.workspace.rect(w, Item::Tool(Tasks)).is_some() {

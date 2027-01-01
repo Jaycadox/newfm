@@ -32,19 +32,20 @@ grim animation-png.png
 test -s "$HOME/loop.png"
 close_anim
 open_anim loop.png
-click_at 414 127
+click_at 1001 268
+wtype -s 100 -d 8 webp -s 180 -k Return -s 330
 grim animation-to-webp.png
 anim_start
 grim animation-webp.png
 test -s "$HOME/loop.webp"
 close_anim
 open_anim once.gif
-click_at 438 197
+click_at 524 313
 anim_start
 grim animation-once.png
 close_anim
 open_anim still.gif
-click_at 501 197
+click_at 598 313
 anim_start
 grim animation-still.png
 close_anim

@@ -173,6 +173,7 @@ pub(crate) struct Batch {
     index: Arc<Catalog>,
     ids: Vec<u32>,
     pub convertible: bool,
+    pub format: Option<&'static str>,
 }
 impl Report {
     pub(super) fn batch(&self, kind: Kind, menu: bool) -> Option<Batch> {
@@ -200,6 +201,7 @@ impl Report {
             index,
             ids,
             convertible,
+            format: None,
         })
     }
 }
@@ -209,6 +211,12 @@ enum Prepared {
 }
 
 impl Batch {
+    pub fn source(&self) -> Option<convert::Source> {
+        let id = *self.ids.first()?;
+        convert::source(&convert::extension(std::path::Path::new(
+            self.index.name(id as usize),
+        )))
+    }
     fn prepare(mut self, cmd: Cmd, live: impl Fn() -> bool) -> anyhow::Result<Prepared> {
         if cmd == CopyPath {
             use std::fmt::Write;
@@ -262,6 +270,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let k = batch.kind;
+        let format = batch.format;
         let Some(page) = self.tools.pages.get_mut(&k) else {
             return;
         };
@@ -308,7 +317,7 @@ impl Browser {
                             if cmd == Properties {
                                 s.show_properties(paths, w, cx)
                             } else {
-                                s.convert_files(paths, w, cx)
+                                s.convert_to(paths, format, w, cx)
                             }
                         }
                         _ => {}
@@ -341,6 +350,7 @@ mod tests {
             index,
             ids: ids.to_vec(),
             convertible: false,
+            format: None,
         };
         batch.remove_contained();
         assert_eq!(batch.ids, [ids[1], ids[3]]);

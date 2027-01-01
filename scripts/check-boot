@@ -14,21 +14,21 @@ sleep 1
 boot_keys(){ wtype -k Shift_L -s 100 "$@" -s 460; }
 boot_keys -M ctrl -k p -m ctrl -s 200 -d 10 'boot media' -s 200 -k Return
 grim boot.png
-click_at 263 150
-click_at 263 182
+click_at 380 339
+click_at 380 373
 grim boot-options.png
-click_at 303 271
+click_at 452 465
 grim boot-file.png
 file="$HOME/ISOs/Installer (boot).img"
-click_at 479 94
+click_at 635 290
 boot_keys -d 3 "$(printf '%064d' 0)"
-click_at 1305 828
+click_at 950 622
 sleep .4
 grim boot-checksum-error.png
 test ! -e "$file"
-click_at 552 126
+click_at 615 276
 boot_keys -M ctrl -k a -m ctrl -d 3 "$(sha256sum "$HOME/ISOs/Installer.iso" | cut -d" " -f1)"
-click_at 1305 828
+click_at 950 650
 sleep .12
 grim boot-progress.png
 for _ in {1..90}; do [[ -f $file ]] && break; sleep .1; done
@@ -43,10 +43,24 @@ grep -q BypassTPMCheck "$tmp/answer"
 grep -q HideOnlineAccountScreens "$tmp/answer"
 7z x -so -tFAT "$tmp/volume.fat" EFI/Boot/bootx64.efi | grep -q 'fixture loader'
 before=$(stat -c '%i %s %Y' "$file")
-click_at 1305 828
+click_at 950 650
 sleep .5
 test "$(stat -c '%i %s %Y' "$file")" = "$before"
-click_at 1255 52
+click_at 922 199
 grim boot-browser.png
-boot_keys -k Escape
+# Select the first row (the saved image). A second open goes back to the
+# original ISO through the same picker, filtered by keyboard.
+boot_keys -k Return
+grim boot-raw.png
+boot_keys -M ctrl -k o -m ctrl -s 150 -d 10 iso -k Return
+grim boot-back-iso.png
+python - <<'PY'
+from PIL import Image
+def span(name):
+    im=Image.open('boot-'+name+'.png').convert('RGB')
+    return sum(im.getpixel((388,y))[0]>25 for y in range(im.height))
+assert span('browser')>440
+assert 160<span('raw')<350
+assert span('back-iso')>365
+PY
 )

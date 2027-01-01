@@ -233,7 +233,7 @@ impl Browser {
                 )
             }
             (Key::Tool(a), Key::Tool(b)) => {
-                let mut list = tools::Kind::ALL.to_vec();
+                let mut list = tools::Kind::tabs();
                 list.sort_by_key(|k| rank(&self.settings.sidebar.tools, k));
                 reorder(&mut self.settings.sidebar.tools, &list, a, b)
             }
@@ -363,7 +363,7 @@ impl Browser {
                                 self.sortable(d, Key::Heading(category), "Tools".into(), group, cx)
                             }),
                     );
-                    let mut list = tools::Kind::ALL.to_vec();
+                    let mut list = tools::Kind::tabs();
                     list.sort_by_key(|k| rank(&self.settings.sidebar.tools, k));
                     for (j, kind) in list.into_iter().enumerate() {
                         let active = self.workspace.owner(Item::Tool(kind)).is_some();
@@ -522,6 +522,7 @@ impl Browser {
             }
         }
         side.child(self.viewport(Surface::Places, Some(&self.scrolls.places), places, cx))
+            .children(self.minimized_job(cx))
             .when(!self.settings.setup_dismissed, |d| {
                 d.child(self.setup_tile(cx))
             })
