@@ -103,7 +103,7 @@ impl Image {
                 c.to_uppercase()
             )
         } else if ext == "iso" {
-            match windows::inspect(&path) {
+            match windows::inspect(&f) {
                 Ok(Some(iso)) => {
                     let label = iso.description();
                     installer = Some(iso);
@@ -226,14 +226,7 @@ impl Request {
                     .source
                     .installer
                     .context("No Windows installer detected")?;
-                windows::prepare(
-                    iso,
-                    &self.source.path,
-                    root,
-                    &mut staging,
-                    &self.options,
-                    progress,
-                )?;
+                windows::prepare(iso, &file, root, &mut staging, &self.options, progress)?;
             } else if let Some(c) = self.source.compression {
                 let capacity = match &self.target {
                     Target::Drive(d, _) => d.size,

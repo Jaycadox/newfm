@@ -20,6 +20,7 @@ struct Node {
     fs: String,
     label: String,
     uuid: String,
+    sensitive: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -153,9 +154,44 @@ fn node(path: &Path) -> Result<(Node, String)> {
             fs: property(&data, "ID_FS_TYPE").into(),
             label: property(&data, "ID_FS_LABEL").into(),
             uuid: property(&data, "ID_FS_UUID").into(),
+            sensitive: sensitive_partition(&data),
         },
         data,
     ))
+}
+fn sensitive_partition(data: &str) -> bool {
+    let kind = property(data, "ID_PART_ENTRY_TYPE").to_ascii_lowercase();
+    // System, recovery, swap, RAID, LVM, home, root and extended boot
+    // partitions can be unlabeled or contain an unrecognized filesystem.
+    matches!(
+        kind.as_str(),
+        "0xef"
+            | "0x27"
+            | "0x82"
+            | "0x8e"
+            | "0xfd"
+            | "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+            | "21686148-6449-6e6f-744e-656564454649"
+            | "e3c9e316-0b5c-4db8-817d-f92df00215ae"
+            | "de94bba4-06d1-4d40-a16a-bfd50179d6ac"
+            | "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f"
+            | "a19d880f-05fc-4d3b-a006-743f0f84911e"
+            | "e6d6d379-f507-44c2-a23c-238f2a3df928"
+            | "933ac7e1-2eb4-4f13-b844-0e14e2aef915"
+            | "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"
+            | "b921b045-1df0-41c3-af44-4c6f280d3fae"
+            | "bc13c2ff-59e6-4262-a352-b275fd6f7172"
+    ) || matches!(
+        property(data, "ID_PART_ENTRY_NAME")
+            .to_ascii_lowercase()
+            .as_str(),
+        "efi system partition"
+            | "microsoft reserved partition"
+            | "windows recovery environment"
+            | "bios boot partition"
+            | "linux root"
+            | "linux home"
+    )
 }
 fn reason(size: u64, kind: &str, removable: bool, protected: bool) -> &'static str {
     if protected {
@@ -189,7 +225,11 @@ impl Device {
             eligible_name(&name)
                 && !sys.join("partition").exists()
                 && sys.starts_with("/sys/devices")
-                && !sys.starts_with("/sys/devices/virtual"),
+                && !sys.starts_with("/sys/devices/virtual")
+                && !sys.components().any(|c| {
+                    let val = c.as_os_str().as_encoded_bytes();
+                    val.starts_with(b"session") || val.starts_with(b"nvme-fabrics")
+                }),
             "Unsupported disk"
         );
         let optical = name.starts_with("sr");
@@ -252,18 +292,20 @@ impl Device {
             }
         };
         let protected = nodes.iter().any(|n| {
-            matches!(
-                n.fs.as_str(),
-                "LVM2_member"
-                    | "linux_raid_member"
-                    | "crypto_LUKS"
-                    | "BitLocker"
-                    | "swap"
-                    | "zfs_member"
-            ) || matches!(
-                n.label.to_ascii_lowercase().as_str(),
-                "system" | "recovery" | "windows" | "home" | "root" | "boot" | "efi"
-            )
+            n.sensitive
+                || matches!(
+                    n.fs.as_str(),
+                    "LVM2_member"
+                        | "linux_raid_member"
+                        | "crypto_LUKS"
+                        | "BitLocker"
+                        | "swap"
+                        | "zfs_member"
+                )
+                || matches!(
+                    n.label.to_ascii_lowercase().as_str(),
+                    "system" | "recovery" | "windows" | "home" | "root" | "boot" | "efi"
+                )
         });
         let warning = if optical {
             ""
@@ -299,6 +341,37 @@ impl Device {
         })
     }
     pub fn list() -> Result<Vec<Self>> {
+        #[cfg(feature = "ui-test")]
+        if std::env::var_os("NEWFM_TEST_DRIVES").is_some() {
+            // This ID can never be an eligible Linux device name. Revalidation
+            // fails unconditionally, even if the confirmation was correct.
+            let seq = if crate::files::home().join("replug").exists() {
+                2
+            } else {
+                1
+            };
+            return Ok(vec![Self {
+                name: "test-usb".into(),
+                model: "Simulated USB".into(),
+                serial: format!("fixture-{seq}"),
+                size: 32_000_000_000,
+                kind: "USB",
+                sector: 512,
+                warning: String::new(),
+                optical: false,
+                mounts: vec![("test-usb1".into(), "/run/media/test/Photos".into())],
+                nodes: vec![Node {
+                    name: "test-usb1".into(),
+                    number: 0,
+                    fs: "vfat".into(),
+                    label: "PHOTOS".into(),
+                    uuid: String::new(),
+                    sensitive: false,
+                }],
+                seq,
+                sys: PathBuf::new(),
+            }]);
+        }
         let live = Live::read()?;
         let mut devices = vec![];
         for d in fs::read_dir("/sys/block")?.flatten() {
@@ -368,6 +441,10 @@ impl Device {
         Ok(())
     }
     pub(super) fn recheck(&self) -> Result<()> {
+        ensure!(
+            eligible_name(&self.name) && !self.nodes.is_empty(),
+            "Invalid device"
+        );
         let sys = Path::new("/sys/block").join(&self.name).canonicalize()?;
         let actual = Self::probe(sys, &Live::read()?).context("Rechecking drive")?;
         ensure!(
@@ -499,6 +576,13 @@ mod tests {
         for ok in ["sdb", "sdac", "sr1", "mmcblk12", "nvme11n1"] {
             assert!(eligible_name(ok), "{ok}")
         }
+        assert!(sensitive_partition(
+            "E:ID_PART_ENTRY_TYPE=C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+        ));
+        assert!(sensitive_partition(
+            "E:ID_PART_ENTRY_NAME=Windows Recovery Environment"
+        ));
+        assert!(!sensitive_partition("E:ID_PART_ENTRY_TYPE=0xc"));
         assert!(reason(8 << 30, "USB", true, false).is_empty());
         assert!(!reason(8 << 30, "USB", false, false).is_empty());
         assert!(!reason(8 << 30, "Fixed disk", true, false).is_empty());
@@ -513,6 +597,7 @@ mod tests {
             label: String::new(),
             fs: "ext4".into(),
             uuid: String::new(),
+            sensitive: false,
         };
         let live = |p: &str, dev: &str, swap: &str| {
             Live {

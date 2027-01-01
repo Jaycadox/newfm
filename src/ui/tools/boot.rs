@@ -331,7 +331,10 @@ impl Browser {
         if !st.ready() || st.running.is_some() {
             return;
         }
-        if self.busy || (!st.to_file && (self.code.is_some() || self.editor.is_some())) {
+        if self.busy
+            || self.tools.running(Convert)
+            || (!st.to_file && (self.code.is_some() || self.editor.is_some()))
+        {
             self.tools
                 .media
                 .problem("Finish open edits and file operations first");

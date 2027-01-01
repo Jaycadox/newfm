@@ -321,10 +321,12 @@ fn audio_info(path: &Path) -> Option<(u32, String, f64)> {
 // Only expose the input and a scratch directory. The converter gets no home
 // files, network, desktop session or persistent user profile.
 pub fn sandbox(path: &Path, name: &str, out: &Path, memory_limit: u64) -> Command {
-    sandbox_with_limit(path, name, out, memory_limit, 134217728)
+    sandbox_with_limit(Some(path), name, out, memory_limit, 134217728)
 }
+/// With no pathname, bind the reviewed descriptor supplied on standard
+/// input. Bubblewrap closes it before running the converter.
 pub fn sandbox_with_limit(
-    path: &Path,
+    path: Option<&Path>,
     name: &str,
     out: &Path,
     memory_limit: u64,
@@ -369,14 +371,17 @@ pub fn sandbox_with_limit(
         "/proc",
         "--tmpfs",
         "/tmp",
-        "--ro-bind",
-    ])
-    .arg(path)
-    .arg(name)
-    .arg("--bind")
-    .arg(out)
-    .arg("/out")
-    .args(["--chdir", "/tmp"]);
+    ]);
+    if let Some(path) = path {
+        cmd.arg("--ro-bind").arg(path);
+    } else {
+        cmd.args(["--ro-bind-fd", "0"]);
+    }
+    cmd.arg(name)
+        .arg("--bind")
+        .arg(out)
+        .arg("/out")
+        .args(["--chdir", "/tmp"]);
     cmd
 }
 pub fn document(path: &Path, stamp: i64, ext: &str) -> Option<PathBuf> {

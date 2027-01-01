@@ -635,5 +635,6 @@ source scripts/check-convert
 source scripts/check-tasks
 source scripts/check-packages
 source scripts/check-boot
+source scripts/check-boot-review
 source scripts/check-glass
 source scripts/check-appearance

@@ -104,20 +104,22 @@ fn seven() -> Result<&'static str> {
         .find(|n| crate::system::trusted(n).is_some())
         .context("Install 7-Zip for Windows ISO support")
 }
-fn sandbox(source: &Path, input: &str, out: &Path, max: u64) -> Command {
-    let mut cmd = crate::media::sandbox_with_limit(source, input, out, 3 << 30, max.max(1 << 20));
-    cmd.stdin(Stdio::null()).stdout(Stdio::null());
-    cmd
+fn sandbox(source: &File, input: &str, out: &Path, max: u64) -> Result<Command> {
+    let mut cmd = crate::media::sandbox_with_limit(None, input, out, 3 << 30, max.max(1 << 20));
+    cmd.stdin(source.try_clone()?).stdout(Stdio::null());
+    Ok(cmd)
 }
-pub(super) fn inspect(path: &Path) -> Result<Option<Installer>> {
+pub(super) fn inspect(file: &File) -> Result<Option<Installer>> {
     let tmp = tempfile::tempdir()?;
-    let mut cmd = sandbox(path, "/input.iso", tmp.path(), 0);
-    let text = crate::helper::output(
-        cmd.args([seven()?, "l", "-slt", "-ba", "/input.iso"]),
-        30,
-        16 << 20,
-    )
-    .context("Cannot read this ISO with 7-Zip and bubblewrap")?;
+    let mut cmd = sandbox(file, "/input.iso", tmp.path(), 0)?;
+    cmd.args([seven()?, "l", "-slt", "-ba", "/input.iso"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (status, text, _) = crate::helper::capture(&mut cmd, Duration::from_secs(30), 16 << 20)?;
+    ensure!(
+        status.success(),
+        "Cannot read this ISO with 7-Zip and bubblewrap"
+    );
     parse(std::str::from_utf8(&text)?)
 }
 // Keep all account creation and destination choices in Windows Setup. No
@@ -220,7 +222,7 @@ fn split(root: &Path, entry: &Entry, progress: &Progress) -> Result<()> {
     let mut source = p.clone();
     if entry.name.to_ascii_lowercase().ends_with(".esd") {
         progress.set("Converting install.esd for FAT32…", 0.08);
-        let mut cmd = sandbox(&p, "/input.esd", work.path(), MAX_INPUT);
+        let mut cmd = sandbox(&input(&p)?, "/input.esd", work.path(), MAX_INPUT)?;
         cmd.args([
             wim,
             "export",
@@ -239,7 +241,7 @@ fn split(root: &Path, entry: &Entry, progress: &Progress) -> Result<()> {
         source = work.path().join("install.wim");
     }
     progress.set("Splitting install.wim into FAT32 parts…", 0.1);
-    let mut cmd = sandbox(&source, "/input.wim", dir, FAT_LIMIT);
+    let mut cmd = sandbox(&input(&source)?, "/input.wim", dir, FAT_LIMIT)?;
     cmd.args([wim, "split", "/input.wim", "/out/install.swm", "3800"]);
     process(
         &mut cmd,
@@ -253,7 +255,7 @@ fn split(root: &Path, entry: &Entry, progress: &Progress) -> Result<()> {
 }
 pub(super) fn prepare(
     iso: Installer,
-    source: &Path,
+    source: &File,
     root: &Path,
     out: &mut File,
     opts: &Options,
@@ -268,7 +270,7 @@ pub(super) fn prepare(
     let tree = root.join("installer");
     fs::create_dir(&tree)?;
     progress.set("Reading Windows installation files…", 0.03);
-    let mut cmd = sandbox(source, "/input.iso", &tree, iso.size);
+    let mut cmd = sandbox(source, "/input.iso", &tree, iso.size)?;
     cmd.args([
         seven()?,
         "x",
