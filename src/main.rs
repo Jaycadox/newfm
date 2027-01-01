@@ -41,6 +41,7 @@ mod terminal;
 mod text;
 mod thumbs;
 mod transfer;
+mod transfers;
 mod typefaces;
 mod ui;
 mod units;
@@ -737,6 +738,7 @@ impl Browser {
             }
         }
         sidebar.attach(&mut b, cx);
+        b.watch_transfers(cx);
         b.refresh_steam(cx);
         for (i, scan) in scans.into_iter().enumerate() {
             b.load_access(Some(i), true, false, Some(scan), cx)
@@ -1279,6 +1281,18 @@ fn mono(w: &Window) -> &'static str {
     })
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--newfm-transfer")
+    {
+        let Some(id) = std::env::args_os()
+            .nth(2)
+            .and_then(|s| s.into_string().ok())
+        else {
+            std::process::exit(2)
+        };
+        std::process::exit(transfers::supervise(&id).unwrap_or(1));
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--newfm-index-volume")

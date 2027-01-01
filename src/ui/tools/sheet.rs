@@ -28,6 +28,9 @@ impl Browser {
     }
     pub(in crate::ui) fn leave_actions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let id = w.window_handle().window_id();
+        if self.tools.downloads.window == Some(id) {
+            self.close_downloads(w, cx);
+        }
         if self.tools.sheet.is_some_and(|s| s.window == id) {
             self.end_sheet(w, cx)
         } else if self.tools.picker.as_ref().is_some_and(|p| p.window == id) {
@@ -67,7 +70,12 @@ impl Browser {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         let owner = w.window_handle().window_id();
-        let handled = if self
+        let handled = if self.tools.downloads.window == Some(owner) {
+            if key == "escape" || (key == "w" && m.control) {
+                self.close_downloads(w, cx);
+            }
+            true
+        } else if self
             .tools
             .picker
             .as_ref()
@@ -104,6 +112,9 @@ impl Browser {
     }
     pub(in crate::ui) fn action_sheet(&self, w: &Window, cx: &Context<Self>) -> Option<Div> {
         let id = w.window_handle().window_id();
+        if self.tools.downloads.window == Some(id) {
+            return Some(self.downloads_panel(w, cx));
+        }
         if let Some(p) = self.tools.picker.as_ref().filter(|p| p.window == id) {
             return Some(self.pick_panel(p, w, cx));
         }
@@ -155,7 +166,9 @@ impl Browser {
                     .shadow_lg()
                     .overflow_hidden()
                     .on_mouse_down_out(cx.listener(|s, _, w, cx| {
-                        if s.tools.picker.is_some() {
+                        if s.tools.downloads.window.is_some() {
+                            s.close_downloads(w, cx)
+                        } else if s.tools.picker.is_some() {
                             s.close_pick(w, cx);
                         } else if !s.tools.sheet.is_some_and(|st| s.tools.running(st.kind)) {
                             s.end_sheet(w, cx);

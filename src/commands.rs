@@ -54,6 +54,7 @@ commands! {
 
  Home,"Home folder","house","alt-home";
  Pin,"Toggle bookmark","bookmark","ctrl-d";
+ Downloads,"Downloads & activity","download","";
  PackageManager,"Packages","layers","";
  InstallLocal,"Install package…","layers","";
  TaskManager,"Task manager","pulse","ctrl-shift-escape";
@@ -1274,6 +1275,7 @@ impl Browser {
             return;
         }
         match a {
+            Downloads => self.open_downloads(w, cx),
             BootMedia => {
                 let device = volume.and_then(|v| v.device);
                 let path = if device.is_none() {
@@ -2241,6 +2243,10 @@ impl Cmd {
             ),
             UnmountVolume => ("Storage", "Flush pending writes and unmount this volume."),
             CopyDevicePath => ("Storage", "Copy this volume’s device path."),
+            Downloads => (
+                "Tools",
+                "Review downloads, installation progress, pending requests and recent activity.",
+            ),
             PackageManager => (
                 "Tools",
                 "Package manager · Discover apps, install software and check for updates.",

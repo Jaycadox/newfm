@@ -522,6 +522,7 @@ impl Browser {
             }
         }
         side.child(self.viewport(Surface::Places, Some(&self.scrolls.places), places, cx))
+            .children(self.download_tile(cx))
             .children(self.minimized_job(cx))
             .when(!self.settings.setup_dismissed, |d| {
                 d.child(self.setup_tile(cx))

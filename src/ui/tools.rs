@@ -3,6 +3,7 @@ use super::*;
 use crate::layout::Side;
 use std::collections::HashMap;
 mod boot;
+mod downloads;
 mod export;
 mod picker;
 mod search;
@@ -58,6 +59,7 @@ impl Kind {
 }
 #[derive(Default)]
 pub struct Tools {
+    downloads: downloads::Downloads,
     sheet: Option<sheet::Sheet>,
     minimized: Option<Kind>,
     picker: Option<picker::Picker>,
@@ -687,18 +689,19 @@ impl Browser {
             self.poll_services(cx)
         }
     }
-    pub fn tool_complete(&mut self, k: Kind, code: u32, cx: &mut Context<Self>) {
+    fn tool_complete(&mut self, k: Kind, status: String, cx: &mut Context<Self>) {
         if matches!(k, Software | Windows) {
-            self.refresh_doctor(cx)
+            self.refresh_doctor(cx);
+            if k == Windows && self.tools.pages.contains_key(&Software) {
+                self.package_finished(status.clone(), cx)
+            }
+            if k == Software && self.tools.pages.contains_key(&Windows) {
+                self.windows_refresh(None, cx)
+            }
         }
         if !self.tools.pages.contains_key(&k) {
             return;
         }
-        let status = if code == 0 {
-            "Completed".to_owned()
-        } else {
-            format!("Command exited with {code} · See terminal")
-        };
         match k {
             Software => self.package_finished(status, cx),
             Windows => self.windows_refresh(Some(status), cx),
@@ -709,16 +712,6 @@ impl Browser {
             _ => {}
         }
         cx.notify()
-    }
-    fn run_reviewed(&mut self, k: Kind, plan: runner::Plan, w: &Window, cx: &mut Context<Self>) {
-        self.start_plan_tab(
-            plan,
-            k.title().into(),
-            terminal::ProgramTerminal::Always,
-            Some(k),
-            w,
-            cx,
-        )
     }
     fn reset_tool_position(&mut self, k: Kind) {
         if let Some(p) = self.tools.pages.get_mut(&k) {
@@ -734,50 +727,32 @@ impl Browser {
     }
 }
 fn command_review(
-    plan: &runner::Plan,
     title: String,
     cancel: impl Fn(&mut Browser, &mut Context<Browser>) + 'static,
     run: impl Fn(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
     cx: &Context<Browser>,
 ) -> Div {
-    let line = plan.line();
-    col()
+    row()
+        .gap_2()
         .px_2()
         .py_1()
-        .gap_1()
         .flex_shrink_0()
         .border_y_1()
-        .border_color(rgb(0xd3a64c).opacity(0.5))
-        .bg(rgb(0xd3a64c).opacity(0.08))
+        .border_color(rgb(palette().line))
+        .bg(rgb(palette().bar))
+        .child(icon(
+            "shield-account",
+            16.,
+            if palette().light { 0xad6d11 } else { 0xe6b65a },
+        ))
+        .child(div().flex_1().min_w_0().child(title))
         .child(
-            row()
-                .gap_1()
-                .child(icon("shield-account", 16., 0xe6b65a))
-                .child(div().flex_1().min_w_0().truncate().child(title))
-                .child(
-                    action("cancel-plan", "Cancel", false)
-                        .on_click(cx.listener(move |s, _, _, cx| cancel(s, cx))),
-                )
-                .child(
-                    action("apply-plan", "Run in terminal", true)
-                        .on_click(cx.listener(move |s, _, w, cx| run(s, w, cx))),
-                ),
+            action("cancel-plan", "Cancel", false)
+                .on_click(cx.listener(move |s, _, _, cx| cancel(s, cx))),
         )
         .child(
-            row()
-                .gap_1()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(text_dp(12.))
-                        .child(line.clone()),
-                )
-                .child(
-                    glyph("copy-plan", "copy", "Copy command").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(line.clone()))
-                    }),
-                ),
+            primary_button("apply-plan", "Continue", true)
+                .on_click(cx.listener(move |s, _, w, cx| run(s, w, cx))),
         )
 }
 fn pill(

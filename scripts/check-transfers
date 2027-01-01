@@ -1,0 +1,66 @@
+# Exercise the actual detached installer with an isolated, user-level
+# Flatpak stub. No real packages, agents or system paths are involved.
+(
+export HOME="$tmp/jobs-home" XDG_CONFIG_HOME="$tmp/jobs-config" XDG_DATA_HOME="$tmp/jobs-data"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm" "$tmp/jobs-bin"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+touch "$HOME/Example.flatpak"
+cat >"$tmp/jobs-bin/flatpak" <<'SH'
+#!/bin/bash
+[[ $1 == install && $2 == --user && $3 == "$HOME/Example.flatpak" ]] || exit 0
+printf 'start\n' >> "$HOME/requests"
+printf 'DO_NOT_JOURNAL_THIS_LINE\nDownloading packages 2.3 MiB 1.2 MiB/s 34%%\r'
+for a in {1..300}; do [[ -f $HOME/ready ]] && break; /usr/bin/sleep .05; done
+printf '\r\033[KTotal Download Size: 52.2 MiB\n:: Proceed with installation? [Y/n] '
+IFS= read -r -t 25 reply || exit 31
+printf '%s' "$reply" >"$HOME/reply"
+[[ $reply == y ]] || exit 32
+printf 'Installing fixture  92%%\r'
+/usr/bin/sleep .5
+printf 'done\n' >"$HOME/installed"
+SH
+chmod +x "$tmp/jobs-bin/flatpak"
+start_jobs(){
+    PATH="$tmp/jobs-bin" "$app" "$@" >> jobs-test.log 2>&1 &
+    pid=$!
+    sleep .9
+}
+start_jobs --packages "$HOME/Example.flatpak"
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+grim jobs-review.png
+test ! -f "$HOME/requests"
+click_at 1298 127
+sleep .45
+grim jobs-active.png
+test -s "$HOME/requests"
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+touch "$HOME/ready"
+start_jobs "$HOME"
+grim jobs-reconnected.png
+click_at 62 823
+grim jobs-approve.png
+test ! -f "$HOME/reply"
+python - <<'PY'
+import glob,json,os,stat
+jobs=glob.glob(os.environ["XDG_RUNTIME_DIR"]+"/newfm-jobs-*/*.json")
+for path in jobs:
+    job=json.load(open(path))
+    if "Example.flatpak" in job["title"]:
+        assert "DO_NOT_JOURNAL" not in open(path).read()
+        assert "plan" not in job and "args" not in job and "env" not in job
+        assert stat.S_IMODE(os.stat(path).st_mode)==0o600
+        assert stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode)==0o700
+        assert job["question"]["kind"]=="Confirm",job
+        assert job["question"]["detail"]==["Download   52.2 MiB"],job
+        break
+else: raise AssertionError("Missing install status")
+PY
+click_at 886 473
+sleep 1
+grim jobs-completed.png
+cat jobs-test.log
+test "$(cat "$HOME/reply")" = y
+test "$(cat "$HOME/installed")" = done
+test "$(cat "$HOME/requests")" = start
+)

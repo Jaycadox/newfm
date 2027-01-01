@@ -9,7 +9,7 @@ pub(super) struct Manager {
     ticket: Arc<()>,
     status: String,
     loading: bool,
-    install: Option<Plan>,
+    install: Option<(&'static str, Plan)>,
     advanced: bool,
     refresh: Arc<()>,
     forget: Option<PathBuf>,
@@ -392,31 +392,8 @@ impl Browser {
                 .on_click(cx.listener(|s, _, _, cx| s.windows_refresh(None, cx))),
             );
         let mut body = col().px_3().py_2().gap_1();
-        let installing = self.dock.sessions.values().any(|sh| sh.installing());
-        for shell in self.dock.sessions.values() {
-            if let Some(stage) = shell.stage() {
-                let title = shell
-                    .program
-                    .as_ref()
-                    .map(|path| label(path))
-                    .unwrap_or_default();
-                body = body.child(
-                    row()
-                        .gap_2()
-                        .flex_shrink_0()
-                        .child(icon("download", 16., self.accent()))
-                        .child(div().truncate().child(title))
-                        .child(small(stage.to_string()))
-                        .when_some(stage.percent, |d, pct| {
-                            d.child(div().flex_1().child(meter(
-                                pct as f32 / 100.,
-                                self.accent(),
-                                4.,
-                            )))
-                        }),
-                );
-            }
-        }
+        let installing = self.tools.downloads.current(Windows).is_some();
+        body = body.children(self.job_link(Windows, cx));
         if !state.status.is_empty() {
             body = body.child(div().flex_shrink_0().child(state.status.clone()))
         }
@@ -631,7 +608,7 @@ impl Browser {
                                     return;
                                 }
                                 match plan {
-                                    Ok(plan) => s.tools.wine.install = Some(plan),
+                                    Ok(plan) => s.tools.wine.install = Some((label, plan)),
                                     Err(e) => {
                                         s.tools.wine.install = None;
                                         s.tools.wine.status = format!("{e:#}")
@@ -646,30 +623,21 @@ impl Browser {
             }
             body = body.child(entry);
         }
-        if let Some(plan) = &state.install {
-            let plan = plan.clone();
-            body =
-                body.child(
-                    row()
-                        .gap_2()
-                        .flex_shrink_0()
-                        .child(small(plan.line()).flex_1())
-                        .child(
-                            action("cancel-install", "Cancel", false).on_click(cx.listener(
-                                |s, _, _, cx| {
-                                    s.tools.wine.install = None;
-                                    cx.notify()
-                                },
-                            )),
-                        )
-                        .child(action("do-install", "Run in terminal", true).on_click(
-                            cx.listener(move |s, _, w, cx| {
-                                s.tools.wine.install = None;
-                                s.tools.wine.status.clear();
-                                s.run_reviewed(Windows, plan.clone(), w, cx)
-                            }),
-                        )),
-                )
+        if let Some((label, _)) = &state.install {
+            body = body.child(command_review(
+                format!("Install {label} from your distribution?"),
+                |s, cx| {
+                    s.tools.wine.install = None;
+                    cx.notify()
+                },
+                |s, _, cx| {
+                    if let Some((name, plan)) = s.tools.wine.install.take() {
+                        s.tools.wine.status.clear();
+                        s.run_reviewed(Windows, format!("Install {name}"), plan, cx)
+                    }
+                },
+                cx,
+            ));
         }
         if !runs.proton.is_empty() {
             body = body.child(small(

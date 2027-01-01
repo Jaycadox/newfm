@@ -1,5 +1,6 @@
-//! Host tool invocations shared by the system managers. Command previews
-//! describe the argument vector that is actually passed to the embedded PTY.
+//! Literal host tool invocations shared by the system managers. Privileged
+//! transactions authenticate through a graphical agent or cached credentials.
+//! An installer's raw terminal can never request credentials through NewFM.
 use crate::{
     Browser, helper,
     runner::{self, Plan},
@@ -86,14 +87,21 @@ pub fn plan(bin: &str, root: bool) -> Result<Plan> {
     if rustix::process::geteuid().is_root() {
         return Ok(Plan::new(path));
     }
-    let mut result = if let Some(sudo) = trusted("sudo").or_else(|| trusted("doas")) {
+    let mut result = if let Some(agent) = trusted("pkexec") {
+        let mut command = Plan::new(agent);
+        command.arg("--disable-internal-agent");
+        command
+    } else if let Some(sudo) = trusted("sudo") {
         let mut command = Plan::new(sudo);
-        command.arg("--");
+        let askpass =
+            std::env::var_os("SUDO_ASKPASS").is_some_and(|bin| Path::new(&bin).is_absolute());
+        command.args([if askpass { "-A" } else { "-n" }, "--"]);
         command
     } else {
-        Plan::new(
-            trusted("pkexec").context("Install sudo, doas or polkit for administrator actions")?,
-        )
+        let mut command =
+            Plan::new(trusted("doas").context("Administrator approval is unavailable")?);
+        command.args(["-n", "--"]);
+        command
     };
     result.arg(path);
     Ok(result)

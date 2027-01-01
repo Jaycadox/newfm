@@ -8,11 +8,25 @@ use std::{
 };
 
 pub(crate) fn detached(mode: &str, id: impl AsRef<OsStr>) -> Result<()> {
+    let mut child = spawn(mode, id, Stdio::null())?;
+    std::thread::Builder::new()
+        .name("job-wait".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok(())
+}
+
+pub(crate) fn spawn(
+    mode: &str,
+    id: impl AsRef<OsStr>,
+    input: Stdio,
+) -> Result<std::process::Child> {
     let mut cmd = Command::new("/proc/self/exe");
     cmd.arg(mode)
         .arg(id)
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // SAFETY: only async-signal-safe syscalls between fork and exec. Keep
@@ -31,11 +45,5 @@ pub(crate) fn detached(mode: &str, id: impl AsRef<OsStr>) -> Result<()> {
             Ok(())
         });
     }
-    let mut child = cmd.spawn()?;
-    std::thread::Builder::new()
-        .name("job-wait".into())
-        .spawn(move || {
-            let _ = child.wait();
-        })?;
-    Ok(())
+    Ok(cmd.spawn()?)
 }

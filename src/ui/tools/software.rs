@@ -5,6 +5,11 @@ use crate::distribution::{
     self as dist, Action, Inventory, Package, Page as Mode, Section, Source,
 };
 use std::collections::VecDeque;
+struct Review {
+    title: String,
+    warning: &'static str,
+    plan: runner::Plan,
+}
 type Cached = (Source, Mode, String, Arc<Inventory>);
 #[derive(Default)]
 pub(super) struct Store {
@@ -29,7 +34,7 @@ pub(super) struct Store {
     busy: bool,
     status: String,
     error: String,
-    review: Option<(String, runner::Plan)>,
+    review: Option<Review>,
     read: Arc<()>,
     filter: Arc<()>,
     inspect: Arc<()>,
@@ -109,9 +114,11 @@ impl Browser {
                 match install {
                     Some(Ok((source, name, plan))) => {
                         v.source = source;
-                        let msg =
-                            format!("Install {name} · Only continue if you trust this package");
-                        v.review = Some((msg, plan));
+                        v.review = Some(Review {
+                            title: format!("Install {name}"),
+                            warning: " · Only continue if you trust this package",
+                            plan,
+                        });
                     }
                     Some(Err(e)) => v.error = format!("{e:#}"),
                     None => {
@@ -363,12 +370,13 @@ impl Browser {
         if !multiple {
             title.push_str(&format!("  ·  {}", source.name()))
         }
-        if source == Source::Aur && action != Action::Remove {
-            title.push_str("  ·  Community build scripts run as your user. Review the PKGBUILD.")
-        }
-        if source == Source::Ostree {
-            title.push_str("  ·  Deployment may require a restart")
-        }
+        let warning = if source == Source::Aur && action != Action::Remove {
+            "  ·  Community build scripts run as your user. Review the PKGBUILD."
+        } else if source == Source::Ostree {
+            "  ·  Deployment may require a restart"
+        } else {
+            ""
+        };
         let ticket = Arc::downgrade(&v.inspect);
         let job = cx
             .background_executor()
@@ -381,7 +389,13 @@ impl Browser {
             let _ = view.update(cx, |s, cx| {
                 let v = &mut s.tools.software;
                 match result {
-                    Ok(plan) => v.review = Some((title, plan)),
+                    Ok(plan) => {
+                        v.review = Some(Review {
+                            title,
+                            warning,
+                            plan,
+                        })
+                    }
                     Err(e) => v.status = format!("{e:#}"),
                 }
                 cx.notify()
@@ -624,19 +638,19 @@ impl Browser {
         if !v.status.is_empty() {
             root = root.child(empty_note(v.status.clone()))
         }
-        if let Some((title, plan)) = &v.review {
+        root = root.children(self.job_link(Software, cx));
+        if let Some(review) = &v.review {
             root = root.child(command_review(
-                plan,
-                title.clone(),
+                format!("{}{}", review.title, review.warning),
                 |s, cx| {
                     s.software_escape(cx);
                 },
-                |s, w, cx| {
+                |s, _, cx| {
                     let v = &mut s.tools.software;
-                    if let Some((_, p)) = v.review.take() {
+                    if let Some(review) = v.review.take() {
                         v.busy = true;
-                        v.status = "Running in terminal…".into();
-                        s.run_reviewed(Software, p, w, cx)
+                        v.status.clear();
+                        s.run_reviewed(Software, review.title, review.plan, cx)
                     }
                 },
                 cx,

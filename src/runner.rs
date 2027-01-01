@@ -20,7 +20,7 @@ mod compatibility;
 mod detection;
 mod progress;
 pub use detection::Program;
-pub use progress::{Setup, Stage};
+pub use progress::Setup;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Gpu {
@@ -55,7 +55,7 @@ pub fn executable(name: &str) -> Option<PathBuf> {
         .map(|dir| dir.join(name))
         .find(|p| doctor::executable(p) && p.is_file())
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plan {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -107,13 +107,6 @@ impl Plan {
             }
         }
         Ok(())
-    }
-    pub fn line(&self) -> String {
-        shell_words::join(
-            std::iter::once(self.program.as_os_str())
-                .chain(self.args.iter().map(|s| s.as_os_str()))
-                .map(|v| v.to_string_lossy()),
-        )
     }
 }
 #[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]

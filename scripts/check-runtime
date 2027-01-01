@@ -1,0 +1,47 @@
+# Before launch only the download card should move. After launch a real
+# console line should honor OnOutput and accept input over the worker link.
+(
+export HOME="$tmp/umu-home" XDG_CONFIG_HOME="$tmp/umu-config" XDG_DATA_HOME="$tmp/umu-data"
+mkdir -p "$HOME/Games" "$XDG_CONFIG_HOME/newfm" "$tmp/umu-bin"
+echo '{"setup_dismissed":true,"program_terminal":"OnOutput"}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+python - "$HOME/Games/Game.exe" <<'PY'
+import sys
+data = bytearray(100)
+data[:2],data[60],data[64:66] = b'MZ',64,b'PE'
+open(sys.argv[1],'wb').write(data)
+PY
+cat > "$tmp/umu-bin/umu-run" <<'SH'
+#!/bin/bash
+printf 'INFO: Downloading GE-Proton  35 MiB  3.8 MiB/s   48%%\r'
+for a in {1..200}; do [[ -e "$HOME/start" ]] && break; /usr/bin/sleep .05; done
+printf '\r\033[KINFO: Using UMU-Proton\nINFO: Launching game\n'
+printf 'Hello from the program\n'
+IFS= read -r -t 15 answer && printf '%s' "$answer" > "$HOME/reply"
+SH
+chmod +x "$tmp/umu-bin/umu-run"
+PATH="$tmp/umu-bin" "$app" "$HOME/Games" >runtime.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+grim runtime-before.png
+wtype -k Shift_L -s 100 -k Return -s 650
+grim runtime-downloading.png
+touch "$HOME/start"
+sleep .6
+grim runtime-running.png
+click_at 546 743
+wtype -k Shift_L -s 100 -d 20 'working' -k Return -s 200
+cat runtime.log
+test "$(cat "$HOME/reply")" = working
+python - <<'PY'
+from PIL import Image,ImageChops
+def img(name):
+    return Image.open('runtime-'+name+'.png').convert('RGB')
+box=(400,620,1250,830)
+first=img("before").crop(box)
+waiting=img("downloading")
+assert ImageChops.difference(first,waiting.crop(box)).getbbox() is None
+assert sum(n for n,(r,g,b) in waiting.crop((0,790,188,850)).getcolors(65536) if r<25 and g>90 and b>120)>175
+assert ImageChops.difference(first,img("running").crop(box)).getbbox()
+PY
+)

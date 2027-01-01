@@ -1,6 +1,5 @@
 //! Derive fixed, safe status labels from the last lines already parsed by
 //! the terminal. Never forward arbitrary tool output or password prompts.
-use std::time::{Duration, Instant};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct Stage {
@@ -18,7 +17,6 @@ impl std::fmt::Display for Stage {
 }
 pub struct Setup {
     installer: bool,
-    last: Option<Instant>,
     pub stage: Option<Stage>,
     finished: bool,
 }
@@ -26,7 +24,6 @@ impl Setup {
     pub fn new(installer: bool) -> Self {
         Self {
             installer,
-            last: None,
             stage: installer.then_some(Stage {
                 label: "Starting installer",
                 percent: None,
@@ -34,20 +31,13 @@ impl Setup {
             finished: false,
         }
     }
-    pub fn update(&mut self, screen: &vt100::Screen) -> bool {
-        if self.finished
-            || self
-                .last
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
-        {
+    pub(crate) fn finished(&self) -> bool {
+        self.finished
+    }
+    pub(crate) fn observe(&mut self, text: &str) -> bool {
+        if self.finished {
             return false;
         }
-        self.last = Some(Instant::now());
-        let row = screen.cursor_position().0;
-        let text = screen.contents_between(row.saturating_sub(3), 0, row, screen.size().1.get());
-        self.observe(&text)
-    }
-    fn observe(&mut self, text: &str) -> bool {
         let before = self.stage;
         for line in text.lines().rev() {
             let line = line.to_ascii_lowercase();
@@ -64,6 +54,9 @@ impl Setup {
                 "retrieving packages",
                 "resuming...",
                 "fetching",
+                "get:",
+                "receiving objects",
+                "pulling",
             ]) {
                 if line.contains("proton") {
                     "Downloading Proton"

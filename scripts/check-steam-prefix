@@ -51,7 +51,7 @@ verify_prefix_call msiexec /i "$HOME/Tools/Mod Installer.msi"
 click_at 1283 52
 sleep .3
 grep -F "$data/pfx" "$XDG_CONFIG_HOME"/newfm/windows/*
-click_at 464 19
+wtype -k Shift_L -s 60 -M ctrl -k w -m ctrl
 sleep .35
 grim steam-closed.png
 double_click_entry

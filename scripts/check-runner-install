@@ -46,8 +46,8 @@ python - <<'PY'
 from PIL import Image
 def pixels(name):
     im = Image.open('win-'+name+'.png').convert('RGB')
-    return sum(n for n,(r,g,b) in im.crop((450,80,1300,100)).getcolors(1<<20) if r<25 and g>90 and b>120)
-assert 450 < pixels('downloading') < 1800
+    return sum(n for n,(r,g,b) in im.crop((0,794,188,839)).getcolors(1<<20) if r<25 and g>90 and b>120)
+assert 130 < pixels('downloading') < 410
 assert pixels('installed') < 50
 PY
 click_at 1283 52

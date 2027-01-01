@@ -428,24 +428,25 @@ impl Browser {
                 root = root.child(empty_note(message.clone()))
             }
         }
-        if let Some((a, plan)) = &v.pending {
+        root = root.children(self.job_link(Services, cx));
+        if let Some((a, _)) = &v.pending {
             let name = v.selected.as_deref().unwrap_or_default();
             let target = if *a == Action::DaemonReload {
                 v.manager.name()
             } else {
                 name
             };
+            let title = format!("{} · {target} · {}", a.name(), v.manager.name());
             root = root.child(command_review(
-                plan,
-                format!("{} · {target}", a.name()),
+                title.clone(),
                 |s, cx| {
                     s.tools.services.pending = None;
                     cx.notify()
                 },
-                |s, w, cx| {
+                move |s, _, cx| {
                     if let Some((_, plan)) = s.tools.services.pending.take() {
-                        s.tools.services.status = "Running in terminal…".into();
-                        s.run_reviewed(Services, plan, w, cx)
+                        s.tools.services.status.clear();
+                        s.run_reviewed(Services, title.clone(), plan, cx)
                     }
                 },
                 cx,

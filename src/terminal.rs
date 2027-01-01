@@ -1,4 +1,5 @@
 use super::*;
+use crate::transfers::Input as ConsoleInput;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::{
     io::{Read, Write},
@@ -40,7 +41,7 @@ pub struct Dock {
     next: usize,
 }
 // Let the VT parser assemble fragmented requests, including ones split across reads.
-struct Replies(std::sync::mpsc::Sender<String>);
+struct Replies(std::sync::mpsc::Sender<ConsoleInput>);
 impl vt100::Callbacks for Replies {
     fn unhandled_csi(
         &mut self,
@@ -61,20 +62,19 @@ impl vt100::Callbacks for Replies {
             }
             _ => return,
         };
-        let _ = self.0.send(response);
+        let _ = self.0.send(ConsoleInput::Text(response));
     }
 }
 pub struct Shell {
     pub dir: PathBuf,
     pub program: Option<PathBuf>,
     pub exit: Option<u32>,
-    origin: Option<ui::tools::Kind>,
-    setup: Option<runner::Setup>,
     pub revealed: bool,
-    master: Box<dyn MasterPty + Send>,
+    // Runtime workers own their PTY across browser restarts.
+    master: Option<Box<dyn MasterPty + Send>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     pidfd: Option<std::os::fd::OwnedFd>,
-    input: std::sync::mpsc::Sender<String>,
+    input: std::sync::mpsc::Sender<ConsoleInput>,
     parser: Arc<Mutex<vt100::Parser<Replies>>>,
 }
 
@@ -83,19 +83,8 @@ impl Shell {
         let mut title = label(self.program.as_ref().unwrap_or(&self.dir));
         if let Some(status) = self.exit {
             title.push_str(&format!(" · exit {status}"));
-        } else if let Some(stage) = self.stage() {
-            title.push_str(&format!(" · {stage}"));
         }
         title
-    }
-    pub fn stage(&self) -> Option<runner::Stage> {
-        self.exit
-            .is_none()
-            .then(|| self.setup.as_ref()?.stage)
-            .flatten()
-    }
-    pub fn installing(&self) -> bool {
-        self.origin == Some(ui::tools::Kind::Windows) && self.running()
     }
     fn running(&self) -> bool {
         self.program.is_some() && self.exit.is_none()
@@ -104,7 +93,10 @@ impl Shell {
     fn detach(&mut self) -> anyhow::Result<()> {
         // Keep the master open and drain further writes even after NewFM exits.
         // The helper exits at PTY EOF and never receives a shell command.
-        let fd = duplicate(&*self.master)?;
+        let Some(master) = &self.master else {
+            return Ok(());
+        };
+        let fd = duplicate(&**master)?;
         let mut drain = Command::new("/usr/bin/cat")
             .stdin(fd)
             .stdout(std::process::Stdio::null())
@@ -213,6 +205,76 @@ struct Started {
     done: async_channel::Receiver<u32>,
 }
 
+// UMU downloads may continue after the last window closes. The worker
+// strips launcher progress and relays only the running program's console.
+fn start_runtime(
+    plan: runner::Plan,
+    title: PathBuf,
+    size: PtySize,
+    mode: ProgramTerminal,
+) -> anyhow::Result<Option<Started>> {
+    let connected = mode != ProgramTerminal::Never;
+    let dir = plan.cwd.clone();
+    let (_, mut stream) = transfers::submit(
+        activation::Tool::Windows,
+        label(&title),
+        plan,
+        Some(transfers::Console {
+            rows: size.rows,
+            cols: size.cols,
+            connected,
+        }),
+    )?;
+    if !connected {
+        return Ok(None);
+    }
+    let mut writer = transfers::Link(stream.0.try_clone()?);
+    let (input, keys) = std::sync::mpsc::channel::<ConsoleInput>();
+    let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+        size.rows.try_into()?,
+        size.cols.try_into()?,
+        3000,
+        Replies(input.clone()),
+    )));
+    let output = parser.clone();
+    let (tx, rx) = async_channel::bounded(1);
+    let (exit, done) = async_channel::bounded(1);
+    thread::spawn(move || {
+        while let Ok(Some(data)) = stream.receive() {
+            if tx.is_closed() {
+                return;
+            }
+            output.lock().unwrap().process(&data);
+            let _ = tx.try_send(());
+        }
+        let mut code = [0; 4];
+        if stream.0.read_exact(&mut code).is_ok() {
+            let _ = exit.try_send(u32::from_le_bytes(code));
+        }
+    });
+    thread::spawn(move || {
+        for key in keys {
+            if writer.send(&key).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(Some(Started {
+        shell: Shell {
+            dir,
+            program: Some(title),
+            revealed: mode == ProgramTerminal::Always,
+            exit: None,
+            master: None,
+            killer: None,
+            pidfd: None,
+            input,
+            parser,
+        },
+        output: rx,
+        done,
+    }))
+}
 fn start(
     dir: PathBuf,
     program: Option<PathBuf>,
@@ -263,7 +325,7 @@ fn start_plan(
         .and_then(|id| rustix::process::Pid::from_raw(id as i32))
         .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok());
     let killer = Some(child.clone_killer());
-    let (input, keys) = std::sync::mpsc::channel::<String>();
+    let (input, keys) = std::sync::mpsc::channel::<ConsoleInput>();
     let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
         size.rows.try_into()?,
         size.cols.try_into()?,
@@ -284,7 +346,9 @@ fn start_plan(
     });
     thread::spawn(move || {
         for key in keys {
-            if writer.write_all(key.as_bytes()).is_err() {
+            if let ConsoleInput::Text(key) = key
+                && writer.write_all(key.as_bytes()).is_err()
+            {
                 break;
             }
         }
@@ -300,9 +364,7 @@ fn start_plan(
             revealed: program.is_none(),
             program,
             exit: None,
-            origin: None,
-            setup: None,
-            master: pair.master,
+            master: Some(pair.master),
             killer,
             pidfd,
             input,
@@ -466,12 +528,6 @@ impl Dock {
                         let Some(sh) = dock.sessions.get_mut(&id) else {
                             return false;
                         };
-                        if let Some(setup) = &mut sh.setup
-                            && let Ok(vt) = sh.parser.try_lock()
-                            && setup.update(vt.screen())
-                        {
-                            cx.notify()
-                        }
                         if !sh.revealed {
                             sh.revealed = true;
                             // Delayed output must never redirect a user's keystrokes.
@@ -499,7 +555,6 @@ impl Dock {
                     return;
                 };
                 sh.exit = Some(code);
-                let origin = sh.origin;
                 if !sh.revealed || sh.program.is_none() {
                     if code != 0 && sh.program.is_some() {
                         s.message = sh.title();
@@ -508,9 +563,6 @@ impl Dock {
                 }
                 if dock.prompt.is_some_and(|p| p.id == Some(id)) {
                     dock.prompt = None;
-                }
-                if let Some(k) = origin {
-                    s.tool_complete(k, code, cx)
                 }
                 cx.notify()
             });
@@ -526,7 +578,9 @@ impl Dock {
         let running: Vec<_> = self
             .sessions
             .iter()
-            .filter(|(k, s)| id.is_none_or(|id| id == **k) && s.running())
+            .filter(|(k, s)| {
+                id.is_none_or(|id| id == **k) && s.running() && (s.master.is_some() || s.revealed)
+            })
             .map(|(&k, _)| k)
             .collect();
         if !running.is_empty() && action == CloseAction::Ask {
@@ -546,6 +600,12 @@ impl Dock {
                 && sh.running()
             {
                 sh.detach()?;
+            } else if action == CloseAction::Terminate
+                && let Some(sh) = self.sessions.get(&k)
+                && sh.master.is_none()
+                && sh.running()
+            {
+                let _ = sh.input.send(ConsoleInput::Terminate);
             }
             self.remove(k);
         }
@@ -600,20 +660,12 @@ impl Browser {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_plan_tab(plan, title, mode, None, w, cx)
-    }
-    pub fn start_plan_tab(
-        &mut self,
-        plan: runner::Plan,
-        title: PathBuf,
-        mode: ProgramTerminal,
-        origin: Option<ui::tools::Kind>,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) {
         let size = self.dock.dimensions(w, self.dock.share(self.dock.active));
         let task = cx.background_executor().spawn(async move {
             plan.prepare_prefix()?;
+            if plan.env.contains_key("GAMEID") {
+                return start_runtime(plan, title, size, mode);
+            }
             if mode == ProgramTerminal::Never {
                 use std::{os::unix::process::CommandExt, process::Stdio};
                 let mut command = Command::new(&plan.program);
@@ -634,10 +686,6 @@ impl Browser {
             }
             let mut job = start_plan(plan.cwd.clone(), Some(title), &[], size, Some(&plan))?;
             job.shell.revealed = mode == ProgramTerminal::Always;
-            job.shell.origin = origin;
-            if origin == Some(ui::tools::Kind::Windows) || plan.env.contains_key("GAMEID") {
-                job.shell.setup = Some(runner::Setup::new(origin.is_some()));
-            }
             Ok(Some(job))
         });
         cx.spawn(async move |view, cx| {
@@ -648,9 +696,6 @@ impl Browser {
                     Ok(None) => {}
                     Err(e) => {
                         s.message = format!("Could not start program · {e:#}");
-                        if let Some(k) = origin {
-                            s.tool_complete(k, 1, cx)
-                        }
                     }
                 }
                 cx.notify()
@@ -755,7 +800,7 @@ impl Shell {
             text = format!("\x1b[200~{text}\x1b[201~");
         }
         drop(parser);
-        self.input.send(text)?;
+        self.input.send(ConsoleInput::Text(text))?;
         Ok(())
     }
 
@@ -813,7 +858,7 @@ impl Shell {
         if m.alt {
             text.insert(0, '\x1b')
         }
-        let _ = self.input.send(text);
+        let _ = self.input.send(ConsoleInput::Text(text));
     }
     pub fn scroll(&self, delta: f32, line: f32, remainder: &mut f32) -> f32 {
         let mut parser = self.parser.lock().unwrap();
@@ -833,7 +878,15 @@ impl Shell {
     pub fn lines(&self, focused: bool, size: PtySize) -> Vec<StyledText> {
         let mut p = self.parser.lock().unwrap();
         let dims = (size.rows.try_into().unwrap(), size.cols.try_into().unwrap());
-        if p.screen().size() != dims && self.master.resize(size).is_ok() {
+        if p.screen().size() != dims
+            && match &self.master {
+                Some(master) => master.resize(size).is_ok(),
+                None => self
+                    .input
+                    .send(ConsoleInput::Resize(size.rows, size.cols))
+                    .is_ok(),
+            }
+        {
             p.screen_mut().set_size(dims.0, dims.1)
         }
         let s = p.screen();
@@ -1002,7 +1055,12 @@ mod tests {
             parser.process(&[*byte]);
         }
         assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
+            rx.try_iter()
+                .map(|input| match input {
+                    super::ConsoleInput::Text(v) => v,
+                    _ => panic!("expected terminal response"),
+                })
+                .collect::<Vec<_>>(),
             ["\x1b[1;4R", "\x1b[?1;2c", "\x1b[?1;2c"]
         );
     }

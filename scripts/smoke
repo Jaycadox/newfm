@@ -639,6 +639,8 @@ source scripts/check-sqlite
 source scripts/check-windows
 source scripts/check-steam-prefix
 source scripts/check-runner-install
+source scripts/check-transfers
+source scripts/check-runtime
 source scripts/check-convert
 source scripts/check-convert-as
 source scripts/check-convert-batch
