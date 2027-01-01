@@ -13,6 +13,8 @@ pub struct Scrolls {
 pub enum Surface {
     Files(usize, &'static str),
     Code,
+    Editor(EntityId),
+    Diagnostics(EntityId),
     Database,
     Places,
     Tools(crate::ui::tools::Kind),
@@ -182,6 +184,22 @@ impl Element for Viewport {
         let view = self.view.clone();
         let key = self.key;
         let handle = self.handle.clone();
+        if let Surface::Files(i, _) = key {
+            // Hover styling can be suppressed after using the keyboard.
+            // A stationary pinch still belongs to this scroll hitbox.
+            let target = hit.clone();
+            let owner = view.clone();
+            w.on_mouse_event(move |e: &PinchEvent, phase, w, cx| {
+                if phase == DispatchPhase::Capture && target.should_handle_scroll(w) {
+                    let _ = owner.update(cx, |s, cx| {
+                        if s.dialog.is_none() {
+                            s.pinch_event(i, e, w, cx);
+                            cx.stop_propagation()
+                        }
+                    });
+                }
+            });
+        }
         w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
             if phase == DispatchPhase::Capture && hit.should_handle_scroll(w) {
                 let _ = view.update(cx, |s, cx| {
@@ -253,6 +271,13 @@ impl Browser {
             return;
         }
         let excess = match key {
+            Surface::Editor(id) => {
+                let Some(extra) = self.scroll_editor(id, delta, cx) else {
+                    self.motion.stop();
+                    return;
+                };
+                extra
+            }
             Surface::Terminal(id) => {
                 let Some(sh) = self.dock.sessions.get(&id) else {
                     self.motion.stop();
@@ -367,8 +392,9 @@ impl Browser {
             self.font_held = false;
         }
         if e.modifiers.control
+            && self.dialog.is_none()
             && let Surface::Files(i, _) = key
-            && i != PREVIEW
+            && self.view_tab_mut(i).is_some()
         {
             let dy = f32::from(e.delta.pixel_delta(px(38.)).y);
             self.zoom(i, e.position, (dy * 0.003).clamp(-0.24, 0.24).exp(), w, cx);
@@ -382,6 +408,15 @@ impl Browser {
                 ScrollDelta::Lines(p) => p.x.fract() != 0. || p.y.fract() != 0.,
                 _ => false,
             };
+        if matches!(key, Surface::Editor(_)) {
+            // Leave discrete wheels, horizontal trackpad scrolling and Shift
+            // to the editor. Linux supplies no inertia after a finger lift.
+            let d = e.delta.pixel_delta(px(38.));
+            if !smooth || e.modifiers.shift || d.x.abs() > d.y.abs() {
+                self.motion.stop();
+                return;
+            }
+        }
         if !smooth && handle.is_some() && !key.horizontal() {
             self.motion.stop();
             return;
@@ -451,22 +486,49 @@ impl Browser {
         (base * zoom).clamp(11., 19.) * (self.fonts().interface_size / base)
     }
     pub fn pinch_event(&mut self, i: usize, e: &PinchEvent, w: &Window, cx: &mut Context<Self>) {
+        if self.view_tab_mut(i).is_none() {
+            self.grid_lock = None;
+            self.pinch = None;
+            return;
+        }
         match e.phase {
             TouchPhase::Started => {
                 self.pinch = None;
                 self.grid_lock = None;
-                if self.panes[i].tab().grid {
+                if self.view_tab(i).grid {
                     self.grid_lock = Some((i, self.columns(w, i)))
                 }
                 self.zoom_around(i, e.position, 1., true, w, cx)
             }
+            TouchPhase::Moved if self.pinch.is_some_and(|p| p.0 != i) => (),
             TouchPhase::Moved => self.zoom_around(i, e.position, 1. + e.delta, true, w, cx),
             _ => {
                 self.grid_lock = None;
-                self.zoom_around(i, e.position, 1., true, w, cx);
-                self.pinch = None
+                if self.pinch.is_some_and(|p| p.0 == i) {
+                    self.zoom_around(i, e.position, 1., true, w, cx);
+                }
+                self.pinch = None;
+                cx.notify()
             }
         }
+    }
+    pub fn zoom_key(&mut self, i: usize, key: &str, w: &Window, cx: &mut Context<Self>) -> bool {
+        let factor = match key {
+            "0" => 0.,
+            "-" => 1. / 1.15,
+            "+" | "=" => 1.15,
+            _ => return false,
+        };
+        let center = self
+            .view_tab(i)
+            .scroll
+            .0
+            .borrow()
+            .base_handle
+            .bounds()
+            .center();
+        self.zoom(i, center, factor, w, cx);
+        true
     }
     pub fn zoom(
         &mut self,
@@ -477,6 +539,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.pinch = None;
+        self.grid_lock = None;
         self.zoom_around(i, at, ratio, false, w, cx)
     }
     fn zoom_around(
@@ -511,7 +574,9 @@ impl Browser {
         } else {
             (i, item, row.fract())
         };
-        let t = self.panes[i].tab_mut();
+        let Some(t) = self.view_tab_mut(i) else {
+            return;
+        };
         let scale = if ratio == 0. {
             1.
         } else {

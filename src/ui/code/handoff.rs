@@ -169,6 +169,7 @@ impl Browser {
             prompt: None,
             field: None,
             note: String::new(),
+            note_scroll: ScrollHandle::default(),
             error: false,
             busy: false,
             check,

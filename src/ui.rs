@@ -2420,12 +2420,6 @@ impl Browser {
         let width = self.pane_width(w, i);
         let mut d = col()
             .w(px(width))
-            .on_pinch(cx.listener(move |s, e: &PinchEvent, w, cx| {
-                if s.dialog.is_none() {
-                    s.pinch_event(i, e, w, cx);
-                    cx.stop_propagation()
-                }
-            }))
             .flex_shrink_0()
             .h_full()
             .overflow_hidden()
@@ -5063,6 +5057,9 @@ impl Browser {
         };
         if key == "f5" {
             self.reload_folder(PREVIEW, cx);
+            return true;
+        }
+        if m.control && self.zoom_key(PREVIEW, key, w, cx) {
             return true;
         }
         if self.cross_split(PREVIEW, key, m, w, cx) {

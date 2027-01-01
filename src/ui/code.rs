@@ -27,6 +27,7 @@ pub(crate) struct Draft {
     prompt: Option<Prompt>,
     field: Option<Entity<InputState>>,
     note: String,
+    note_scroll: ScrollHandle,
     error: bool,
     busy: bool,
     check: Option<Check>,
@@ -48,6 +49,7 @@ impl Draft {
     }
     fn notify(&mut self, note: impl Into<String>, error: bool) {
         self.note = note.into();
+        self.note_scroll.set_offset(Default::default());
         self.error = error;
     }
 }
@@ -59,6 +61,19 @@ fn action(id: &'static str, title: impl Into<SharedString>) -> Stateful<Div> {
         .child(title.into())
 }
 impl Browser {
+    pub(crate) fn scroll_editor(
+        &self,
+        id: EntityId,
+        delta: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<f32> {
+        let d = self.code.as_ref().filter(|d| d.input.entity_id() == id)?;
+        Some(d.input.update(cx, |ed, cx| {
+            let before = ed.scroll_y_f64();
+            ed.scroll_by_y_f64(f64::from(delta), cx);
+            delta - (ed.scroll_y_f64() - before) as f32
+        }))
+    }
     pub fn start_code(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.code.is_some() {
             return;
@@ -556,28 +571,38 @@ impl Browser {
                             .with_active_line_number_color(rgb(colors.fg).into()),
                     )
             });
-        let mut panel = panel
-            .child(header)
-            .child(div().min_h_0().flex_1().overflow_hidden().child(body));
+        let id = d.input.entity_id();
+        let mut panel = panel.child(header).child(self.viewport(
+            Surface::Editor(id),
+            None,
+            div().min_h_0().flex_1().overflow_hidden().child(body),
+            cx,
+        ));
         if !d.note.is_empty() {
             let note = d.note.clone();
             panel = panel.child(
-                div()
-                    .id("code-note")
-                    .px_2()
-                    .py_1()
-                    .text_size(text_dp(12.))
-                    .max_h(dp(90.))
-                    .overflow_y_scroll()
-                    .text_color(rgb(if d.error {
-                        if p.light { 0x972118 } else { 0xff9788 }
-                    } else {
-                        p.soft
-                    }))
-                    .child(note.clone())
-                    .on_activate(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(note.clone()))
-                    }),
+                self.viewport(
+                    Surface::Diagnostics(id),
+                    Some(&d.note_scroll),
+                    div()
+                        .id("code-note")
+                        .track_scroll(&d.note_scroll)
+                        .px_2()
+                        .py_1()
+                        .text_size(text_dp(12.))
+                        .max_h(dp(90.))
+                        .overflow_y_scroll()
+                        .text_color(rgb(if d.error {
+                            if p.light { 0x972118 } else { 0xff9788 }
+                        } else {
+                            p.soft
+                        }))
+                        .child(note.clone())
+                        .on_activate(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(note.clone()))
+                        }),
+                    cx,
+                ),
             );
         }
         let pos = d.input.read(cx).cursor_position();

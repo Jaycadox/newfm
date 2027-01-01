@@ -2216,20 +2216,12 @@ impl Browser {
             if m.shift { "shift-" } else { "" },
             key.to_lowercase()
         );
-        if m.control && matches!(key, "+" | "=" | "-" | "0") {
-            let center = self.tab().scroll.0.borrow().base_handle.bounds().center();
-            self.zoom(
-                self.active,
-                center,
-                match key {
-                    "0" => 0.,
-                    "-" => 1. / 1.15,
-                    _ => 1.15,
-                },
-                w,
-                cx,
-            )
-        } else if matches!(combo.as_str(), "/" | "slash") {
+        if m.control && self.zoom_key(self.active, key, w, cx) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if matches!(combo.as_str(), "/" | "slash") {
             self.run(Filter, w, cx)
         } else if let Some(&a) = ALL.iter().find(|a| a.key() == combo) {
             self.run(a, w, cx)

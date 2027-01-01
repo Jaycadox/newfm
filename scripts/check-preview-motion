@@ -1,0 +1,37 @@
+# Compare the two panes independently. A pinch over a folder preview must
+# leave the source rows alone and Ctrl+0 must restore the original geometry.
+export XDG_CONFIG_HOME="$tmp/preview-motion-config"
+mkdir -p "$HOME/PreviewMotion/Folder" "$XDG_CONFIG_HOME/newfm"
+touch "$HOME/PreviewMotion/Folder/item-"{001..140}
+seq -f 'source line %.0f' 1 500 > "$HOME/PreviewMotion/editor.txt"
+touch "$HOME/PreviewMotion/Folder"
+"$app" "$HOME/PreviewMotion" >"$tmp/preview-motion.log" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 120 -k Home -s 110 -M shift -k space -m shift -s 500
+click_at 950 166
+move_cursor 1000 310
+grim preview-scale-before.png
+wtype -k Shift_L -s 100 -k F8 -s 450
+grim preview-scale-after.png
+wtype -k Shift_L -s 100 -M ctrl -k 0 -m ctrl -s 350
+grim preview-scale-reset.png
+wtype -k Shift_L -s 100 -k Escape -s 210 -k End -s 150 -k space -s 480 -M ctrl -k e -m ctrl -s 500
+rebound 990 362 3 edit-edge
+glide 990 362 2 edit-scroll
+kill "$pid"; wait "$pid" || true
+pid=
+python - <<'PY'
+from PIL import Image
+def crop(name, phase, box):
+    return Image.open(f'{name}-{phase}.png').convert('RGB').crop(box).tobytes()
+for box, zooms in [((215,72,545,260),False), ((795,72,1180,245),True)]:
+    before, after, reset = [crop("preview-scale", step, box) for step in ("before","after","reset")]
+    assert (after != before) == zooms, 'Pinch routed to wrong folder'
+    assert before == reset, 'Reset changed the wrong pane or lost its scroll anchor'
+box = (822,150,978,675) # away from the caret and scrollbar
+start, impact, rest = [crop('edit-edge', step, box) for step in ('start','impact','rest')]
+assert start != impact and start == rest, 'Editor did not rebound'
+start, release, coast = [crop('edit-scroll', step, box) for step in ('start','release','coast')]
+assert start != release and release != coast, 'Editor did not glide'
+PY
