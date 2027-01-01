@@ -145,7 +145,7 @@ impl Browser {
         // Only ask for actions if a menu was actually opened, and never
         // delay showing the local items for a slow or missing supervisor.
         let load = cx.background_executor().spawn(async move {
-            let (units, levels) = units::list(key.manager).ok()?;
+            let (units, levels) = units::list(key.manager, units::Inventory::Poll).ok()?;
             Some((units.into_iter().find(|u| key.is(u))?, levels))
         });
         cx.spawn(async move |view, cx| {

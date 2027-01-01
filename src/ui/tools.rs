@@ -280,7 +280,7 @@ impl Browser {
         let new = self.prepare_tool(k, side, contextual, link, w, cx);
         match k {
             Media => self.media_open(path, w, cx),
-            Services if new => self.units_refresh(cx),
+            Services if new => self.units_poll(cx),
             Software if new || path.is_some() => {
                 self.leave_manifest(w, cx);
                 self.software_open(path, cx)

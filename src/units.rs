@@ -1,4 +1,5 @@
 //! Service inventory. Enumeration never triggers privilege escalation.
+mod installed;
 mod metrics;
 use crate::{
     runner::{self, Plan},
@@ -258,7 +259,13 @@ fn merge_systemd(data: &str, files: &str) -> Result<Vec<Unit>> {
     }
     Ok(map.into_values().collect())
 }
-fn systemd(m: Manager) -> Result<Vec<Unit>> {
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum Inventory {
+    Prepare,
+    Poll,
+    Refresh,
+}
+fn systemd(m: Manager, policy: Inventory) -> Result<Vec<Unit>> {
     let list = |verb| {
         system::read(
             "systemctl",
@@ -291,8 +298,23 @@ fn systemd(m: Manager) -> Result<Vec<Unit>> {
         })
     };
     let data = list("list-units")?;
+    let stock = runner::executable("systemctl")
+        .is_some_and(|bin| Some(bin) == system::trusted("systemctl"));
+    if !stock {
+        return merge_systemd(&data, &list("list-unit-files")?);
+    }
+    if policy != Inventory::Refresh
+        && let Some(files) = installed::get(m)
+    {
+        return merge_systemd(&data, &files);
+    }
+    if policy == Inventory::Prepare {
+        return Ok(installed::hints(m, merge_systemd(&data, "")?));
+    }
     let files = list("list-unit-files")?;
-    merge_systemd(&data, &files)
+    let entries = merge_systemd(&data, &files)?;
+    installed::remember(m, files.into(), &entries);
+    Ok(entries)
 }
 pub fn systemd_running() -> bool {
     static SYSTEMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -500,10 +522,10 @@ fn level_names(data: &str, entries: &[Unit]) -> Vec<String> {
     names
 }
 
-pub fn list(m: Manager) -> Result<(Vec<Unit>, Vec<String>)> {
+pub fn list(m: Manager, policy: Inventory) -> Result<(Vec<Unit>, Vec<String>)> {
     let mut levels = vec![];
     let mut entries = match m {
-        Manager::System | Manager::User => systemd(m)?,
+        Manager::System | Manager::User => systemd(m, policy)?,
         Manager::Runit => runit()?,
         Manager::OpenRc => {
             let mut units = openrc_data(
@@ -709,7 +731,7 @@ fn level_args<'a>(u: &'a Unit, a: Action, level: &'a str) -> Result<[&'a str; 3]
 /// Inventory rows can have been prepared before the app opened. Resolve
 /// the exact scope and current state again before offering a mutation.
 pub fn review_plan(u: &Unit, a: Action, level: Option<&str>) -> Result<Plan> {
-    let (entries, levels) = list(u.manager)?;
+    let (entries, levels) = list(u.manager, Inventory::Refresh)?;
     let current = entries
         .into_iter()
         .find(|e| e.manager == u.manager && e.name == u.name)

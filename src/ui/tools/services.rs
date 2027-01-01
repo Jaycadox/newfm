@@ -90,7 +90,7 @@ impl Browser {
     pub(super) fn poll_services(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.services;
         if v.live && !v.working && v.pending.is_none() && v.timer.ready(Services, cx) {
-            self.units_refresh(cx)
+            self.units_poll(cx)
         }
     }
     pub(super) fn open_service(
@@ -127,10 +127,16 @@ impl Browser {
             self.inspect_service(key, true, cx)
         }
         if new || (!self.tools.services.working && self.tools.services.selected_unit().is_none()) {
-            self.units_refresh(cx)
+            self.units_poll(cx)
         }
     }
+    pub(super) fn units_poll(&mut self, cx: &mut Context<Self>) {
+        self.units_read(units::Inventory::Poll, cx)
+    }
     pub(super) fn units_refresh(&mut self, cx: &mut Context<Self>) {
+        self.units_read(units::Inventory::Refresh, cx)
+    }
+    fn units_read(&mut self, policy: units::Inventory, cx: &mut Context<Self>) {
         let v = &mut self.tools.services;
         v.query = Arc::new(());
         v.working = true;
@@ -148,7 +154,7 @@ impl Browser {
                 let tx = tx.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        let result = units::list(manager);
+                        let result = units::list(manager, policy);
                         let _ = tx.send((manager, result)).await;
                     })
                     .detach();
@@ -918,7 +924,7 @@ impl Prepared {
             if !names.iter().all(|n| warm::host_program(n)) {
                 continue;
             }
-            if let Ok((entries, runlevels)) = units::list(manager) {
+            if let Ok((entries, runlevels)) = units::list(manager, units::Inventory::Prepare) {
                 units.extend(entries);
                 if manager == Manager::OpenRc {
                     levels = runlevels;
