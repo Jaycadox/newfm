@@ -22,7 +22,6 @@ pub struct Game {
     pub id: u32,
     pub directory: PathBuf,
     pub library: usize,
-    pub art: Option<Arc<RenderImage>>,
 }
 #[derive(Default)]
 pub struct Steam {
@@ -43,12 +42,16 @@ impl Steam {
             .join("pfx")
     }
 }
-fn file(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
+fn file(path: &Path, limit: u64, policy: Option<&prefetch::Metadata>) -> Option<Vec<u8>> {
+    let f = if let Some(policy) = policy {
+        policy.file(path)?
+    } else {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?
+    };
     let m = f.metadata().ok()?;
     if !m.is_file() || m.len() > limit {
         return None;
@@ -97,7 +100,7 @@ fn pairs(data: &[u8]) -> Vec<(String, String)> {
     }
     pairs
 }
-fn roots(home: &Path) -> Vec<(PathBuf, bool)> {
+fn roots(home: &Path, policy: &prefetch::Metadata) -> Vec<(PathBuf, bool)> {
     let mut list = vec![];
     for (relative, flatpak) in [
         (".local/share/Steam", false),
@@ -108,7 +111,7 @@ fn roots(home: &Path) -> Vec<(PathBuf, bool)> {
         (".var/app/com.valvesoftware.Steam/.steam/steam", true),
         ("snap/steam/common/.local/share/Steam", false),
     ] {
-        if let Ok(path) = home.join(relative).canonicalize()
+        if let Some(path) = policy.root(home.join(relative))
             && !list.iter().any(|(p, _)| *p == path)
         {
             list.push((path, flatpak))
@@ -116,12 +119,12 @@ fn roots(home: &Path) -> Vec<(PathBuf, bool)> {
     }
     list
 }
-fn libraries(home: &Path) -> Vec<Library> {
+fn libraries(home: &Path, policy: &prefetch::Metadata) -> Vec<Library> {
     let mut list = vec![];
-    for (client, flatpak) in roots(home) {
+    for (client, flatpak) in roots(home, policy) {
         let registry = ["steamapps/libraryfolders.vdf", "config/libraryfolders.vdf"]
             .into_iter()
-            .find_map(|f| file(&client.join(f), 4 << 20));
+            .find_map(|f| file(&client.join(f), 4 << 20, Some(policy)));
         let mut paths = vec![client.clone()];
         if let Some(data) = registry {
             for (k, v) in pairs(&data) {
@@ -165,6 +168,7 @@ fn libraries(home: &Path) -> Vec<Library> {
     list
 }
 fn art(client: &Path, home: &Path, id: u32) -> Option<Arc<RenderImage>> {
+    let policy = prefetch::Metadata::snapshot();
     let cache = client.join("appcache/librarycache");
     let mut choices = vec![
         cache.join(format!("{id}_icon.jpg")),
@@ -175,7 +179,9 @@ fn art(client: &Path, home: &Path, id: u32) -> Option<Arc<RenderImage>> {
             ".local/share/icons/hicolor/{n}x{n}/apps/steam_icon_{id}.png"
         )));
     }
-    if let Ok(files) = fs::read_dir(cache.join(id.to_string())) {
+    if policy.directory(&cache.join(id.to_string()))
+        && let Ok(files) = fs::read_dir(cache.join(id.to_string()))
+    {
         let mut rest = vec![];
         for e in files.flatten().take(40) {
             let p = e.path();
@@ -191,7 +197,7 @@ fn art(client: &Path, home: &Path, id: u32) -> Option<Arc<RenderImage>> {
         choices.extend(rest);
     }
     choices.into_iter().find_map(|path| {
-        let bytes = file(&path, 2 << 20)?;
+        let bytes = file(&path, 2 << 20, Some(&policy))?;
         let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
             .ok()?;
@@ -204,7 +210,49 @@ fn art(client: &Path, home: &Path, id: u32) -> Option<Arc<RenderImage>> {
         thumbs::render(im)
     })
 }
-fn manifests(state: &mut Steam, i: usize, home: &Path) {
+/// GPUI requests a game icon only when a row is actually laid out. Concurrent
+/// views coalesce on the asset key, including the missing-artwork result.
+struct Artwork;
+type ArtKey = (PathBuf, u32);
+impl gpui::Asset for Artwork {
+    type Source = ArtKey;
+    type Output = Result<Arc<RenderImage>, gpui::ImageCacheError>;
+    fn load(
+        (client, id): ArtKey,
+        _: &mut gpui::App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        async move {
+            art(&client, &home(), id)
+                .ok_or_else(|| gpui::ImageCacheError::Asset("No game icon".into()))
+        }
+    }
+}
+struct RecentlyUsed(lru::LruCache<ArtKey, ()>);
+impl gpui::Global for RecentlyUsed {}
+impl Default for RecentlyUsed {
+    fn default() -> Self {
+        Self(lru::LruCache::new(1024.try_into().unwrap()))
+    }
+}
+impl Steam {
+    pub fn image(&self, game: &Game) -> gpui::Img {
+        let key = (self.libraries[game.library].client.clone(), game.id);
+        gpui::img(move |w: &mut gpui::Window, cx: &mut gpui::App| {
+            let cache = &mut cx.default_global::<RecentlyUsed>().0;
+            if cache.get(&key).is_none()
+                && let Some((old, _)) = cache.push(key.clone(), ())
+            {
+                let previous = cx.fetch_asset::<Artwork>(&old);
+                cx.remove_asset::<Artwork>(&old);
+                if let Some(Ok(image)) = previous {
+                    cx.defer(move |cx| cx.drop_image(image, None))
+                }
+            }
+            w.use_asset::<Artwork>(&key, cx)
+        })
+    }
+}
+fn manifests(state: &mut Steam, i: usize, policy: Option<&prefetch::Metadata>) {
     let lib = &state.libraries[i];
     let Some(dir) = lib.common.parent() else {
         return;
@@ -222,7 +270,7 @@ fn manifests(state: &mut Steam, i: usize, home: &Path) {
         else {
             continue;
         };
-        let Some(data) = file(&e.path(), 512 << 10) else {
+        let Some(data) = file(&e.path(), 512 << 10, policy) else {
             continue;
         };
         let map = pairs(&data);
@@ -243,12 +291,6 @@ fn manifests(state: &mut Steam, i: usize, home: &Path) {
         }
         let directory = lib.common.join(folder);
         let name = value("name").unwrap_or(folder).to_owned();
-        // Limit decoded artwork memory on very large Steam installations.
-        let art = if state.games.len() < 1024 {
-            art(&lib.client, home, id)
-        } else {
-            None
-        };
         state.games.insert(
             directory.clone(),
             Game {
@@ -256,22 +298,23 @@ fn manifests(state: &mut Steam, i: usize, home: &Path) {
                 id,
                 directory,
                 library: i,
-                art,
             },
         );
     }
 }
-pub fn discover(current: &[PathBuf]) -> Steam {
+pub fn discover(current: &[PathBuf], inventory: bool) -> Steam {
+    let policy = prefetch::Metadata::snapshot();
     let home = home();
     let mut s = Steam {
-        libraries: libraries(&home),
+        libraries: libraries(&home, &policy),
         ..Default::default()
     };
     for i in 0..s.libraries.len() {
         let lib = &s.libraries[i];
-        if current.iter().any(|p| p.starts_with(&lib.common)) || prefetch::local_volume(&lib.common)
-        {
-            manifests(&mut s, i, &home);
+        if current.iter().any(|p| p.starts_with(&lib.common)) {
+            manifests(&mut s, i, None);
+        } else if inventory && policy.directory(&lib.common) {
+            manifests(&mut s, i, Some(&policy));
         }
     }
     s
@@ -283,6 +326,10 @@ impl Browser {
             .iter()
             .map(|p| p.tab().path.clone())
             .collect::<Vec<_>>();
+        let inventory = self
+            .workspace
+            .owner(crate::layout::Item::Tool(crate::ui::tools::Kind::Windows))
+            .is_some();
         self.steam_ticket = Arc::new(());
         let live = Arc::downgrade(&self.steam_ticket);
         cx.spawn(async move |view, cx| {
@@ -294,7 +341,7 @@ impl Browser {
             }
             let state = cx
                 .background_executor()
-                .spawn(async move { discover(&paths) })
+                .spawn(async move { discover(&paths, inventory) })
                 .await;
             if live.strong_count() > 0 {
                 let _ = view.update(cx, |s, cx| {
@@ -333,12 +380,12 @@ mod tests {
             r#""appid" "456" "installdir" "../escape""#,
         )?;
         let mut s = Steam {
-            libraries: libraries(home),
+            libraries: libraries(home, &prefetch::Metadata::snapshot()),
             ..Default::default()
         };
         assert_eq!(s.libraries.len(), 4);
         assert!(s.libraries[3].flatpak);
-        manifests(&mut s, 0, home);
+        manifests(&mut s, 0, None);
         assert_eq!(s.games.len(), 1);
         let g = s
             .game(&a.join("steamapps/common/Test Game/bin/game.exe"))

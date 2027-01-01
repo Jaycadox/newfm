@@ -1,6 +1,8 @@
 //! Speculative work only. Demand reads never depend on this policy.
 use super::*;
 use std::path::Path;
+mod metadata;
+pub use metadata::Metadata;
 
 fn rotational(dev: &str) -> Option<bool> {
     let dev = fs::canonicalize(format!("/sys/dev/block/{dev}")).ok()?;

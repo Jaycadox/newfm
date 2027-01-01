@@ -69,6 +69,7 @@ pub struct Shell {
     pub program: Option<PathBuf>,
     pub exit: Option<u32>,
     origin: Option<ui::tools::Kind>,
+    setup: Option<runner::Setup>,
     pub revealed: bool,
     master: Box<dyn MasterPty + Send>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
@@ -82,8 +83,19 @@ impl Shell {
         let mut title = label(self.program.as_ref().unwrap_or(&self.dir));
         if let Some(status) = self.exit {
             title.push_str(&format!(" · exit {status}"));
+        } else if let Some(stage) = self.stage() {
+            title.push_str(&format!(" · {stage}"));
         }
         title
+    }
+    pub fn stage(&self) -> Option<runner::Stage> {
+        self.exit
+            .is_none()
+            .then(|| self.setup.as_ref()?.stage)
+            .flatten()
+    }
+    pub fn installing(&self) -> bool {
+        self.origin == Some(ui::tools::Kind::Windows) && self.running()
     }
     fn running(&self) -> bool {
         self.program.is_some() && self.exit.is_none()
@@ -289,6 +301,7 @@ fn start_plan(
             program,
             exit: None,
             origin: None,
+            setup: None,
             master: pair.master,
             killer,
             pidfd,
@@ -453,6 +466,12 @@ impl Dock {
                         let Some(sh) = dock.sessions.get_mut(&id) else {
                             return false;
                         };
+                        if let Some(setup) = &mut sh.setup
+                            && let Ok(vt) = sh.parser.try_lock()
+                            && setup.update(vt.screen())
+                        {
+                            cx.notify()
+                        }
                         if !sh.revealed {
                             sh.revealed = true;
                             // Delayed output must never redirect a user's keystrokes.
@@ -594,12 +613,7 @@ impl Browser {
     ) {
         let size = self.dock.dimensions(w, self.dock.share(self.dock.active));
         let task = cx.background_executor().spawn(async move {
-            if let Some(prefix) = plan.env.get("WINEPREFIX") {
-                let base = xdg("XDG_DATA_HOME", ".local/share").join("prefixes");
-                if std::path::Path::new(prefix).starts_with(&base) {
-                    fs::create_dir_all(&base)?;
-                }
-            }
+            plan.prepare_prefix()?;
             if mode == ProgramTerminal::Never {
                 use std::{os::unix::process::CommandExt, process::Stdio};
                 let mut command = Command::new(&plan.program);
@@ -621,6 +635,9 @@ impl Browser {
             let mut job = start_plan(plan.cwd.clone(), Some(title), &[], size, Some(&plan))?;
             job.shell.revealed = mode == ProgramTerminal::Always;
             job.shell.origin = origin;
+            if origin == Some(ui::tools::Kind::Windows) || plan.env.contains_key("GAMEID") {
+                job.shell.setup = Some(runner::Setup::new(origin.is_some()));
+            }
             Ok(Some(job))
         });
         cx.spawn(async move |view, cx| {
@@ -640,15 +657,6 @@ impl Browser {
             });
         })
         .detach()
-    }
-    pub fn tool_command(
-        &mut self,
-        plan: runner::Plan,
-        title: &str,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.launch_plan(plan, title.into(), ProgramTerminal::Always, w, cx)
     }
     pub fn launch_file(&mut self, path: PathBuf, mode: LaunchMode, cx: &mut Context<Self>) {
         self.animate_open(&path, cx);

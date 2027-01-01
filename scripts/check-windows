@@ -19,7 +19,11 @@ cat >"$tmp/win-bin/wine" <<'SCRIPT'
 #!/bin/sh
 printf '%s\n' "$WINEPREFIX" "$@" "$DXVK_HUD" >"$HOME/wine-call"
 SCRIPT
-chmod +x "$tmp/win-bin/wine"
+cat >"$tmp/win-bin/umu-run" <<'SCRIPT'
+#!/bin/sh
+printf '%s\n' "$GAMEID" "$PROTONPATH" "$@" "$__NV_PRIME_RENDER_OFFLOAD" > "$HOME/umu-call"
+SCRIPT
+chmod +x "$tmp/win-bin/wine" "$tmp/win-bin/umu-run"
 PATH="$tmp/win-bin:$PATH" "$app" "$HOME/Tools" >windows.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -31,14 +35,25 @@ grep -Fx "$HOME/Tools/Test Utility.exe" "$HOME/wine-call"
 win_keys -M ctrl -k p -m ctrl -s 200 -d 15 'windows launch' -s 200 -k Return
 grim win-manager.png
 click_at 698 308
+click_at 244 339
+click_at 483 367
+grim win-advanced.png
 click_at 1283 52
 sleep .4
 grim win-save.png
 cat windows.log
 grep -q '"hud":true' "$XDG_CONFIG_HOME"/newfm/windows/*
+grep -q '"gpu":"Nvidia"' "$XDG_CONFIG_HOME"/newfm/windows/*
 click_at 1334 52
 sleep .4
 grep -q 'fps,frametimes' "$HOME/wine-call"
+click_at 469 146
+click_at 1334 52
+sleep .3
+grim win-umu.png
+grep -Fx 'umu-default' "$HOME/umu-call"
+grep -Fx 'GE-Proton' "$HOME/umu-call"
+grep -Fx '1' "$HOME/umu-call"
 click_at 401 53
 win_keys -M ctrl -k w -m ctrl
 click_at 61 114

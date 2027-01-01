@@ -1,0 +1,56 @@
+# No real sudo or installer is on the app's PATH. Check review, progress and refresh.
+(
+export HOME="$tmp/installer-home" XDG_DATA_HOME="$tmp/win-data" XDG_CONFIG_HOME="$tmp/installer-config"
+mkdir -p "$tmp/installer-bin" "$HOME/Tools" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true,"program_terminal":"OnOutput"}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+python - "$HOME/Tools/Test Utility.exe" <<'PY'
+import sys
+data=bytearray(100)
+data[:2]=b'MZ'
+data[60]=64
+data[64:66]=b'PE'
+open(sys.argv[1],'wb').write(data)
+PY
+cat >"$tmp/installer-bin/fixture" <<'SCRIPT'
+#!/bin/sh
+printf '%s\n' "$@" > "$HOME/request"
+printf ':: Retrieving packages...\n'
+/usr/bin/sleep .35
+printf ' downloading Wine...  2.3 MiB 1.2 MiB/s [#####] 34%%\r'
+/usr/bin/sleep 1.5
+printf '\033[K installing Wine... [##############] 100%%\n'
+/usr/bin/cp /usr/bin/true "$HOME/../installer-bin/wine"
+SCRIPT
+chmod +x "$tmp/installer-bin/fixture"
+PATH="$tmp/installer-bin" NEWFM_TEST_INSTALLER=1 "$app" "$HOME/Tools" >win-install.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+win_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
+win_keys -k Return
+grim win-missing.png
+click_at 480 267
+win_keys -d 10 "preserved"
+click_at 1315 424
+grim win-review.png
+test ! -f "$HOME/request"
+click_at 1300 486
+sleep .65
+grim win-downloading.png
+sleep 1.55
+grim win-installed.png
+cat win-install.log
+test "$(tail -1 "$HOME/request")" = wine
+test -x "$tmp/installer-bin/wine"
+python - <<'PY'
+from PIL import Image
+def pixels(name):
+    im = Image.open('win-'+name+'.png').convert('RGB')
+    return sum(n for n,(r,g,b) in im.crop((450,80,1300,100)).getcolors(1<<20) if r<25 and g>90 and b>120)
+assert 450 < pixels('downloading') < 1800
+assert pixels('installed') < 50
+PY
+click_at 1283 52
+sleep .25
+grep -q '"args":"preserved"' "$XDG_CONFIG_HOME"/newfm/windows/*
+)

@@ -214,7 +214,8 @@ impl Browser {
                 p.selected = 0;
                 match k {
                     Search | Usage => s.query_index(k, cx),
-                    Windows | Convert => {}
+                    Windows => s.tools.wine.games_page = 0,
+                    Convert => {}
                     Media => s.media_edited(),
                     Tasks => s.task_filter(cx),
                     Services => s.units_filter(cx),
@@ -587,6 +588,9 @@ impl Browser {
         }
     }
     pub fn tool_complete(&mut self, k: Kind, code: u32, cx: &mut Context<Self>) {
+        if matches!(k, Software | Windows) {
+            self.refresh_doctor(cx)
+        }
         if !self.tools.pages.contains_key(&k) {
             return;
         }
@@ -597,6 +601,7 @@ impl Browser {
         };
         match k {
             Software => self.package_finished(status, cx),
+            Windows => self.windows_refresh(Some(status), cx),
             Services => {
                 self.tools.services.status = status;
                 self.units_refresh(false, cx)

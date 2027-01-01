@@ -463,14 +463,7 @@ impl Browser {
         let n = base * factor;
         if e.dir {
             if let Some(game) = self.steam.games.get(&e.path) {
-                if let Some(art) = &game.art {
-                    return img(art.clone())
-                        .size(dp(n))
-                        .flex_shrink_0()
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element();
-                }
-                return place_icon("disc", n);
+                return self.steam.icon(game, n);
             }
             return folder_for(&self.places, &self.mounts, &e.path, n);
         }
@@ -4890,6 +4883,17 @@ impl Browser {
 }
 
 // A colored tab and front face stay legible independently of the row selection.
+impl steam::Steam {
+    fn icon(&self, game: &steam::Game, size: f32) -> AnyElement {
+        use gpui::StyledImage;
+        self.image(game)
+            .size(dp(size))
+            .flex_shrink_0()
+            .with_loading(move || place_icon("disc", size))
+            .with_fallback(move || place_icon("disc", size))
+            .into_any_element()
+    }
+}
 fn place_icon(glyph: &'static str, n: f32) -> AnyElement {
     let px = |v: f32| gpui::px(units(v * n / 19.).max(1.));
     let (back, front, ink) = match glyph {

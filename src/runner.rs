@@ -16,6 +16,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod detection;
+mod progress;
+pub use detection::Program;
+pub use progress::{Setup, Stage};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Gpu {
+    #[default]
+    System,
+    Discrete,
+    Nvidia,
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum WineArch {
+    #[default]
+    Auto,
+    Win32,
+    Win64,
+    Wow64,
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Store {
+    #[default]
+    Auto,
+    Steam,
+    Epic,
+    Gog,
+    BattleNet,
+    Ubisoft,
+}
+
 pub fn executable(name: &str) -> Option<PathBuf> {
     let env = activation::session_value("PATH")?;
     std::env::split_paths(&env)
@@ -49,6 +80,32 @@ impl Plan {
     }
     fn set(&mut self, name: &str, value: impl Into<OsString>) {
         self.env.insert(name.into(), value.into());
+    }
+    pub fn prepare_prefix(&self) -> Result<()> {
+        if let Some(prefix) = self.env.get("WINEPREFIX") {
+            let base = xdg("XDG_DATA_HOME", ".local/share").join("prefixes");
+            let prefix = Path::new(prefix);
+            if prefix.starts_with(&base) {
+                fs::create_dir_all(&base)?;
+            }
+            // Proton creates pfx/ and locks a file in its parent first.
+            // Wine must own creation of the prefix itself.
+            if let Some(data) = self.env.get("STEAM_COMPAT_DATA_PATH") {
+                let data = Path::new(data);
+                ensure!(
+                    data.is_absolute() && prefix == data.join("pfx"),
+                    "Invalid Proton data path"
+                );
+                fs::create_dir_all(data).context("Could not create Proton data folder")?;
+            } else if let Some(parent) = prefix.parent() {
+                ensure!(
+                    parent.is_dir(),
+                    "Prefix parent folder is unavailable · {}",
+                    parent.display()
+                );
+            }
+        }
+        Ok(())
     }
     pub fn line(&self) -> String {
         shell_words::join(
@@ -98,6 +155,14 @@ pub struct Profile {
     pub logs: bool,
     pub virtual_desktop: bool,
     pub isolated: bool,
+    pub gpu: Gpu,
+    pub arch: WineArch,
+    pub store: Store,
+    pub resolution: String,
+    pub english: bool,
+    pub mango: bool,
+    pub no_nvapi: bool,
+    pub cwd: String,
 }
 fn profile_dir() -> PathBuf {
     config().with_file_name("windows")
@@ -131,6 +196,13 @@ pub fn load(exe: &Path) -> Result<Profile> {
             Profile::default()
         },
     )
+}
+pub fn forget(exe: &Path) -> Result<()> {
+    match fs::remove_file(profile_path(exe)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 pub fn save(exe: &Path, p: &Profile) -> Result<()> {
     let m = fs::metadata(exe)?;
@@ -166,11 +238,24 @@ fn validate(p: &Profile) -> Result<()> {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')),
         "Invalid UMU game ID"
     );
+    ensure!(
+        p.cwd.is_empty() || Path::new(&p.cwd).is_absolute() || p.cwd.starts_with("~/"),
+        "Working folder needs an absolute path or ~/…"
+    );
+    if !p.resolution.is_empty() {
+        ensure!(
+            p.resolution.split_once('x').is_some_and(|(a, b)| [a, b]
+                .iter()
+                .all(|s| s.parse::<u16>().is_ok_and(|n| (240..=16384).contains(&n)))),
+            "Enter a resolution like 1920x1080"
+        );
+    }
     shell_words::split(&p.args).context("Check argument quotes")?;
     Ok(())
 }
 #[derive(Default, Clone)]
 pub struct Runtimes {
+    pub program: Option<Program>,
     pub wine: Option<PathBuf>,
     pub umu: Option<PathBuf>,
     pub steam: Option<PathBuf>,
@@ -181,55 +266,98 @@ pub struct Runtimes {
     pub gamemode: Option<PathBuf>,
 }
 impl Runtimes {
-    pub fn detect(s: &Steam) -> Self {
-        let mut runs = Self {
+    fn base(program: Option<Program>) -> Self {
+        Self {
+            program,
             wine: executable("wine").or_else(|| executable("wine64")),
             umu: executable("umu-run"),
             steam: executable("steam"),
             flatpak: executable("flatpak"),
             gamemode: executable("gamemoderun"),
             ..Default::default()
-        };
+        }
+    }
+    pub fn prepare(s: &Steam, path: &Path, profile: &Profile) -> Result<Plan> {
+        let mut runs = Self::base(Some(Program::inspect(path)?));
+        // Launching a utility need not enumerate every other saved program,
+        // prefix and Steam library. Full discovery is for the manager only.
+        if matches!(profile.engine, Engine::Local(_))
+            || profile.engine == Engine::Auto
+                && runs.umu.is_none()
+                && (runs.wine.is_none()
+                    || runs.program.as_ref().is_some_and(|p| p.game_dir.is_some()))
+        {
+            runs.discover_proton(s)
+        }
+        runs.launch(s, path, profile)
+    }
+    pub fn detect(s: &Steam, target: Option<&Path>) -> Self {
+        let mut runs = Self::base(target.and_then(|path| Program::inspect(path).ok()));
         for file in fs::read_dir(profile_dir())
             .into_iter()
             .flatten()
             .flatten()
             .take(512)
         {
-            if let Ok(data) = fs::read(file.path())
+            if file.file_type().is_ok_and(|m| m.is_file())
+                && file.metadata().is_ok_and(|m| m.len() <= 1 << 20)
+                && let Ok(data) = fs::read(file.path())
                 && let Ok(saved) = serde_json::from_slice::<Saved>(&data)
             {
                 runs.saved.push(saved.path)
             }
         }
         runs.saved.sort();
-        if home().join(".wine/drive_c").is_dir() {
+        let policy = crate::prefetch::Metadata::snapshot();
+        if policy.directory(&home().join(".wine/drive_c")) {
             runs.prefixes.push(home().join(".wine"))
         }
         for base in [
             xdg("XDG_DATA_HOME", ".local/share").join("prefixes"),
             home().join("Games/umu"),
+            home().join("Games/Heroic/Prefixes/default"),
+            home().join(".local/share/bottles/bottles"),
+            home().join(".var/app/com.usebottles.bottles/data/bottles/bottles"),
         ] {
+            if !policy.directory(&base) {
+                continue;
+            }
             for entry in fs::read_dir(base).into_iter().flatten().flatten().take(256) {
                 let path = entry.path();
-                if path.join("drive_c").is_dir() {
-                    runs.prefixes.push(path)
+                if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                for root in [path.join("pfx"), path] {
+                    if policy.directory(&root.join("drive_c")) {
+                        runs.prefixes.push(root);
+                        break;
+                    }
                 }
             }
         }
+        runs.prefixes.sort();
+        runs.prefixes.dedup();
+        runs.discover_proton(s);
+        runs
+    }
+    fn discover_proton(&mut self, s: &Steam) {
         let mut dirs = vec![
-            home().join(".local/share/Steam/compatibilitytools.d"),
             home().join(".local/share/umu/compatibilitytools"),
+            home().join(".local/share/Steam/compatibilitytools.d"),
+            home().join(".config/heroic/tools/proton"),
+            home().join(".var/app/com.heroicgameslauncher.hgl/config/heroic/tools/proton"),
         ];
         for lib in &s.libraries {
             dirs.push(lib.client.join("compatibilitytools.d"));
-            if crate::prefetch::local_volume(&lib.common) {
-                dirs.push(lib.common.clone());
-            }
+            dirs.push(lib.common.clone());
         }
         dirs.sort();
         dirs.dedup();
+        let policy = crate::prefetch::Metadata::snapshot();
         for dir in dirs {
+            if !policy.directory(&dir) {
+                continue;
+            }
             for file in fs::read_dir(&dir)
                 .into_iter()
                 .flatten()
@@ -242,16 +370,17 @@ impl Runtimes {
                 {
                     continue;
                 }
-                if doctor::executable(&path.join("proton")) && path.join("proton").is_file() {
-                    runs.proton.push(path)
+                if file.file_type().is_ok_and(|f| f.is_dir())
+                    && policy.directory(&path)
+                    && verified_proton(&path)
+                {
+                    self.proton.push(path)
                 }
             }
         }
-        runs.proton
-            .sort_by_cached_key(|p| std::cmp::Reverse(crate::files::label(p)));
-        runs.proton.dedup();
-        runs.prefixes.sort();
-        runs
+        self.proton
+            .sort_by_cached_key(|p| std::cmp::Reverse(version_key(&crate::files::label(p))));
+        self.proton.dedup();
     }
     pub fn steam_bin(&self, s: &Steam, g: &Game) -> Option<Plan> {
         let mut launch = if s.libraries[g.library].flatpak {
@@ -264,16 +393,24 @@ impl Runtimes {
         launch.args(["-applaunch", &g.id.to_string()]);
         Some(launch)
     }
+    fn trusted_proton(&self, steam: &Steam) -> Option<&PathBuf> {
+        // An arbitrary secondary library from libraryfolders.vdf must never
+        // implicitly supply a native executable to run for an unrelated EXE.
+        self.proton.iter().find(|dir| {
+            steam.libraries.iter().any(|lib| {
+                dir.parent().is_some_and(|p| {
+                    p == lib.client.join("compatibilitytools.d")
+                        || p == lib.client.join("steamapps/common")
+                })
+            })
+        })
+    }
     pub fn auto(&self, s: &Steam, exe: &Path) -> Engine {
         let game = s.game(exe);
-        let is_installer = installer(exe)
-            || matches!(
-                exe.file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_ascii_lowercase)
-                    .as_deref(),
-                Some("setup" | "install" | "uninstall" | "unins000")
-            );
+        let is_installer = self
+            .program
+            .as_ref()
+            .map_or_else(|| detection::is_setup(exe), |p| p.setup);
         if !is_installer
             && let Some(g) = game
             && self.steam_bin(s, g).is_some()
@@ -281,6 +418,7 @@ impl Runtimes {
             return Engine::Steam;
         }
         let games = game.is_some()
+            || self.program.as_ref().is_some_and(|p| p.game_dir.is_some())
             || exe.starts_with(home().join("Games"))
             || exe.components().any(|c| c.as_os_str() == "compatdata");
         if self.wine.is_some() && (!games || is_installer) {
@@ -289,13 +427,13 @@ impl Runtimes {
         if self.umu.is_some() {
             return Engine::Umu;
         }
-        if games && let Some(runtime) = self.proton.first() {
+        if games && let Some(runtime) = self.trusted_proton(s) {
             return Engine::Local(runtime.clone());
         }
         if self.wine.is_some() {
             return Engine::Wine;
         }
-        if let Some(runtime) = self.proton.first() {
+        if let Some(runtime) = self.trusted_proton(s) {
             return Engine::Local(runtime.clone());
         }
         Engine::Auto
@@ -309,14 +447,16 @@ impl Runtimes {
             profile.engine.clone()
         };
         let args = shell_words::split(&profile.args)?;
-        let prefix = prefix(s, path, profile);
+        let prefix = self.prefix(s, path, profile);
         let mut plan = match &engine {
             Engine::Desktop => {
                 let mut p = Plan::new(executable("xdg-open").context("xdg-open is unavailable")?);
                 p.arg(path);
                 return Ok(p);
             }
-            Engine::Auto => anyhow::bail!("Install Wine or UMU-Proton, then refresh the runners."),
+            Engine::Auto => {
+                anyhow::bail!("Install Wine for Windows utilities or UMU-Proton for games.")
+            }
             Engine::Steam => self
                 .steam_bin(
                     s,
@@ -329,9 +469,10 @@ impl Runtimes {
                     self.proton.contains(dir),
                     "This Proton version is no longer installed"
                 );
-                let client = s
-                    .libraries
-                    .first()
+                let client = game
+                    .and_then(|g| s.libraries.get(g.library))
+                    .or_else(|| s.libraries.iter().find(|lib| dir.starts_with(&lib.client)))
+                    .or_else(|| s.libraries.first())
                     .context("Install Steam or use UMU to run standalone Proton builds")?;
                 let mut p = Plan::new(dir.join("proton"));
                 p.set("STEAM_COMPAT_CLIENT_INSTALL_PATH", client.client.clone());
@@ -356,6 +497,18 @@ impl Runtimes {
                     game.map_or_else(|| "umu-default".to_owned(), |g| format!("umu-{}", g.id))
                 };
                 p.set("GAMEID", id);
+                let store = match profile.store {
+                    Store::Auto if game.is_some() => Some("steam"),
+                    Store::Auto => None,
+                    Store::Steam => Some("steam"),
+                    Store::Gog => Some("gog"),
+                    Store::Epic => Some("egs"),
+                    Store::BattleNet => Some("battlenet"),
+                    Store::Ubisoft => Some("ubisoft"),
+                };
+                if let Some(value) = store {
+                    p.set("STORE", value)
+                }
                 if let Engine::Local(dir) = &engine {
                     ensure!(self.proton.contains(dir), "Proton build missing");
                     p.set("PROTONPATH", dir)
@@ -367,9 +520,29 @@ impl Runtimes {
         };
         plan.cwd = path.parent().unwrap_or(Path::new("/")).to_owned();
         if engine != Engine::Steam {
+            if !profile.cwd.is_empty() {
+                plan.cwd = resolve(&profile.cwd);
+                ensure!(plan.cwd.is_dir(), "Working folder is unavailable");
+            }
             plan.set("WINEPREFIX", prefix);
-            if engine == Engine::Wine && profile.virtual_desktop {
-                plan.args(["explorer", "/desktop=NewFM,1280x800"]);
+            if engine == Engine::Wine {
+                let arch = match profile.arch {
+                    WineArch::Auto => None,
+                    WineArch::Win32 => Some("win32"),
+                    WineArch::Win64 => Some("win64"),
+                    WineArch::Wow64 => Some("wow64"),
+                };
+                if let Some(arch) = arch {
+                    plan.set("WINEARCH", arch)
+                }
+                if profile.virtual_desktop {
+                    let size = if profile.resolution.is_empty() {
+                        "1280x800"
+                    } else {
+                        &profile.resolution
+                    };
+                    plan.arg("explorer").arg(format!("/desktop=NewFM,{size}"));
+                }
             }
             if installer(path) {
                 plan.args(["msiexec", "/i"]);
@@ -382,6 +555,28 @@ impl Runtimes {
                 "Use Steam launch options or a direct runner to pass arguments"
             );
             plan.args(args);
+        }
+        if engine == Engine::Steam {
+            return Ok(plan);
+        }
+        match profile.gpu {
+            Gpu::System => {}
+            Gpu::Discrete => plan.set("DRI_PRIME", "1"),
+            Gpu::Nvidia => {
+                plan.set("__NV_PRIME_RENDER_OFFLOAD", "1");
+                plan.set("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
+                plan.set("__VK_LAYER_NV_optimus", "NVIDIA_only");
+            }
+        }
+        if profile.english {
+            plan.set("LC_ALL", "C.UTF-8")
+        }
+        if profile.mango {
+            plan.set("MANGOHUD", "1")
+        }
+        if profile.no_nvapi {
+            plan.set("PROTON_DISABLE_NVAPI", "1");
+            plan.set("DXVK_ENABLE_NVAPI", "0");
         }
         if profile.wine_d3d {
             plan.set("PROTON_USE_WINED3D", "1");
@@ -416,75 +611,214 @@ impl Runtimes {
         Ok(plan)
     }
 }
+fn verified_proton(path: &Path) -> bool {
+    let program = path.join("proton");
+    let trusted = |p: &Path| {
+        fs::symlink_metadata(p).is_ok_and(|m| {
+            (m.is_file() || m.is_dir())
+                && (m.uid() == rustix::process::getuid().as_raw() || m.uid() == 0)
+                && m.mode() & 0o022 == 0
+        })
+    };
+    trusted(path)
+        && trusted(&program)
+        && doctor::executable(&program)
+        && ["toolmanifest.vdf", "compatibilitytool.vdf"]
+            .iter()
+            .any(|name| fs::symlink_metadata(path.join(name)).is_ok_and(|m| m.is_file()))
+}
+fn version_key(name: &str) -> (bool, Vec<u32>, String) {
+    let normalized = name.to_ascii_lowercase();
+    let stable = !["experimental", "bleeding", "hotfix", "beta"]
+        .iter()
+        .any(|s| normalized.contains(s));
+    let numbers = normalized
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    (stable, numbers, normalized)
+}
+fn resolve(path: &str) -> PathBuf {
+    path.strip_prefix("~/")
+        .map_or_else(|| path.into(), |p| home().join(p))
+}
 fn installer(p: &Path) -> bool {
     p.extension().is_some_and(|s| s.eq_ignore_ascii_case("msi"))
 }
-pub fn prefix(s: &Steam, path: &Path, profile: &Profile) -> PathBuf {
-    if !profile.prefix.is_empty() {
-        return if let Some(relative) = profile.prefix.strip_prefix("~/") {
-            home().join(relative)
-        } else {
-            profile.prefix.clone().into()
-        };
+impl Runtimes {
+    pub fn prefix(&self, s: &Steam, path: &Path, profile: &Profile) -> PathBuf {
+        let mut root = self.prefix_base(s, path, profile);
+        let direct = matches!(profile.engine, Engine::Local(_))
+            || profile.engine == Engine::Auto && matches!(self.auto(s, path), Engine::Local(_));
+        if direct && self.umu.is_none() && !root.ends_with("pfx") {
+            root.push("pfx");
+        }
+        root
     }
-    if !profile.isolated {
-        if let Some(root) = path
-            .ancestors()
-            .find(|p| p.ends_with("drive_c"))
-            .and_then(Path::parent)
+    fn prefix_base(&self, s: &Steam, path: &Path, profile: &Profile) -> PathBuf {
+        if !profile.prefix.is_empty() {
+            return resolve(&profile.prefix);
+        }
+        if !profile.isolated {
+            if let Some(root) = path
+                .ancestors()
+                .find(|p| p.ends_with("drive_c"))
+                .and_then(Path::parent)
+            {
+                return root.to_owned();
+            }
+            if let Some(game) = s.game(path) {
+                return s.prefix(game);
+            }
+        }
+        let mut base = xdg("XDG_DATA_HOME", ".local/share").join("prefixes");
+        if !profile.isolated
+            && let Some(dir) = self.program.as_ref().and_then(|p| p.game_dir.as_ref())
         {
-            return root.to_owned();
-        }
-        if let Some(game) = s.game(path) {
-            return s.prefix(game);
-        }
-    }
-    let mut base = xdg("XDG_DATA_HOME", ".local/share").join("prefixes");
-    if profile.isolated || path.starts_with(home().join("Games")) {
-        let key =
-            blake3::hash(path.parent().unwrap_or(path).as_os_str().as_encoded_bytes()).to_hex();
-        base.push(format!(
-            "{}-{}",
-            path.file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
+            let key = blake3::hash(dir.as_os_str().as_encoded_bytes()).to_hex();
+            let name = crate::files::label(dir)
                 .chars()
                 .take(40)
-                .collect::<String>(),
-            &key[..10]
-        ));
-    } else {
-        base.push("Windows")
+                .collect::<String>();
+            base.push(format!("{name}-{}", &key[..10]));
+        } else if profile.isolated || path.starts_with(home().join("Games")) {
+            let key =
+                blake3::hash(path.parent().unwrap_or(path).as_os_str().as_encoded_bytes()).to_hex();
+            base.push(format!(
+                "{}-{}",
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .chars()
+                    .take(40)
+                    .collect::<String>(),
+                &key[..10]
+            ));
+        } else {
+            base.push("Windows")
+        }
+        base
     }
-    base
-}
-pub fn check_windows(path: &Path) -> Result<()> {
-    let mut f = fs::File::open(path)?;
-    ensure!(f.metadata()?.is_file(), "Choose a Windows program");
-    let mut b = [0; 64];
-    f.read_exact(&mut b)
-        .context("Incomplete Windows executable")?;
-    if installer(path) {
-        ensure!(
-            b.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
-            "Invalid MSI file"
-        );
-        return Ok(());
-    }
-    ensure!(&b[..2] == b"MZ", "Missing Windows executable header");
-    f.seek(std::io::SeekFrom::Start(
-        u32::from_le_bytes(b[60..64].try_into()?) as u64,
-    ))?;
-    f.read_exact(&mut b[..24])?;
-    ensure!(
-        &b[..4] == b"PE\0\0" && b[23] & 0x20 == 0,
-        "Not a launchable Windows executable"
-    );
-    Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registered_game_installer_and_standalone_runners() -> Result<()> {
+        use crate::steam::Library;
+        let directory = PathBuf::from("/steam/steamapps/common/Test");
+        let mut s = Steam::default();
+        s.libraries.push(Library {
+            common: directory.parent().unwrap().into(),
+            client: "/steam".into(),
+            label: "Steam".into(),
+            flatpak: false,
+        });
+        s.games.insert(
+            directory.clone(),
+            Game {
+                name: "Test".into(),
+                id: 42,
+                library: 0,
+                directory: directory.clone(),
+            },
+        );
+        let mut r = Runtimes {
+            wine: Some("/bin/wine".into()),
+            steam: Some("/bin/steam".into()),
+            flatpak: Some("/bin/flatpak".into()),
+            ..Default::default()
+        };
+        let game = directory.join("Game.exe");
+        let p = Profile::default();
+        let launch = r.launch(&s, &game, &p)?;
+        assert_eq!(launch.program, Path::new("/bin/steam"));
+        assert_eq!(launch.args, ["-applaunch", "42"]);
+        assert!(!launch.env.contains_key("WINEPREFIX"));
+        let setup = r.launch(&s, &directory.join("Setup.exe"), &p)?;
+        assert_eq!(setup.program, Path::new("/bin/wine"));
+        assert_eq!(
+            setup.env["WINEPREFIX"],
+            "/steam/steamapps/compatdata/42/pfx"
+        );
+        s.libraries[0].flatpak = true;
+        assert_eq!(
+            r.launch(&s, &game, &p)?.args,
+            ["run", "com.valvesoftware.Steam", "-applaunch", "42"]
+        );
+        r.flatpak = None;
+        r.proton.push("/other/steamapps/common/Proton 77".into());
+        assert_eq!(r.auto(&s, &game), Engine::Wine);
+        let proton = PathBuf::from("/steam/steamapps/common/Proton 10");
+        r.proton.push(proton.clone());
+        assert_eq!(r.auto(&s, &game), Engine::Local(proton.clone()));
+        let tmp = tempfile::tempdir()?;
+        let data = tmp.path().join("data");
+        let direct = r.launch(
+            &s,
+            &game,
+            &Profile {
+                engine: Engine::Local(proton),
+                prefix: data.display().to_string(),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(direct.env["STEAM_COMPAT_DATA_PATH"], data.as_os_str());
+        assert_eq!(direct.env["WINEPREFIX"], data.join("pfx").as_os_str());
+        direct.prepare_prefix()?;
+        assert!(data.is_dir() && !data.join("pfx").exists());
+        Ok(())
+    }
+    #[test]
+    fn per_game_prefix_and_advanced_controls() -> Result<()> {
+        let r = Runtimes {
+            wine: Some("/bin/wine".into()),
+            umu: Some("/bin/umu-run".into()),
+            program: Some(Program {
+                game_dir: Some("/games/Star".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let s = Steam::default();
+        let exe = Path::new("/games/Star/Star.exe");
+        let mut p = Profile {
+            engine: Engine::Ge,
+            gpu: Gpu::Nvidia,
+            store: Store::Epic,
+            no_nvapi: true,
+            fps: "80".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            r.prefix(&s, exe, &p),
+            r.prefix(&s, Path::new("/games/Star/Binaries/Win64/Shipping.exe"), &p)
+        );
+        let plan = r.launch(&s, exe, &p)?;
+        assert_eq!(plan.env["PROTONPATH"], "GE-Proton");
+        assert_eq!(plan.env["STORE"], "egs");
+        assert_eq!(plan.env["__NV_PRIME_RENDER_OFFLOAD"], "1");
+        assert_eq!(plan.env["DXVK_ENABLE_NVAPI"], "0");
+        assert_eq!(plan.env["VKD3D_FRAME_RATE"], "80");
+        p.engine = Engine::Wine;
+        p.arch = WineArch::Win32;
+        p.virtual_desktop = true;
+        p.resolution = "1680x1050".into();
+        let plan = r.launch(&s, exe, &p)?;
+        assert_eq!(plan.env["WINEARCH"], "win32");
+        assert_eq!(plan.args[1], "/desktop=NewFM,1680x1050");
+        p.resolution = "1920x1080 /etc".into();
+        assert!(validate(&p).is_err());
+        p.resolution.clear();
+        p.cwd = "relative".into();
+        assert!(validate(&p).is_err());
+        p.cwd.clear();
+        p.args = "'unclosed".into();
+        assert!(validate(&p).is_err());
+        assert!(version_key("Proton 10.0-1") > version_key("Proton 9.0-9"));
+        assert!(version_key("Proton 10.0-1") > version_key("Experimental 11"));
+        Ok(())
+    }
     #[test]
     fn profile_routing_and_literal_arguments() -> Result<()> {
         let mut r = Runtimes {
