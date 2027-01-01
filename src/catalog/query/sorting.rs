@@ -15,7 +15,12 @@ fn key(s: &[u8], at: usize) -> u32 {
     }
 }
 impl Catalog {
-    pub(super) fn sort_keys(&self, ids: &mut [u32], q: &Query, parallel: bool) -> Option<u64> {
+    pub(in crate::catalog) fn sort_keys(
+        &self,
+        ids: &mut [u32],
+        q: &Query,
+        parallel: bool,
+    ) -> Option<u64> {
         let mut sum = None;
         let mut pairs: Vec<u64> = Vec::new();
         if ids.len() < 32_768 || pairs.try_reserve_exact(ids.len()).is_err() {

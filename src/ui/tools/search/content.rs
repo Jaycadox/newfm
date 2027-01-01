@@ -50,10 +50,7 @@ impl View {
             return content::validate(rows, self.bytes).err().map_or_else(
                 || {
                     let noun = if rows == 1 { "candidate" } else { "candidates" };
-                    format!(
-                        "{rows} {noun}  ·  {}  ·  UTF-8 files up to 8 MiB",
-                        bytes(self.bytes)
-                    )
+                    format!("{rows} {noun} ({})", bytes(self.bytes))
                 },
                 |e| e.to_string(),
             );
@@ -61,12 +58,12 @@ impl View {
         let done = self.meter.checked.load(Ordering::Relaxed);
         let skipped = self.meter.skipped.load(Ordering::Relaxed);
         let noun = if rows == 1 { "match" } else { "matches" };
-        let mut text = format!("{rows} {noun}  ·  {done} of {} checked", ids.len());
+        let mut text = format!("{rows} {noun} in {done} of {} files", ids.len());
         if skipped != 0 {
-            text.push_str(&format!("  ·  {skipped} skipped"));
+            text.push_str(&format!(", {skipped} skipped"));
         }
         if self.meter.full() {
-            text.push_str("  ·  Result limit");
+            text.push_str(". Result limit reached.");
         }
         text
     }
@@ -91,11 +88,12 @@ impl Page {
         let Some(view) = &mut r.content else {
             return;
         };
+        let mut ids = r.data.take_ids();
         for hit in view.meter.drain() {
-            r.data.ids.push(hit.id);
+            ids.push(hit.id);
             view.hits.insert(hit.id, hit);
         }
-        r.data.total = r.data.ids.len();
+        r.data = Rows::list(ids);
         r.elapsed = view.started.elapsed();
         if let Some(result) = result {
             view.running = false;
@@ -198,7 +196,7 @@ impl Browser {
             return;
         };
         let term = v.input.read(cx).value().to_string();
-        let count = v.ids.as_ref().map_or(r.data.ids.len(), |ids| ids.len());
+        let count = v.ids.as_ref().map_or(r.data.len(), |ids| ids.len());
         if let Err(e) = content::validate(count, v.bytes) {
             v.message = e.to_string();
             cx.notify();
@@ -206,7 +204,7 @@ impl Browser {
         }
         let ids = v
             .ids
-            .get_or_insert_with(|| Arc::new(std::mem::take(&mut r.data.ids)))
+            .get_or_insert_with(|| Arc::new(r.data.take_ids()))
             .clone();
         r.data = Default::default();
         r.notice.clear();
@@ -331,9 +329,9 @@ impl Browser {
                     }),
                 ),
             );
-        let mut summary = v.summary(r.data.ids.len(), r.pending);
+        let mut summary = v.summary(r.data.len(), r.pending);
         if r.next.is_some() && v.ids.is_some() {
-            summary.push_str("  ·  Files changed · F5 to refresh");
+            summary.push_str(". Files changed. Press F5 to refresh.");
         }
         col()
             .flex_shrink_0()
@@ -353,7 +351,7 @@ impl Tools {
         }
         let page = self.pages.get(&Search)?;
         let r = &page.report;
-        let id = *r.data.ids.get(page.selected)?;
+        let id = r.data.get(page.selected)?;
         let hit = r.content_hit(id)?;
         (hit.stamp == entry.stamp && r.index.as_ref()?.path(id as usize) == entry.path)
             .then_some(hit.spot)

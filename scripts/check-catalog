@@ -13,7 +13,12 @@ index_keys(){ wtype -k Shift_L -s 100 "$@" -s 330; }
 index_keys -M ctrl -M shift -k f -m shift -m ctrl
 grim catalog-start.png
 if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 88; sleep .3; fi
-index_keys -d 10 'path:"a folder" !ext:mp4'
+# Once ready, all four orders must switch in the activation handler.
+for x in 1065 1128 1128 993; do click_at "$x" 52; done
+for order in Name Largest Smallest Relevance; do
+    grep -q "cached view Search $order files=false rows=[1-9]" "$tmp/catalog-log"
+done
+index_keys -M ctrl -k f -m ctrl -s 90 -d 10 'path:"a folder" !ext:mp4'
 click_at 1191 53
 grim catalog-filters.png
 click_at 1223 143
@@ -44,8 +49,12 @@ index_keys -M ctrl -k w -m ctrl
 index_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
 grim catalog-usage.png
 grep -Eq "first tool draw Usage rows=[1-9]" "$tmp/catalog-log"
-click_at 746 52
+click_at 312 52
 grim catalog-largest.png
+grep -q "cached view Usage Largest files=true rows=[1-9]" "$tmp/catalog-log"
+click_at 233 52
+grep -q "cached view Usage Largest files=false rows=[1-9]" "$tmp/catalog-log"
+click_at 312 52
 index_keys -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$HOME/Downloads/big.mp4"
 )

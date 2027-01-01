@@ -51,7 +51,7 @@ impl Results {
         self.ids.iter().position(|&i| i == id)
     }
 }
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Query {
     pub text: String,
     pub parent: usize,
@@ -283,6 +283,14 @@ impl Catalog {
         self.typed(q, &live).unwrap_or_else(|| self.query(q, live))
     }
     pub fn query(&self, q: &Query, live: impl Fn() -> bool + Sync) -> Results {
+        self.query_minimum(q, 0, live)
+    }
+    pub(super) fn query_minimum(
+        &self,
+        q: &Query,
+        minimum: u64,
+        live: impl Fn() -> bool + Sync,
+    ) -> Results {
         let Some(parent) = self.get(q.parent) else {
             return Results::default();
         };
@@ -291,7 +299,11 @@ impl Catalog {
         if first >= end || !live() {
             return Results::default();
         }
-        let plan = Plan::new(q);
+        let mut plan = Plan::new(q);
+        if minimum != 0 {
+            let (lo, hi) = plan.range.unwrap_or((0, u64::MAX));
+            plan.range = Some((lo.max(minimum), hi));
+        }
         // Large recursive searches share a small, sleeping worker pool. Folder
         // navigation and short searches never initialize it or spawn a thread.
         let pool = if q.recursive && end - first >= 100_000 {

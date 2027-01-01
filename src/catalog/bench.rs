@@ -1,7 +1,7 @@
 //! Repeatable release timing sample with no access to real user files.
 use super::*;
 
-fn fixture() -> Catalog {
+pub(crate) fn fixture() -> Catalog {
     let mut c = Catalog {
         root: "/fixture".into(),
         ..Default::default()

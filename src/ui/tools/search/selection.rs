@@ -77,7 +77,7 @@ impl Selection {
     pub fn remember(
         &self,
         index: &Option<Arc<Catalog>>,
-        data: &Results,
+        data: &Rows,
         cursor: usize,
     ) -> Option<Remembered> {
         if self.rows.is_empty() {
@@ -98,7 +98,7 @@ pub(super) struct Remembered {
     anchor: u32,
 }
 impl Remembered {
-    pub fn restore(self, index: &Catalog, data: &Results) -> (Option<usize>, Selection) {
+    pub fn restore(self, index: &Catalog, data: &Rows) -> (Option<usize>, Selection) {
         let remap = index.relocate(&self.index, &self.ids);
         let mut needed: HashSet<u32> = self
             .ids
@@ -113,9 +113,13 @@ impl Remembered {
                 .extend(needed.iter().filter_map(|&id| data.position(id)));
             cursor = remap.get(&self.cursor).and_then(|&id| data.position(id));
             selection.anchor = remap.get(&self.anchor).and_then(|&id| data.position(id));
-            needed.clear();
+            if selection.rows.len() < 2 {
+                selection.clear();
+            }
+            return (cursor, selection);
         }
-        for (i, id) in data.ids.iter().enumerate() {
+        for (i, id) in data.ids().enumerate() {
+            let id = &id;
             if needed.remove(id) {
                 if remap.get(&self.cursor) == Some(id) {
                     cursor = Some(i);
@@ -302,13 +306,13 @@ impl Browser {
                     }
                     p.report.notice.clear();
                     match result {
-                        Err(e) => p.report.notice = format!("{e} · F5 to refresh"),
+                        Err(e) => p.report.notice = format!("{e}. Press F5 to refresh."),
                         Ok(Prepared::Text(text)) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                             p.report.notice = format!("{count} paths copied");
                         }
                         Ok(Prepared::Paths(paths)) if cmd == Copy => {
-                            p.report.notice = format!("Ready to copy · {}", items(paths.len()));
+                            p.report.notice = format!("Copied {}", items(paths.len()));
                             s.clipboard = Some((paths, false));
                         }
                         Ok(Prepared::Paths(paths))

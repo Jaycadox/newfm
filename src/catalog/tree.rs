@@ -11,7 +11,7 @@ pub struct Area {
 }
 const AREAS: usize = 24;
 impl Catalog {
-    fn areas(&self, q: &Query, data: &Results) -> Vec<Area> {
+    pub fn areas(&self, q: &Query, data: &Results) -> Vec<Area> {
         let ids = &data.ids;
         if let Some(mut rest) = data.sorted_bytes {
             let mut areas = Vec::with_capacity(AREAS + 1);

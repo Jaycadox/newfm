@@ -100,7 +100,9 @@ impl Catalog {
             sort: Sort::Largest,
             ..query.clone()
         };
-        let mut ids = self.query(&q, &live).ids;
+        // Reject smaller rows before sorting. Keep this independent from
+        // the query parser, even with an unfinished quoted search.
+        let mut ids = self.query_minimum(&q, minimum.max(1), &live).ids;
         // Preserve the packed size ordering. No per-file path, inode or
         // hash table needs to survive the metadata phase.
         let mut at = 0;

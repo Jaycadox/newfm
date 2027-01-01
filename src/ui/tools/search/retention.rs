@@ -60,9 +60,7 @@ impl Browser {
             );
         }
         if size > 0 {
-            let hint = format!(
-                "Clear saved index · {size} bytes. Open tabs stay live. The next scan saves a new index."
-            );
+            let hint = format!("Clear the saved index ({size} bytes). Open tabs stay live.");
             let clear = glyph("forget-system-index", "trash-2", hint)
                 .when(state.busy, |d| d.opacity(0.5))
                 .when(!state.busy, |d| {
@@ -79,7 +77,7 @@ impl Browser {
         self.settings.system_index = !self.settings.system_index;
         if let Err(e) = self.preferences.save(&self.settings) {
             self.settings.system_index = !self.settings.system_index;
-            self.tools.retention.error = Some(format!("Could not save preference · {e}"));
+            self.tools.retention.error = Some(format!("Could not save this setting. {e}"));
             cx.notify();
             return;
         }

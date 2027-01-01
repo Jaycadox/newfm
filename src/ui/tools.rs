@@ -54,13 +54,13 @@ impl Kind {
     }
     fn placeholder(self) -> &'static str {
         match self {
-            Search => "Search names · ext:pdf  size:>1m  path:work",
+            Search => "Search files and folders",
             Usage => "Filter items…",
             Tasks => "Filter processes, users or services…",
             Services => "Filter services…",
             Software => "Search packages…",
             Convert => "Convert to…",
-            Media => "Disk image path · ISO, IMG, RAW, DD…",
+            Media => "Choose a disk image",
             Windows => "Search games, profiles and prefixes…",
         }
     }

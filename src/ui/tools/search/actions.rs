@@ -131,9 +131,9 @@ impl Browser {
                         Err(e) => {
                             if let Some(p) = s.tools.pages.get_mut(&k) {
                                 p.report.status = if k == Software {
-                                    format!("Installed path unavailable · {e}")
+                                    format!("Could not open the installed file. {e}")
                                 } else {
-                                    format!("Result unavailable · {e} · F5 to refresh")
+                                    format!("{e}. Press F5 to refresh.")
                                 };
                             }
                         }
@@ -164,7 +164,7 @@ impl Browser {
             Palette => self.result_context(pos, k, entry, w, cx),
             Copy => {
                 self.clipboard = Some((vec![entry.path.clone()], false));
-                note(self, format!("Ready to copy · {}", entry.name))
+                note(self, format!("Copied {}", entry.name))
             }
             DiskUsage if entry.dir => self.open_tool(Usage, Side::Tab, Some(entry.path), w, cx),
             PackageOwner => self.package_owner(entry.path, w, cx),
@@ -262,7 +262,10 @@ impl Browser {
                 w,
                 cx,
             ),
-            _ => note(self, "The selected item has changed · F5 to refresh".into()),
+            _ => note(
+                self,
+                "The selected item changed. Press F5 to refresh.".into(),
+            ),
         }
     }
 }

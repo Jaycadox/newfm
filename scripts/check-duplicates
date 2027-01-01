@@ -23,7 +23,7 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$base"' EXIT
 twin_keys(){ wtype -k Shift_L -s 100 "$@" -s 380; }
 sleep 1.3
-click_at 937 51
+click_at 412 51
 sleep .35
 grim duplicate-review.png
 copy_matches(){ twin_keys -M ctrl -M shift -k c -m shift -m ctrl; wl-paste -n | sort; }
@@ -35,6 +35,9 @@ twin_keys -k Escape
 click_at 1298 88
 sleep .45
 grim duplicate-results.png
+# A round trip should restore the verified groups, with no second read.
+click_at 235 52
+click_at 412 52
 click_at 230 121
 expected=$(printf '%s\n' "$HOME/Alpha/source.txt" "$HOME/Beta/renamed.txt")
 test "$(copy_matches)" = "$expected"

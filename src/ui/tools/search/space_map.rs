@@ -120,7 +120,7 @@ impl Browser {
             let size = bytes(area.bytes);
             let share = format!("{:.1}%", area.bytes as f64 * 100. / total);
             let tip = format!(
-                "{}     {size} · {share}",
+                "{}\n{size} ({share})",
                 id.map_or_else(
                     || "Other items".into(),
                     |id| index.path(id).display().to_string()
@@ -154,7 +154,7 @@ impl Browser {
                         .index
                         .as_ref()
                         .is_some_and(|index| rendered.ptr_eq(&Arc::downgrade(index)))
-                        && p.report.data.ids.get(position).copied() == Some(id as u32)
+                        && p.report.data.get(position) == Some(id as u32)
                 };
                 let hovered = r.hot_area.map(|h| h.0) == Some(id);
                 let chosen = r.selection.includes(position)
@@ -229,7 +229,7 @@ impl Browser {
                 );
                 if rect.h >= 42. && rect.w >= 62. {
                     let caption = if rect.w >= 140. {
-                        format!("{size}  ·  {share}")
+                        format!("{size} ({share})")
                     } else {
                         size
                     };

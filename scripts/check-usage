@@ -52,7 +52,7 @@ grim usage-map-selection.png
 usage_keys -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$(printf '%s\n' "$HOME/Videos" "$HOME/Projects")"
 usage_keys -k Escape
-click_at 875 51
+click_at 955 51
 grim usage-no-map.png
 python - <<'PY'
 from PIL import Image, ImageChops

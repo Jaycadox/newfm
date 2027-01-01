@@ -102,12 +102,12 @@ impl Report {
             return false;
         }
         if k == Search && self.q.recursive && self.q.sort == Order::Relevance {
-            self.data = index.display(&self.q, || true);
+            self.data = index.display(&self.q, || true).into();
         } else if k == Usage && !self.q.recursive {
             if let Some((data, areas)) =
                 tree.filter(|_| self.q.parent == 0 && self.q.disk && self.q.sort == Order::Largest)
             {
-                self.data = data;
+                self.data = data.into();
                 self.areas = areas;
             } else {
                 // Bound work even with hundreds of thousands of loose files
@@ -123,7 +123,9 @@ impl Report {
                 if id < end {
                     return false;
                 }
-                (self.data, self.areas) = index.usage(&self.q, &self.expanded, || true);
+                let (data, areas) = index.usage(&self.q, &self.expanded, || true);
+                self.data = data.into();
+                self.areas = areas;
             }
         } else {
             return false;

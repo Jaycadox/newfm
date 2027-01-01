@@ -29,6 +29,12 @@ pub(super) struct View {
     phase: Phase,
     scope: String,
 }
+pub(super) struct Saved {
+    index: std::sync::Weak<Catalog>,
+    view: Box<View>,
+    text: String,
+    rows: Rows,
+}
 impl Report {
     pub(super) fn leave_duplicates(&mut self) -> bool {
         let Some(view) = self.duplicates.take() else {
@@ -36,8 +42,20 @@ impl Report {
         };
         self.query = Default::default();
         self.action = Default::default();
-        self.q = view.previous;
-        self.data = Default::default();
+        let text = self.q.text.clone();
+        self.q = view.previous.clone();
+        let rows = std::mem::take(&mut self.data);
+        if let Some(index) = &self.index
+            && !self.pending
+            && matches!(view.phase, Phase::Done { .. } | Phase::Ready(_))
+        {
+            self.recent_duplicates = Some(Box::new(Saved {
+                index: Arc::downgrade(index),
+                text,
+                view,
+                rows,
+            }));
+        }
         self.selection.clear();
         self.engaged = false;
         self.pending = false;
@@ -78,7 +96,7 @@ impl Browser {
             return;
         };
         let r = &mut page.report;
-        if r.index.is_none() || r.pending || r.progress.is_some() {
+        if r.index.is_none() || r.progress.is_some() || r.duplicates.is_some() {
             return;
         }
         let previous = r.q.clone();
@@ -88,6 +106,37 @@ impl Browser {
         r.q.recursive = true;
         r.areas.clear();
         r.hot_area = None;
+        r.action = Default::default();
+        r.query = Default::default();
+        r.engaged = false;
+        r.selection.clear();
+        r.notice.clear();
+        r.pending = false;
+        page.selected = 0;
+        page.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        let index = r.index.as_ref().unwrap();
+        if let Some(mut saved) = r.recent_duplicates.take()
+            && saved.index.ptr_eq(&Arc::downgrade(index))
+            && saved.view.previous.parent == previous.parent
+            && saved.text == page.text
+        {
+            saved.view.previous = previous;
+            r.data = saved.rows;
+            r.duplicates = Some(saved.view);
+            cx.notify();
+            return;
+        }
+        if let Some(plan) = r.orders.candidates(index, &r.q) {
+            r.data = Rows::list(plan.rows());
+            r.duplicates = Some(Box::new(View {
+                previous,
+                phase: Phase::Ready(plan),
+                level: 2,
+                scope: String::new(),
+            }));
+            cx.notify();
+            return;
+        }
         r.duplicates = Some(Box::new(View {
             previous,
             phase: Phase::Planning,
@@ -152,12 +201,11 @@ impl Browser {
                 let Some(v) = r.duplicates.as_mut() else {
                     return;
                 };
-                r.data.ids = match &mut phase {
+                r.data = Rows::list(match &mut phase {
                     Phase::Ready(plan) => plan.rows(),
                     Phase::Done { display, .. } => std::mem::take(&mut display.ids),
                     _ => Vec::new(),
-                };
-                r.data.total = r.data.ids.len();
+                });
                 r.engaged = false;
                 r.selection.clear();
                 page.selected = 0;
@@ -277,12 +325,7 @@ impl Browser {
                 let hint = "Read the listed candidates to compare their contents. Hard links and very sparse images are skipped.";
                 controls
                     .child(
-                        small(format!(
-                            "{} same-size candidates  ·  {}",
-                            plan.len(),
-                            bytes(plan.bytes)
-                        ))
-                        .ml_1(),
+                        small(format!("{} candidates ({})", plan.len(), bytes(plan.bytes))).ml_1(),
                     )
                     .child(div().flex_1())
                     .child(
@@ -305,7 +348,7 @@ impl Browser {
                 let level = v.level;
                 controls
                     .child(small(format!(
-                        "Sampled {n} of {count}  ·  {amount} read  ·  {rate}/s"
+                        "Compared {n} of {count} files, {amount} read at {rate}/s"
                     )))
                     .child(div().flex_1())
                     .child(
@@ -321,18 +364,18 @@ impl Browser {
                     0 if groups.groups.is_empty() => "No duplicates found".into(),
                     0 => "No matching groups".into(),
                     _ => format!(
-                        "{n} {}  ·  {} files  ·  {} repeated",
+                        "{n} {} ({} files), {} recoverable",
                         if n == 1 { "group" } else { "groups" },
-                        r.data.ids.len(),
+                        r.data.len(),
                         bytes(display.extra)
                     ),
                 };
-                let mut note = format!("{} read", bytes(groups.read));
+                let mut note = String::new();
                 if groups.skipped != 0 {
-                    note.push_str(&format!("  ·  {} skipped", groups.skipped))
+                    note.push_str(&format!("{} skipped", groups.skipped))
                 }
                 if !v.scope.trim().is_empty() {
-                    note.push_str(&format!("  ·  Compared {}", v.scope))
+                    note.push_str(&format!("  Filtered by {}", v.scope))
                 }
                 controls
                     .child(small(summary).text_color(rgb(palette().text)))

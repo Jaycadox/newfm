@@ -23,8 +23,9 @@ impl Browser {
                 _ => ("Size", false),
             },
         };
-        action(("index-order", order as usize), label, active).on_activate(cx.listener(
-            move |s, _, w, cx| {
+        action(("index-order", order as usize), label, active)
+            .when(order == Order::Largest, |d| d.w(dp(54.)).justify_center())
+            .on_activate(cx.listener(move |s, _, w, cx| {
                 s.tools.focus(k, w, cx);
                 let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
                 r.keep_selection = r.engaged;
@@ -34,16 +35,19 @@ impl Browser {
                     order
                 };
                 s.query_index(k, cx)
-            },
-        ))
+            }))
     }
     pub(super) fn usage_button(&self, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let r = &self.tools.pages[&Usage].report;
         let (title, on, tip) = match i {
-            0 => ("Tree", !r.q.files_only, "Folders and their contents"),
+            0 => (
+                "Tree",
+                r.duplicates.is_none() && !r.q.files_only,
+                "Folders and their contents",
+            ),
             1 => (
                 "Largest files",
-                r.q.files_only,
+                r.duplicates.is_none() && r.q.files_only,
                 "Rank files across all subfolders",
             ),
             2 => (
@@ -59,10 +63,14 @@ impl Browser {
             ),
         };
         let control = match i {
-            0 | 1 => view_tab(
+            0 | 1 | 4 => view_tab(
                 ("usage-option", i),
                 title,
-                if i == 0 { "folder-open" } else { "files" },
+                match i {
+                    0 => "folder-open",
+                    1 => "files",
+                    _ => "copy",
+                },
                 on,
             ),
             _ => action(("usage-option", i), title, on),
@@ -74,8 +82,16 @@ impl Browser {
                 let r = &mut s.tools.pages.get_mut(&Usage).unwrap().report;
                 match i {
                     0 | 1 => {
+                        if on {
+                            return;
+                        }
+                        let restore = r.leave_duplicates();
                         r.q.files_only = i == 1;
                         r.q.recursive = i == 1;
+                        if restore {
+                            let text = r.q.text.clone();
+                            s.set_tool_input(Usage, text, w, cx);
+                        }
                     }
                     2 => r.q.disk = !on,
                     3 => {
@@ -84,9 +100,7 @@ impl Browser {
                         return;
                     }
                     _ => {
-                        if r.duplicates.is_some() {
-                            s.close_duplicates(w, cx);
-                        } else if r.index.is_some() && r.progress.is_none() {
+                        if !on && r.index.is_some() && r.progress.is_none() {
                             s.show_duplicates(cx)
                         }
                         return;
@@ -94,6 +108,14 @@ impl Browser {
                 }
                 s.query_index(Usage, cx)
             }))
+    }
+    pub(super) fn usage_tabs(&self, cx: &Context<Self>) -> Div {
+        row()
+            .min_w_0()
+            .gap(px(1.))
+            .child(self.usage_button(0, cx))
+            .child(self.usage_button(1, cx))
+            .child(self.usage_button(4, cx))
     }
     pub(super) fn contents_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         action(
@@ -122,6 +144,10 @@ impl Browser {
         let scoped = r.q.parent != 0 || r.requested.is_some() || scope != catalog::system_root();
         let p = palette();
         let mut header = bar();
+        // Keep view targets in place even when scope, stats or options change.
+        if k == Usage && width >= 630. {
+            header = header.child(self.usage_tabs(cx));
+        }
         if scoped {
             if r.q.parent != 0
                 && let Some(index) = &r.index
@@ -173,21 +199,12 @@ impl Browser {
             .child(panel_input(&page.input).capture_any_mouse_down(
                 cx.listener(move |s, _, _, cx| s.edit_result_query(k, cx)),
             ));
-        if r.duplicates.is_some() {
-            header = header.child(self.usage_button(4, cx));
-        } else if k == Usage {
-            if space > 488. {
-                header = header
-                    .child(self.usage_button(0, cx))
-                    .child(self.usage_button(1, cx));
-            }
-            if space > 610. {
+        if k == Usage {
+            if r.duplicates.is_none() && space > 730. {
                 header = header.child(self.usage_button(2, cx));
             }
-            if space > 855. {
-                header = header
-                    .child(self.usage_button(3, cx))
-                    .child(self.usage_button(4, cx));
+            if r.duplicates.is_none() && space > 805. {
+                header = header.child(self.usage_button(3, cx));
             }
         } else if space > 435. {
             header = header.child(self.contents_button(cx));
@@ -221,24 +238,18 @@ impl Browser {
                 cx.notify()
             })),
         );
-        if space > 410. {
-            let mut text = if let Some(progress) = &r.progress {
+        if space > 410. && (k != Usage || width < 630. || space > 680.) {
+            let text = if let Some(progress) = &r.progress {
                 format!("Indexing {}", progress.load(Ordering::Relaxed))
             } else {
-                items(r.data.total)
+                items(r.data.total())
             };
-            if let Some(index) = &r.index
-                && k == Usage
-                && space > 730.
-            {
-                text.push_str(&format!(" · {}", bytes(index.bytes(r.q.parent, r.q.disk))));
-            }
             let tooltip = if let Some(index) = &r.index {
                 let tracking = r.coverage.map_or(String::new(), |(n, t)| {
-                    format!(" · Watching {n} of {t} folders")
+                    format!("\nWatching {n} of {t} folders")
                 });
                 format!(
-                    "{} indexed · {} skipped · {} · {:.1} ms{tracking}",
+                    "{} indexed, {} skipped\n{} in memory\nQuery took {:.1} ms{tracking}",
                     index.len() - 1,
                     index.skipped,
                     bytes(index.memory() as u64),
@@ -257,7 +268,19 @@ impl Browser {
                     }))
                     .justify_end()
                     .overflow_hidden()
+                    .gap_2()
                     .child(small(text).truncate())
+                    .when_some(
+                        r.index
+                            .as_ref()
+                            .filter(|_| k == Usage && space > 730. && r.duplicates.is_none()),
+                        |d, index| {
+                            d.child(
+                                small(bytes(index.bytes(r.q.parent, r.q.disk)))
+                                    .text_color(rgb(p.text)),
+                            )
+                        },
+                    )
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(w, cx)
                     }),

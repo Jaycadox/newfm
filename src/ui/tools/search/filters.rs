@@ -77,13 +77,12 @@ impl Browser {
                 .child(self.index_sort(k, Order::Name, cx))
                 .child(self.index_sort(k, Order::Largest, cx));
         }
-        if k == Usage && space <= 830. && r.duplicates.is_none() {
+        if k == Usage && space <= 805. && r.duplicates.is_none() {
             controls = controls.child(section("View"));
-            for (i, min) in [460., 460., 610., 830., 830.].into_iter().enumerate() {
-                if space <= min {
-                    controls = controls.child(self.usage_button(i, cx));
-                }
+            if space <= 730. {
+                controls = controls.child(self.usage_button(2, cx));
             }
+            controls = controls.child(self.usage_button(3, cx));
         }
         if k == Search && space <= 435. {
             controls = controls.child(self.contents_button(cx));

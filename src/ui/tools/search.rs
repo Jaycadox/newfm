@@ -1,6 +1,7 @@
 use super::*;
 mod actions;
 mod cached;
+mod orders;
 pub(super) use cached::Cached;
 mod retention;
 pub(super) use retention::Storage;
@@ -13,7 +14,7 @@ mod selection;
 pub(crate) use selection::Batch;
 use selection::Selection;
 mod space_map;
-use crate::catalog::{self, Catalog, Query, Results, Sort as Order};
+use crate::catalog::{self, Catalog, Query, Results, Rows, Sort as Order};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Snapshot {
@@ -34,8 +35,10 @@ pub(super) struct Report {
     generation: Option<catalog::Generation>,
     watch: Option<Arc<catalog::live::Subscription>>,
     coverage: Option<(usize, usize)>,
-    data: Results,
+    data: Rows,
+    orders: orders::Orders,
     duplicates: Option<Box<duplicates::View>>,
+    recent_duplicates: Option<Box<duplicates::Saved>>,
     content: Option<Box<content::View>>,
     areas: Vec<catalog::Area>,
     expanded: std::collections::HashSet<PathBuf>,
@@ -169,6 +172,7 @@ impl Browser {
                 r.q.parent = 0;
                 r.areas.clear();
                 if r.initial_rows(k, None) && self.mount_jobs.is_empty() {
+                    r.remember_order(k, cx);
                     if let Some(index) = r.next.take() {
                         r.accelerate(k, &index, cx)
                     }
@@ -213,6 +217,7 @@ impl Browser {
             r.since = ready.since();
             r.generation = ready.generation();
             if r.initial_rows(k, ready.tree()) {
+                r.remember_order(k, cx);
                 r.progress = None;
                 r.status = ready.status();
             }
@@ -357,7 +362,7 @@ impl Browser {
                         let _ = target.update(cx, |s, cx| {
                             for page in s.tools.pages.values_mut() {
                                 if saving.ptr_eq(&Arc::downgrade(&page.report.ticket)) {
-                                    page.report.status = format!("Cache unavailable · {e}");
+                                    page.report.status = format!("Could not save the index. {e}");
                                 }
                             }
                             cx.notify()
@@ -395,7 +400,7 @@ impl Browser {
                                 Err(e) => {
                                     r.watch = None;
                                     r.coverage = None;
-                                    r.status = format!("Snapshot · {e} · F5 to refresh");
+                                    r.status = format!("{e}. Press F5 to refresh.");
                                 }
                             }
                         }
@@ -429,7 +434,6 @@ impl Browser {
         let preserve = (std::mem::take(&mut r.keep_selection)
             || r.next.is_some() && r.index.is_some() && r.q.text == p.text)
             && content.is_none();
-        let expanded = r.expanded.clone();
         if !preserve {
             r.selection.clear();
             r.notice.clear();
@@ -438,7 +442,56 @@ impl Browser {
         }
         r.q.text = p.text.clone();
         r.query = Arc::new(());
+        let mut cached = None;
+        if r.next.is_none()
+            && r.requested.is_none()
+            && r.content.is_none()
+            && let Some(index) = &r.index
+            && let Some(view) = r.orders.get(index, &r.q, &r.expanded)
+        {
+            // A single selected file needs at most log2(n) comparisons.
+            // Large, multi-row selections are reconciled off the UI thread.
+            if !preserve
+                || (r.selection.count() == 0
+                    && (r.q.recursive || view.data.len() <= 512)
+                    && (r.q.sort != Order::Relevance
+                        || view.data.first_range()
+                        || view.data.len() <= 4096))
+            {
+                let start = Instant::now();
+                let selected = preserve
+                    .then(|| r.data.get(p.selected))
+                    .flatten()
+                    .and_then(|id| view.data.locate(index, &r.q, id));
+                p.selected = selected.unwrap_or(0);
+                if !preserve || selected.is_none() {
+                    r.engaged = false;
+                    p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                } else {
+                    p.scroll.scroll_to_item(p.selected, ScrollStrategy::Nearest);
+                }
+                r.selection.clear();
+                r.data = view.data;
+                r.areas = view.areas;
+                r.pending = false;
+                r.hot_area = None;
+                r.elapsed = start.elapsed();
+                if std::env::var_os("NEWFM_TIMING").is_some() {
+                    eprintln!(
+                        "NewFM cached view {k:?} {:?} files={} rows={} {:?}",
+                        r.q.sort,
+                        r.q.files_only,
+                        r.data.len(),
+                        r.elapsed
+                    );
+                }
+                cx.notify();
+                return;
+            }
+            cached = Some(view);
+        }
         if !preserve && r.next.is_none() && r.initial_rows(k, None) {
+            r.remember_order(k, cx);
             p.selected = 0;
             p.scroll.scroll_to_item(0, ScrollStrategy::Top);
             r.hot_area = None;
@@ -449,6 +502,7 @@ impl Browser {
         let Some(index) = r.next.clone().or_else(|| r.index.clone()) else {
             return;
         };
+        let expanded = r.expanded.clone();
         let mounts =
             (r.next.is_some() && !self.mount_jobs.is_empty() && r.root == catalog::system_root())
                 .then(|| self.mount_jobs.clone());
@@ -490,7 +544,7 @@ impl Browser {
                         let Some(id) = index.locate(&path).filter(|&i| index.record(i).dir())
                         else {
                             return (
-                                Results::default(),
+                                Rows::default(),
                                 vec![],
                                 index,
                                 0,
@@ -511,14 +565,17 @@ impl Browser {
                     let start = Instant::now();
                     let active = || live.strong_count() > 0;
                     let mut content_bytes = 0;
-                    let (data, areas) = if let Some(caches) = content {
+                    let (data, areas) = if let Some(view) = cached {
+                        (view.data, view.areas)
+                    } else if let Some(caches) = content {
                         let (data, bytes) = index.content_plan(&q, caches, active);
                         content_bytes = bytes;
-                        (data, vec![])
+                        (data.into(), vec![])
                     } else if k == Usage {
-                        index.usage(&q, &expanded, active)
+                        let (data, areas) = index.usage(&q, &expanded, active);
+                        (data.into(), areas)
                     } else {
-                        (index.display(&q, active), vec![])
+                        (index.display(&q, active).into(), vec![])
                     };
                     let (selected, marks) = if let Some(held) = held {
                         held.restore(&index, &data)
@@ -576,6 +633,7 @@ impl Browser {
                 r.hot_area = None;
                 r.pending = false;
                 r.elapsed = time;
+                r.remember_order(k, cx);
                 if preserve {
                     p.selected =
                         selection.unwrap_or_else(|| p.selected.min(r.data.len().saturating_sub(1)));
@@ -736,7 +794,7 @@ impl Browser {
                 {
                     self.toggle_branch(path, cx);
                 } else if !right && index.parent(id) != r.q.parent {
-                    if let Some(i) = r.data.ids[..p.selected]
+                    if let Some(i) = r.data.base.ids[..p.selected]
                         .iter()
                         .rposition(|&n| n as usize == index.parent(id))
                     {
@@ -746,9 +804,8 @@ impl Browser {
                     }
                 } else if right
                     && r.data
-                        .ids
                         .get(p.selected + 1)
-                        .is_some_and(|&i| index.parent(i as usize) == id)
+                        .is_some_and(|i| index.parent(i as usize) == id)
                 {
                     p.selected += 1;
                     p.scroll.scroll_to_item(p.selected, ScrollStrategy::Nearest);
@@ -859,17 +916,15 @@ impl Browser {
                 main = main.child(self.content_bar(r, width, cx));
             } else if r.duplicates.is_some() {
                 main = main.child(self.duplicate_bar(r, width, cx));
-                status = if r.next.is_some() {
-                    "Files changed · F5 to refresh".into()
-                } else {
-                    "Comparison snapshot · Hard links excluded".into()
-                };
+                if r.next.is_some() {
+                    status = "Files changed. Press F5 to refresh.".into();
+                }
             }
-            if r.data.total > r.data.len() {
+            if r.data.total() > r.data.len() {
                 status = format!(
                     "Showing the best {} of {} matches",
                     r.data.len(),
-                    r.data.total
+                    r.data.total()
                 );
             }
             let map = (k == Usage && room && !r.hide_map && !r.areas.is_empty())
@@ -1205,6 +1260,10 @@ impl Browser {
             main = main.child(bottom.child(small(status).truncate().flex_1()));
         }
         col()
+            .when(
+                k == Usage && width + filter_width < 630. && page.fields.is_empty(),
+                |d| d.child(bar().child(self.usage_tabs(cx))),
+            )
             .child(header)
             .child(
                 row()

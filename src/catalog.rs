@@ -534,7 +534,9 @@ impl Scan<'_> {
 mod query;
 pub(crate) use query::pool as query_pool;
 mod tree;
+mod views;
 pub(crate) use query::words;
+pub use views::Rows;
 pub mod content;
 pub mod duplicates;
 pub use query::{Query, Results, Sort};
@@ -720,7 +722,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod bench;
+pub(crate) mod bench;
 
 #[test]
 fn resolve_refuses_new_ancestor_symlinks_and_preserves_non_utf8() -> Result<()> {

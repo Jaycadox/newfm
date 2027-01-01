@@ -40,7 +40,7 @@ For a **network share, hard disk or removable drive**, right-click its mount and
 | Pause | Keeps progress. You can close the menu and return later. |
 | Stop | Drops the unfinished scan, keeping the previous completed snapshot. |
 | Restart NewFM | Checks the drive identity before continuing. A remounted drive without a persistent ID can need a new pass. |
-| Refresh · Clear index | Replace the snapshot or remove it without changing the drive. |
+| Refresh or Clear index | Replace the snapshot or remove it without changing the drive. |
 
 The tools include a completed snapshot while that volume is mounted. Content searches and duplicate comparisons skip these mounts.
 
@@ -48,7 +48,7 @@ The tools include a completed snapshot while that volume is mounted. Content sea
 
 Right-click a folder and choose **Disk usage** to start there. Expand the tree with Right, collapse with Left and go up with Backspace. Click a map block to drill down. Ctrl-click or Shift-click selects blocks without opening them. Hover highlights the matching row.
 
-**Largest files** ranks files recursively. **On disk** counts allocated blocks and charges hard links once. Turn it off for logical sizes. Reflinks, compression and snapshots can change the space a deletion frees.
+Switch between **Tree**, **Largest files** and **Duplicates** above the list. The first two reuse prepared row orders for the current folder and filter. **Largest files** ranks files recursively. **On disk** counts allocated blocks and charges hard links once. Turn it off for logical sizes. Reflinks, compression and snapshots can change the space a deletion frees.
 
 **Duplicates** groups same-size files on local SSDs. Adjust the minimum size, review candidates and choose **Compare contents**. NewFM samples large files first, then computes BLAKE3 fingerprints for potential matches. It skips hard links, empty files, very sparse images and nested mounts. A comparison handles up to 250,000 candidates. Click a group number to select its members. You decide which copies to keep.
 
