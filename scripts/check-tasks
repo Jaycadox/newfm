@@ -79,7 +79,7 @@ grim tasks-collapse.png
 python - <<'PY'
 from PIL import Image
 def selected(path, row):
-    r,g,b=Image.open(path).convert('RGB').getpixel((475,110+26*row))
+    r,g,b=Image.open(path).convert('RGB').getpixel((400,110+26*row))
     return b>r+30 and g>r+20
 assert selected("tasks-group.png",1)
 assert selected("tasks-collapse.png",0)

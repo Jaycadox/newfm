@@ -181,6 +181,7 @@ pub struct Settings {
     pub library: crate::steam::table::Table,
     pub task_graph_width: u16,
     pub task_graphs_hidden: bool,
+    pub group_kernel_threads: bool,
     pub task_inspector_width: u16,
     #[serde(alias = "side_by_side", deserialize_with = "read_layout")]
     pub folder_layout: FolderLayout,
@@ -812,6 +813,7 @@ impl Settings {
             library: self.library,
             task_graph_width: self.task_graph_width,
             task_graphs_hidden: self.task_graphs_hidden,
+            group_kernel_threads: self.group_kernel_threads,
             task_inspector_width: self.task_inspector_width,
             sort: self.sort,
             reverse: self.reverse,
@@ -858,6 +860,13 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
     s.sort = Sort::Name;
     s.reverse = false;
     s.columns[1].width = 143;
+    assert!(s.group_kernel_threads && Preset::Advanced.settings().group_kernel_threads);
+    assert!(
+        serde_json::from_str::<Settings>("{}")
+            .unwrap()
+            .group_kernel_threads
+    );
+    s.group_kernel_threads = false;
     s.task_graph_width = 318;
     s.sidebar = serde_json::from_str(r#"{"categories":["Storage","Places","Bookmarks"]}"#).unwrap();
     s.ui_theme = "OLED Black".into();
@@ -907,6 +916,7 @@ impl Default for Settings {
             library: Default::default(),
             task_graph_width: 276,
             task_graphs_hidden: false,
+            group_kernel_threads: true,
             task_inspector_width: 342,
             folder_layout: Default::default(),
             split_on_overflow: false,

@@ -3357,6 +3357,12 @@ impl Browser {
                     "Keep a private search and disk usage index on local SSDs. The background service updates it while the app is closed.",
                     s.system_index,
                 ),
+                (
+                    "linux",
+                    "Group kernel threads",
+                    "Task Manager processes · Combine Linux kernel workers such as kworker",
+                    s.group_kernel_threads,
+                ),
             ]
         };
         let toggles = toggle_rows(s);
@@ -3394,6 +3400,7 @@ impl Browser {
                     10 => s.mounts_first = !on,
                     11 => s.vim = !on,
                     13 => return b.toggle_index(cx),
+                    14 => return b.group_kernel_threads(!on, cx),
                     _ => {
                         s.fast_reopen = !on;
                         standby::rearm(s.fast_reopen);
@@ -3447,6 +3454,7 @@ impl Browser {
                 6..=8 => &mut layout,
                 10 => &mut sorting,
                 11 => &mut fonts,
+                14 => &mut programs,
                 _ => &mut startup,
             };
             section.add(
@@ -3471,6 +3479,9 @@ impl Browser {
                         })
                     })
                     .when(i == 13, |d|d.tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Share a private index of names and sizes on local SSDs. The background service keeps it up to date. Turn off to delete the saved index.").build(w,cx)))
+                    .when(i == 14, |d| d.tooltip(|w,cx| {
+                        gpui::component::tooltip::Tooltip::new("Show Linux kernel threads as one expandable row in Task Manager. Search for a thread or PID to see it directly.").build(w,cx)
+                    }))
                     .when(i == 9, |d| {
                         d.tooltip(|w, cx| {
                             let hint = "Protect Home and system folders. Confirm risky changes before writing.";

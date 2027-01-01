@@ -18,6 +18,7 @@ impl AssetSource for Icons {
             }
             "icons/timer-sand.svg" => include_bytes!("../assets/mdi/timer-sand.svg"),
             "icons/shield-account.svg" => include_bytes!("../assets/mdi/shield-account.svg"),
+            "icons/linux.svg" => include_bytes!("../assets/mdi/linux.svg"),
             "icons/chip.svg" => include_bytes!("../assets/mdi/chip.svg"),
             "icons/pulse.svg" => include_bytes!("../assets/mdi/pulse.svg"),
             "icons/server.svg" => include_bytes!("../assets/mdi/server.svg"),

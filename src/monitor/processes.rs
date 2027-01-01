@@ -10,12 +10,18 @@ pub struct Identity {
     pub pid: u32,
     pub start: u64,
 }
+impl Identity {
+    // procfs never enumerates PID 0. This selection cannot be mistaken for
+    // the first real thread in the group, even if that thread exits.
+    pub const KERNEL: Self = Self { pid: 0, start: 0 };
+}
 #[derive(Debug, Default)]
 pub struct Process {
     pub id: Identity,
     pub name: String,
     pub app: Option<usize>,
     pub state: char,
+    pub kernel: bool,
     pub parent: u32,
     pub uid: u32,
     pub threads: u64,
@@ -42,7 +48,8 @@ impl Process {
         }
     }
     pub fn ours(&self) -> bool {
-        self.uid == process::geteuid().as_raw()
+        !self.kernel
+            && self.uid == process::geteuid().as_raw()
             && self.id.pid > 1
             && self.id.pid != std::process::id()
     }
@@ -66,7 +73,11 @@ fn stat(text: &str, page_size: u64) -> Option<Process> {
     let mut f = stat.split_ascii_whitespace();
     let state = f.next()?.chars().next()?;
     let parent = f.next()?.parse().ok()?;
-    let ticks = num(f.nth(9)) + num(f.next());
+    // /proc/pid/stat field 9 is task_struct::flags. Names, parent PID,
+    // RSS and access to /proc/pid/exe are all ambiguous for this purpose.
+    const PF_KTHREAD: u64 = 0x0020_0000;
+    let kernel = num(f.nth(4)) & PF_KTHREAD != 0;
+    let ticks = num(f.nth(4)).saturating_add(num(f.next()));
     let nice = f.nth(3)?.parse().ok()?;
     let threads = num(f.next());
     let start = f.nth(1)?.parse().ok()?;
@@ -75,6 +86,7 @@ fn stat(text: &str, page_size: u64) -> Option<Process> {
         id: Identity { pid, start },
         name: comm.replace(['\r', '\n', '\t'], " "),
         state,
+        kernel,
         parent,
         ticks,
         nice,
@@ -225,6 +237,7 @@ pub struct Row {
     pub indent: usize,
     pub count: usize,
     pub branch: bool,
+    pub kernel_group: bool,
     pub cpu: f32,
     pub graphics: GpuUse,
     pub memory: u64,
@@ -233,6 +246,27 @@ pub struct Row {
     pub threads: u64,
 }
 impl Row {
+    pub fn grouped(&self) -> bool {
+        self.kernel_group || self.count > 1
+    }
+    pub fn identity(&self, s: &Snapshot) -> Identity {
+        if self.kernel_group {
+            Identity::KERNEL
+        } else {
+            s.processes[&self.pid].id
+        }
+    }
+    fn add(&mut self, child: &Self) {
+        self.pid = self.pid.min(child.pid);
+        self.count += child.count;
+        self.cpu += child.cpu;
+        self.graphics.merge(child.graphics);
+        self.read = self.read.saturating_add(child.read);
+        self.write = self.write.saturating_add(child.write);
+        self.memory = self.memory.saturating_add(child.memory);
+        self.threads = self.threads.saturating_add(child.threads);
+        self.branch = true;
+    }
     fn from(p: &Process, indent: usize) -> Self {
         let io = p.io.unwrap_or_default();
         Self {
@@ -240,6 +274,7 @@ impl Row {
             indent,
             count: 1,
             branch: false,
+            kernel_group: false,
             cpu: p.cpu,
             graphics: p.graphics,
             memory: p.mem,
@@ -263,6 +298,7 @@ pub fn arrange(
     order: ProcessOrder,
     desc: bool,
     toggled: &HashSet<Identity>,
+    kernel_open: Option<bool>,
 ) -> Vec<Row> {
     let q = query.to_lowercase();
     let mut pid = None;
@@ -287,6 +323,11 @@ pub fn arrange(
             true
         })
         .collect::<Vec<_>>();
+    let mut kernel: Option<Row> = None;
+    let mut threads = Vec::new();
+    // A specific search such as "kworker" or "pid:2" should take the
+    // user straight to matching threads. "Kernel" finds the group itself.
+    let group_kernel = kernel_open.is_some() && matches!(q.trim(), "" | "kernel");
     let mut rows = s
         .processes
         .values()
@@ -314,17 +355,50 @@ pub fn arrange(
                         .map_or("", |a| a.name.as_ref())
                 )
                 .to_lowercase();
-                terms.iter().all(|q| text.contains(q))
+                terms
+                    .iter()
+                    .all(|q| text.contains(q) || (p.kernel && "kernel".contains(q)))
             }
         })
-        .map(|p| Row::from(p, 0))
+        .filter_map(|p| {
+            if !p.kernel || !group_kernel {
+                return Some(Row::from(p, 0));
+            }
+            let thread = Row::from(p, 1);
+            if let Some(total) = &mut kernel {
+                total.add(&thread)
+            } else {
+                kernel = Some(Row {
+                    kernel_group: true,
+                    branch: true,
+                    indent: 0,
+                    ..thread.clone()
+                });
+            }
+            if kernel_open == Some(true) {
+                threads.push(thread)
+            }
+            None
+        })
         .collect::<Vec<_>>();
     let compare = |a: &Row, b: &Row| -> Ordering {
         let p = &s.processes[&a.pid];
         let q = &s.processes[&b.pid];
         use ProcessOrder::*;
         let v = match order {
-            Name => p.name.cmp(&q.name),
+            Name => {
+                let x = if a.kernel_group {
+                    "Kernel"
+                } else {
+                    p.name.as_str()
+                };
+                let y = if b.kernel_group {
+                    "Kernel"
+                } else {
+                    q.name.as_str()
+                };
+                x.cmp(y)
+            }
             User => s.users.get(&p.uid).cmp(&s.users.get(&q.uid)),
             Pid => a.pid.cmp(&b.pid),
             Unit => p.service.cmp(&q.service),
@@ -344,7 +418,7 @@ pub fn arrange(
         };
         (if desc { v.reverse() } else { v }).then_with(|| a.pid.cmp(&b.pid))
     };
-    match mode {
+    let mut result: Vec<Row> = match mode {
         Grouping::Flat => {
             rows.sort_unstable_by(compare);
             rows
@@ -360,18 +434,10 @@ pub fn arrange(
             }
             let mut combined = Vec::with_capacity(groups.len());
             for mut children in groups.into_values() {
-                children.sort_unstable_by_key(|v| v.pid);
                 let mut total = children[0].clone();
                 for child in &children[1..] {
-                    total.count += 1;
-                    total.cpu += child.cpu;
-                    total.graphics.merge(child.graphics);
-                    total.read += child.read;
-                    total.write += child.write;
-                    total.memory += child.memory;
-                    total.threads += child.threads;
+                    total.add(child);
                 }
-                total.branch = children.len() > 1;
                 let expanded = toggled.contains(&s.processes[&total.pid].id);
                 if !expanded || children.len() == 1 {
                     children.clear()
@@ -419,7 +485,18 @@ pub fn arrange(
             }
             result
         }
+    };
+    if let Some(total) = kernel {
+        // Insert among roots only. A userspace child of a kernel thread
+        // remains visible even with the kernel group collapsed in Tree.
+        let at = result
+            .iter()
+            .position(|r| r.indent == 0 && compare(&total, r).is_lt())
+            .unwrap_or(result.len());
+        threads.sort_unstable_by(compare);
+        result.splice(at..at, std::iter::once(total).chain(threads));
     }
+    result
 }
 pub struct Detail {
     pub id: Identity,
@@ -526,6 +603,90 @@ mod tests {
         );
     }
     #[test]
+    fn kernel_flag_identifies_workers_even_when_names_are_ambiguous() {
+        let parse = |flags| {
+            stat(
+                &format!(
+                    "38 (kworker) I 2 5 6 7 8 {flags} 10 11 12 13 14 15 16 17 18 -4 1 21 22 0 0"
+                ),
+                4096,
+            )
+            .unwrap()
+        };
+        let mut thread = parse(2129984);
+        thread.uid = process::geteuid().as_raw();
+        assert!(thread.kernel);
+        assert!(!thread.ours());
+        let user = parse(4194304);
+        assert!(!user.kernel);
+        assert_eq!((thread.ticks, user.ticks), (29, 29));
+    }
+    #[test]
+    fn kernel_groups_sort_and_expand_without_hiding_user_processes() {
+        let mut s = Snapshot::default();
+        for (pid, parent, name, cpu, kernel) in [
+            (1, 0, "init", 1., false),
+            (2, 0, "kthreadd", 3., true),
+            (3, 2, "kworker/0", 6., true),
+            (4, 2, "kworker/0", 7., false),
+            (5, 4, "client", 10., false),
+        ] {
+            s.processes.insert(
+                pid,
+                Process {
+                    id: Identity { pid, start: 10 },
+                    name: name.into(),
+                    parent,
+                    cpu,
+                    kernel,
+                    threads: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        for mode in [Grouping::Flat, Grouping::Apps, Grouping::Tree] {
+            let rows = |q: &str, group| {
+                arrange(&s, q, mode, ProcessOrder::Cpu, true, &HashSet::new(), group)
+            };
+            let folded = rows("", Some(false));
+            assert_eq!(folded.len(), 4);
+            let index = folded.iter().position(|r| r.kernel_group).unwrap();
+            assert_eq!(index, usize::from(mode != Grouping::Tree));
+            let group = &folded[index];
+            assert_eq!(group.identity(&s), Identity::KERNEL);
+            assert_eq!((group.cpu, group.threads, group.count), (9., 2, 2));
+            assert!(group.grouped() && group.branch);
+            assert!(folded.iter().any(|r| r.pid == 4 && r.indent == 0));
+            let shown = rows("", Some(true));
+            assert_eq!(shown.len(), 6);
+            assert_eq!((shown[index + 1].pid, shown[index + 2].pid), (3, 2));
+            assert!(
+                shown[index + 1..=index + 2]
+                    .iter()
+                    .all(|r| r.indent == 1 && !r.grouped())
+            );
+            assert_eq!(rows("kernel", Some(false)).len(), 1);
+            assert_eq!(rows("kernel", None).len(), 2);
+            let worker = rows("pid:3", Some(false));
+            assert_eq!(worker.len(), 1);
+            assert_eq!(worker[0].identity(&s).pid, 3);
+            assert!(!worker[0].grouped());
+            assert!(!rows("", None).iter().any(|r| r.kernel_group));
+        }
+        s.processes.remove(&2);
+        let single = arrange(
+            &s,
+            "Kernel",
+            Grouping::Flat,
+            ProcessOrder::Pid,
+            false,
+            &HashSet::new(),
+            Some(false),
+        );
+        assert_eq!(single.len(), 1);
+        assert!(single[0].grouped() && single[0].branch);
+    }
+    #[test]
     fn grouping_and_sorting() {
         let mut s = Snapshot::default();
         for (pid, parent, name, mem) in [(1, 0, "init", 50), (2, 1, "app", 31), (3, 2, "app", 30)] {
@@ -555,14 +716,25 @@ mod tests {
                 ProcessOrder::Unit,
                 false,
                 &HashSet::new(),
+                Some(false),
             );
             assert_eq!((found.len(), found[0].pid), (1, 2));
         }
-        let rows = |g| arrange(&s, "", g, ProcessOrder::Memory, true, &HashSet::new());
+        let rows = |g| {
+            arrange(
+                &s,
+                "",
+                g,
+                ProcessOrder::Memory,
+                true,
+                &HashSet::new(),
+                Some(false),
+            )
+        };
         let apps = rows(Grouping::Apps);
         assert!(apps[0].branch);
         let one = HashSet::from([s.processes[&2].id]);
-        let test = |q, mode| arrange(&s, q, mode, ProcessOrder::Memory, true, &one);
+        let test = |q, mode| arrange(&s, q, mode, ProcessOrder::Memory, true, &one, Some(false));
         let tree = test("", Grouping::Tree);
         assert_eq!(tree.len(), 2);
         assert!(tree[1].branch);

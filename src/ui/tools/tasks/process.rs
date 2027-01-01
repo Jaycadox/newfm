@@ -72,11 +72,10 @@ impl Browser {
     // Select only the process (or group) that was actually drawn.
     fn click_process(&mut self, id: Identity, grouped: bool, toggle: bool, cx: &mut Context<Self>) {
         let v = &self.tools.tasks;
-        if v.sample.processes.get(&id.pid).is_some_and(|p| p.id == id)
-            && let Some(i) = v
-                .rows
-                .iter()
-                .position(|r| r.pid == id.pid && (r.count > 1) == grouped)
+        if let Some(i) = v
+            .rows
+            .iter()
+            .position(|r| r.grouped() == grouped && r.identity(&v.sample) == id)
         {
             self.point_process(i, toggle, cx)
         }
@@ -84,19 +83,26 @@ impl Browser {
     pub(super) fn point_process(&mut self, i: usize, toggle: bool, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
         let Some(row) = v.rows.get(i) else { return };
-        let id = v.sample.processes[&row.pid].id;
-        let group = row.count > 1;
+        let id = row.identity(&v.sample);
+        let group = row.grouped();
         self.tools.pages.get_mut(&Tasks).unwrap().selected = i;
         if toggle && row.branch {
-            let set = if group {
-                &mut v.expanded
+            if row.kernel_group {
+                v.kernel_open = !v.kernel_open;
             } else {
-                &mut v.folded
-            };
-            if !set.remove(&id) {
-                set.insert(id);
+                let set = if group {
+                    &mut v.expanded
+                } else {
+                    &mut v.folded
+                };
+                if !set.remove(&id) {
+                    set.insert(id);
+                }
             }
-            v.filter(&self.tools.pages[&Tasks].text);
+            v.filter(
+                &self.tools.pages[&Tasks].text,
+                self.settings.group_kernel_threads,
+            );
         }
         if group {
             v.selected = None;
@@ -265,7 +271,7 @@ impl Browser {
                             )
                         };
                         v.sort = key;
-                        v.filter(&s.tools.pages[&Tasks].text);
+                        v.filter(&s.tools.pages[&Tasks].text, s.settings.group_kernel_threads);
                         s.reset_tool_position(Tasks);
                         cx.notify()
                     })),
@@ -282,8 +288,8 @@ impl Browser {
             };
             let snap = &v.sample;
             let p = &snap.processes[&r.pid];
-            let id = p.id;
-            let grouped = r.count > 1;
+            let id = r.identity(snap);
+            let grouped = r.grouped();
             let selected = if grouped {
                 v.group_cursor == Some(id)
             } else {
@@ -291,7 +297,7 @@ impl Browser {
             };
             let mut d = row()
                 .id((
-                    if r.count > 1 {
+                    if grouped {
                         "process-group"
                     } else {
                         "process-row"
@@ -341,12 +347,16 @@ impl Browser {
                         }
                         let app = p.app.and_then(|i| snap.applications.get(i));
                         let color = status_tone(p.state == 'R', p.state == 'Z');
-                        let label = if v.group == Grouping::Apps && r.indent == 0 {
+                        let label = if r.kernel_group {
+                            "Kernel".into()
+                        } else if v.group == Grouping::Apps && r.indent == 0 {
                             app.map_or_else(|| p.name.clone(), |a| a.name.to_string())
                         } else {
                             p.name.clone()
                         };
-                        let symbol = if p.id.pid == std::process::id() {
+                        let symbol = if r.kernel_group {
+                            icon("linux", 17., palette().text).into_any_element()
+                        } else if p.id.pid == std::process::id() {
                             application_icon(
                                 Some(&crate::apps::Icon::NewFM),
                                 "application",
@@ -355,7 +365,7 @@ impl Browser {
                             )
                         } else if let Some(app) = app {
                             application_icon(app.icon.as_ref(), "application", 0x87b9ec, 16.)
-                        } else if p.mem == 0 {
+                        } else if p.kernel {
                             icon("chip", 14., color).into_any_element()
                         } else {
                             icon("terminal", 14., color).into_any_element()
@@ -374,7 +384,7 @@ impl Browser {
                                     ))
                                 })
                             })
-                            .when(r.count > 1, |d| d.child(small(format!("({})", r.count))))
+                            .when(grouped, |d| d.child(small(format!("({})", r.count))))
                     }
                     Unit => row()
                         .w(dp(w))
@@ -409,7 +419,12 @@ impl Browser {
                         w,
                         r.memory as f32 / snap.memory.total.max(1) as f32 * 8.,
                         0xb98af4,
-                        bytes(r.memory),
+                        // RSS cannot account for kernel allocations.
+                        if p.kernel {
+                            "—".into()
+                        } else {
+                            bytes(r.memory)
+                        },
                     ),
                     Read | Write => {
                         let n = if key == Read { r.read } else { r.write };
@@ -417,7 +432,7 @@ impl Browser {
                             w,
                             if n > 0 { (n as f32).log2() / 30. } else { 0. },
                             0x4ccfa2,
-                            if p.io.is_some() || r.count > 1 {
+                            if p.io.is_some() || (grouped && !r.kernel_group) {
                                 speed(n)
                             } else {
                                 "—".into()
@@ -426,13 +441,13 @@ impl Browser {
                     }
                     _ => {
                         let text = match key {
-                            Pid if r.count > 1 => "".into(),
+                            Pid if grouped => "".into(),
                             Pid => r.pid.to_string(),
                             User => snap.user(p.uid),
-                            State if r.count > 1 => String::new(),
+                            State if grouped => String::new(),
                             State => p.state_name().into(),
                             Threads => r.threads.to_string(),
-                            Nice if r.count == 1 => p.nice.to_string(),
+                            Nice if !grouped => p.nice.to_string(),
                             _ => String::new(),
                         };
                         row()

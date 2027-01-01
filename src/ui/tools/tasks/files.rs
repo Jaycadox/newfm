@@ -102,7 +102,7 @@ impl Browser {
         self.tools.pages[&Tasks]
             .input
             .update(cx, |i, cx| i.set_placeholder(Tasks.placeholder(), w, cx));
-        v.filter(&files.previous);
+        v.filter(&files.previous, self.settings.group_kernel_threads);
         let pos = v.cursor().unwrap_or(0);
         v.request();
         self.set_tool_input(Tasks, files.previous, w, cx);

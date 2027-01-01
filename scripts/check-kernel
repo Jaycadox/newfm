@@ -1,0 +1,51 @@
+# PID namespaces can hide all kernel threads. Exercise the live UI only
+# where Linux exposes them. Unit tests cover all group modes everywhere.
+(
+if ! grep -q '^2 (kthreadd) ' /proc/2/stat 2>/dev/null; then exit 0; fi
+export HOME="$tmp/kernel-home" XDG_CONFIG_HOME="$tmp/kernel-config"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm"
+settings="$XDG_CONFIG_HOME/newfm/settings.json"
+echo '{"setup_dismissed":true}' >"$settings"
+"$app" --tasks >"$tmp/kernel-log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+kernel_keys(){ wtype -k Shift_L -s 100 "$@" -s 360; }
+sleep 1.45
+grim kernel-start.png
+click_at 651 84
+kernel_keys -d 10 kernel
+grim kernel-collapsed.png
+kernel_keys -k Down -s 100 -k Right
+grim kernel-open.png
+kernel_keys -k Down
+grim kernel-detail.png
+kernel_keys -k Left -s 100 -k Left
+grim kernel-return.png
+kernel_keys -M ctrl -k a -m ctrl -d 12 'pid:2'
+grim kernel-pid.png
+kernel_keys -M ctrl -k a -m ctrl -d 12 kernel
+kernel_keys -M ctrl -k comma -m ctrl -s 250 -d 12 'group kernel'
+grim kernel-setting.png
+click_at 657 446
+kernel_keys -k Escape
+grim kernel-ungroup.png
+grep -q '"group_kernel_threads": false' "$settings"
+python - <<'PY'
+from PIL import Image
+def frame(name):
+    return Image.open('kernel-'+name+'.png').convert('RGB')
+def ink(name, row):
+    y=101 + 26*row
+    return sum(r>144 and g>144 and b>144 for r,g,b in frame(name).crop((199,y,341,y+20)).getdata())
+def selected(name, row):
+    r,g,b = frame(name).getpixel((418,110 + 26*row))
+    return b > r+30 and g > r+20
+assert ink("collapsed",0)>60 and ink("collapsed",1)==0
+assert selected("open",0) and ink("open",1)>30 and ink("open",2)>40
+assert selected("detail",1)
+assert selected("return",0) and ink("return",1)==0
+assert ink("pid",0)>30 and ink("pid",1)==0
+assert ink("ungroup",1)>40 and ink("ungroup",2)>30
+PY
+cat "$tmp/kernel-log"
+)

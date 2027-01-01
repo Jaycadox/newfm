@@ -36,6 +36,7 @@ pub(super) struct Monitor {
     sort: Order,
     reverse: bool,
     group: Grouping,
+    kernel_open: bool,
     expanded: HashSet<Identity>,
     folded: HashSet<Identity>,
     group_cursor: Option<Identity>,
@@ -76,6 +77,7 @@ impl Default for Monitor {
             sort: Order::Cpu,
             reverse: true,
             group: Grouping::Flat,
+            kernel_open: false,
             expanded: Default::default(),
             folded: Default::default(),
             group_cursor: None,
@@ -99,7 +101,7 @@ impl Monitor {
         self.timer.reset();
         self.manual = true
     }
-    fn filter(&mut self, q: &str) {
+    fn filter(&mut self, q: &str, group_kernel: bool) {
         if self.page == View::Processes {
             self.rows = monitor::arrange(
                 &self.sample,
@@ -112,16 +114,14 @@ impl Monitor {
                 } else {
                     &self.expanded
                 },
+                group_kernel.then_some(self.kernel_open),
             );
-            self.matches = match self.group {
-                Grouping::Apps => self
-                    .rows
-                    .iter()
-                    .filter(|r| r.indent == 0)
-                    .map(|r| r.count)
-                    .sum(),
-                _ => self.rows.len(),
-            };
+            self.matches = self
+                .rows
+                .iter()
+                .filter(|r| !r.grouped() || !self.is_open(r.identity(&self.sample)))
+                .map(|r| r.count)
+                .sum();
             if let Some(group) = self.group_cursor
                 && self.cursor().is_none()
             {
@@ -140,12 +140,13 @@ impl Monitor {
     fn cursor(&self) -> Option<usize> {
         let cursor = self.group_cursor.or(self.selected)?;
         self.rows.iter().position(|r| {
-            r.pid == cursor.pid
-                && (r.count > 1) == self.group_cursor.is_some()
-                && self.sample.processes[&r.pid].id == cursor
+            r.grouped() == self.group_cursor.is_some() && r.identity(&self.sample) == cursor
         })
     }
     fn is_open(&self, id: Identity) -> bool {
+        if id == Identity::KERNEL {
+            return self.kernel_open;
+        }
         match self.group {
             Grouping::Tree => !self.folded.contains(&id),
             Grouping::Apps => self.expanded.contains(&id),
@@ -154,6 +155,25 @@ impl Monitor {
     }
 }
 impl Browser {
+    pub(in crate::ui) fn group_kernel_threads(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.group_kernel_threads = on;
+        let v = &mut self.tools.tasks;
+        v.kernel_open = on
+            && v.selected
+                .is_some_and(|id| v.sample.processes.get(&id.pid).is_some_and(|p| p.kernel));
+        if let Some(page) = self.tools.pages.get_mut(&Tasks)
+            && v.page == View::Processes
+            && v.files.is_none()
+            && v.drill.is_none()
+        {
+            v.filter(&page.text, on);
+            page.selected = v.cursor().unwrap_or(0);
+            page.scroll
+                .scroll_to_item(page.selected, ScrollStrategy::Nearest);
+        }
+        self.persist(cx);
+        cx.notify()
+    }
     pub(super) fn poll_tasks(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
         let fixed = v.files.is_some() || v.page == View::Startup;
@@ -278,7 +298,7 @@ impl Browser {
                     cx.notify();
                     return;
                 }
-                v.filter(&page.text);
+                v.filter(&page.text, s.settings.group_kernel_threads);
                 if let Some(i) = v.cursor() {
                     page.selected = i;
                     if manual {
@@ -317,7 +337,7 @@ impl Browser {
         v.drill = None;
         v.files = None;
         v.activity = Default::default();
-        v.filter("");
+        v.filter("", self.settings.group_kernel_threads);
         v.request();
         self.tools.pages[&Tasks].input.update(cx, |i, cx| {
             i.set_placeholder(
@@ -378,7 +398,10 @@ impl Browser {
             cx.notify();
             return;
         }
-        v.filter(&self.tools.pages[&Tasks].text);
+        v.filter(
+            &self.tools.pages[&Tasks].text,
+            self.settings.group_kernel_threads,
+        );
         v.metric = None;
         v.facts.set_offset(Default::default());
         v.selected = None;
@@ -434,7 +457,7 @@ impl Browser {
                 let selected = v.cursor();
                 let curr = selected.unwrap_or(0);
                 let current = &v.rows[curr];
-                let id = v.sample.processes[&current.pid].id;
+                let id = current.identity(&v.sample);
                 let mut toggle = false;
                 let i = match key {
                     "up" => curr.saturating_sub(1),
@@ -442,7 +465,9 @@ impl Browser {
                     "pageup" => curr.saturating_sub(15),
                     "pagedown" => curr + 15,
                     "left" | "right" => {
-                        if v.group == Grouping::Flat || selected.is_none() {
+                        if selected.is_none()
+                            || (v.group == Grouping::Flat && !current.branch && current.indent == 0)
+                        {
                             return false;
                         }
                         if current.branch && v.is_open(id) == (key == "left") {

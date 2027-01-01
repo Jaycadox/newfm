@@ -371,6 +371,7 @@ fn monitor_cost() {
                     ProcessOrder::Cpu,
                     true,
                     &Default::default(),
+                    Some(false),
                 ));
             }
             if i > 0 {
