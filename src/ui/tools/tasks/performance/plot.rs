@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) enum Metric {
+pub(in crate::ui::tools) enum Metric {
     Percent,
     Cpu,
     Process,
@@ -14,7 +14,7 @@ pub(super) enum Metric {
     Pressure,
 }
 
-pub(super) type Sample = (Instant, (f32, f32));
+pub(in crate::ui::tools) type Sample = (Instant, (f32, f32));
 const SECONDARY: u32 = 0xea7c79;
 pub(super) fn power_color() -> u32 {
     if palette().light { 0xac600c } else { 0xffb454 }
@@ -231,7 +231,7 @@ fn ink(color: u32, bg: u32) -> u32 {
     result
 }
 
-pub(super) fn series(
+pub(in crate::ui::tools) fn series(
     caption: String,
     detail: String,
     color: u32,

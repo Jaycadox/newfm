@@ -33,6 +33,9 @@ pub enum Tool {
     Services,
     Software,
     Media,
+    // Only created by an explicit saved-connection action. Absent from
+    // the launch protocol and the public list of applications.
+    Remote,
 }
 impl Tool {
     pub const ALL: &'static [Self] = &[
@@ -46,7 +49,7 @@ impl Tool {
         Self::Media,
     ];
     pub fn application(self) -> bool {
-        !matches!(self, Self::Media | Self::Convert)
+        !matches!(self, Self::Media | Self::Convert | Self::Remote)
     }
     pub fn flag(self) -> &'static str {
         match self {
@@ -58,6 +61,7 @@ impl Tool {
             Self::Services => "--services",
             Self::Software => "--packages",
             Self::Media => "--boot-media",
+            Self::Remote => "--remote-host",
         }
     }
     pub fn parse(arg: &std::ffi::OsStr) -> Option<Self> {

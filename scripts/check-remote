@@ -1,0 +1,90 @@
+# Inherit the synthetic profile and private PATH from check-stores. The
+# transport only produces counters and records, and never runs its arguments.
+rm "$sandbox/bin/sshfs"
+cat >"$sandbox/bin/ssh" <<'STUB'
+#!/usr/bin/env python3
+import sys,os,pathlib,time
+home=pathlib.Path(os.environ["HOME"])
+args=sys.argv
+assert args[-3:-1]==["--","photo-lab"],args[:-1]
+assert all(v in args for v in ["-T","-n","-oStrictHostKeyChecking=yes","-oBatchMode=yes","-oForwardAgent=no"])
+def event(text):
+    with (home/"ssh-test").open("a") as f:
+        f.write(text+"\n")
+s=args[-1]
+if 'Linux process counters' in s:
+    event("tasks")
+    print("tasks\t11111111-2222-3333-4444-555555555555\t10\t1000\t100")
+    print("cpu\t100\t40\nmem\t8589934592\t4500000000\nnet\t65536\t16384")
+    print("p\t211\t1000\tartist\t1024000000\t12.3\tS\t15\t50\tstudio.service\tStudio")
+    print("p\t10\t0\troot\t1024000\t0.1\tS\t1\t2\t\tTask")
+elif "list-unit-files" in s:
+    event("services")
+    print("services\ns\tuser\tstudio.service\tactive\trunning\tRecording service\nf\tuser\tstudio.service\tenabled\nf\tsystem\tvideo.service\tdisabled")
+elif "pacman -Sl" in s:
+    event("lookup")
+    print("packages\na\tpacman\tstardust\t2.0\textra")
+elif "pacman -Q" in s:
+    event("packages")
+    print("packages\ni\tflatpak-user\torg.demo.Light\t2.3\tLight Studio\ni\tpacman\tstarlight\t1\tEditor\nu\tpacman\tstarlight\t2")
+elif "pidfd_send_signal" in s and s.endswith("'211' '15' '1000' 'STOP'"):
+    event("pause")
+elif "rc-service" in s and s.endswith("'user' 'studio.service' 'restart'"):
+    event("restart")
+elif "apt-get" in s and s.endswith("'pacman' 'stardust' 'install'"):
+    event("install")
+else:
+    event("unexpected")
+    sys.exit(5)
+STUB
+chmod +x "$sandbox/bin/ssh"
+remote_menu(){
+    move_cursor 73 469
+    echo '73 469 5' >&3
+    sleep .12
+    echo '73 469 4' >&3
+    sleep .3
+}
+confirm_remote(){
+    local label=$1 x=$2
+    click_at "$x" 832
+    grim "ssh-$label-armed.png"
+    if grep -qx "$label" "$HOME/ssh-test"; then exit 1; fi
+    click_at "$x" 832
+    for _ in {1..45}; do
+        grep -qx "$label" "$HOME/ssh-test" && break
+        sleep .1
+    done
+    grep -qx "$label" "$HOME/ssh-test"
+    sleep .6
+    grim "ssh-$label-done.png"
+}
+remote_menu
+grim ssh-menu.png
+store_keys "remote task" -s 120 -k Return
+sleep .5
+grim ssh-tasks.png
+grep -qx tasks "$HOME/ssh-test"
+click_at 332 260
+grim ssh-selected.png
+confirm_remote pause 1176
+# Follow the selected process to its service, retaining the SSH host.
+click_at 296 798
+sleep .4
+grim ssh-services.png
+grep -qx services "$HOME/ssh-test"
+click_at 325 146
+grim ssh-unit.png
+confirm_remote restart 1176
+click_at 441 92
+sleep .4
+grim ssh-packages.png
+grep -qx packages "$HOME/ssh-test"
+store_keys "star" -s 150 -k Return
+sleep .4
+grim ssh-lookup.png
+grep -qx lookup "$HOME/ssh-test"
+click_at 335 174
+grim ssh-install.png
+confirm_remote install 1320
+if grep -qx unexpected "$HOME/ssh-test";then exit 1;fi

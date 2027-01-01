@@ -673,6 +673,7 @@ impl Browser {
     fn tile_name(&self, item: Item) -> String {
         match item {
             Places => "Places".into(),
+            Tool(tools::Kind::Remote) => self.tools.remote_title(),
             Tool(k) => k.title().into(),
             Files(i) => self.folder_label(&self.panes[i].tab().path),
             Shell(id) => self

@@ -111,7 +111,9 @@ impl Browser {
                     .iter()
                     .any(|old| old.id == job.id && old.active())
             {
-                finished.push((job.origin, job.stage.clone()));
+                if job.origin != Remote || self.tools.remote.pending_job.as_ref() == Some(&job.id) {
+                    finished.push((job.origin, job.stage.clone()));
+                }
             }
         }
         if jobs != state.jobs || !finished.is_empty() {
@@ -168,7 +170,7 @@ impl Browser {
             cx,
         );
     }
-    fn start_reviewed(
+    pub(super) fn start_reviewed(
         &mut self,
         origin: Kind,
         submit: impl FnOnce() -> anyhow::Result<String> + Send + 'static,
@@ -180,6 +182,9 @@ impl Browser {
             let _ = view.update(cx, |s, cx| {
                 match result {
                     Ok(id) => {
+                        if origin == Remote {
+                            s.tools.remote.pending_job = Some(id.clone());
+                        }
                         s.tools.downloads.submitted.insert(id);
                         s.tools.downloads.wake();
                     }

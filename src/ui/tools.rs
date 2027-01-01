@@ -9,6 +9,7 @@ use confirm::{Armed, Stamp};
 mod downloads;
 mod export;
 mod navigation;
+mod remote;
 mod resume;
 pub(super) use resume::SavedTool;
 mod picker;
@@ -44,9 +45,13 @@ impl Kind {
             Services => ServiceManager,
             Software => PackageManager,
             Media => BootMedia,
+            Remote => RemoteTasks,
         }
     }
     pub fn title(self) -> &'static str {
+        if self == Remote {
+            return "Remote host";
+        }
         self.command().name()
     }
     pub fn icon(self) -> &'static str {
@@ -54,6 +59,7 @@ impl Kind {
     }
     fn placeholder(self) -> &'static str {
         match self {
+            Remote => "Filter this host…",
             Search => "Search files and folders",
             Usage => "Filter items…",
             Tasks => "Filter processes, users or services…",
@@ -84,6 +90,7 @@ pub struct Tools {
     timings: impact::Timings,
     software: software::Store,
     media: boot::Studio,
+    remote: remote::Session,
 }
 struct Page {
     first_draw: std::cell::Cell<Option<Instant>>,
@@ -133,6 +140,9 @@ impl Tools {
         }
         if k == Media {
             self.media = Default::default()
+        }
+        if k == Remote {
+            self.remote = Default::default();
         }
         if k == Software {
             if let Some(prepared) = self.software.park() {
@@ -357,6 +367,7 @@ impl Browser {
                     Tasks => s.task_filter(cx),
                     Services => s.units_filter(cx),
                     Software => s.filter_packages(cx),
+                    Remote => s.remote_filter(),
                 }
                 cx.notify();
             })
@@ -500,6 +511,7 @@ impl Browser {
             "escape" if matches!(k, Search | Usage) && self.close_index_filters(k, cx) => {}
             "escape" if k == Search && self.close_contents(w, cx) => {}
             "escape" if k == Usage && self.close_duplicates(w, cx) => {}
+            "escape" if k == Remote && self.remote_escape(w, cx) => {}
             "escape" if self.linked_back(k, w, cx) => {}
             "escape" if k == Software && self.manifest_back(w, cx) => {}
             "escape" if k == Software && self.software_escape(cx) => {}
@@ -513,6 +525,7 @@ impl Browser {
                     Tasks => self.task_filter(cx),
                     Services => self.units_filter(cx),
                     Software => self.filter_packages(cx),
+                    Remote => self.remote_filter(),
                     Windows => self.filter_library(cx),
                     Media => self.media_edited(),
                     _ => {}
@@ -526,6 +539,7 @@ impl Browser {
                     Services => self.service_key(key, w, cx),
                     Software => self.package_key(key, w, cx),
                     Media => self.media_key(key, m, w, cx),
+                    Remote => self.remote_key(key, w, cx),
                     Convert => self.export_key(key, m.control, w, cx),
                 };
                 if !used {
@@ -582,6 +596,7 @@ impl Browser {
             }
             Services => self.units_panel(width, cx),
             Software => self.software_panel(width, cx),
+            Remote => self.remote_panel(width, cx),
             Media => self.boot_panel(width, cx),
             Convert => self.export_panel(width, cx),
         };
@@ -782,6 +797,7 @@ impl Timer {
                     Tasks => &mut s.tools.tasks.timer,
                     Services => &mut s.tools.services.timer,
                     Media => &mut s.tools.media.timer,
+                    Remote => &mut s.tools.remote.timer,
                     _ => return,
                 };
                 timer.pending = false;
@@ -817,6 +833,9 @@ impl Browser {
         if self.workspace.rect(w, Item::Tool(Services)).is_some() {
             self.poll_services(cx)
         }
+        if self.workspace.rect(w, Item::Tool(Remote)).is_some() {
+            self.remote_poll(cx)
+        }
     }
     fn tool_complete(&mut self, k: Kind, status: String, cx: &mut Context<Self>) {
         if matches!(k, Software | Windows) {
@@ -835,6 +854,7 @@ impl Browser {
         }
         match k {
             Software => self.package_finished(status, cx),
+            Remote => self.remote_complete(status, cx),
             Windows => self.windows_refresh(Some(status), cx),
             Services => {
                 self.tools.services.status = status;

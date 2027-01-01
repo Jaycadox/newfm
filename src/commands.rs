@@ -72,6 +72,9 @@ commands! {
  AddStore,"Add storage…","folder-network","";
  EditStore,"Edit connection…","pencil","";
  ConnectStore,"Connect","link","";
+ RemoteTasks,"Remote task manager","pulse","";
+ RemoteServices,"Remote services","server","";
+ RemotePackages,"Remote packages","layers","";
  BootMedia,"Write disk image…","usb-flash-drive","";
  MountVolume,"Mount","plus","";
  UnmountVolume,"Unmount","eject","";
@@ -426,6 +429,9 @@ impl Browser {
                 MountVolume,
                 UnmountVolume,
                 EditStore,
+                RemoteTasks,
+                RemoteServices,
+                RemotePackages,
                 DiskUsage,
                 IndexVolume,
                 ShellHere,
@@ -512,8 +518,10 @@ impl Browser {
             })
             .filter(|&&a| match a {
                 Palette => false,
-                EditStore | ConnectStore | MountVolume | UnmountVolume | CopyDevicePath
-                | IndexVolume => self.context_menu.is_some(),
+                RemoteTasks | RemoteServices | RemotePackages | EditStore | ConnectStore
+                | MountVolume | UnmountVolume | CopyDevicePath | IndexVolume => {
+                    self.context_menu.is_some()
+                }
                 WithTerminal | WithoutTerminal => {
                     self.available(a)
                         && self.context_menu.as_ref().is_none_or(|menu| {
@@ -1334,6 +1342,24 @@ impl Browser {
         }
         match a {
             AddStore => self.store_editor(None, false, false, w, cx),
+            RemoteTasks | RemoteServices | RemotePackages => {
+                if let Some(profile) = volume
+                    .and_then(|v| v.volume.store)
+                    .filter(|store| store.ssh())
+                {
+                    use storage::stores::remote::View;
+                    self.remote_open(
+                        profile,
+                        match a {
+                            RemoteServices => View::Services,
+                            RemotePackages => View::Packages,
+                            _ => View::Processes,
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }
             EditStore | ConnectStore => {
                 if let Some(v) = volume
                     && let Some(saved) = v.volume.store
@@ -2335,6 +2361,9 @@ impl Cmd {
                 "Storage",
                 "Connect a network share, SSH host or cloud remote.",
             ),
+            RemoteTasks | RemoteServices | RemotePackages => {
+                ("Storage", "Manage this computer over SSH.")
+            }
             EditStore => ("Storage", "Edit or forget a saved connection."),
             ConnectStore => ("Storage", "Connect to saved storage."),
             MountVolume => ("Storage", "Mount this volume."),
@@ -2532,6 +2561,9 @@ impl Browser {
                 BootMedia => v.device.is_some(),
                 ConnectStore => v.volume.store.is_some() && v.volume.path.is_none(),
                 EditStore => v.volume.store.is_some(),
+                RemoteTasks | RemoteServices | RemotePackages => {
+                    v.volume.store.as_ref().is_some_and(|s| s.ssh())
+                }
                 MountVolume => v.volume.mountable(),
                 UnmountVolume => v.volume.detachable(),
                 IndexVolume => v.volume.index_target.is_some(),
@@ -2562,8 +2594,8 @@ impl Browser {
                     .is_some_and(|m| m.folder.is_some())
                     || (n <= 1 && !inside && t.path != recycle::place())
             }
-            EditStore | ConnectStore | MountVolume | UnmountVolume | CopyDevicePath
-            | IndexVolume => false,
+            RemoteTasks | RemoteServices | RemotePackages | EditStore | ConnectStore
+            | MountVolume | UnmountVolume | CopyDevicePath | IndexVolume => false,
             DeleteNow => n > 0 && !inside,
             RestoreTrash => n > 0 && t.path == recycle::place(),
             ClearTrash => self

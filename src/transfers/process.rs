@@ -109,7 +109,12 @@ impl Output {
         }
         // A line of scrollback is not an outstanding prompt. Require a live
         // input cursor on the question itself and bind each response to it.
-        let candidate = if !current.trim().is_empty() && dialogue::pending(&current).is_some() {
+        // SSH output is display-only. Never turn a remote line into a
+        // local authentication or installer prompt.
+        let candidate = if record.job.origin != Tool::Remote
+            && !current.trim().is_empty()
+            && dialogue::pending(&current).is_some()
+        {
             dialogue::pending(&screen_text(&self.parser))
         } else {
             None
@@ -230,7 +235,7 @@ pub(super) fn run(
 ) -> Result<u32> {
     let runtime = request.runtime.is_some();
     let connected = request.runtime.as_ref().is_some_and(|c| c.connected);
-    let _package = if !runtime && request.origin != Tool::Services {
+    let _package = if !runtime && !matches!(request.origin, Tool::Services | Tool::Remote) {
         let lock = record.queue()?;
         record.job.stage = "Starting installer".into();
         record.publish()?;
@@ -371,6 +376,16 @@ pub(super) fn run(
                 "Completed"
             },
         );
+    } else if record.job.origin == Tool::Remote {
+        record.finish(
+            State::Failed,
+            match code {
+                255 => "SSH disconnected. Check the host before trying again.",
+                3 => "The remote target changed. Refresh and try again.",
+                4 => "Removing this package would remove other packages.",
+                _ => "Remote action failed. Check permissions and required programs on the host.",
+            },
+        )
     } else if let Some(reason) = output.failed {
         record.finish(State::Failed, reason)
     } else if code == 126 || code == 127 {

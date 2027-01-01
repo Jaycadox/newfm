@@ -69,4 +69,5 @@ assert b["uri"]=="smb://sam@studio/shared" and b["label"]=="Studio",b
 PY_PRIVATE
 test ! -f "$HOME/contact"
 grim stores-multiple.png
+source scripts/check-remote
 )

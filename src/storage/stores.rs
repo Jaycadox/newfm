@@ -4,6 +4,7 @@
 mod address;
 mod connect;
 mod discovery;
+pub(crate) mod remote;
 use super::Volume;
 use crate::{catalog, files::xdg};
 pub(crate) use address::{Address, Protocol};
@@ -83,6 +84,9 @@ impl Store {
     }
     pub fn key(&self) -> String {
         blake3::hash(self.uri.as_bytes()).to_hex()[..32].to_owned()
+    }
+    pub fn ssh(&self) -> bool {
+        self.uri.starts_with("ssh://") || self.uri.starts_with("sftp://")
     }
     pub fn destination(&self, run: &Path) -> Option<(PathBuf, PathBuf)> {
         if let Some(bridge) = &self.bridge {

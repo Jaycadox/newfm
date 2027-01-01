@@ -199,7 +199,7 @@ pub(crate) fn supervise(id: &str, updating: bool) -> Result<i32> {
     let request: Request = serde_json::from_slice(&data)?;
     ensure!(matches!(
         request.origin,
-        Tool::Software | Tool::Services | Tool::Windows
+        Tool::Software | Tool::Services | Tool::Windows | Tool::Remote
     ));
     ensure!(
         request.services.is_empty()

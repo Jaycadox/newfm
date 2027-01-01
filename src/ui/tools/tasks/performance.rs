@@ -1,7 +1,7 @@
 use super::*;
 mod dashboard;
 mod facts;
-mod plot;
+pub(in crate::ui::tools) mod plot;
 mod traffic;
 use crate::monitor::{Pressure, Traffic};
 pub(super) use dashboard::Focus;

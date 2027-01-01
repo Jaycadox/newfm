@@ -10,6 +10,7 @@ enum State {
     Services(services::Bookmark),
     Packages(crate::distribution::Section),
     Games,
+    Remote(String, crate::storage::stores::remote::View),
 }
 #[derive(Serialize, Deserialize)]
 pub(in crate::ui) struct SavedTool {
@@ -24,6 +25,7 @@ impl Tools {
     pub(in crate::ui) fn save_pages(&self) -> Vec<SavedTool> {
         Kind::tabs()
             .into_iter()
+            .chain([Remote])
             .filter_map(|kind| {
                 let page = self.pages.get(&kind)?;
                 let state = match kind {
@@ -32,6 +34,7 @@ impl Tools {
                     Services => State::Services(self.services.saved()),
                     Software => State::Packages(self.software.saved_section()),
                     Windows => State::Games,
+                    Remote => State::Remote(self.remote.key.clone(), self.remote.view),
                     _ => return None,
                 };
                 Some(SavedTool {
@@ -56,6 +59,10 @@ impl Browser {
         for item in tools {
             let k = item.kind;
             match (k, item.state) {
+                (Remote, State::Remote(key, view)) => {
+                    self.prepare_tool(k, Side::Tab, false, Link::Tab, w, cx);
+                    self.remote_restore(key, view, item.text, w, cx)
+                }
                 (Search | Usage, State::Index(data)) => {
                     self.prepare_tool(k, Side::Tab, false, Link::Tab, w, cx);
                     self.restore_scope(k, data, item.text, w, cx);

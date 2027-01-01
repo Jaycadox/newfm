@@ -9,7 +9,7 @@ mod inspector;
 mod lists;
 mod menu;
 mod network;
-mod performance;
+pub(super) mod performance;
 mod process;
 mod threads;
 use performance::History;

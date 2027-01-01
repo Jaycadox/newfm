@@ -374,7 +374,7 @@ impl Session {
                 && self
                     .tools
                     .iter()
-                    .all(|t| tools::Kind::tabs().contains(&t.kind)),
+                    .all(|t| t.kind == tools::Kind::Remote || tools::Kind::tabs().contains(&t.kind)),
             "Invalid tool"
         );
         Ok(())
