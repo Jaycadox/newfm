@@ -124,8 +124,14 @@ impl Change {
 #[derive(Default)]
 pub(super) struct Transaction {
     changes: Vec<Change>,
+    retained: Vec<(PathBuf, Stamp)>,
 }
 impl Transaction {
+    /// Leave matching desktop integration in place. A second window
+    /// changing any of these files still invalidates the transaction.
+    pub fn retain(&mut self, target: &Path, expected: Stamp) {
+        self.retained.push((target.to_owned(), expected));
+    }
     // Keep the raw File type here so std::io::copy can use Linux's
     // in-kernel copy path. A reflink also avoids rewriting the entire
     // AppImage on filesystems that support copy-on-write.
@@ -201,6 +207,9 @@ impl Transaction {
         Ok(())
     }
     pub fn activate(&mut self) -> Result<()> {
+        for (path, expected) in &self.retained {
+            unchanged(path, Some(*expected))?;
+        }
         for change in &mut self.changes {
             change.switch()?;
         }
@@ -237,6 +246,23 @@ impl Drop for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_unchanged_files_still_guards_against_a_concurrent_edit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let app = dir.path().join("application");
+        let entry = dir.path().join("entry");
+        fs::write(&app, b"previous")?;
+        fs::write(&entry, b"managed")?;
+        let mut tx = Transaction::default();
+        tx.retain(&entry, stamp(&entry)?.unwrap());
+        tx.bytes(&app, stamp(&app)?, b"next")?;
+        fs::write(&entry, b"customized")?;
+        assert!(tx.activate().is_err());
+        assert_eq!(fs::read(app)?, b"previous");
+        assert_eq!(fs::read(entry)?, b"customized");
+        Ok(())
+    }
     #[test]
     fn whole_file_stage_is_independent_and_rejects_length_changes() -> Result<()> {
         let dir = tempfile::tempdir()?;

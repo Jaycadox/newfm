@@ -17,7 +17,10 @@ REQUIRED = {NATIVE, IMAGE, NATIVE + ".sha256", IMAGE + ".sha256", "NewFM-media-s
 STABLE = REQUIRED | {BUNDLE}
 MAX_BUNDLE = 384 << 20
 EDGE = re.compile(r"NewFM-update-v1-(native|appimage)-([0-9a-f]{40})-([0-9a-f]{40})\.zst")
-TEMP = re.compile(r"NewFM-(staged|retired)-[0-9a-f]{40}-(.+)")
+# GitHub can cache the public asset list midway through a swap. Keep both
+# generations' temporary assets below the downloads and their checksums.
+WORK = BUNDLE + "."
+TEMP = re.compile(rf"(?:NewFM-|{re.escape(WORK)})(staged|retired)-[0-9a-f]{{40}}-(.+)")
 
 
 def api(endpoint, *args):
@@ -161,7 +164,7 @@ def replace(release, folder, files, current, notes):
             if matches(live.get(name), expected):
                 continue
             if name in STABLE:
-                temp = f"NewFM-staged-{current}-{name}"
+                temp = f"{WORK}staged-{current}-{name}"
                 staged[name] = temp
                 if matches(live.get(temp), expected):
                     continue
@@ -180,7 +183,7 @@ def replace(release, folder, files, current, notes):
 
     def swap(name):
         if name in live:
-            rename(live[name], f"NewFM-retired-{current}-{name}")
+            rename(live[name], f"{WORK}retired-{current}-{name}")
         rename(ready[staged[name]], name)
 
     try:

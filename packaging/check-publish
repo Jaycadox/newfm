@@ -65,6 +65,9 @@ def check_bundle(folder):
     assets = [{"name": n} for n in [*unrelated, bundle, edge(1, 2), edge(4, 8, "appimage")]]
     assert list(publisher["expired"](assets, stable)) == assets[-2:]
     assert list(publisher["expired"](assets, stable - {bundle})) == assets[-3:]
+    for status in ("staged", "retired"):
+        old = f"NewFM-{status}-{rev(1)}-{image}"
+        assert list(publisher["expired"]([{"name": old}], stable))
 
 
 def check_replacement(folder, failure):
@@ -101,6 +104,8 @@ def check_replacement(folder, failure):
                 raise subprocess.TimeoutExpired("remove", 45)
             return
         name = args[-1].removeprefix("name=")
+        if name not in stable:
+            assert name.startswith((bundle + ".retired-", bundle + ".staged-")) and name > max(stable)
         if failure == "rename" and name == image and key not in before:
             raise ValueError(failure)
         assert name not in {a["name"] for a in rows.values()}
@@ -112,8 +117,10 @@ def check_replacement(folder, failure):
         if action == "upload":
             assert args[-1] == "--clobber"
             for path in args[:-1]:
-                assert path.name.startswith("NewFM-staged-") and not path.name.endswith(".tar")
-                uploaded[path.name.split("-", 3)[3]] = digest(path)
+                prefix = f"{bundle}.staged-{rev(2)}-"
+                assert path.name.startswith(prefix) and not path.name.endswith(".tar")
+                assert path.name > max(stable)
+                uploaded[path.name.removeprefix(prefix)] = digest(path)
                 assert all(rows[i] == asset for i, asset in before.items())
                 key = max(rows) + 1
                 rows[key] = {"id": key, "state": "uploaded", "name": path.name,

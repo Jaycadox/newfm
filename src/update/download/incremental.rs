@@ -311,6 +311,57 @@ fn pipeline(
     })
 }
 
+// Send offsets, never copies of the output. At most one notification per
+// MiB plus the final tail. The verifier reads back only completed writes.
+struct Staging<'a> {
+    file: &'a File,
+    size: u64,
+    pos: u64,
+    sent: u64,
+    ready: mpsc::Sender<u64>,
+}
+impl Write for Staging<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > self.size - self.pos {
+            return Err(io::Error::other("Rebuilt update exceeds the expected size"));
+        }
+        let n = self.file.write(bytes)?;
+        self.pos += n as u64;
+        if self.pos - self.sent >= 1 << 20 || self.pos == self.size {
+            self.ready
+                .send(self.pos)
+                .map_err(|_| io::Error::other("Update verification stopped"))?;
+            self.sent = self.pos;
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn stage(file: &File, item: &Release, build: impl FnOnce(Staging<'_>) -> Result<()>) -> Result<()> {
+    let (ready, written) = mpsc::channel();
+    thread::scope(|scope| {
+        let verifier = thread::Builder::new()
+            .name("update-sha256".into())
+            .spawn_scoped(scope, move || {
+                verify_written(file, item.size, &item.sha256, written)
+            })?;
+        build(Staging {
+            file,
+            size: item.size,
+            pos: 0,
+            sent: 0,
+            ready,
+        })?;
+        file.sync_all()?;
+        verifier
+            .join()
+            .map_err(|_| anyhow::anyhow!("Update verification stopped"))?
+    })
+}
+
 pub(super) fn download(
     slot: &Slot,
     item: &Release,
@@ -328,19 +379,19 @@ pub(super) fn download(
         Some(0),
         None,
     )?;
-    let mut temp = tempfile::NamedTempFile::new_in(&slot.dir)?;
-    pipeline(
-        item,
-        cancel,
-        report,
-        temp.as_file_mut(),
-        || source(item.format),
-        |send, stopped, report| fetch(slot, item, cancel, report, send, stopped),
-    )?;
-    report("Verifying SHA-256…".into(), Some(99), None)?;
-    hash(temp.as_file_mut(), item)?;
+    let temp = tempfile::NamedTempFile::new_in(&slot.dir)?;
+    stage(temp.as_file(), item, |out| {
+        pipeline(
+            item,
+            cancel,
+            report,
+            out,
+            || source(item.format),
+            |send, stopped, report| fetch(slot, item, cancel, report, send, stopped),
+        )?;
+        report("Verifying SHA-256…".into(), Some(99), None)
+    })?;
     ensure!(!cancel.exists(), "Download cancelled");
-    temp.as_file().sync_all()?;
     temp.persist(slot.path("part"))?;
     Ok(())
 }
@@ -352,6 +403,46 @@ mod tests {
 
     fn state(text: &[u8]) -> Result<State> {
         State::native(text, text.len() as u64, &b"launcher"[..], 8)
+    }
+
+    #[test]
+    fn staged_readback_checks_the_actual_file_and_every_tail_byte() -> Result<()> {
+        let data = vec![73; (2 << 20) + 137];
+        let item = Release {
+            format: Format::Native,
+            target: target().to_owned(),
+            revision: "b".repeat(40),
+            sha256: encode(&Sha256::digest(&data)),
+            size: data.len() as u64,
+            patches: vec![],
+            bundle: None,
+        };
+        let save = |data: &[u8]| {
+            let file = tempfile::tempfile()?;
+            stage(&file, &item, |mut out| {
+                for part in data.chunks(65_539) {
+                    out.write_all(part)?;
+                }
+                Ok(())
+            })
+        };
+        save(&data)?;
+        assert!(save(&data[..data.len() - 1]).is_err());
+        let mut changed = data;
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(save(&changed).is_err());
+        changed.push(0);
+        assert!(save(&changed).is_err());
+        // Write different bytes directly before notifying the reader.
+        let file = tempfile::tempfile()?;
+        let result = stage(&file, &item, |mut out| {
+            out.write_all(&[73; 4])?;
+            file.write_all_at(b"edit", 0)?;
+            out.write_all(&vec![73; item.size as usize - 4])?;
+            Ok(())
+        });
+        assert!(result.unwrap_err().to_string().contains("SHA-256"));
+        Ok(())
     }
 
     fn hop(from: &State, to: &State, index: u8) -> Result<(patches::Patch, File)> {

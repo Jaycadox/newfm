@@ -121,21 +121,40 @@ fn verify_file(file: &mut File, size: u64, expected: &str) -> Result<()> {
         file.metadata()?.len() == size,
         "Incomplete update. Download again."
     );
+    verify_written(file, size, expected, [size])?;
     file.rewind()?;
+    Ok(())
+}
+
+// Hash the staged contents from disk in order, independently of the
+// builder. Positional reads leave the writer's file position untouched.
+fn verify_written(
+    file: &File,
+    size: u64,
+    expected: &str,
+    written: impl IntoIterator<Item = u64>,
+) -> Result<()> {
+    use std::os::unix::fs::FileExt;
     let mut digest = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
-    let mut left = size;
-    while left > 0 {
-        let count = (left as usize).min(buf.len());
-        file.read_exact(&mut buf[..count])?;
-        digest.update(&buf[..count]);
-        left -= count as u64;
+    let mut pos = 0;
+    for end in written {
+        ensure!((pos..=size).contains(&end), "Unexpected release size");
+        while pos < end {
+            let n = (end - pos).min(buf.len() as u64) as usize;
+            file.read_exact_at(&mut buf[..n], pos)?;
+            digest.update(&buf[..n]);
+            pos += n as u64;
+        }
     }
+    ensure!(
+        pos == size && file.metadata()?.len() == size,
+        "Incomplete update. Download again."
+    );
     ensure!(
         encode(&digest.finalize()) == expected,
         "SHA-256 mismatch. The download was discarded."
     );
-    file.rewind()?;
     Ok(())
 }
 fn modified(file: &File) -> Result<(u64, i64, i64)> {

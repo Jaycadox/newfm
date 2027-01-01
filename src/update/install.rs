@@ -294,6 +294,7 @@ pub struct Pending {
     pub revision: String,
     pub format: Format,
     integration: Option<Profile>,
+    refresh_desktop: bool,
     _lock: Exclusive,
     download: Option<download::Verified>,
 }
@@ -324,7 +325,9 @@ impl Pending {
             }
             // Directory monitors pick up launches immediately. Update MIME
             // lookups too, where desktop-file-utils is available.
-            if let Some(bin) = crate::system::trusted("update-desktop-database") {
+            if self.refresh_desktop
+                && let Some(bin) = crate::system::trusted("update-desktop-database")
+            {
                 let mut cmd = crate::service::host_command(&bin);
                 cmd.arg(p.desktop.parent().unwrap())
                     .stdin(std::process::Stdio::null())
@@ -366,19 +369,15 @@ pub fn stage(action: &Action, ticket: Option<&Ticket>) -> Result<Pending> {
     }
     let updating = matches!(action, Action::Apply(_));
     let profile = Profile::new()?;
-    let mut download = match action {
-        Action::Install => None,
-        Action::Apply(release) => {
-            ensure!(source.writable, "Install a personal copy before updating");
-            ensure!(
-                release.for_this_copy()
-                    && release.format == source.format
-                    && release.revision != REVISION,
-                "This update is for a different installation"
-            );
-            Some(verified(release)?)
-        }
-    };
+    if let Action::Apply(release) = action {
+        ensure!(source.writable, "Install a personal copy before updating");
+        ensure!(
+            release.for_this_copy()
+                && release.format == source.format
+                && release.revision != REVISION,
+            "This update is for a different installation"
+        );
+    }
     let revision = match action {
         Action::Install => REVISION.to_owned(),
         Action::Apply(v) => v.revision.clone(),
@@ -399,10 +398,23 @@ pub fn stage(action: &Action, ticket: Option<&Ticket>) -> Result<Pending> {
         old_record = stamp(&profile.root.join(RECEIPT))?;
         old = profile.receipt()?;
     }
-    let current = if integrated {
-        owned(&main, old.as_ref())?
-    } else {
-        source.identity
+    // Both large reads are independent. Check the installed program against
+    // its receipt while rechecking GitHub's SHA-256 on the downloaded file.
+    // No replacement is staged until both checks have succeeded.
+    let installed = || owned(&main, old.as_ref());
+    let (mut download, current) = match action {
+        Action::Install => (None, installed()?),
+        Action::Apply(release) if !integrated => (Some(verified(release)?), source.identity),
+        Action::Apply(release) => std::thread::scope(|scope| -> Result<_> {
+            let check = std::thread::Builder::new()
+                .name("install-check".into())
+                .spawn_scoped(scope, installed)?;
+            let download = verified(release)?;
+            let current = check
+                .join()
+                .map_err(|_| anyhow::anyhow!("Could not check the installation"))??;
+            Ok((Some(download), current))
+        })?,
     };
     let existing = if wants_launcher && integrated {
         owned(&small, old.as_ref())?
@@ -476,8 +488,8 @@ pub fn stage(action: &Action, ticket: Option<&Ticket>) -> Result<Pending> {
         }
     }
     let executable = if wants_launcher { small } else { main };
-    if integrated {
-        integrate(
+    let refresh_desktop = integrated
+        && integrate(
             &mut tx,
             &profile,
             &source,
@@ -485,13 +497,13 @@ pub fn stage(action: &Action, ticket: Option<&Ticket>) -> Result<Pending> {
             old_record,
             &mut receipt,
         )?;
-    }
     Ok(Pending {
         changes: tx,
         executable,
         revision,
         format,
         integration: integrated.then_some(profile),
+        refresh_desktop,
         _lock: guard,
         download,
     })
@@ -504,16 +516,26 @@ fn integrate(
     old: Option<&Receipt>,
     old_record: Option<Stamp>,
     receipt: &mut Receipt,
-) -> Result<()> {
+) -> Result<bool> {
     let entry = profile.desktop_entry()?;
+    let mut refresh_desktop = false;
     for (file, data) in [(&profile.desktop, entry.as_bytes()), (&profile.icon, ICON)] {
         let before = owned(file, old)?;
-        tx.bytes(file, before, data)?;
-        record(receipt, file, blake3::hash(data).to_hex().to_string());
+        let digest = blake3::hash(data).to_hex().to_string();
+        let name = file.file_name().unwrap().to_string_lossy();
+        if let Some(previous) = before
+            && old.and_then(|r| r.files.get(name.as_ref())) == Some(&digest)
+        {
+            tx.retain(file, previous);
+        } else {
+            tx.bytes(file, before, data)?;
+            refresh_desktop |= file == &profile.desktop;
+        }
+        record(receipt, file, digest);
     }
     let alias = stamp(&profile.bin)?;
     let target = profile.command(receipt);
-    if alias.is_some() {
+    if let Some(previous) = alias {
         let from = fs::read_link(&profile.bin).ok();
         let ours = old.is_some_and(|r| Some(profile.command(r)) == from);
         // A single portable executable may already be ~/.local/bin/newfm.
@@ -527,9 +549,15 @@ fn integrate(
             ours || current,
             "A different command already exists at {}",
             profile.bin.display()
-        )
+        );
+        if from.as_ref() == Some(&target) {
+            tx.retain(&profile.bin, previous);
+        } else {
+            tx.link(&profile.bin, alias, &target)?;
+        }
+    } else {
+        tx.link(&profile.bin, None, &target)?;
     }
-    tx.link(&profile.bin, alias, &target)?;
     // Switching package formats retires only components of the previous
     // installation, and only if they still match its recorded fingerprints.
     if let Some(old) = old {
@@ -547,7 +575,7 @@ fn integrate(
         old_record,
         &serde_json::to_vec(receipt)?,
     )?;
-    Ok(())
+    Ok(refresh_desktop)
 }
 
 #[cfg(test)]

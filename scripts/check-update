@@ -167,6 +167,9 @@ stop_window
 release_info "$revision"
 # The same update on an installed copy replaces the registered pair.
 "$dir/another/newfm" --install-only
+integration=("$HOME/.local/bin/newfm" "$XDG_DATA_HOME/applications/newfm.desktop"
+             "$XDG_DATA_HOME/icons/hicolor/scalable/apps/newfm.svg")
+before=$(stat -c '%d:%i' "${integration[@]}")
 open_settings "$HOME/.local/bin/newfm" installed
 press_update
 sleep .3
@@ -175,6 +178,7 @@ until_success check_ready
 sleep .4
 press_update
 finish_update "$registered" installed
+test "$before" = "$(stat -c '%d:%i' "${integration[@]}")"
 test "$("$HOME/.local/bin/newfm" --version)" = "$("$production" --version)"
 verify_old "$dir/another/newfm"
 desktop-file-validate "$XDG_DATA_HOME/applications/newfm.desktop"
