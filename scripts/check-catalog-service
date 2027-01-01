@@ -1,0 +1,46 @@
+# Run the real supervisor without a graphical session. Only index an isolated
+# SSD fixture. No user units, login hooks or real system directories touched.
+(
+fixture=$(mktemp -d "$PWD/system-index.XXXXXXXX")
+export HOME=$fixture/root/home/user XDG_CONFIG_HOME=$fixture/config XDG_CACHE_HOME=$fixture/cache
+export XDG_DATA_HOME=$fixture/data NEWFM_INDEX_ROOT=$fixture/root NEWFM_TIMING=1 NEWFM_NO_STANDBY=1
+mkdir -p "$HOME" "$fixture/root/opt/project" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
+printf 'one' > "$HOME/Visible.txt"
+printf 'two' > "$fixture/root/opt/project/Originally.txt"
+echo '{"setup_dismissed":true,"system_index":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+printf '{"manager":"Desktop","mode":"Enabled","exe":"%s","last_open":%d}' "$app" "$(date +%s)" >"$XDG_CONFIG_HOME/newfm/prewarm.json"
+env -u DISPLAY -u WAYLAND_DISPLAY "$app" --prewarm-service >catalog-service.log 2>&1 &
+supervisor=$!
+pid=''
+cleanup_catalog(){
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+    kill "$supervisor" 2>/dev/null || true
+    wait "$supervisor" || true
+    rm -rf -- "$fixture"
+}
+trap cleanup_catalog EXIT
+index="$XDG_CACHE_HOME/newfm/catalog/system-index.v3.zst"
+endpoint="$XDG_RUNTIME_DIR/newfm-prewarm/catalog-v3"
+for _ in {1..100};do [[ -s $index && -S $endpoint ]] && break; sleep .05; done
+test -s "$index" && test -S "$endpoint" || { cat catalog-service.log; exit 1; }
+identity=$(stat -c %i "$index")
+sleep .3
+mv "$fixture/root/opt/project/Originally.txt" "$fixture/root/opt/project/Renamed.txt"
+for _ in {1..100}; do [[ -s "$XDG_CACHE_HOME/newfm/catalog/changes" ]] && break; sleep .05; done
+test -s "$XDG_CACHE_HOME/newfm/catalog/changes"
+"$app" --search >catalog-client.log 2>&1 &
+pid=$!
+sleep 1
+service_keys(){ wtype -k Shift_L -s 120 "$@" -s 330; }
+service_keys -d 10 'renamed'
+grim catalog-client.png
+service_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$fixture/root/opt/project/Renamed.txt"
+test "$identity" = "$(stat -c %i "$index")"
+grep -q 'attached shared index' catalog-client.log
+kill "$supervisor"
+wait "$supervisor" || true
+service_keys -M ctrl -k a -m ctrl -d 10 "visible"
+service_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/Visible.txt"
+)

@@ -34,6 +34,32 @@ impl<T: Pod> Column<T> {
             .as_ref()
             .map_or_else(|| self.heap.capacity(), |p| p.map.len() / size_of::<T>())
     }
+    // The caller holds the immutable catalog until all transfers complete.
+    // Never send a writable file description to a client.
+    pub(super) fn publish(&self, dir: &Path) -> Result<fs::File> {
+        if let Some(pages) = &self.pages {
+            return readonly(&pages.file);
+        }
+        let mut file = tempfile::tempfile_in(dir)?;
+        file.write_all(bytemuck::cast_slice(&self.heap))?;
+        readonly(&file)
+    }
+    // SAFETY: only for a private, immutable table published by our own
+    // supervisor. Clients receive read-only descriptors and private mappings.
+    pub(super) unsafe fn shared(file: fs::File, used: usize) -> Result<Self> {
+        if used == 0 {
+            return Ok(Self::default());
+        }
+        let bytes = used
+            .checked_mul(size_of::<T>())
+            .context("Invalid table length")?;
+        ensure!(bytes as u64 <= file.metadata()?.len());
+        let map = unsafe { memmap2::MmapOptions::new().len(bytes).map_copy(&file)? };
+        Ok(Self {
+            heap: Vec::new(),
+            pages: Some(Pages { file, map, used }),
+        })
+    }
     pub(super) fn shrink_to_fit(&mut self) {
         self.heap.shrink_to_fit()
     }
@@ -181,4 +207,12 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path())?.count(), 0);
         Ok(())
     }
+}
+
+pub(super) fn readonly(file: &fs::File) -> Result<fs::File> {
+    use std::os::fd::AsRawFd;
+    Ok(fs::File::open(format!(
+        "/proc/self/fd/{}",
+        file.as_raw_fd()
+    ))?)
 }

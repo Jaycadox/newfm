@@ -2,6 +2,8 @@
 //! keystrokes, including matches below the first page. An extension of
 //! a query only needs to visit the intersection with the preceding hit set.
 use super::*;
+#[cfg(target_arch = "x86_64")]
+mod simd;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -154,6 +156,8 @@ impl Catalog {
         let fast = self.postings.get().filter(|_| first == 1);
         let by_first = fast.filter(|_| needle.len() == 1 && needle[0].is_ascii_lowercase());
         let nwords = (end - first).div_ceil(64);
+        #[cfg(target_arch = "x86_64")]
+        let vectorized = is_x86_feature_detected!("avx2");
         let collect = |start: usize, stop: usize| {
             let mut part = Part {
                 words: Vec::with_capacity(stop - start),
@@ -197,6 +201,17 @@ impl Catalog {
                     let raw = &names[row.start as usize
                         ..rows.get(id + 1).map_or(names.len(), |r| r.start as usize)];
                     let band = if row.mask != u32::MAX {
+                        #[cfg(target_arch = "x86_64")]
+                        if vectorized
+                            && raw.len() <= 64
+                            && let Some(tile) = names[row.start as usize..].first_chunk::<64>()
+                        {
+                            // SAFETY: runtime dispatch above, name width is in 1..=64.
+                            unsafe { simd::packed(tile, raw.len(), needle) }
+                        } else {
+                            score(raw, needle)
+                        }
+                        #[cfg(not(target_arch = "x86_64"))]
                         score(raw, needle)
                     } else {
                         // Preserve Unicode normalization and support undecodable

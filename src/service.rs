@@ -89,7 +89,7 @@ impl Manager {
 fn root() -> PathBuf {
     config().parent().unwrap().to_owned()
 }
-fn runtime() -> PathBuf {
+pub(crate) fn runtime() -> PathBuf {
     env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|d| d.is_absolute())

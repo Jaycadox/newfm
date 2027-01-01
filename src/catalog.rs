@@ -41,6 +41,7 @@ mod changes;
 mod column;
 mod journal;
 mod mounts;
+mod sharing;
 use column::Column;
 use mounts::Mounts;
 pub mod live;

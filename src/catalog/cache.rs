@@ -20,7 +20,7 @@ pub(super) const FOLDER: &str = "catalog";
 pub(super) fn directory() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache").join(FOLDER)
 }
-fn cache() -> PathBuf {
+pub(super) fn cache() -> PathBuf {
     directory().join("system-index.v3.zst")
 }
 pub(super) fn available() -> bool {
@@ -253,6 +253,12 @@ impl Catalog {
         )?;
         let file = fs::File::from(fd);
         let since = fresh_since(&file.metadata()?).context("Invalid search index")?;
+        if let Ok(c) = sharing::receive(&system_root(), since) {
+            if std::env::var_os("NEWFM_TIMING").is_some() {
+                eprintln!("NewFM attached shared index ({} entries)", c.rows.len() - 1);
+            }
+            return Ok((c, since));
+        }
         Ok((Self::read(file, &system_root())?, since))
     }
     pub(super) fn read(input: impl Read, root: &Path) -> Result<Self> {

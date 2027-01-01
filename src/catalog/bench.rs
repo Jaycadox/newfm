@@ -328,7 +328,7 @@ fn millions() -> Result<()> {
         now.elapsed(),
         packed.rewind().and_then(|_| packed.metadata())?.len()
     );
-    drop(c);
+    sharing::sample(c)?;
     let now = Instant::now();
     let restored = Catalog::read(packed, Path::new("/fixture"))?;
     eprintln!("load {:?}", now.elapsed());

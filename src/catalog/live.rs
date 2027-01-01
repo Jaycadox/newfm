@@ -383,6 +383,7 @@ pub(super) fn maintenance(
     cancel: UnixStream,
 ) -> Result<()> {
     let live = || life.strong_count() > 0;
+    let server = sharing::Server::start(index.clone(), since).ok();
     let mut listener = Listener::new(&index)?;
     let mut edits = listener.register(&index, Some(since), &live)?;
     let mut pending = edits.any() || journal::length() > 0;
@@ -401,6 +402,9 @@ pub(super) fn maintenance(
                 index = Arc::new(index.patch(&edits, &live)?);
                 journal::checkpoint(&index, started, seen)?;
                 since = started;
+                if let Some(server) = &server {
+                    let _ = server.update(index.clone(), since);
+                }
                 topology = true;
             }
             edits = Changes::default();
