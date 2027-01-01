@@ -4,6 +4,7 @@ use crate::monitor::{
 };
 mod controls;
 mod files;
+mod hold;
 mod inspector;
 mod lists;
 mod performance;
@@ -18,6 +19,7 @@ pub(super) struct Monitor {
     page: View,
     sample: Arc<Snapshot>,
     rows: Vec<monitor::Row>,
+    hover: hold::Hold,
     matches: usize,
     history: History,
     activity: performance::Activity,
@@ -57,6 +59,7 @@ impl Default for Monitor {
             page: View::Processes,
             sample: Default::default(),
             rows: vec![],
+            hover: Default::default(),
             matches: 0,
             history: Default::default(),
             activity: Default::default(),
@@ -98,8 +101,16 @@ impl Monitor {
         self.manual = true
     }
     fn filter(&mut self, q: &str, prefs: monitor::Categories) {
+        self.update_rows(q, prefs, None)
+    }
+    fn update_rows(
+        &mut self,
+        q: &str,
+        prefs: monitor::Categories,
+        previous: Option<(&Snapshot, usize)>,
+    ) {
         if self.page == View::Processes {
-            self.rows = monitor::arrange(
+            let rows = monitor::arrange(
                 &self.sample,
                 q,
                 self.group,
@@ -108,12 +119,23 @@ impl Monitor {
                 &self.branches,
                 prefs,
             );
-            self.matches = self
-                .rows
+            self.matches = rows
                 .iter()
                 .filter(|r| !r.grouped() || !self.branches.open(r, &self.sample))
                 .map(|r| r.count)
                 .sum();
+            self.rows = if let Some((last, end)) = previous {
+                self.hover.update(
+                    last,
+                    std::mem::take(&mut self.rows),
+                    &self.sample,
+                    rows,
+                    end,
+                )
+            } else {
+                self.hover.clear();
+                rows
+            };
             if self.group_cursor.is_some()
                 && self.cursor().is_none()
                 && let Some(Group::App(id)) = self.group_cursor.take()
@@ -253,7 +275,7 @@ impl Browser {
                         "CPU power is unavailable. Reconnect the meter to try again.".into();
                 }
                 v.history.push(&sample);
-                v.sample = sample;
+                let previous = std::mem::replace(&mut v.sample, sample);
                 v.fresh = false;
                 if let Some((pid, start)) = v.wanted.take() {
                     v.selected = v
@@ -270,7 +292,9 @@ impl Browser {
                     if v.sample.processes.get(&id.pid).is_none_or(|p| p.id != id) {
                         v.selected = None;
                         v.detail = None;
-                        v.message = format!("Process {} ended", id.pid)
+                        if !v.hover.inside {
+                            v.message = format!("Process {} ended", id.pid)
+                        }
                     } else if detail.as_ref().is_some_and(|d| d.id == id) {
                         v.detail = detail
                     }
@@ -293,7 +317,13 @@ impl Browser {
                     cx.notify();
                     return;
                 }
-                v.filter(&page.text, s.settings.task_groups());
+                let held = (v.hover.inside && !v.fresh && !manual).then(|| {
+                    let h = page.scroll.0.borrow().base_handle.clone();
+                    let end = (f32::from(h.bounds().size.height - h.offset().y) / units(26.)).ceil()
+                        as usize;
+                    (previous.as_ref(), end.saturating_add(1))
+                });
+                v.update_rows(&page.text, s.settings.task_groups(), held);
                 if let Some(i) = v.cursor() {
                     page.selected = i;
                     if manual {
@@ -329,6 +359,7 @@ impl Browser {
         v.specs = false;
         v.facts.set_offset(Default::default());
         v.page = page;
+        v.hover = Default::default();
         v.drill = None;
         v.files = None;
         v.activity = Default::default();
@@ -487,6 +518,17 @@ impl Browser {
                     _ => curr,
                 }
                 .min(len - 1);
+                let i = if v.rows[i].pid == 0 {
+                    let candidate = if matches!(key, "up" | "pageup" | "left") {
+                        (0..i).rev().find(|&n| v.rows[n].pid != 0)
+                    } else {
+                        (i + 1..len).find(|&n| v.rows[n].pid != 0)
+                    };
+                    let Some(i) = candidate else { return true };
+                    i
+                } else {
+                    i
+                };
                 self.point_process(i, toggle, cx);
                 self.scroll_tool_to(Tasks, i);
             }
