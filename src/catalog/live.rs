@@ -166,9 +166,14 @@ impl Listener {
         ensure!(!self.paths.is_empty(), "No available inotify watches");
         Ok(edits)
     }
-    fn detach(&mut self, relative: &Path) {
+    fn detach(&mut self, gone: &HashSet<Arc<Path>>) {
+        if gone.is_empty() {
+            return;
+        }
+        // Removing a tree can invalidate thousands of watches at once. Walk
+        // the watch list once, rather than once per invalidation.
         self.paths.retain(|&id, p| {
-            if p.starts_with(relative) {
+            if p.ancestors().any(|ancestor| gone.contains(ancestor)) {
                 let _ = inotify::remove_watch(&self.fd, id);
                 self.known.remove(p);
                 false
@@ -207,12 +212,13 @@ impl Listener {
         let mut buf = [MaybeUninit::uninit(); 16384];
         let mut received = 0;
         let mut until = None;
+        let mut deadline = None;
         while self.ready(
             cancel,
             until.map(|t: Instant| t.saturating_duration_since(Instant::now())),
         )? {
             let mut events = inotify::Reader::new(&self.fd, &mut buf);
-            let mut gone = vec![];
+            let mut gone = HashSet::new();
             loop {
                 let event = match events.next() {
                     Err(Errno::AGAIN) => break,
@@ -230,7 +236,7 @@ impl Listener {
                 };
                 if flags.intersects(R::MOVE_SELF | R::DELETE_SELF | R::IGNORED | R::UNMOUNT) {
                     ensure!(!parent.as_os_str().is_empty(), "Root moved or unmounted");
-                    gone.push(parent.clone());
+                    gone.insert(parent.clone());
                     topology = true;
                 } else if let Some(name) = event.file_name() {
                     let relative = parent.join(OsStr::from_bytes(name.to_bytes()));
@@ -242,11 +248,14 @@ impl Listener {
                 received += 1;
                 ensure!(received <= 8192, "Too many simultaneous changes");
             }
-            for p in gone {
-                self.detach(&p)
-            }
-            let end = *until.get_or_insert_with(|| Instant::now() + Duration::from_millis(350));
-            if Instant::now() >= end {
+            self.detach(&gone);
+            // Group editor save/rename sequences into one patch. A sustained
+            // download or build has a hard cap on the number of redraws.
+            let now = Instant::now();
+            let end = *deadline.get_or_insert_with(|| now + Duration::from_millis(350));
+            let quiet = if received > 32 { 180 } else { 70 };
+            until = Some(end.min(now + Duration::from_millis(quiet)));
+            if now >= end {
                 break;
             }
         }
@@ -267,7 +276,9 @@ fn watch(
     let mut topology = edits.any();
     let mut last_rescan: Option<Instant> = None;
     loop {
+        let mut follow_up = Changes::default();
         if edits.any() {
+            let started = SystemTime::now();
             ensure!(live(), "Stopped");
             ensure!(crate::prefetch::local_volume(&index.root), "Drive changed");
             let root = Catalog::open_root(&index.root)?;
@@ -289,7 +300,7 @@ fn watch(
                 Err(e) => return Err(e),
             };
             if topology {
-                listener.register(&index, None, &live)?;
+                follow_up = listener.register(&index, Some(started), &live)?;
             }
         }
         if !live()
@@ -303,6 +314,10 @@ fn watch(
         {
             return Ok(());
         }
-        (edits, topology) = listener.batch(&cancel)?;
+        (edits, topology) = if follow_up.any() {
+            (follow_up, true)
+        } else {
+            listener.batch(&cancel)?
+        };
     }
 }

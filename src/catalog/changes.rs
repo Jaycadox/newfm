@@ -30,20 +30,66 @@ impl Changes {
 pub(super) struct Reuse<'a> {
     before: &'a Catalog,
     edits: &'a Changes,
-    entries: HashMap<&'a OsStr, usize>,
+    cursor: usize,
+    end: usize,
+    // Usually empty. Only entries crossed by a reorder need a lookup.
+    displaced: HashMap<&'a OsStr, usize>,
 }
 impl<'a> Reuse<'a> {
     pub fn new(before: &'a Catalog, parent: usize, edits: &'a Changes) -> Self {
-        let mut entries = HashMap::new();
-        let mut i = parent + 1;
-        while i < before.rows[parent].end as usize {
-            entries.insert(before.name(i), i);
-            i = before.after(i);
-        }
         Self {
             before,
             edits,
-            entries,
+            cursor: parent + 1,
+            end: before.rows[parent].end as usize,
+            displaced: HashMap::new(),
+        }
+    }
+    #[inline]
+    fn take(&mut self, name: &OsStr, replacing: bool) -> Option<usize> {
+        let i = self.cursor;
+        if i < self.end && self.before.name(i) == name {
+            self.cursor = self.before.after(i);
+            return Some(i);
+        }
+        self.out_of_order(name, replacing)
+    }
+    #[cold]
+    fn out_of_order(&mut self, name: &OsStr, replacing: bool) -> Option<usize> {
+        if let Some(id) = self.displaced.remove(name) {
+            return Some(id);
+        }
+        if self.cursor >= self.end || replacing {
+            // An insertion has no previous row. If it was an out-of-order
+            // replacement its old record remains unconsumed, so lost_links
+            // will still force re-accounting for any removed hard links.
+            return None;
+        }
+        // Keep a small window for a deletion, rename, or adjacent reordering.
+        // If an entire directory was reshuffled this falls back to a single
+        // linear indexing pass over just its remaining siblings.
+        let mut next = self.before.after(self.cursor);
+        for _ in 0..12 {
+            if next >= self.end || self.before.name(next) == name {
+                break;
+            }
+            next = self.before.after(next);
+        }
+        let stop = if next < self.end && self.before.name(next) == name {
+            next
+        } else {
+            self.end
+        };
+        while self.cursor < stop {
+            let i = self.cursor;
+            self.displaced.insert(self.before.name(i), i);
+            self.cursor = self.before.after(i)
+        }
+        if stop < self.end {
+            self.cursor = self.before.after(stop);
+            Some(stop)
+        } else {
+            self.displaced.remove(name)
         }
     }
     pub fn visit(
@@ -53,13 +99,23 @@ impl<'a> Reuse<'a> {
         scan: &mut Scan<'_>,
         parent: usize,
     ) -> Result<Visit<'a>> {
-        let Some(id) = self.entries.remove(name) else {
+        let change = match self.edits.children.len() {
+            0 => None,
+            1 => self
+                .edits
+                .children
+                .iter()
+                .next()
+                .and_then(|(k, v)| (k == name).then_some(v)),
+            _ => self.edits.children.get(name),
+        };
+        let replace = change.is_some_and(|c| c.replace);
+        let Some(id) = self.take(name, replace) else {
             return Ok(Visit::Read(None));
         };
         let row = &self.before.rows[id];
-        let change = self.edits.children.get(name);
-        let replaced = change.is_some_and(|c| c.replace)
-            || row.dir() && !matches!(kind, FileType::Directory | FileType::Unknown);
+        let replaced =
+            replace || kind != FileType::Unknown && row.dir() != (kind == FileType::Directory);
         if replaced || self.edits.listing && !row.dir() {
             if row.linked() {
                 scan.link_change = true
@@ -73,7 +129,16 @@ impl<'a> Reuse<'a> {
         Ok(Visit::Copied(at))
     }
     pub fn lost_links(&self) -> bool {
-        self.entries.values().any(|&i| self.before.rows[i].linked())
+        let mut i = self.cursor;
+        while i < self.end {
+            if self.before.rows[i].linked() {
+                return true;
+            }
+            i = self.before.after(i)
+        }
+        self.displaced
+            .values()
+            .any(|&i| self.before.rows[i].linked())
     }
 }
 pub(super) enum Visit<'a> {
@@ -184,6 +249,30 @@ mod tests {
     use std::os::unix::fs::symlink;
     fn scan(root: &Path) -> Result<Catalog> {
         Catalog::scan(root, &AtomicUsize::default(), || true)
+    }
+    #[test]
+    fn matching_streams_stable_siblings_and_keeps_unmatched_links() {
+        let mut before = Catalog::default();
+        before.push(0, b"", 0, 0, true);
+        for i in 0..100 {
+            before.push(0, format!("item-{i}").as_bytes(), 1, 0, false);
+        }
+        before.rows[0].end = 101;
+        before.rows[61].parent |= LINKED;
+        let changes = Changes::default();
+        let mut reader = Reuse::new(&before, 0, &changes);
+        for i in 1..60 {
+            assert_eq!(reader.take(before.name(i), false), Some(i))
+        }
+        assert_eq!(reader.take(OsStr::new("new"), true), None);
+        assert_eq!(reader.displaced.capacity(), 0);
+        assert_eq!(reader.take(before.name(62), false), Some(62));
+        assert_eq!(reader.displaced.len(), 2);
+        assert!(reader.lost_links());
+        assert_eq!(reader.take(before.name(92), false), Some(92));
+        assert_eq!(reader.take(before.name(61), false), Some(61));
+        assert_eq!(reader.take(before.name(61), false), None);
+        assert!(!reader.lost_links());
     }
     #[test]
     fn refresh_rebases_insertions_removals_and_preserves_other_branches() -> Result<()> {

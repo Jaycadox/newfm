@@ -132,3 +132,62 @@ fn catalog_cost() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "release timing sample"]
+fn live_merge_cost() -> Result<()> {
+    // Exercise the merge hot path without filesystem cache or disk variability.
+    let mut before = Catalog::default();
+    before.push(0, b"", 0, 0, true);
+    for i in 0..300_000 {
+        before.push(0, format!("file-{i:07}.rs").as_bytes(), 20, 4096, false);
+    }
+    before.rows[0].end = before.rows.len() as u32;
+    let mut changes = changes::Changes::default();
+    changes.mark(Path::new("new"), false);
+    for mode in ["ordered", "adjacent swaps", "shuffled"] {
+        let mut times = vec![];
+        for _ in 0..7 {
+            let mut scan = Scan {
+                data: Catalog {
+                    rows: Vec::with_capacity(before.rows.len()),
+                    names: Vec::with_capacity(before.names.len()),
+                    ..Default::default()
+                },
+                hardlinks: HashSet::new(),
+                link_change: false,
+                progress: &AtomicUsize::default(),
+                live: &|| true,
+            };
+            scan.data.push(0, b"", 0, 0, true);
+            let start = Instant::now();
+            let mut reuse = Reuse::new(&before, 0, &changes);
+            for pos in 0..300_000 {
+                if pos == 120 {
+                    assert!(matches!(
+                        reuse.visit(OsStr::new("new"), FileType::RegularFile, &mut scan, 0)?,
+                        Visit::Read(None)
+                    ));
+                }
+                let i = match mode {
+                    "ordered" => pos,
+                    "adjacent swaps" => pos ^ 1,
+                    _ => (pos * 155921) % 300_000,
+                };
+                let name = before.name(i + 1);
+                if !matches!(
+                    reuse.visit(name, FileType::RegularFile, &mut scan, 0)?,
+                    Visit::Copied(_)
+                ) {
+                    panic!("missing id {i}")
+                }
+            }
+            assert!(!reuse.lost_links());
+            assert_eq!(scan.data.rows.len(), before.rows.len());
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!("{mode} · 300k siblings, median {:.2?}", times[3]);
+    }
+    Ok(())
+}
