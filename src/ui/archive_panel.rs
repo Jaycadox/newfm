@@ -254,23 +254,42 @@ impl Browser {
         self.menu_scroll = UniformListScrollHandle::new();
         let token = (panel.name.entity_id(), panel.generation);
         let smart = panel.smart();
+        let table = self.tools.browse_index();
         let job = cx.background_executor().spawn(async move {
             let mut proposed: std::collections::BTreeMap<_, _> = index
                 .map(|i| i.roots(smart))
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
-            let mut existing = vec![];
-            for entry in fs::read_dir(&dest)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let dir = entry.file_type()?.is_dir();
-                existing.push(Row {
-                    collision: proposed.remove(&name).is_some(),
-                    name,
-                    dir,
-                    new: false,
-                });
+            let mut existing = if let Some(rows) = table.and_then(|t| {
+                t.listing(
+                    &dest,
+                    usize::MAX,
+                    || true,
+                    |name, dir, _, _, _, _| Row {
+                        name: name.to_string_lossy().into_owned(),
+                        dir,
+                        new: false,
+                        collision: false,
+                    },
+                )
+            }) {
+                rows
+            } else {
+                fs::read_dir(&dest)?
+                    .map(|entry| {
+                        let entry = entry?;
+                        Ok(Row {
+                            name: entry.file_name().to_string_lossy().into_owned(),
+                            dir: entry.file_type()?.is_dir(),
+                            new: false,
+                            collision: false,
+                        })
+                    })
+                    .collect::<std::io::Result<Vec<_>>>()?
+            };
+            for entry in &mut existing {
+                entry.collision = proposed.remove(&entry.name).is_some()
             }
             existing.sort_unstable_by(|a, b| {
                 b.collision
@@ -305,7 +324,8 @@ impl Browser {
                 match result {
                     Ok(rows) => {
                         if rows.iter().any(|r| r.collision) {
-                            panel.error = "Name conflict · choose a different destination".into();
+                            panel.error =
+                                "A name is already in use. Choose a different destination.".into();
                         }
                         panel.rows = Arc::new(rows);
                     }
@@ -843,6 +863,7 @@ impl Browser {
         let fmt = a.format;
         a.estimating = true;
         a.plan_error.clear();
+        let table = self.tools.browse_index();
         cx.spawn(async move |view, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(145))
@@ -853,7 +874,7 @@ impl Browser {
             let p = token.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { archives::estimate(&paths, fmt, opts, &p) })
+                .spawn(async move { archives::estimate(&paths, fmt, opts, &p, table.as_deref()) })
                 .await;
             let _ = view.update(cx, |s, cx| {
                 if let Some(a) = s

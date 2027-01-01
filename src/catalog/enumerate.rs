@@ -11,7 +11,7 @@ struct Work {
     dir: usize,
     start: usize,
     length: usize,
-    result: Option<(u64, u64, Option<(u64, u64)>)>,
+    result: Option<(u64, u64, Option<(u64, u64)>, listing::Attr)>,
 }
 #[derive(Default)]
 struct Batch {
@@ -42,6 +42,7 @@ impl Batch {
                     meta.st_size.max(0) as u64,
                     (meta.st_blocks as u64).saturating_mul(512),
                     (meta.st_nlink > 1).then_some((meta.st_dev as u64, meta.st_ino as u64)),
+                    listing::Attr::from_stat(&meta, 0),
                 ));
             }
         }
@@ -103,7 +104,8 @@ impl Queue {
             .recv()?;
         for w in batch.work.drain(..) {
             let row = &mut data.rows[w.id];
-            if let Some((size, mut disk, identity)) = w.result {
+            if let Some((size, mut disk, identity, attr)) = w.result {
+                data.details.set(w.id, attr);
                 if let Some(identity) = identity {
                     if !links.insert(identity) {
                         disk = 0
@@ -196,6 +198,8 @@ impl Queue {
 }
 impl Catalog {
     fn remove_missing(&mut self) {
+        let old = std::mem::take(&mut self.details);
+        let mut previous = listing::Reader::default();
         let mut stack = Vec::<(usize, usize)>::new();
         let mut at = 0;
         let mut offset = 0;
@@ -222,6 +226,9 @@ impl Catalog {
             r.parent = (r.parent & FLAGS) | stack.last().map_or(0, |&(dir, _)| dir as u32);
             if r.dir() {
                 stack.push((at, r.end()));
+            }
+            if let Some(meta) = previous.get(&old, id) {
+                self.details.set(at, meta);
             }
             self.rows[at] = r;
             at += 1;

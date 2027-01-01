@@ -5,6 +5,8 @@ export HOME=$live_root/home XDG_CACHE_HOME=$live_root/cache XDG_CONFIG_HOME=$liv
 trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$live_root"' EXIT
 mkdir -p "$HOME/Projects/Documents" "$HOME/Videos" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
 echo '{"setup_dismissed":true,"system_index":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+mkdir -p "$HOME/Browse"
+echo 'small' >"$HOME/Browse/Before.txt"
 echo 'old' > "$HOME/Projects/Documents/Copper-Old.txt"
 live_start(){
     "$app" "$HOME" >>catalog-live.log 2>&1 &
@@ -53,4 +55,19 @@ grim catalog-reopened.png
 live_assert "Notices/SinceSnapshot.md"
 # Reopening and navigating the other view must reuse the same checkpoint.
 test "$(stat -c %i "$cache")" = "$checkpoint"
+# The ordinary file browser can reuse a warmed, persisted index without
+# first opening either tool. Subsequent filesystem changes still win.
+kill "$pid"; wait "$pid" || true
+NEWFM_TIMING=1 "$app" "$HOME" >catalog-browse.log 2>&1 &
+pid=$!
+sleep 1
+live_keys -M ctrl -k l -m ctrl -s 180 -M ctrl -k a -m ctrl -d 3 "$HOME/Browse" -s 120 -k Return
+grim catalog-browse.png
+grep -q 'indexed listing rows=1' catalog-browse.log
+live_keys -k Home
+live_assert "Browse/Before.txt"
+mv "$HOME/Browse/Before.txt" "$HOME/Browse/After.txt"
+sleep .45
+live_keys -k Home
+live_assert "Browse/After.txt"
 )

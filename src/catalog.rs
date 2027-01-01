@@ -41,6 +41,7 @@ mod changes;
 mod column;
 mod enumerate;
 mod journal;
+mod listing;
 pub mod manual;
 mod mounts;
 mod overlay;
@@ -121,6 +122,7 @@ pub struct Catalog {
     recents: query::Recents,
     postings: std::sync::OnceLock<query::Postings>,
     rows: Column<Record>,
+    details: listing::Details,
     overlay: Option<Overlay>,
     volumes: Vec<(manual::Target, std::ops::Range<usize>)>,
     names: Column<u8>,
@@ -211,7 +213,8 @@ impl Catalog {
     pub fn memory(&self) -> usize {
         self.overlay.as_ref().map_or(0, |o| {
             o.base.memory() + o.sources.iter().map(|c| c.memory()).sum::<usize>()
-        }) + self.names.capacity()
+        }) + self.details.memory()
+            + self.names.capacity()
             + self.rows.capacity() * std::mem::size_of::<Record>()
             + self.large.capacity() * std::mem::size_of::<(u64, u64)>()
     }
@@ -308,7 +311,7 @@ impl Catalog {
                 })?;
                 ensure!(
                     entry.dir == self.record(id as usize).dir(),
-                    "Item changed · {}",
+                    "{} changed",
                     entry.name
                 );
                 Ok(entry.path)
@@ -341,15 +344,17 @@ impl Catalog {
             hardlinks: HashSet::new(),
             link_change: false,
             queue: enumerate::Queue::new(workers),
+            previous: Default::default(),
             progress,
             live: &live,
         };
         scan.data.push(0, b"", 0, meta.st_blocks as u64 * 512, true);
-        scan.walk(&dir, 0, 0, None)?;
+        scan.walk(&dir, &meta, 0, 0, None)?;
         if let Some(queue) = scan.queue.take() {
             queue.finish(&mut scan.data, &mut scan.hardlinks)?;
         }
         ensure!(live(), "Scan stopped");
+        scan.data.details.finish();
         scan.data.rows.shrink_to_fit();
         scan.data.names.shrink_to_fit();
         scan.data.large.shrink_to_fit();
@@ -362,6 +367,7 @@ struct Scan<'a> {
     hardlinks: HashSet<(u64, u64)>,
     link_change: bool,
     queue: Option<enumerate::Queue>,
+    previous: listing::Reader,
     progress: &'a AtomicUsize,
     live: &'a dyn Fn() -> bool,
 }
@@ -369,6 +375,7 @@ impl Scan<'_> {
     fn walk(
         &mut self,
         fd: &rustix::fd::OwnedFd,
+        metadata: &rfs::Stat,
         parent: usize,
         depth: usize,
         mut reuse: Option<Reuse<'_>>,
@@ -379,6 +386,7 @@ impl Scan<'_> {
         let mut iter = rfs::RawDir::new(fd, &mut buf);
         let (mut total, mut allocated) = self.data.sizes(parent);
         let mut processed = 0usize;
+        let mut children = 0u32;
         while let Some(entry) = iter.next() {
             processed += 1;
             if processed & 255 == 1 {
@@ -386,6 +394,7 @@ impl Scan<'_> {
                 ensure!((self.live)(), "Scan stopped");
             }
             let Ok(entry) = entry else {
+                children = u32::MAX;
                 self.data.skipped += 1;
                 break;
             };
@@ -393,6 +402,7 @@ impl Scan<'_> {
             if matches!(name.to_bytes(), b"." | b"..") {
                 continue;
             }
+            children = children.saturating_add(1);
             #[cfg(feature = "ui-test")]
             if let Some(p) = std::env::var_os("NEWFM_TEST_MOUNT")
                 && Path::new(&p).file_name() == Some(OsStr::from_bytes(name.to_bytes()))
@@ -507,10 +517,13 @@ impl Scan<'_> {
             }
             if let Some(child) = child {
                 if depth < DEPTH && (self.live)() {
-                    self.walk(&child, id, depth + 1, nested)?
+                    self.walk(&child, &st, id, depth + 1, nested)?
                 } else {
                     self.data.skipped += 1;
                 }
+            } else {
+                let pos = self.data.local_row(id);
+                self.data.details.set(pos, listing::Attr::from_stat(&st, 0));
             }
             if self.queue.is_some() {
                 continue;
@@ -526,6 +539,9 @@ impl Scan<'_> {
             self.link_change = true;
         }
         let parent = self.data.local_row(parent);
+        self.data
+            .details
+            .set(parent, listing::Attr::from_stat(metadata, children));
         self.data.rows[parent].extent = self.data.len() as u32;
         self.data.rows[parent].store_size(total, allocated, &mut self.data.large);
         Ok(())

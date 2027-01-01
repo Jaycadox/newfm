@@ -129,9 +129,25 @@ impl Browser {
             description: None,
         });
         let window = w.window_handle();
-        let task = cx
-            .background_executor()
-            .spawn(async move { properties::load(paths) });
+        let index = self.tools.browse_index();
+        let task = cx.background_executor().spawn(async move {
+            let mut info = properties::load(paths)?;
+            if info.targets.len() == 1
+                && info.folders == 1
+                && let Some(table) = index
+                && let Some(id) = table.locate(&info.targets[0].path)
+                && table.record(id).dir()
+            {
+                info.details.push((
+                    "Indexed contents",
+                    format!("{} items", table.record(id).count(id)),
+                ));
+                info.details
+                    .push(("Total size", bytes(table.bytes(id, false))));
+                info.details.push(("On disk", bytes(table.bytes(id, true))));
+            }
+            Ok::<_, anyhow::Error>(info)
+        });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = window.update(cx, |_, w, cx| {

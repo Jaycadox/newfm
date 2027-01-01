@@ -258,6 +258,10 @@ impl Browser {
         } else {
             None
         };
+        let index = folder_options
+            .is_some()
+            .then(|| self.tools.browse_index())
+            .flatten();
         let weak = token.clone();
         let scheme = text::scheme(&self.settings.syntax_theme).0;
         let cached = file.as_ref().is_some_and(|e| self.text.cached(e, scheme));
@@ -268,18 +272,25 @@ impl Browser {
             let mut folder = None;
             let mut text = None;
             if let Some(options) = folder_options {
-                let mut entries = vec![];
-                for item in fs::read_dir(&path).ok()? {
-                    if entries.len() >= 1024 || weak.strong_count() == 0 {
-                        return None;
+                let entries = if let Some(entries) =
+                    index.and_then(|table| table.entries(&path, 1024, || weak.strong_count() > 0))
+                {
+                    entries
+                } else {
+                    let mut entries = vec![];
+                    for item in fs::read_dir(&path).ok()? {
+                        if entries.len() >= 1024 || weak.strong_count() == 0 {
+                            return None;
+                        }
+                        let item = item.ok()?;
+                        // Never follow a directory's links or cross a nested mount while guessing.
+                        if item.file_type().ok()?.is_symlink() {
+                            return None;
+                        }
+                        entries.push(Entry::read(item.path()));
                     }
-                    let item = item.ok()?;
-                    // Never follow a directory's links or cross a nested mount while guessing.
-                    if item.file_type().ok()?.is_symlink() {
-                        return None;
-                    }
-                    entries.push(Entry::read(item.path()));
-                }
+                    entries
+                };
                 let (hidden, sort, reverse, filter, pins) = &options;
                 let mut ids =
                     project_view(pins.archives, &entries, *hidden, filter, *sort, *reverse);

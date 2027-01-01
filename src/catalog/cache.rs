@@ -173,6 +173,7 @@ impl Catalog {
         fs::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         self.write(file.as_file_mut())?;
+        self.details.append(file.as_file_mut(), self.rows.len())?;
         // Watchers need to reconcile changes *during* a long scan, so the
         // file timestamp represents when enumeration began, not publication.
         file.as_file().set_modified(started)?;
@@ -249,13 +250,22 @@ impl Catalog {
         )?;
         let file = fs::File::from(fd);
         let since = fresh_since(&file.metadata()?).context("Invalid search index")?;
-        if let Ok(c) = sharing::receive(&system_root(), since) {
+        let extra = listing::Details::load(&file).ok();
+        let mut c = if let Ok(c) = sharing::receive(&system_root(), since) {
             if std::env::var_os("NEWFM_TIMING").is_some() {
                 eprintln!("NewFM attached shared index ({} entries)", c.rows.len() - 1);
             }
-            return Ok((c, since));
+            c
+        } else {
+            let main = extra.as_ref().map_or(u64::MAX, |(_, size, _)| *size);
+            Self::read(file.take(main), &system_root())?
+        };
+        if let Some((details, _, count)) = extra
+            && c.rows.len() == count
+        {
+            c.details = details;
         }
-        Ok((Self::read(file, &system_root())?, since))
+        Ok((c, since))
     }
     pub(super) fn read(input: impl Read, root: &Path) -> Result<Self> {
         let mut stream = zstd::stream::Decoder::new(input)?;
@@ -358,6 +368,7 @@ impl Catalog {
             overlay: None,
             volumes: vec![],
             postings: Default::default(),
+            details: Default::default(),
             skipped,
         })
     }

@@ -268,6 +268,7 @@ impl Catalog {
             hardlinks: HashSet::new(),
             link_change: false,
             queue: None,
+            previous: Default::default(),
             progress: &progress,
             live,
         };
@@ -281,7 +282,7 @@ impl Catalog {
             (metadata.st_blocks as u64).saturating_mul(512),
             true,
         );
-        scan.walk(&dir, 0, 0, Some(Reuse::new(self, 0, edits)))?;
+        scan.walk(&dir, &metadata, 0, 0, Some(Reuse::new(self, 0, edits)))?;
         ensure!(live(), "Stopped");
         // A hard-link charge can move to an unrelated directory on deletion.
         // Never publish a partially re-accounted total.
@@ -289,6 +290,7 @@ impl Catalog {
             !scan.link_change && scan.hardlinks.is_empty(),
             "Hard links changed"
         );
+        scan.data.details.finish();
         scan.data.rows.shrink_to_fit();
         scan.data.names.shrink_to_fit();
         scan.data.large.shrink_to_fit();
@@ -329,6 +331,9 @@ impl Scan<'_> {
             if r.parent & INDIRECT != 0 {
                 next.size = self.data.large.len() as u32;
                 self.data.large.push(old.large[r.size as usize]);
+            }
+            if let Some(meta) = self.previous.get(&old.details, id + i) {
+                self.data.details.set(at + i, meta);
             }
             self.data.rows.push(next);
         }

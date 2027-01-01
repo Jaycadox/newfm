@@ -459,6 +459,7 @@ fn gather(
     items: &mut Vec<(PathBuf, Member)>,
     p: &Progress,
     opts: Options,
+    estimate: Option<&crate::catalog::Catalog>,
 ) -> Result<()> {
     p.check()?;
     let meta = src.symlink_metadata()?;
@@ -482,10 +483,55 @@ fn gather(
         },
     ));
     if meta.is_dir() {
+        if let Some(index) = estimate
+            && let Some(rows) = index.listing(
+                src,
+                300_000,
+                || p.check().is_ok(),
+                |name, dir, mode, size, mtime, _| (name.to_owned(), dir, mode, size, mtime),
+            )
+        {
+            for (name, dir, mode, size, mtime) in rows {
+                if !opts.include(&name) {
+                    continue;
+                }
+                p.check()?;
+                let path = rel.join(&name);
+                if dir {
+                    gather(&src.join(name), &path, items, p, opts, estimate)?;
+                } else {
+                    ensure!(items.len() < 300_000, "Too many files");
+                    let path = safe_path(path.to_str().context("Filename must be UTF-8")?)?;
+                    let mtime = mtime
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0, |v| v.as_secs() as i64);
+                    items.push((
+                        src.join(name),
+                        Member {
+                            path,
+                            dir,
+                            mode: mode & 0o777,
+                            special: false,
+                            encrypted: false,
+                            mtime,
+                            size,
+                        },
+                    ));
+                }
+            }
+            return Ok(());
+        }
         for item in fs::read_dir(src)? {
             let item = item?;
             if opts.include(&item.file_name()) {
-                gather(&item.path(), &rel.join(item.file_name()), items, p, opts)?
+                gather(
+                    &item.path(),
+                    &rel.join(item.file_name()),
+                    items,
+                    p,
+                    opts,
+                    estimate,
+                )?
             }
         }
     }
@@ -564,7 +610,7 @@ pub fn create(
                 label(src)
             );
         }
-        gather(src, &prefix.join(name), &mut items, p, opts)?;
+        gather(src, &prefix.join(name), &mut items, p, opts, None)?;
     }
     ensure!(!items.is_empty(), "Select files first");
     for (_, m) in &items {
@@ -772,7 +818,7 @@ mod option_tests {
                 ..Default::default()
             };
             let dest = d.path().join(format!("example.{}", fmt.suffix()));
-            let plan = estimate(&paths, fmt, opts, &Progress::default())
+            let plan = estimate(&paths, fmt, opts, &Progress::default(), None)
                 .with_context(|| format!("Estimate {fmt:?}"))?;
             assert_eq!((plan.files, plan.folders, plan.input), (1, 1, 5120));
             let pass = if matches!(fmt, Format::Seven | Format::Zip) {
@@ -830,7 +876,7 @@ mod option_tests {
         let paths = [src];
         for fmt in FORMATS {
             let out = temp.path().join(format!("test.{}", fmt.suffix()));
-            let plan = estimate(&paths, fmt, Options::default(), &Progress::default())?;
+            let plan = estimate(&paths, fmt, Options::default(), &Progress::default(), None)?;
             pack(&paths, &out, fmt, "", None, &Progress::default())?;
             assert_eq!(plan.output, out.metadata()?.len(), "{fmt:?}");
         }

@@ -10,18 +10,19 @@ struct Flight<T> {
     result: Receiver<T>,
     wake: Option<async_channel::Sender<()>>,
 }
-pub(super) struct Slot<T>(Option<Flight<T>>);
+pub(super) struct Slot<T>(Option<Flight<T>>, Option<T>);
 impl<T> Default for Slot<T> {
     fn default() -> Self {
-        Self(None)
+        Self(None, None)
     }
 }
 impl<T: Send + 'static> Slot<T> {
     pub fn start(&mut self, delay: u64, cx: &App, f: impl FnOnce() -> Option<T> + Send + 'static) {
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|f| !f.result.is_closed() || !f.result.is_empty())
+        if self.1.is_some()
+            || self
+                .0
+                .as_ref()
+                .is_some_and(|f| !f.result.is_closed() || !f.result.is_empty())
         {
             return;
         }
@@ -61,9 +62,23 @@ impl<T: Send + 'static> Slot<T> {
             .detach()
     }
     pub fn take(&mut self) -> Option<T> {
-        self.0.take()?.result.try_recv().ok()
+        self.1
+            .take()
+            .or_else(|| self.0.take()?.result.try_recv().ok())
+    }
+    pub fn ready(&mut self) -> Option<&T> {
+        if self.1.is_none() {
+            self.1 = Some(self.0.as_ref()?.result.try_recv().ok()?);
+            self.0 = None;
+        }
+        self.1.as_ref()
     }
     pub fn join(&mut self) -> Option<Receiver<T>> {
+        if let Some(value) = self.1.take() {
+            let (tx, rx) = bounded(1);
+            let _ = tx.try_send(value);
+            return Some(rx);
+        }
         let f = self.0.take()?;
         // A click before the timer fires promotes the existing job.
         if let Some(wake) = f.wake {
@@ -72,15 +87,12 @@ impl<T: Send + 'static> Slot<T> {
         Some(f.result)
     }
     pub fn put(&mut self, value: T) {
-        let (tx, rx) = bounded(1);
-        let _ = tx.try_send(value);
-        self.0 = Some(Flight {
-            result: rx,
-            wake: None,
-        });
+        self.0 = None;
+        self.1 = Some(value);
     }
     pub fn cancel(&mut self) {
         self.0 = None;
+        self.1 = None;
     }
 }
 

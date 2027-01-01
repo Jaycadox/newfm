@@ -183,6 +183,7 @@ fn live_merge_cost() -> Result<()> {
                 hardlinks: HashSet::new(),
                 link_change: false,
                 queue: None,
+                previous: Default::default(),
                 progress: &AtomicUsize::default(),
                 live: &|| true,
             };

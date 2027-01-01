@@ -74,7 +74,7 @@ fn read(base: &Path, path: &Path, live: impl Fn() -> bool) -> Result<(Snapshot, 
     for part in path.strip_prefix(base)?.components() {
         p.push(part);
         match p.symlink_metadata() {
-            Ok(m) if m.is_symlink() => anyhow::bail!("Linked folder · open it first"),
+            Ok(m) if m.is_symlink() => anyhow::bail!("Open the linked folder first"),
             Ok(m) if !m.is_dir() => anyhow::bail!("{} is a file", label(&p)),
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -278,12 +278,23 @@ impl Browser {
             self.settings.sort,
             self.settings.reverse,
         );
+        let index = existing
+            .is_none()
+            .then(|| self.tools.browse_index())
+            .flatten();
         let job = cx.background_executor().spawn(async move {
             let (data, missing, visible) = match existing {
                 Some((data, visible)) => (data, None, visible),
                 None => {
-                    let (data, missing) = read(&base, &path, || token.strong_count() > 0)?;
-                    (data, missing, None)
+                    let active = || token.strong_count() > 0;
+                    if let Some(rows) =
+                        index.and_then(|table| table.entries(&path, 150_000, active))
+                    {
+                        (Arc::new(rows), None, None)
+                    } else {
+                        let (data, missing) = read(&base, &path, active)?;
+                        (data, missing, None)
+                    }
                 }
             };
             let ids = visible.unwrap_or_else(|| {

@@ -65,7 +65,13 @@ pub struct Estimate {
     pub sampled: u64,
     pub names: Vec<String>,
 }
-pub fn estimate(paths: &[PathBuf], fmt: Format, o: Options, p: &Progress) -> Result<Estimate> {
+pub fn estimate(
+    paths: &[PathBuf],
+    fmt: Format,
+    o: Options,
+    p: &Progress,
+    index: Option<&crate::catalog::Catalog>,
+) -> Result<Estimate> {
     let mut items = vec![];
     for src in paths {
         gather(
@@ -74,6 +80,7 @@ pub fn estimate(paths: &[PathBuf], fmt: Format, o: Options, p: &Progress) -> Res
             &mut items,
             p,
             o,
+            index,
         )?;
     }
     let folders = items.iter().filter(|(_, m)| m.dir).count();
@@ -123,12 +130,20 @@ pub fn estimate(paths: &[PathBuf], fmt: Format, o: Options, p: &Progress) -> Res
                 continue;
             }
             sample.clear();
-            File::options()
+            // A cached size is only an estimate. Reject stale or special
+            // inputs before sampling, even if a name was replaced by a FIFO.
+            let src = File::options()
                 .read(true)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-                .open(path)?
-                .take(65536)
-                .read_to_end(&mut sample)?;
+                .custom_flags(
+                    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+                )
+                .open(path)?;
+            let meta = src.metadata()?;
+            if index.is_some() && (!meta.is_file() || meta.len() != m.size) {
+                return estimate(paths, fmt, o, p, None);
+            }
+            ensure!(meta.is_file(), "Expected a regular file");
+            src.take(65536).read_to_end(&mut sample)?;
             sampled += sample.len() as u64;
             let mut part = m.clone();
             part.size = sample.len() as u64;

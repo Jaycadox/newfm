@@ -930,6 +930,13 @@ impl Browser {
         let current = t.data.clone();
         let fresh = current.is_empty() && rescan;
         let options_filter = filter.clone();
+        let index = (fresh
+            && !private
+            && archive.is_none()
+            && initial.is_none()
+            && path != recycle::place())
+        .then(|| self.tools.browse_index())
+        .flatten();
         let (first, rx) = async_channel::bounded(1);
         let finish = move |s: &mut Browser,
                            result: anyhow::Result<(Snapshot, Arc<Vec<usize>>)>,
@@ -1058,7 +1065,7 @@ impl Browser {
                 if let Ok(entries) = job.preview.recv().await
                     && job.result.is_empty()
                 {
-                    let _ = first.try_send((entries.clone(), project_visible(&entries)));
+                    let _ = first.try_send((entries.clone(), project_visible(&entries), false));
                 }
                 let (data, mut ids) = job.result.recv().await??;
                 if !filter.is_empty() {
@@ -1072,13 +1079,30 @@ impl Browser {
             } else if authorize {
                 admin::scan(&path, || token.strong_count() > 0)?
             } else if rescan {
+                if let Some(index) = index
+                    && let Some(entries) =
+                        index.entries(&path, 150_000, || token.strong_count() > 0)
+                {
+                    // A sorted, complete first frame, never an arbitrary prefix.
+                    // File writes needn't change the directory timestamp. Recheck
+                    // current metadata before this becomes a navigation cache hit.
+                    let data = Arc::new(entries);
+                    let ids = project_visible(&data);
+                    let _ = first.try_send((data.clone(), ids.clone(), true));
+                    if index.validate_listing(&path, &data, || token.strong_count() > 0) {
+                        return Ok((data, ids));
+                    }
+                }
                 scan(
                     &path,
                     || token.strong_count() > 0,
                     |entries| {
                         if fresh {
-                            let _ = first
-                                .try_send((Arc::new(entries.to_vec()), project_visible(entries)));
+                            let _ = first.try_send((
+                                Arc::new(entries.to_vec()),
+                                project_visible(entries),
+                                false,
+                            ));
                         }
                     },
                 )?
@@ -1091,10 +1115,12 @@ impl Browser {
         });
         // Race the preview against completion, without holding back the final sort.
         cx.spawn(async move |this, cx| {
-            if let Ok((data, ids)) = rx.recv().await {
-                cx.background_executor()
-                    .timer(Duration::from_millis(75))
-                    .await;
+            if let Ok((data, ids, indexed)) = rx.recv().await {
+                if !indexed {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(75))
+                        .await;
+                }
                 let _ = this.update(cx, |s, cx| {
                     if let Some(t) = s
                         .panes

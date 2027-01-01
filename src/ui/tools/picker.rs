@@ -18,8 +18,8 @@ pub(super) enum Pick {
 impl Pick {
     fn hint(self) -> &'static str {
         match self {
-            Self::Input(Windows) => "Choose a Windows program · EXE or MSI",
-            Self::Input(Media) => "Choose a disk image · ISO, IMG, RAW or DD",
+            Self::Input(Windows) => "Choose an EXE or MSI file",
+            Self::Input(Media) => "Choose an ISO, IMG, RAW or DD file",
             Self::Input(Convert) => "Choose a file to convert",
             _ => "Search folders",
         }
@@ -90,13 +90,16 @@ fn list(path: &Path, purpose: Pick, live: impl Fn() -> bool) -> std::io::Result<
             allowed,
         });
     }
+    Ok(arrange(entries))
+}
+fn arrange(mut entries: Vec<Candidate>) -> Arc<[Candidate]> {
     // Disabled files remain visible, after navigable folders and valid inputs.
     entries.sort_unstable_by(|a, b| {
         (!a.allowed, !a.dir)
             .cmp(&(!b.allowed, !b.dir))
             .then_with(|| a.name.cmp(&b.name))
     });
-    Ok(entries.into())
+    entries.into()
 }
 fn filtered(all: &[Candidate], query: &str, live: impl Fn() -> bool) -> Vec<usize> {
     if query.is_empty() {
@@ -299,8 +302,22 @@ impl Browser {
         });
         let token = Arc::downgrade(&p.listing);
         let purpose = p.purpose;
+        let index = self.tools.browse_index();
         let work = cx.background_executor().spawn(async move {
-            let result = list(&dir, purpose, || token.strong_count() > 0);
+            let active = || token.strong_count() > 0;
+            let result = if let Some(entries) = index.and_then(|table| {
+                table.listing(&dir, usize::MAX, active, |name, dir, _, _, _, _| {
+                    Candidate {
+                        name: name.to_owned(),
+                        dir,
+                        allowed: dir || purpose.accepts(Path::new(name)),
+                    }
+                })
+            }) {
+                Ok(arrange(entries))
+            } else {
+                list(&dir, purpose, active)
+            };
             (result, token)
         });
         cx.spawn(async move |view, cx| {

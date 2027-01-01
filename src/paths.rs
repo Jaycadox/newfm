@@ -79,6 +79,10 @@ impl Browser {
         let tab = self.tab();
         let snapshot =
             (tab.path == folder && !tab.scanning && tab.error.is_none()).then(|| tab.data.clone());
+        let index = snapshot
+            .is_none()
+            .then(|| self.tools.browse_index())
+            .flatten();
         let folder = Arc::new(folder);
         self.suggestions = Suggestions {
             folder: Some(folder.clone()),
@@ -95,6 +99,17 @@ impl Browser {
                         .filter(|e| e.dir)
                         .map(|e| (e.lower.clone(), e.path.clone())),
                 );
+            } else if let Some(dirs) = index.and_then(|table| {
+                table.listing(
+                    folder.as_path(),
+                    usize::MAX,
+                    || Arc::strong_count(&folder) > 1,
+                    |name, dir, _, _, _, _| {
+                        dir.then(|| (name.to_string_lossy().to_lowercase(), folder.join(name)))
+                    },
+                )
+            }) {
+                rows.extend(dirs.into_iter().flatten());
             } else if let Ok(entries) = fs::read_dir(folder.as_path()) {
                 for e in entries.flatten() {
                     if Arc::strong_count(&folder) == 1 {

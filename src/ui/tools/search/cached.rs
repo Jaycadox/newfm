@@ -135,3 +135,27 @@ impl Report {
         true
     }
 }
+
+impl Tools {
+    // This accessor must never initiate a scan, promote a pending job or
+    // synchronously read the cache. One-time remote indexes stay in Search.
+    pub(crate) fn browse_index(&mut self) -> Option<Arc<Catalog>> {
+        let root = catalog::system_root();
+        for kind in [Search, Usage] {
+            if let Some(page) = self.pages.get(&kind) {
+                let r = &page.report;
+                if r.root == root
+                    && !r.warning
+                    && let Some(index) = r.next.as_ref().or(r.index.as_ref())
+                {
+                    return Some(index.system_tree());
+                }
+            }
+        }
+        self.warm
+            .index
+            .ready()
+            .map(Cached::index)
+            .filter(|index| index.root == root)
+    }
+}
