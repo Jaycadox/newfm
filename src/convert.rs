@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 mod av;
+pub mod batch;
 mod images;
 pub mod pdf;
 pub use av::{Codec, probe};

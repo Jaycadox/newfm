@@ -1,4 +1,5 @@
 use super::*;
+mod batch;
 mod pdf;
 mod sound;
 use pdf::Pages;
@@ -10,7 +11,8 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 #[derive(Default)]
 pub(super) struct Export {
-    paths: Vec<PathBuf>,
+    paths: Arc<[PathBuf]>,
+    batch: batch::Review,
     pages: Pages,
     page_count: Option<u32>,
     kind: Option<Source>,
@@ -26,11 +28,14 @@ pub(super) struct Export {
     metadata: String,
     tables: Vec<String>,
     note: String,
-    done: Vec<PathBuf>,
+    done: Option<PathBuf>,
     ticket: Arc<()>,
     pub(super) running: Option<Progress>,
-    current: usize,
     pub(super) visual: visual::Visual,
+}
+enum Completed {
+    Single(PathBuf, u64),
+    Batch(convert::batch::Plan),
 }
 fn target_for(paths: &[PathBuf], ext: &str) -> PathBuf {
     let Some(p) = paths.first() else {
@@ -54,7 +59,7 @@ impl Browser {
         self.open_tool(Convert, Side::Tab, single, w, cx);
         if paths.len() > 1
             && self.tools.export.running.is_none()
-            && self.tools.export.paths != paths
+            && self.tools.export.paths.as_ref() != paths
         {
             self.export_load(paths, w, cx);
         }
@@ -69,7 +74,7 @@ impl Browser {
             return;
         }
         let mut state = Export {
-            paths,
+            paths: paths.into(),
             ..Default::default()
         };
         state.kind = state
@@ -90,7 +95,7 @@ impl Browser {
                 let ticket = Arc::downgrade(&state.ticket);
                 let info = cx.background_executor().spawn(async move {
                     let mut n = 0u64;
-                    for path in &paths {
+                    for path in paths.iter() {
                         if ticket.strong_count() == 0 {
                             return None;
                         }
@@ -212,9 +217,13 @@ impl Browser {
             cx.drop_image(old, None)
         }
         self.tools.export = state;
-        for (i, f) in self.tools.pages[&Convert].fields.iter().enumerate().skip(2) {
+        self.export_plan(cx);
+        for (i, f) in self.tools.pages[&Convert].fields.iter().enumerate() {
             cx.subscribe(f, move |s, _, ev, cx| {
                 if matches!(ev, EditEvent::Change) {
+                    if i == 0 {
+                        s.export_plan(cx);
+                    }
                     if matches!(i, 2 | 7 | 8) && s.tools.export.kind == Some(Source::Pdf) {
                         s.export_frame(cx);
                     }
@@ -257,27 +266,16 @@ impl Browser {
         if state.kind == Some(Source::Pdf) {
             self.export_frame(cx)
         }
+        self.export_plan(cx);
         cx.notify()
     }
-    fn export_settings(&self, cx: &App) -> Result<(Vec<(PathBuf, PathBuf)>, Options)> {
+    fn export_settings(&self, cx: &App) -> Result<(PathBuf, Options)> {
         let state = &self.tools.export;
         let k = state.kind.context("Select a file")?;
         let fmt = &state.format;
         let text = |i| self.form_value(Convert, i, cx);
         let path = PathBuf::from(text(0));
         let batch = state.paths.len() > 1;
-        let files = state
-            .paths
-            .iter()
-            .map(|p| {
-                let dest = if batch {
-                    path.join(state.output(p).file_name().unwrap())
-                } else {
-                    path.clone()
-                };
-                (p.clone(), dest)
-            })
-            .collect::<Vec<_>>();
         ensure!(
             path.is_absolute() && (batch || path.file_name().is_some()),
             "Enter an absolute output path"
@@ -288,7 +286,7 @@ impl Browser {
                 "Use a .{fmt} extension for this format"
             );
             ensure!(
-                files[0].0 == PathBuf::from(&self.tools.pages[&Convert].text),
+                state.paths[0] == PathBuf::from(&self.tools.pages[&Convert].text),
                 "Press Enter to load the new input path"
             )
         }
@@ -312,7 +310,7 @@ impl Browser {
             opts.codec = state.video_codec();
             state.sound_options(&mut opts);
             if state.copy_streams() {
-                return Ok((files, opts));
+                return Ok((path, opts));
             }
             opts.start = convert::seconds(&text(4))?;
             if !text(5).trim().is_empty() {
@@ -341,13 +339,13 @@ impl Browser {
                 }
             }
         }
-        Ok((files, opts))
+        Ok((path, opts))
     }
     fn export_start(&mut self, cx: &mut Context<Self>) {
         if self.busy || self.tools.export.running.is_some() {
             return;
         }
-        let (files, opts) = match self.export_settings(cx) {
+        let (destination, opts) = match self.export_settings(cx) {
             Ok(v) => v,
             Err(e) => {
                 self.tools.export.note = format!("{e:#}");
@@ -357,55 +355,42 @@ impl Browser {
         };
         let s = &mut self.tools.export;
         s.note.clear();
-        s.done.clear();
-        s.current = 0;
+        s.done = None;
+        s.batch.ticket = Arc::new(());
+        let inputs = s.paths.clone();
+        let policy = s.batch.conflict;
         let progress = Progress::default();
         s.running = Some(progress.clone());
         self.busy = true;
         cx.spawn(async move |view, cx| {
-            for (i, (input, output)) in files.into_iter().enumerate() {
-                if progress.cancelled() {
-                    break;
-                }
-                let o = opts.clone();
-                let report = progress.clone();
-                let job = cx.background_executor().spawn(async move {
-                    let result = convert::run(&input, &output, &o, &report);
-                    (output, result)
-                });
-                let (path, result) = job.await;
-                let success = result.is_ok();
-                if view
-                    .update(cx, |s, cx| {
-                        let state = &mut s.tools.export;
-                        state.current = i + 1;
-                        match result {
-                            Ok(n) => {
-                                state.note = format!("Saved {}  ·  {}", label(&path), bytes(n));
-                                state.done.push(path)
-                            }
-                            Err(e) => state.note = format!("{e:#}"),
-                        }
-                        cx.notify();
-                    })
-                    .is_err()
-                    || !success
-                {
-                    break;
-                }
-            }
+            let report = progress.clone();
+            let job = cx
+                .background_executor()
+                .spawn(async move {
+                    if inputs.len() == 1 {
+                        let n = convert::run(&inputs[0], &destination, &opts, &report)?;
+                        Ok::<_, anyhow::Error>(Completed::Single(destination, n))
+                    } else {
+                        Ok(Completed::Batch(convert::batch::execute(
+                            &inputs,
+                            &destination,
+                            &opts,
+                            policy,
+                            &report,
+                        )?))
+                    }
+                })
+                .await;
             let _ = view.update(cx, |s, cx| {
                 let state = &mut s.tools.export;
-                if progress.cancelled() {
-                    state.note = "Cancelled".into()
-                }
-                if state.paths.len() > 1 {
-                    state.note = format!(
-                        "{} of {} exported  ·  {}",
-                        state.done.len(),
-                        state.paths.len(),
-                        state.note
-                    )
+                match job {
+                    Ok(Completed::Single(path, n)) => {
+                        state.note = format!("Saved {}  ·  {}", label(&path), bytes(n));
+                        state.done = Some(path);
+                    }
+                    Ok(Completed::Batch(plan)) => state.finish_batch(plan, progress.cancelled()),
+                    Err(_) if progress.cancelled() => state.note = "Cancelled".into(),
+                    Err(e) => state.note = format!("{e:#}"),
                 }
                 state.running = None;
                 s.busy = false;
@@ -498,29 +483,16 @@ impl Browser {
         let mut view = col().child(top);
         if let Some(progress) = &state.running {
             let (status, f) = progress.status();
-            let percent = if state.paths.len() > 1 {
-                format!(
-                    "{} / {}  ·  {:.0}%",
-                    state.current + 1,
-                    state.paths.len(),
-                    100. * f
-                )
-            } else {
-                format!("{:.0}%", 100. * f)
-            };
+            let percent = format!("{:.0}%", 100. * f);
             view = view
                 .child(bar().child(small(status).flex_1()).child(small(percent)))
-                .child(meter(
-                    (state.current as f32 + f) / state.paths.len().max(1) as f32,
-                    self.accent(),
-                    3.,
-                ));
+                .child(meter(f, self.accent(), 3.));
         }
         if !state.note.is_empty() {
             view = view.child(
                 bar()
                     .child(div().flex_1().min_w_0().child(state.note.clone()))
-                    .when_some(state.done.last().cloned(), |d, path| {
+                    .when_some(state.done.clone(), |d, path| {
                         d.child(action("show-export", "Show in folder", false).on_click(
                             cx.listener(move |s, _, w, cx| {
                                 s.reveal_path(path.clone(), false, w, cx)
@@ -533,7 +505,11 @@ impl Browser {
             return view.child(
                 section(format!(
                     "{}  →  {}",
-                    label(&state.paths[state.current.min(state.paths.len() - 1)]),
+                    if state.paths.len() == 1 {
+                        label(&state.paths[0])
+                    } else {
+                        format!("{} files", state.paths.len())
+                    },
                     state.format.to_uppercase()
                 ))
                 .px_3(),
@@ -745,16 +721,7 @@ impl Browser {
             body = self.export_sound(body, cx);
         }
         if state.paths.len() > 1 {
-            for path in state.paths.iter().take(64) {
-                body = body.child(
-                    row()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .child(small(label(path)))
-                        .child(icon("arrow-right", 14., palette().soft))
-                        .child(small(label(&state.output(path)))),
-                )
-            }
+            body = body.child(self.export_names(cx));
         }
         let room = if width > 860. {
             (width * 0.43).min(700.)

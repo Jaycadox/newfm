@@ -130,6 +130,8 @@ You can also right-click a local Arch package, DEB, RPM, Flatpak bundle or refer
 
 Select a file or several files of the same kind and choose **Convert files**. The preview toolbar also converts the specific file on display. Drag on an image or video to crop it. Scrub the timeline and mark the start and end, or type exact times. Select an audio format to extract a soundtrack, or PNG or JPEG for a still at the start time. **Ctrl+Enter** starts the export.
 
+For a batch, choose **Number copies** to keep both versions or **Skip** to leave conflicting names alone. The preview accounts for same-name inputs from different folders. On local SSDs it checks existing names after you pause typing. Other drives and batches over 10,000 files wait until export. A failed conversion has its own error in the list, and later files can still finish. No existing file is overwritten.
+
 The video container determines which codecs you can select. H.264, H.265, AV1 and VP9 require the corresponding host FFmpeg encoder. **Copy streams** repacks the full original video and selected soundtrack without changing their quality. The output container must support those codecs. Choose an encoder for a precise trim, crop, resize or file size target. Choose GIF or WebP for a looping animation.
 
 Use the Track arrows to choose an audio stream. You can remove sound, mix to mono, choose a sample rate or normalize loudness to a target of −16 LUFS. Normalization is optional. NewFM strips chapters and general metadata from video exports.

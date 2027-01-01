@@ -20,14 +20,6 @@ impl Export {
             target_for(&self.paths, &self.format)
         }
     }
-
-    pub(super) fn output(&self, path: &std::path::Path) -> PathBuf {
-        if self.page_folder() {
-            convert::pdf::folder(path)
-        } else {
-            convert::destination(path, &self.format)
-        }
-    }
 }
 
 impl Browser {
@@ -56,6 +48,7 @@ impl Browser {
             });
         }
         self.export_frame(cx);
+        self.export_plan(cx);
         cx.notify()
     }
 

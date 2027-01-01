@@ -1,0 +1,41 @@
+# Search a single view across directories with the same filenames. Include a
+# damaged source in the middle. Existing data and later valid files must survive.
+(
+root=$(mktemp -d "$PWD/batch-test.XXXXXXXX")
+export HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache"
+trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$root"' EXIT
+mkdir -p "$HOME"/{A,B,C} "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+magick -size 81x42 xc:red "$HOME/A/photo.bmp"
+printf "damaged" >"$HOME/B/photo.bmp"
+magick -size 65x32 xc:green "$HOME/C/photo.bmp"
+printf "untouched" >"$HOME/A/photo.png"
+"$app" --search "$HOME" >convert-batch.log 2>&1 &
+pid=$!
+sleep 1.5
+batch_keys(){ wtype -k Shift_L -s 90 "$@" -s 380; }
+batch_keys -d 10 'ext:bmp' -s 150 -k Down
+batch_keys -M ctrl -k a -m ctrl
+grim batch-selected.png
+move_cursor 480 186
+echo '480 186 5' >&3; sleep .1; echo '480 186 4' >&3; sleep .25
+batch_keys -d 15 'convert files' -s 180 -k Return
+sleep .65
+grim batch-plan.png
+click_at 427 336
+sleep .3
+batch_keys -M ctrl -k Return -m ctrl
+grim batch-skipped.png
+test ! -e "$HOME/A/photo (2).png"
+test "$(cat "$HOME/A/photo.png")" = untouched
+click_at 339 368
+sleep .3
+batch_keys -M ctrl -k Return -m ctrl
+sleep .6
+grim batch-result.png
+cat convert-batch.log
+test "$(cat "$HOME/A/photo.png")" = untouched
+test "$(magick identify -format '%wx%h' "$HOME/A/photo (2).png")" = "81x42"
+test ! -e "$HOME/A/photo (3).png"
+test "$(magick identify -format '%wx%h' "$HOME/A/photo (4).png")" = "65x32"
+)
