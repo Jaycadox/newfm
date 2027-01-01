@@ -121,6 +121,37 @@ impl Catalog {
         mut i: usize,
         end: usize,
     ) -> Matches {
+        let recursive = plan.q.recursive;
+        let indices = std::iter::from_fn(|| {
+            if i >= end {
+                return None;
+            }
+            let id = i;
+            let row = &self.rows[id];
+            i = if !recursive && row.dir() {
+                row.end()
+            } else {
+                id + 1
+            };
+            Some(id)
+        });
+        self.match_indices(plan, live, indices)
+    }
+    pub(super) fn filter_subset(
+        &self,
+        q: &Query,
+        ids: impl Iterator<Item = usize>,
+        live: impl Fn() -> bool + Sync,
+    ) -> Vec<u32> {
+        debug_assert!(q.sort != Sort::Relevance);
+        self.match_indices(&Plan::new(q), &live, ids).ids
+    }
+    fn match_indices(
+        &self,
+        plan: &Plan,
+        live: &(impl Fn() -> bool + Sync),
+        indices: impl Iterator<Item = usize>,
+    ) -> Matches {
         let q = plan.q;
         let mut matcher = (!plan.pattern.atoms.is_empty()).then(|| Matcher::new(Config::DEFAULT));
         let mut buf = vec![];
@@ -133,7 +164,7 @@ impl Catalog {
         let mut scratch = String::new();
         let mut matches = Matches::default();
         let mut since = 0;
-        while i < end {
+        for id in indices {
             since += 1;
             if since == 1024 {
                 since = 0;
@@ -141,13 +172,7 @@ impl Catalog {
                     return Matches::default();
                 }
             }
-            let id = i;
             let row = &self.rows[id];
-            i = if !q.recursive && row.dir() {
-                row.end()
-            } else {
-                id + 1
-            };
             if (q.files_only && row.dir())
                 || plan.kind.is_some_and(|d| d != row.dir())
                 || row.mask & plan.required != plan.required

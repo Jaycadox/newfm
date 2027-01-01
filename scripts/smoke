@@ -631,6 +631,7 @@ source scripts/check-catalog-live
 source scripts/check-search-actions
 source scripts/check-search-selection
 source scripts/check-usage
+source scripts/check-duplicates
 source scripts/check-sqlite
 source scripts/check-windows
 source scripts/check-runner-install

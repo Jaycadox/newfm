@@ -70,6 +70,10 @@ Use Ctrl-click to toggle individual rows, Shift-click or Shift+Arrow to extend a
 
 **Disk usage** also opens from a folder’s context menu. Use Left and Right to expand or collapse the tree, select a folder or a block on the space map to drill down, and press Backspace to go up. **Largest files** ranks files recursively. **Map** toggles the treemap on larger panes. **On disk** counts allocated blocks and charges hard links once. Turn it off for logical sizes. Reflinks, snapshots and filesystem compression can affect the amount of space actually freed.
 
+**Duplicates** uses the index to group same-size files in the current folder tree on a local SSD. Adjust the minimum size and filters, review the candidate paths, then choose **Compare contents**. NewFM samples large files before computing full BLAKE3 fingerprints for possible matches. It skips hard links, empty files, very sparse images and nested mounts. Comparisons are limited to 250,000 candidates and never run automatically.
+
+Matches are grouped by repeated logical bytes. This is an estimate, since the filesystem may already share blocks. Click a group number to select its members or filter by a single name to see the other copies. The result is a snapshot. Start a new comparison to check again. NewFM never chooses a copy to delete.
+
 Click the path or press **Ctrl+L** in either tool to switch folders or choose a mount. Type an absolute path, a path relative to the current scope, or a Home path such as `~/Projects`. The query stays in place. Hover over a map block or row to highlight its counterpart. Ctrl-click or Shift-click map blocks to select them in the list without opening them.
 
 Both tools share one scan per root, including scans still in progress. Switching to an indexed subfolder reuses the existing snapshot. Scans skip nested mounts, avoid following symlinks and require confirmation on slow, remote, removable or unrecognized storage. For LUKS, LVM, supported software RAID and Btrfs layouts, automatic scans require every backing device to be identifiable as a local SSD. The footer reports skipped items and memory limits.

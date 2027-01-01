@@ -1,0 +1,58 @@
+# Use the same SSD workspace as the live index acceptance checks.
+(
+base=$(mktemp -d "$PWD/twins.XXXXXXXX")
+export HOME="$base/home" XDG_CACHE_HOME="$base/cache" XDG_CONFIG_HOME="$base/config"
+mkdir -p "$HOME"/{Alpha,Beta,Gamma} "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+python - "$HOME" <<'PY'
+from pathlib import Path
+import sys,os
+base=Path(sys.argv[1])
+data=bytearray([92]) * (2<<20)
+for name in ['Alpha/source.txt','Beta/renamed.txt']:
+    (base/name).write_bytes(data)
+data[1<<18]=3
+(base/'Gamma/other.txt').write_bytes(data)
+data=bytearray([42]) * (1<<20)
+for name in ['Beta/movie.mkv','Gamma/mirror.mkv','Alpha/linked.mkv']:
+    (base/name).write_bytes(data)
+os.link(base/'Alpha/linked.mkv',base/'Beta/other-link.mkv')
+PY
+"$app" --disk-usage "$HOME" >twins.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$base"' EXIT
+twin_keys(){ wtype -k Shift_L -s 100 "$@" -s 380; }
+sleep 1.3
+click_at 333 121
+sleep .35
+grim duplicate-review.png
+copy_matches(){ twin_keys -M ctrl -M shift -k c -m shift -m ctrl; wl-paste -n | sort; }
+# Candidates are visible before any content comparison. Omit both aliases
+# of a hard link. Same-sized files are still candidates at this stage.
+twin_keys -M ctrl -k a -m ctrl
+test "$(copy_matches | wc -l)" -eq 5
+twin_keys -k Escape
+click_at 1298 121
+sleep .45
+grim duplicate-results.png
+click_at 230 154
+expected=$(printf '%s\n' "$HOME/Alpha/source.txt" "$HOME/Beta/renamed.txt")
+test "$(copy_matches)" = "$expected"
+twin_keys -k Escape
+twin_keys -M ctrl -k a -m ctrl
+test "$(copy_matches | wc -l)" -eq 4
+twin_keys -M ctrl -k f -m ctrl -s 140 -d 8 'renamed'
+grim duplicate-filter.png
+# Filtering a result by a single name keeps its differently named twin.
+click_at 236 155
+test "$(copy_matches)" = "$expected"
+# An unrelated live update must not trigger a new content scan.
+printf 'changed' > "$HOME/Alpha/here"
+sleep .9
+test "$(copy_matches)" = "$expected"
+twin_keys -k Escape -s 130 -k Escape
+sleep .3
+grim duplicate-back.png
+twin_keys -M ctrl -k a -m ctrl
+test "$(copy_matches)" = "$(printf '%s\n' "$HOME/Alpha" "$HOME/Beta" "$HOME/Gamma")"
+)

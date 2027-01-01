@@ -1,5 +1,6 @@
 use super::*;
 mod actions;
+mod duplicates;
 mod filters;
 mod scope;
 mod selection;
@@ -25,6 +26,7 @@ pub(super) struct Report {
     watch: Option<Arc<catalog::live::Subscription>>,
     coverage: Option<(usize, usize)>,
     data: Results,
+    duplicates: Option<Box<duplicates::View>>,
     areas: Vec<catalog::Area>,
     expanded: std::collections::HashSet<PathBuf>,
     keep_selection: bool,
@@ -72,6 +74,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
+        r.leave_duplicates();
         if r.root != root {
             *r = Report {
                 root: root.clone(),
@@ -232,7 +235,9 @@ impl Browser {
                             r.status = snapshot.status.clone();
                             r.watch = watch.clone();
                             r.next = Some(snapshot.index.clone());
-                            s.query_index(key, cx);
+                            if r.duplicates.is_none() {
+                                s.query_index(key, cx);
+                            }
                         }
                         Ok(None) => r.warning = true,
                         Err(e) => r.status = format!("{e:#}"),
@@ -294,7 +299,9 @@ impl Browser {
                                         .is_some_and(|old| Arc::ptr_eq(old, &change.index))
                                     {
                                         r.next = Some(change.index.clone());
-                                        s.query_index(key, cx);
+                                        if r.duplicates.is_none() {
+                                            s.query_index(key, cx);
+                                        }
                                     }
                                 }
                                 Err(e) => {
@@ -320,6 +327,10 @@ impl Browser {
             return;
         };
         let r = &mut p.report;
+        if r.duplicates.is_some() {
+            self.duplicate_query(cx);
+            return;
+        }
         let preserve = std::mem::take(&mut r.keep_selection)
             || r.next.is_some() && r.index.is_some() && r.q.text == p.text;
         let expanded = r.expanded.clone();
@@ -477,6 +488,7 @@ impl Browser {
         }
         let dir = index.rows[id].dir();
         if k == Usage && dir && !reveal {
+            r.leave_duplicates();
             r.q.parent = id;
             r.areas.clear();
             r.data = Default::default();
@@ -790,7 +802,15 @@ impl Browser {
                 })
                 .on_click(cx.listener(move |s, _, w, cx| s.edit_scope(k, false, w, cx))),
         );
-        if k == Usage {
+        if r.duplicates.is_some() {
+            opts = opts.child(
+                action("leave-duplicates", "Duplicates", true)
+                    .child(icon("x", 13., palette.soft))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.close_duplicates(w, cx);
+                    })),
+            );
+        } else if k == Usage {
             for (i, name) in ["Folders & files", "Largest files", "On disk"]
                 .into_iter()
                 .enumerate()
@@ -864,73 +884,98 @@ impl Browser {
         if let Some(c) = &r.index {
             let total = c.bytes(r.q.parent, r.q.disk);
             let sort = r.q.sort;
-            let mut titles = bar().child(action("names", "Name", sort == Order::Name).on_click(
-                cx.listener(move |s, _, w, cx| {
-                    s.tools.focus(k, w, cx);
-                    let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                    r.q.sort = Order::Name;
-                    r.keep_selection = r.engaged;
-                    s.query_index(k, cx)
-                }),
-            ));
             let height = self
                 .workspace
                 .rect(w, Item::Tool(k))
                 .map_or(0., |r| r.h / units(1.));
             let room = height >= 410. && width >= 375.;
-            if k == Usage && room {
-                titles = titles.child(action("usage-map", "Map", !r.hide_map).on_click(
-                    cx.listener(|s, _, w, cx| {
-                        let r = &mut s.tools.pages.get_mut(&Usage).unwrap().report;
-                        r.hide_map = !r.hide_map;
-                        s.tools.focus(Usage, w, cx);
-                        cx.notify()
-                    }),
-                ));
-            }
-            if k == Search {
-                titles = titles.child(
-                    action("rank", "Best match", sort == Order::Relevance).on_click(cx.listener(
-                        move |s, _, w, cx| {
+            if r.duplicates.is_some() {
+                main = main.child(self.duplicate_bar(r, width, cx));
+                status = if r.next.is_some() {
+                    "Files changed · F5 to refresh".into()
+                } else {
+                    "Comparison snapshot · Hard links excluded".into()
+                };
+            } else {
+                let mut titles =
+                    bar().child(action("names", "Name", sort == Order::Name).on_click(
+                        cx.listener(move |s, _, w, cx| {
                             s.tools.focus(k, w, cx);
                             let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                            r.q.sort = Order::Relevance;
+                            r.q.sort = Order::Name;
                             r.keep_selection = r.engaged;
                             s.query_index(k, cx)
-                        },
-                    )),
+                        }),
+                    ));
+                if k == Usage && room {
+                    titles = titles.child(action("usage-map", "Map", !r.hide_map).on_click(
+                        cx.listener(|s, _, w, cx| {
+                            let r = &mut s.tools.pages.get_mut(&Usage).unwrap().report;
+                            r.hide_map = !r.hide_map;
+                            s.tools.focus(Usage, w, cx);
+                            cx.notify()
+                        }),
+                    ));
+                }
+                if k == Usage && !progress {
+                    titles = titles.child(
+                        action("duplicates", "Duplicates", false)
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new(
+                                    "Find identical files on a local SSD",
+                                )
+                                .build(w, cx)
+                            })
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.tools.focus(Usage, w, cx);
+                                s.show_duplicates(cx);
+                            })),
+                    );
+                }
+                if k == Search {
+                    titles = titles.child(
+                        action("rank", "Best match", sort == Order::Relevance).on_click(
+                            cx.listener(move |s, _, w, cx| {
+                                s.tools.focus(k, w, cx);
+                                let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
+                                r.q.sort = Order::Relevance;
+                                r.keep_selection = r.engaged;
+                                s.query_index(k, cx)
+                            }),
+                        ),
+                    );
+                }
+                titles = titles
+                    .child(div().flex_1())
+                    .child(small(items(r.data.total)));
+                if k == Usage {
+                    titles = titles.child(small(bytes(total)).ml_2())
+                }
+                main = main.child(
+                    titles.child(
+                        action(
+                            "size-order",
+                            match sort {
+                                Order::Largest => "Size ↓",
+                                Order::Smallest => "Size ↑",
+                                _ => "Size",
+                            },
+                            matches!(sort, Order::Largest | Order::Smallest),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.tools.focus(k, w, cx);
+                            let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
+                            r.keep_selection = r.engaged;
+                            r.q.sort = if sort == Order::Largest {
+                                Order::Smallest
+                            } else {
+                                Order::Largest
+                            };
+                            s.query_index(k, cx)
+                        })),
+                    ),
                 );
             }
-            titles = titles
-                .child(div().flex_1())
-                .child(small(items(r.data.total)));
-            if k == Usage {
-                titles = titles.child(small(bytes(total)).ml_2())
-            }
-            main = main.child(
-                titles.child(
-                    action(
-                        "size-order",
-                        match sort {
-                            Order::Largest => "Size ↓",
-                            Order::Smallest => "Size ↑",
-                            _ => "Size",
-                        },
-                        matches!(sort, Order::Largest | Order::Smallest),
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.tools.focus(k, w, cx);
-                        let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
-                        r.keep_selection = r.engaged;
-                        r.q.sort = if sort == Order::Largest {
-                            Order::Smallest
-                        } else {
-                            Order::Largest
-                        };
-                        s.query_index(k, cx)
-                    })),
-                ),
-            );
             if r.data.total > r.data.ids.len() {
                 status.push_str(&format!(" · Best {}", r.data.ids.len()))
             }
@@ -991,6 +1036,45 @@ impl Browser {
                             },
                         )
                         .hover(|d| d.bg(rgb(palette.hover)))
+                        .when_some(p.report.duplicate_group(i), |d, (group, range)| {
+                            let title = format!("#{}  ×{}", group + 1, range.len());
+                            let prior = range.start;
+                            let last = range.end - 1;
+                            let tone = if group % 2 == 0 {
+                                palette.accent
+                            } else {
+                                0x669e99
+                            };
+                            d.border_l_2().border_color(rgb(tone)).child(
+                                action(("select-copy-group", i), title, false)
+                                    .w(dp(73.))
+                                    .justify_center()
+                                    .tooltip(|w, cx| {
+                                        gpui::component::tooltip::Tooltip::new(
+                                            "Select this group of identical files",
+                                        )
+                                        .build(w, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, _, w, cx| {
+                                            cx.stop_propagation();
+                                            let Some(p) = s.tools.pages.get_mut(&Usage) else {
+                                                return;
+                                            };
+                                            if p.report.duplicate_group(i).is_none_or(|(j, r)| {
+                                                j != group || r.start != prior || r.end != last + 1
+                                            }) {
+                                                return;
+                                            }
+                                            p.pick_result(prior, false, false);
+                                            p.pick_result(last, false, true);
+                                            s.tools.focus(Usage, w, cx);
+                                            cx.notify();
+                                        }),
+                                    ),
+                            )
+                        })
                         .when(tree, |d| {
                             let mut depth = 0;
                             let mut parent = c.parent(id);
@@ -1084,7 +1168,7 @@ impl Browser {
                         );
                     }
                 }
-                if k == Usage && width > 350. {
+                if k == Usage && width > 350. && p.report.duplicates.is_none() {
                     d = d
                         .child(div().w(dp(92.)).child(meter(fraction, s.accent(), 6.)))
                         .child(
@@ -1172,7 +1256,7 @@ impl Browser {
                     )
                     .into_any_element()
             });
-            if r.data.ids.is_empty() && !r.pending {
+            if r.data.ids.is_empty() && !r.pending && r.duplicates.is_none() {
                 main = main.child(small("No matching items").m_3())
             }
             main = main.child(list).when_some(map, |d, v| d.child(v));
