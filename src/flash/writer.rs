@@ -35,7 +35,7 @@ fn cold(file: &File) -> bool {
         flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_DIRECT) == 0
     }
 }
-fn digest(
+pub(super) fn digest(
     file: &mut File,
     len: u64,
     sector: u64,

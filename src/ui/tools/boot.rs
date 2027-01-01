@@ -9,6 +9,7 @@ pub(super) struct Studio {
     drive: Option<Device>,
     to_file: bool,
     review: bool,
+    compare: bool,
     options: Options,
     source: Option<Image>,
     picking: Option<PathBuf>,
@@ -55,7 +56,11 @@ impl Browser {
         self.tools.media = Studio::default();
         self.form_fields(
             Media,
-            &[("New image file path", ""), ("Type the text above", "")],
+            &[
+                ("New image file path", ""),
+                ("Type the text above", ""),
+                ("Expected SHA-256 for the original download", ""),
+            ],
             w,
             cx,
         );
@@ -75,6 +80,7 @@ impl Browser {
             return;
         }
         st.source = None;
+        st.compare = false;
         st.options = Default::default();
         st.reset_review();
         st.ticket = Arc::new(());
@@ -89,6 +95,7 @@ impl Browser {
         self.media_edited();
         self.reset_tool_position(Media);
         self.set_tool_input(Media, path.display().to_string(), w, cx);
+        self.tools.pages[&Media].fields[2].update(cx, |i, cx| i.set_value("", w, cx));
         let output = self.tools.pages[&Media].fields[0].clone();
         output.update(cx, |i, cx| {
             i.set_value(Image::suggested(&path).display().to_string(), w, cx)
@@ -307,6 +314,15 @@ impl Browser {
         if !self.tools.media.ready() || self.tools.media.running.is_some() {
             return;
         }
+        if self.tools.media.compare {
+            let mut source = self.tools.media.source.clone().unwrap();
+            if let Err(e) = source.expect_sha256(&self.form_value(Media, 2, cx)) {
+                self.tools.media.problem(e.to_string());
+                self.tools.pages[&Media].fields[2].update(cx, |i, cx| i.focus(w, cx));
+                cx.notify();
+                return;
+            }
+        }
         if self.tools.media.to_file {
             self.media_write(cx);
             return;
@@ -354,8 +370,16 @@ impl Browser {
             }
             Target::Drive(d.clone(), confirm)
         };
+        let mut source = st.source.clone().unwrap();
+        if st.compare
+            && let Err(e) = source.expect_sha256(&self.form_value(Media, 2, cx))
+        {
+            self.tools.media.problem(e.to_string());
+            cx.notify();
+            return;
+        }
         let req = Request {
-            source: st.source.clone().unwrap(),
+            source,
             options: st.options.clone(),
             target,
         };
@@ -538,8 +562,40 @@ impl Browser {
                     .gap_2()
                     .child(icon("check", 16., 0x40b68d))
                     .child(div().truncate().child(im.info.clone()))
-                    .child(small(bytes(im.size()))),
+                    .child(small(bytes(im.size())))
+                    .when(!locked, |d| {
+                        d.child(action("check-sha256", "SHA-256", st.compare).on_click(
+                            cx.listener(|s, _, w, cx| {
+                                let st = &mut s.tools.media;
+                                st.compare = !st.compare;
+                                st.reset_review();
+                                if st.compare {
+                                    s.tools.pages[&Media].fields[2]
+                                        .update(cx, |i, cx| i.focus(w, cx));
+                                }
+                                cx.notify()
+                            }),
+                        ))
+                    }),
             );
+            if st.compare {
+                body = if locked {
+                    body.child(info_pair(
+                        "SHA-256",
+                        self.form_value(Media, 2, cx)
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    ))
+                } else {
+                    body.child(row().h(dp(34.)).flex_shrink_0().child(self.form_field(
+                        Media,
+                        2,
+                        "Verify first",
+                    )))
+                }
+            }
             if !im.caution.is_empty() && !st.disc() {
                 body = body.child(notice(im.caution.clone(), 0xe5ad57))
             }
@@ -609,7 +665,13 @@ impl Browser {
                         } else {
                             "Raw copy"
                         },
-                    ))
+                    ));
+                    if st.options.offline {
+                        body = body.child(small("Offer offline account setup"))
+                    }
+                    if st.options.legacy_tpm {
+                        body = body.child(small("Skip TPM eligibility check"))
+                    }
                 }
             }
         } else if st.reading {

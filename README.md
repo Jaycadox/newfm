@@ -61,7 +61,7 @@ On local SSDs, **Live** shows how many folders have inotify coverage. NewFM prio
 
 ### Boot media
 
-Right-click an ISO, IMG, RAW or DD file and choose **Create boot media**. You can also right-click an eligible Storage row and choose **Write disk image**. The drive list refreshes while visible. Use **Save as image** to prepare a new `.img` file without selecting a drive. Existing files are never replaced. Gzip, XZ and Zstandard images expand in the user cache before writing, using the matching host tool.
+Right-click an ISO, IMG, RAW or DD file and choose **Create boot media**. You can also right-click an eligible Storage row and choose **Write disk image**. The drive list refreshes while visible. Use **Save as image** to prepare a new `.img` file without selecting a drive. Existing files are never replaced. Gzip, XZ, Zstandard, bzip2 and single-image ZIP downloads such as system.img.xz or system.img.zip expand in-process. Drive writes first validate and expand the stream in the cache. When saving an image, expansion goes directly into a temporary file beside the destination. Use **SHA-256** to compare the original download against a publisher’s checksum before changing anything on a drive.
 
 **Writing erases the entire drive, including other partitions.** Check the model, device path, capacity and mounts. A separate review requires typing the displayed confirmation. NewFM rechecks the kernel disk sequence, capacity and mount state, requests a normal unmount, then requests exclusive write access through UDisks2. Keep the drive connected through flushing and full BLAKE3 readback. A cancellation during writing leaves incomplete media. Use Storage to unmount any automatically mounted partitions before removal.
 

@@ -19,10 +19,18 @@ click_at 263 182
 grim boot-options.png
 click_at 303 271
 grim boot-file.png
+file="$HOME/ISOs/Installer (boot).img"
+click_at 479 94
+boot_keys -d 3 "$(printf '%064d' 0)"
+click_at 1305 828
+sleep .4
+grim boot-checksum-error.png
+test ! -e "$file"
+click_at 552 126
+boot_keys -M ctrl -k a -m ctrl -d 3 "$(sha256sum "$HOME/ISOs/Installer.iso" | cut -d" " -f1)"
 click_at 1305 828
 sleep .12
 grim boot-progress.png
-file="$HOME/ISOs/Installer (boot).img"
 for _ in {1..90}; do [[ -f $file ]] && break; sleep .1; done
 sleep .2
 grim boot-saved.png
