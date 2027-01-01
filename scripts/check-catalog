@@ -5,7 +5,7 @@ mkdir -p "$HOME/Projects/a folder" "$HOME/Downloads" "$XDG_CONFIG_HOME/newfm"
 echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
 echo 'test' > "$HOME/Projects/a folder/MagicFiber.txt"
 dd if=/dev/zero of="$HOME/Downloads/big.mp4" bs=1024 count=105 2>/dev/null
-"$app" "$HOME" >"$tmp/catalog-log" 2>&1 &
+NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/catalog-log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep 1
@@ -39,8 +39,11 @@ grim catalog-folder-back.png
 index_keys -k Escape
 index_keys -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"
+# Even the last tab can be closed without discarding the explicit snapshot.
+index_keys -M ctrl -k w -m ctrl
 index_keys -M ctrl -k p -m ctrl -s 250 -d 10 "disk usage" -s 250 -k Return
 grim catalog-usage.png
+grep -Eq "first tool draw Usage rows=[1-9]" "$tmp/catalog-log"
 click_at 746 52
 grim catalog-largest.png
 index_keys -M ctrl -M shift -k c -m shift -m ctrl

@@ -91,6 +91,10 @@ impl Browser {
             return;
         }
         storage.busy = true;
+        self.tools.warm.index.cancel();
+        for p in self.tools.pages.values_mut() {
+            p.report.generation = None;
+        }
         storage.error = None;
         storage.revision = storage.revision.wrapping_add(1);
         let work = cx.background_executor().spawn(async move {

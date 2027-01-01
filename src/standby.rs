@@ -1,6 +1,7 @@
 //! A single-use renderer for an unmapped window. The next compatible
 //! invocation takes ownership of the process after a local handshake.
-//! No browser, file listings or filesystem monitors live in standby.
+//! No browser or live filesystem monitors run in standby. Tool snapshots
+//! are prepared once, then transferred without copying on activation.
 use super::*;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -244,6 +245,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     // The backend paints the first scene to a private texture. The async
     // continuation runs after that callback has returned to the event loop.
     w.on_next_frame(move |_, cx| {
+        ui::tools::warm::Warm::standby(cx);
         cx.spawn(async move |cx| {
             let request = cx
                 .background_executor()

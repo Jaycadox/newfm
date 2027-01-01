@@ -16,6 +16,7 @@ use sheet::primary_button;
 mod services;
 mod software;
 mod tasks;
+pub(crate) mod warm;
 mod windows;
 
 pub use crate::activation::Tool as Kind;
@@ -61,6 +62,7 @@ impl Kind {
 }
 #[derive(Default)]
 pub struct Tools {
+    warm: warm::Warm,
     history: navigation::History,
     downloads: downloads::Downloads,
     retention: search::Storage,
@@ -78,6 +80,7 @@ pub struct Tools {
     media: boot::Studio,
 }
 struct Page {
+    first_draw: std::cell::Cell<Option<Instant>>,
     interaction: u64,
     input: Entity<InputState>,
     text: String,
@@ -115,7 +118,13 @@ impl Tools {
             self.export = Default::default()
         }
         self.history.close(k);
-        self.pages.remove(&k);
+        if let Some(page) = self.pages.remove(&k)
+            && matches!(k, Search | Usage)
+            && !self.pages.keys().any(|k| matches!(k, Search | Usage))
+            && let Some(cached) = page.report.park()
+        {
+            self.warm.index.put(cached)
+        }
         if k == Media {
             self.media = Default::default()
         }
@@ -295,6 +304,7 @@ impl Browser {
             .unwrap_or_else(|| Item::Files(self.local_pane(w)));
         let item = Item::Tool(k);
         let new = !self.tools.pages.contains_key(&k);
+        let timing = (!contextual && std::env::var_os("NEWFM_TIMING").is_some()).then(Instant::now);
         if !contextual {
             self.record_tool(k, link, new, w, cx);
         }
@@ -335,6 +345,7 @@ impl Browser {
             self.tools.pages.insert(
                 k,
                 Page {
+                    first_draw: Default::default(),
                     interaction: 0,
                     input,
                     text: String::new(),
@@ -350,6 +361,7 @@ impl Browser {
             self.start_sheet(k, w, cx);
             return new;
         }
+        self.tools.pages[&k].first_draw.set(timing);
         if new {
             self.workspace.add(target, item, side);
         }
@@ -544,6 +556,7 @@ impl Browser {
             Media => self.boot_panel(width, cx),
             Convert => self.export_panel(width, cx),
         };
+        self.trace_tool_draw(k);
         div()
             .size_full()
             .overflow_hidden()

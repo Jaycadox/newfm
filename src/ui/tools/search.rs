@@ -1,5 +1,7 @@
 use super::*;
 mod actions;
+mod cached;
+pub(super) use cached::Cached;
 mod retention;
 pub(super) use retention::Storage;
 mod content;
@@ -28,6 +30,8 @@ pub(super) struct Report {
     requested: Option<PathBuf>,
     index: Option<Arc<Catalog>>,
     next: Option<Arc<Catalog>>,
+    since: Option<std::time::SystemTime>,
+    generation: Option<catalog::Generation>,
     watch: Option<Arc<catalog::live::Subscription>>,
     coverage: Option<(usize, usize)>,
     data: Results,
@@ -144,21 +148,29 @@ impl Browser {
                         r.watch.clone(),
                         r.coverage,
                         r.status.clone(),
+                        r.since,
+                        r.generation,
                     )
                 });
             let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
-            if let Some((ticket, progress, index, watch, coverage, status)) = shared {
+            if let Some((ticket, progress, index, watch, coverage, status, since, generation)) =
+                shared
+            {
                 r.ticket = ticket;
                 r.progress = progress;
                 r.next = index;
                 r.watch = watch;
                 r.coverage = coverage;
                 r.status = status;
+                r.since = since;
+                r.generation = generation;
             }
             if r.index.is_some() || r.next.is_some() || r.progress.is_some() {
                 r.q.parent = 0;
                 r.areas.clear();
-                r.data = Default::default();
+                if !r.initial_rows(k, None) {
+                    r.data = Default::default();
+                }
                 self.query_index(k, cx);
                 cx.notify();
                 return;
@@ -183,7 +195,35 @@ impl Browser {
         let ticket = Arc::downgrade(&active);
         let live = ticket.clone();
         let save = self.settings.system_index && root == catalog::system_root();
+        let mut load = (root == catalog::system_root())
+            .then(|| self.tools.warm.index.join())
+            .flatten()
+            .filter(|_| !refresh);
+        let mut cached = load
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+            .filter(|c| c.usable(save));
+        if let Some(ready) = cached.as_mut() {
+            load = None;
+            let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
+            r.next = Some(ready.index());
+            r.since = ready.since();
+            r.generation = ready.generation();
+            if r.initial_rows(k, ready.tree()) {
+                r.progress = None;
+                r.status = ready.status();
+            }
+        }
         let job = cx.background_executor().spawn(async move {
+            if let Some(cached) = cached {
+                return Ok(Some(cached.snapshot()));
+            }
+            if let Some(load) = load
+                && let Ok(ready) = load.recv().await
+                && ready.usable(save)
+            {
+                return Ok(Some(ready.snapshot()));
+            }
             let start = Instant::now();
             let local = prefetch::local_volume(&root);
             if !local && !allow_slow {
@@ -261,6 +301,8 @@ impl Browser {
                     match &result {
                         Ok(Some(snapshot)) => {
                             r.status = snapshot.status.clone();
+                            r.since = snapshot.watch_since;
+                            r.generation = snapshot.generation;
                             r.watch = watch.clone();
                             r.next = Some(snapshot.index.clone());
                             if r.duplicates.is_none() && !r.content_snapshot() {
@@ -1173,6 +1215,9 @@ pub(super) struct Bookmark {
     expanded: std::collections::HashSet<PathBuf>,
 }
 impl Report {
+    pub(super) fn visible_rows(&self) -> usize {
+        self.data.len()
+    }
     pub(super) fn at_scope(&self, path: &std::path::Path) -> bool {
         self.scope() == path
     }

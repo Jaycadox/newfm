@@ -749,6 +749,7 @@ impl Browser {
         for (i, scan) in scans.into_iter().enumerate() {
             b.load_access(Some(i), true, false, Some(scan), cx)
         }
+        b.prepare_tools(w, cx);
         if let Some((kind, path)) = tool {
             b.open_tool(kind, layout::Side::Tab, path, w, cx);
         }
