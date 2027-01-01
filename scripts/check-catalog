@@ -13,7 +13,14 @@ index_keys(){ wtype -k Shift_L -s 100 "$@" -s 330; }
 index_keys -M ctrl -M shift -k f -m shift -m ctrl
 grim catalog-start.png
 if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 121; sleep .3; fi
-index_keys -d 20 "mgfb ext:txt"
+index_keys -d 10 'path:"a folder" !ext:mp4'
+click_at 1191 53
+grim catalog-filters.png
+click_at 540 89
+grim catalog-filtered.png
+index_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"
+index_keys -k Escape -s 120 -M ctrl -k a -m ctrl -s 100 -d 20 "mgfb ext:txt"
 grim catalog-find.png
 index_keys -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$HOME/Projects/a folder/MagicFiber.txt"

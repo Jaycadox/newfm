@@ -106,6 +106,9 @@ fn catalog_cost() -> Result<()> {
         ("ext:jpg", Sort::Relevance),
         ("path:project-41", Sort::Relevance),
         ("type:folder", Sort::Relevance),
+        ("type:image", Sort::Relevance),
+        ("*.jpg", Sort::Relevance),
+        ("!path:project-4 type:image size:>=3m", Sort::Relevance),
         ("", Sort::Largest),
         ("", Sort::Name),
     ] {

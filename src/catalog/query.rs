@@ -31,77 +31,20 @@ pub struct Query {
     pub disk: bool,
     pub sort: Sort,
 }
-fn parse_size(s: &str) -> Option<u64> {
-    let at = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let power = match s[at..].to_ascii_lowercase().as_str() {
-        "" | "b" => 0,
-        "k" | "kb" | "kib" => 1,
-        "m" | "mb" | "mib" => 2,
-        "g" | "gb" | "gib" => 3,
-        "t" | "tb" | "tib" => 4,
-        _ => return None,
-    };
-    s[..at]
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(1u64 << (10 * power))
-}
+mod filters;
+pub(crate) use filters::words;
 
 struct Plan<'a> {
     q: &'a Query,
     kind: Option<bool>,
-    ext: Vec<&'a [u8]>,
-    within: Option<String>,
-    min: Option<u64>,
-    max: Option<u64>,
+    ext: Vec<Vec<u8>>,
+    range: Option<(u64, u64)>,
+    extra: filters::Extra,
+    check_names: bool,
     required: u32,
     pattern: Pattern,
     exact: String,
     rank: bool,
-}
-impl<'a> Plan<'a> {
-    fn new(q: &'a Query) -> Self {
-        let mut terms = Vec::new();
-        let (mut kind, mut ext, mut min, mut max, mut within) = (None, vec![], None, None, None);
-        for word in q.text.split_whitespace() {
-            match word {
-                "type:file" => kind = Some(false),
-                "type:folder" | "type:dir" => kind = Some(true),
-                _ if word.starts_with("ext:") => ext.extend(
-                    word[4..]
-                        .split([',', ';'])
-                        .map(|s| s.trim_start_matches('.').as_bytes()),
-                ),
-                _ if word.starts_with("path:") => within = Some(word[5..].to_lowercase()),
-                _ if word.starts_with("size:>") => min = parse_size(&word[6..]),
-                _ if word.starts_with("size:<") => max = parse_size(&word[6..]),
-                _ => terms.push(word),
-            }
-        }
-        let exact = terms.join(" ");
-        let required = if exact
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b' ')
-        {
-            mask(exact.replace(' ', "").as_bytes())
-        } else {
-            0
-        };
-        let rank = q.sort == Sort::Relevance && !exact.is_empty();
-        let pattern = Pattern::parse(&exact, CaseMatching::Smart, Normalization::Smart);
-        Self {
-            q,
-            kind,
-            ext,
-            min,
-            max,
-            within,
-            required,
-            pattern,
-            exact,
-            rank,
-        }
-    }
 }
 
 // A filter that matches an ancestor accepts the whole subtree. Even when it
@@ -177,9 +120,15 @@ impl Catalog {
         end: usize,
     ) -> Matches {
         let q = plan.q;
-        let mut matcher = (!plan.exact.is_empty()).then(|| Matcher::new(Config::DEFAULT));
+        let mut matcher = (!plan.pattern.atoms.is_empty()).then(|| Matcher::new(Config::DEFAULT));
         let mut buf = vec![];
-        let mut within = plan.within.as_deref().map(PathFilter::new);
+        let mut paths = plan
+            .extra
+            .paths
+            .iter()
+            .map(|(needle, neg)| (PathFilter::new(needle), *neg))
+            .collect::<Vec<_>>();
+        let mut scratch = String::new();
         let mut matches = Matches::default();
         let mut since = 0;
         while i < end {
@@ -200,14 +149,18 @@ impl Catalog {
             if (q.files_only && row.dir())
                 || plan.kind.is_some_and(|d| d != row.dir())
                 || row.mask & plan.required != plan.required
-                || plan.min.is_some_and(|n| self.bytes(id, q.disk) <= n)
-                || plan.max.is_some_and(|n| self.bytes(id, q.disk) >= n)
+                || plan
+                    .range
+                    .is_some_and(|(lo, hi)| !(lo..=hi).contains(&self.bytes(id, q.disk)))
             {
                 continue;
             }
             let name = self.name(id);
             let raw = name.as_bytes();
             if !plan.ext.is_empty() && !plan.ext.iter().any(|ext| has_extension(raw, ext)) {
+                continue;
+            }
+            if plan.check_names && !plan.extra.matches(name, row.dir(), &mut scratch) {
                 continue;
             }
             let score = if let Some(matcher) = &mut matcher {
@@ -231,9 +184,9 @@ impl Catalog {
             } else {
                 0
             };
-            if within
-                .as_mut()
-                .is_some_and(|filter| !filter.matches(self, row.parent_id(), name))
+            if paths
+                .iter_mut()
+                .any(|(filter, negative)| filter.matches(self, row.parent_id(), name) == *negative)
             {
                 continue;
             }
@@ -412,6 +365,69 @@ mod tests {
         assert_eq!(ids("ext:jpg path:home"), Vec::<u32>::new());
         assert_eq!(ids("type:file size:>100 size:<500"), [7]);
         assert!(c.query(&Query::default(), || false).ids.is_empty());
+    }
+    #[test]
+    fn quotes_globs_exclusions_and_file_families() {
+        let mut c = Catalog {
+            root: "/fixture".into(),
+            ..Default::default()
+        };
+        c.push(0, b"", 0, 0, true);
+        c.push(0, b"Work stuff", 0, 0, true);
+        for name in [
+            "Spring concert.JPG",
+            "spring contact.mp4",
+            "Spring big Concert.jpg",
+            "spring concert 2.PNG",
+            "écho.wav",
+            "sketch.3mf",
+            "100%.txt",
+            "name?.txt",
+        ] {
+            c.push(1, name.as_bytes(), 1536, 4096, false);
+        }
+        c.rows[1].end = c.rows.len() as u32;
+        c.push(0, b"spring concert.jpg", 0, 0, false);
+        c.push(0, b"folder.jpg", 0, 0, true);
+        c.push(0, b"broken\xff.JPG", 0, 0, false);
+        c.rows[0].end = c.rows.len() as u32;
+        let ids = |text: &str| {
+            let mut out = c
+                .query(
+                    &Query {
+                        text: text.into(),
+                        recursive: true,
+                        ..Default::default()
+                    },
+                    || true,
+                )
+                .ids;
+            out.sort();
+            out
+        };
+        assert_eq!(ids(r#""spring concert" type:image"#), [2, 5, 10]);
+        assert_eq!(ids(r#"type:image !path:"work stuff""#), [10, 12]);
+        assert_eq!(
+            ids(r#"path:"work stuff" !ext:png type:photo,video"#),
+            [2, 3, 4]
+        );
+        assert_eq!(ids("type:image !type:video size:1.5kb..2k"), [2, 4, 5]);
+        assert_eq!(ids("size:>=1536 size:<=1.5k type:audio"), [6]);
+        assert_eq!(ids("size:0 type:file"), [10, 12]);
+        assert_eq!(ids(r#""spring concert" !name:"concert 2""#), [2, 10]);
+        assert_eq!(ids("*.jpg !*big* type:file"), [2, 10, 12]);
+        assert_eq!(ids("gLoB:?cho.*"), [6]);
+        assert_eq!(ids(r#""name?""#), [9]);
+        assert_eq!(ids("type:model"), [7]);
+        assert_eq!(ids("type:document !name:100"), [9]);
+        assert_eq!(ids("path:work path:stuff ext:.wav"), [6]);
+        assert_eq!(ids("!type:file"), [1, 11]);
+        assert_eq!(ids(r#""spring concert"#), [2, 5, 10]);
+        assert!(
+            ids(r#"!"spring""#)
+                .iter()
+                .all(|i| ![2, 3, 4, 5, 10].contains(i))
+        );
     }
     #[test]
     fn parallel_ranking_and_full_sort_match_serial() {

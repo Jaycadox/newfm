@@ -1,5 +1,6 @@
 use super::*;
 mod actions;
+mod filters;
 mod space_map;
 use crate::catalog::{self, Catalog, Query, Results, Sort as Order};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +17,7 @@ pub(super) struct Report {
     expanded: std::collections::HashSet<PathBuf>,
     keep_selection: bool,
     hide_map: bool,
+    filters: bool,
     q: Query,
     ticket: Arc<()>,
     action: Arc<()>,
@@ -546,6 +548,18 @@ impl Browser {
             .map_or_else(|| r.root.clone(), |c| c.path(r.q.parent));
         let progress = r.progress.is_some();
         let mut header = bar().child(panel_input(&page.input));
+        if k == Search || width > 500. {
+            header = header.child(
+                action(("result-filters", k as usize), "Filters", r.filters).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
+                        r.filters = !r.filters;
+                        s.tools.focus(k, w, cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
         if width > 425. {
             for (i, (title, path)) in [
                 ("Home", home()),
@@ -641,7 +655,11 @@ impl Browser {
             };
             opts=opts.child(action("cache",label,enabled).tooltip(move |w,cx|gpui::component::tooltip::Tooltip::new(if enabled{"Remove the saved Home index and stop scheduled scans"}else{"Save a private Home index on local SSDs. The background service refreshes it every six hours when enabled."}).build(w,cx)).on_click(cx.listener(|s,_,_,cx|s.toggle_index(cx))));
         }
-        let mut main = col().child(header).child(opts);
+        let mut main = col().child(header);
+        if r.filters {
+            main = main.child(self.index_filters(k, cx));
+        }
+        main = main.child(opts);
         if r.warning {
             let root = r.root.clone();
             main = main.child(

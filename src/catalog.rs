@@ -314,6 +314,7 @@ impl Scan<'_> {
 }
 mod query;
 mod tree;
+pub(crate) use query::words;
 pub use query::{Query, Results, Sort};
 pub use tree::Area;
 
