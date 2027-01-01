@@ -1,4 +1,5 @@
 use super::{Arc, Browser, Context, Entry, PathBuf, UniformListScrollHandle, fs, thumbs};
+use crate::catalog::content::Spot;
 use std::{io::Read, ops::Range, sync::LazyLock};
 use syntect::{easy::HighlightLines, parsing::SyntaxSet};
 use two_face::theme::EmbeddedLazyThemeSet;
@@ -148,7 +149,7 @@ fn samples() -> Vec<Sample> {
                 })
                 .collect();
             let code = read(
-                &("catalog.rs".into(), 0, DEMO.len() as u64, s),
+                &("catalog.rs".into(), 0, DEMO.len() as u64, s, None),
                 Some(DEMO.into()),
                 || true,
                 |_| {},
@@ -190,11 +191,12 @@ pub struct Document {
     pub lines: Vec<Line>,
     pub partial: bool,
 }
-type Key = (PathBuf, i64, u64, Scheme);
+type Key = (PathBuf, i64, u64, Scheme, Option<Spot>);
 pub type Position = (usize, usize);
 pub struct Preview {
     pub selection: Option<(Position, Position)>,
     current: Option<Key>,
+    marked: bool,
     first: Option<Arc<Document>>,
     ready: lru::LruCache<Key, Option<Arc<Document>>>,
     token: Arc<()>,
@@ -206,6 +208,7 @@ impl Default for Preview {
         Self {
             selection: None,
             current: None,
+            marked: false,
             first: None,
             ready: lru::LruCache::new(8.try_into().unwrap()),
             token: Arc::new(()),
@@ -220,6 +223,7 @@ impl Preview {
         entry: Option<&Entry>,
         scheme: Scheme,
         office_fallback: bool,
+        spot: Option<Spot>,
         cx: &mut Context<Browser>,
     ) {
         let key = entry
@@ -229,7 +233,7 @@ impl Preview {
                         || e.ext == "flatpakref"
                         || thumbs::format(&e.ext).is_none())
             })
-            .map(|e| (e.path.clone(), e.stamp, e.size, scheme));
+            .map(|e| (e.path.clone(), e.stamp, e.size, scheme, spot));
         if key == self.current {
             return;
         }
@@ -237,11 +241,12 @@ impl Preview {
             .current
             .as_ref()
             .zip(key.as_ref())
-            .is_some_and(|(a, b)| a.0 == b.0 && a.1 == b.1 && a.2 == b.2);
+            .is_some_and(|(a, b)| a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.4 == b.4);
         let previous = if recolor {
             self.document()
         } else {
             self.selection = None;
+            self.marked = false;
             self.markdown = Default::default();
             self.scroll = UniformListScrollHandle::new();
             None
@@ -296,6 +301,30 @@ impl Preview {
         })
         .detach();
     }
+    pub fn spot(&self) -> Option<Spot> {
+        self.current.as_ref()?.4
+    }
+    pub fn reveal_match(&mut self) {
+        if self.marked {
+            return;
+        }
+        let Some(spot) = self.spot() else {
+            return;
+        };
+        let Some(doc) = self.document() else {
+            return;
+        };
+        let Some(line) = doc.lines.get(spot.row) else {
+            return;
+        };
+        self.marked = true;
+        self.scroll
+            .scroll_to_item(spot.row, gpui::ScrollStrategy::Center);
+        let end = spot.end.min(line.content.len());
+        if line.content.get(spot.start..end).is_some() {
+            self.selection = Some(((spot.row, spot.start), (spot.row, end)));
+        }
+    }
     pub fn document(&self) -> Option<Arc<Document>> {
         self.first
             .clone()
@@ -303,19 +332,27 @@ impl Preview {
     }
 }
 const LIMIT: usize = 128 * 1024;
-fn source(path: &std::path::Path) -> Option<Arc<str>> {
+fn source(path: &std::path::Path, spot: Option<Spot>, stamp: i64) -> Option<Arc<str>> {
     use std::os::unix::fs::OpenOptionsExt;
 
     if !path.is_file() {
         return None;
     }
-    let file = fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
+    }
+    if let Some(target) = spot {
+        use std::io::Seek;
+        if stamp != crate::files::stamp(&file.metadata().ok()?) {
+            return None;
+        }
+        file.seek(std::io::SeekFrom::Start(target.offset as u64))
+            .ok()?;
     }
     let mut bytes = Vec::new();
     file.take(LIMIT as u64).read_to_end(&mut bytes).ok()?;
@@ -382,7 +419,7 @@ pub fn syntax(path: &std::path::Path, data: &str) -> &'static syntect::parsing::
         .unwrap_or_else(|| set.find_syntax_plain_text())
 }
 fn read(
-    (path, _, size, scheme): &Key,
+    (path, stamp, size, scheme, spot): &Key,
     cached: Option<Arc<str>>,
     live: impl Fn() -> bool,
     first: impl Fn(Document),
@@ -399,9 +436,10 @@ fn read(
         Some(text) => text,
         None if office => crate::media::office_text(path)?.into(),
         None if archive => crate::media::listing(path)?.into(),
-        None => source(path)?,
+        None => source(path, *spot, *stamp)?,
     };
-    let mut partial = !office && !archive && *size > LIMIT as u64;
+    let mut partial =
+        !office && !archive && (*size > LIMIT as u64 || spot.is_some_and(|v| v.offset > 0));
     if !live() {
         return None;
     }
@@ -488,7 +526,7 @@ fn text_detection() {
         let path = dir.path().join(name);
         fs::write(&path, body).unwrap();
         read(
-            &(path, 0, body.len() as u64, Scheme::GruvboxDark),
+            &(path, 0, body.len() as u64, Scheme::GruvboxDark, None),
             None,
             || true,
             |_| {},
@@ -533,7 +571,7 @@ fn text_detection() {
 }
 pub fn warm(e: &Entry, scheme: Scheme, live: impl Fn() -> bool) -> Option<Arc<Document>> {
     read(
-        &(e.path.clone(), e.stamp, e.size, scheme),
+        &(e.path.clone(), e.stamp, e.size, scheme, None),
         None,
         live,
         |_| {},
@@ -542,13 +580,15 @@ pub fn warm(e: &Entry, scheme: Scheme, live: impl Fn() -> bool) -> Option<Arc<Do
 }
 impl Preview {
     pub fn cached(&self, e: &Entry, scheme: Scheme) -> bool {
-        let k = (e.path.clone(), e.stamp, e.size, scheme);
+        let k = (e.path.clone(), e.stamp, e.size, scheme, None);
         self.current.as_ref() == Some(&k) || self.ready.contains(&k)
     }
     pub fn store(&mut self, e: &Entry, doc: Arc<Document>) {
         if !self.cached(e, doc.scheme) {
-            self.ready
-                .put((e.path.clone(), e.stamp, e.size, doc.scheme), Some(doc));
+            self.ready.put(
+                (e.path.clone(), e.stamp, e.size, doc.scheme, None),
+                Some(doc),
+            );
         }
     }
 }
@@ -621,7 +661,7 @@ fn recolor_without_reopening_file() {
     let source: Arc<str> = SAMPLE.into();
     let render = |s| {
         read(
-            &(path.clone(), 0, source.len() as u64, s),
+            &(path.clone(), 0, source.len() as u64, s, None),
             Some(source.clone()),
             || true,
             |_| {},

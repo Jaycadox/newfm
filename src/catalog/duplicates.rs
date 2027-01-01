@@ -2,10 +2,7 @@
 //! after the user reviews the candidates and explicitly starts a comparison.
 use super::*;
 use std::{
-    os::{
-        fd::AsRawFd,
-        unix::fs::{FileExt, MetadataExt},
-    },
+    os::unix::fs::{FileExt, MetadataExt},
     sync::atomic::AtomicU64,
 };
 
@@ -152,16 +149,7 @@ impl Catalog {
         meter: &Meter,
         live: impl Fn() -> bool,
     ) -> Result<Matches> {
-        ensure!(
-            crate::prefetch::local_volume(&self.root),
-            "Content comparison is limited to local SSDs"
-        );
-        let root = Self::open_root(&self.root)?;
-        // Recheck once the root is pinned, in case the original volume left.
-        ensure!(
-            crate::prefetch::local_volume(&self.root),
-            "The local volume changed"
-        );
+        let root = self.pin_ssd()?;
         self.compare_in(&root, plan, meter, live)
     }
     fn compare_in(
@@ -253,21 +241,8 @@ struct Reader<'a> {
 }
 impl Reader<'_> {
     fn pin(&self, id: u32, size: u64) -> Option<(fs::File, Key)> {
-        let path = self.index.path(id as usize);
-        let relative = path.strip_prefix(&self.index.root).ok()?;
-        // O_PATH first, so a replaced path cannot trigger device I/O or
-        // wait on a FIFO. Never follow symlinks, bind mounts or autofs.
-        let fd = rfs::openat2(
-            self.root,
-            relative,
-            OFlags::PATH | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
-        )
-        .ok()?;
-        let pin = fs::File::from(fd);
-        let meta = pin.metadata().ok()?;
-        if !meta.is_file() || meta.len() != size || meta.nlink() != 1 || meta.blocks() == 0 {
+        let (pin, meta) = self.index.pin_file(self.root, id, size)?;
+        if meta.nlink() != 1 || meta.blocks() == 0 {
             return None;
         }
         Some((
@@ -284,14 +259,7 @@ impl Reader<'_> {
         if expected.is_some_and(|k| k != key) {
             return None;
         }
-        let magic = format!("/proc/self/fd/{}", pin.as_raw_fd());
-        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let file = fs::File::from(
-            rfs::open(&magic, flags | OFlags::NOATIME, Mode::empty())
-                .or_else(|_| rfs::open(&magic, flags, Mode::empty()))
-                .ok()?,
-        );
-        drop(pin);
+        let file = Catalog::read_pinned(pin)?;
         let mut hasher = blake3::Hasher::new();
         let mut hash_at = |offset: u64, amount: usize| -> Option<()> {
             if !(self.live)() {

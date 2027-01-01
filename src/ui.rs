@@ -2831,8 +2831,10 @@ impl Render for Browser {
             entry.filter(|_| db.is_none()),
             text::scheme(&self.settings.syntax_theme).0,
             self.media.failed,
+            entry.and_then(|e| self.tools.match_spot(e)),
             cx,
         );
+        self.text.reveal_match();
         let folder = entry.filter(|e| e.dir).map(|e| e.path.clone());
         if self.folder_preview.as_ref().map(|t| &t.path) != folder.as_ref() {
             self.folder_preview = folder.map(|p| {
@@ -4591,10 +4593,13 @@ impl Browser {
         }
         if let Some(e) = entry {
             if let Some(doc) = self.text.document() {
-                if matches!(
-                    e.ext.as_str(),
-                    "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx"
-                ) {
+                let spot = self.text.spot();
+                if spot.is_none()
+                    && matches!(
+                        e.ext.as_str(),
+                        "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx"
+                    )
+                {
                     let scroll = &self.text.markdown;
                     let body = gpui::component::text::TextView::markdown(
                         ("rendered-md", e.stamp as usize),
@@ -4689,7 +4694,9 @@ impl Browser {
                                         .pr_2()
                                         .text_right()
                                         .text_color(rgb(palette.gutter))
-                                        .child((i + 1).to_string()),
+                                        .child(
+                                            (i + 1 + spot.map_or(0, |s| s.line_base)).to_string(),
+                                        ),
                                 )
                                 .child(text)
                         })

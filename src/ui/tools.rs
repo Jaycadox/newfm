@@ -105,6 +105,7 @@ impl Tools {
             .iter()
             .find(|(_, p)| {
                 p.input.read(cx).focus_handle(cx).is_focused(w)
+                    || p.report.content_focus(w, cx)
                     || p.fields
                         .iter()
                         .any(|f| f.read(cx).focus_handle(cx).is_focused(w))
@@ -307,7 +308,16 @@ impl Browser {
             .any(|f| f.read(cx).focus_handle(cx).is_focused(w));
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        let in_contents = k == Search && self.tools.pages[&k].report.content_focus(w, cx);
         match key {
+            "g" if k == Search && m.control && !editing => self.open_contents(w, cx),
+            "enter" if in_contents => self.read_contents(w, cx),
+            _ if in_contents
+                && key != "escape"
+                && !(m.control && matches!(key, "w" | "l" | "f" | "p" | "tab")) =>
+            {
+                return true;
+            }
             "l" if m.control && !m.shift && matches!(k, Search | Usage) => {
                 self.edit_scope(k, true, w, cx)
             }
@@ -335,6 +345,7 @@ impl Browser {
                 if matches!(k, Search | Usage) {
                     self.edit_result_query(k, cx);
                 }
+                self.tools.focus(k, w, cx);
                 self.tools.pages[&k]
                     .input
                     .update(cx, |i, cx| i.select_all(w, cx));
@@ -350,6 +361,7 @@ impl Browser {
             }
             "escape" if matches!(k, Search | Usage) && self.clear_results(k, cx) => {}
             "escape" if matches!(k, Search | Usage) && self.close_index_filters(k, cx) => {}
+            "escape" if k == Search && self.close_contents(w, cx) => {}
             "escape" if k == Usage && self.close_duplicates(w, cx) => {}
             "escape" if k == Software && self.software_escape(cx) => {}
             "escape" if k == Services && self.clear_unit_review(w, cx) => {}

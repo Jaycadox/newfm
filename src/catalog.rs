@@ -167,6 +167,51 @@ impl Catalog {
         .context("Choose a real directory, outside symlinks")?;
         Ok(dir)
     }
+    /// Pin before opening for reads. A changed path must never trigger
+    /// device I/O or wait on a FIFO. Mounts and symlinks are boundaries.
+    fn pin_file(
+        &self,
+        root: &rustix::fd::OwnedFd,
+        id: u32,
+        size: u64,
+    ) -> Option<(fs::File, fs::Metadata)> {
+        let path = self.path(id as usize);
+        let relative = path.strip_prefix(&self.root).ok()?;
+        let fd = rfs::openat2(
+            root,
+            relative,
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
+        )
+        .ok()?;
+        let pin = fs::File::from(fd);
+        let meta = pin.metadata().ok()?;
+        (meta.is_file() && meta.len() == size).then_some((pin, meta))
+    }
+    fn read_pinned(pin: fs::File) -> Option<fs::File> {
+        use std::os::fd::AsRawFd;
+        let magic = format!("/proc/self/fd/{}", pin.as_raw_fd());
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let file = fs::File::from(
+            rfs::open(&magic, flags | OFlags::NOATIME, Mode::empty())
+                .or_else(|_| rfs::open(&magic, flags, Mode::empty()))
+                .ok()?,
+        );
+        Some(file)
+    }
+    fn pin_ssd(&self) -> Result<rustix::fd::OwnedFd> {
+        ensure!(
+            crate::prefetch::local_volume(&self.root),
+            "Reading file contents is limited to local SSDs"
+        );
+        let root = Self::open_root(&self.root)?;
+        ensure!(
+            crate::prefetch::local_volume(&self.root),
+            "The local volume changed"
+        );
+        Ok(root)
+    }
     /// Recheck the selected result underneath the original root. An old
     /// snapshot cannot turn a preview into a traversal through a new symlink,
     /// nested mount, or special device.
@@ -370,6 +415,7 @@ impl Scan<'_> {
 mod query;
 mod tree;
 pub(crate) use query::words;
+pub mod content;
 pub mod duplicates;
 pub use query::{Query, Results, Sort};
 pub use tree::Area;

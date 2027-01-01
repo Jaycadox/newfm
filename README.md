@@ -68,6 +68,10 @@ Use Ctrl-click to toggle individual rows, Shift-click or Shift+Arrow to extend a
 | `type:archive size:1.5g..4g !ext:iso` | Archives in the inclusive size range, excluding ISOs |
 | `type:code !test ext:rs,py` | Rust and Python files whose names omit “test” |
 
+In System search, select **Contents** or press **Ctrl+G**. Keep the upper field for names and filters, such as `ext:rs path:src`, and enter the text to find in the second field. Check the candidate count and byte total, then press Enter. **Aa** matches case, **Word** matches whole words, and `.*` enables regular expressions. **Caches** includes generated folders such as `.git`, `node_modules` and `target`. Press Space to preview the first matching line, even beyond the usual preview cutoff. Escape returns to the previous name search.
+
+This reads UTF-8 files up to 8 MiB on local SSDs only. It skips binary files, symlinks and nested mounts. Narrow a scan to at most 250,000 candidates and 16 GiB. Results stream in up to 10,000 files. The background service never runs a content search or saves excerpts. New filesystem events do not trigger another read. Run the search again to use the latest snapshot or press F5 for a fresh index.
+
 **Disk usage** also opens from a folder’s context menu. Use Left and Right to expand or collapse the tree, select a folder or a block on the space map to drill down, and press Backspace to go up. **Largest files** ranks files recursively. **Map** toggles the treemap on larger panes. **On disk** counts allocated blocks and charges hard links once. Turn it off for logical sizes. Reflinks, snapshots and filesystem compression can affect the amount of space actually freed.
 
 **Duplicates** uses the index to group same-size files in the current folder tree on a local SSD. Adjust the minimum size and filters, review the candidate paths, then choose **Compare contents**. NewFM samples large files before computing full BLAKE3 fingerprints for possible matches. It skips hard links, empty files, very sparse images and nested mounts. Comparisons are limited to 250,000 candidates and never run automatically.

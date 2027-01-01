@@ -1,0 +1,55 @@
+# A content hit beyond both ordinary preview limits, plus exclusions and an
+# inotify event which must not silently trigger another read.
+(
+root=$(mktemp -d "$PWD/contents-test.XXXXXXXX")
+export HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache"
+trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$root"' EXIT
+mkdir -p "$HOME"/{Source,target} "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+python - "$HOME" <<'PY'
+from pathlib import Path
+import sys
+d=Path(sys.argv[1])
+(d/'Source/deep.rs').write_text("// This line is padding to put the match beyond the inspector cutoff.\n"*6000+'\tlet value = "Quick Amber";\n'+'// more\n'*55)
+(d/'target/hidden.rs').write_text("quick amber\n")
+(d/'Source/binary.rs').write_bytes(b"\x00Quick Amber\n")
+(d/'Source/decoy.txt').write_text("quick amber\n")
+(d/'Source/ordinary.rs').write_text("no such phrase\n")
+PY
+"$app" --search "$HOME" >contents.log 2>&1 &
+pid=$!
+sleep 1.4
+inside_keys(){ wtype -k Shift_L -s 90 "$@" -s 360; }
+inside_path(){ inside_keys -M ctrl -M shift -k c -m shift -m ctrl; wl-paste -n; }
+inside_keys -d 10 'ext:rs'
+inside_keys -M ctrl -k g -m ctrl -s 160 -d 20 'quick amber'
+grim contents-ready.png
+inside_keys -k Return
+sleep .45
+grim contents-found.png
+test "$(inside_path)" = "$HOME/Source/deep.rs"
+inside_keys -k space
+sleep .7
+grim contents-preview.png
+python - <<'PY'
+from PIL import Image
+im=Image.open('contents-preview.png').convert('RGB')
+# The code selection has its own opaque blue, only in the inspector.
+crop=im.crop((773,98,1350,801))
+assert sum(n for n,c in crop.getcolors(1<<22) if c==(18,103,136))>400
+PY
+inside_keys -k Escape
+printf 'Quick amber\n' > "$HOME/Source/added.rs"
+sleep .85
+grim contents-stale.png
+test "$(inside_path)" = "$HOME/Source/deep.rs"
+inside_keys -M ctrl -k g -m ctrl -s 150 -k Return
+sleep .5
+grim contents-again.png
+inside_keys -M ctrl -k a -m ctrl
+paths=$(inside_path | sort)
+test "$paths" = "$(printf '%s\n' "$HOME/Source/added.rs" "$HOME/Source/deep.rs")"
+inside_keys -k Escape
+inside_keys -k Escape -s 400 -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = 'ext:rs'
+)

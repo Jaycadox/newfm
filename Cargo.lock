@@ -4916,6 +4916,7 @@ dependencies = [
  "quick-xml",
  "raw-window-handle",
  "rayon",
+ "regex",
  "resvg",
  "roxmltree 0.21.3",
  "rusqlite",

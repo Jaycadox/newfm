@@ -1,5 +1,6 @@
 use super::*;
 mod actions;
+mod content;
 mod duplicates;
 mod filters;
 mod scope;
@@ -27,6 +28,7 @@ pub(super) struct Report {
     coverage: Option<(usize, usize)>,
     data: Results,
     duplicates: Option<Box<duplicates::View>>,
+    content: Option<Box<content::View>>,
     areas: Vec<catalog::Area>,
     expanded: std::collections::HashSet<PathBuf>,
     keep_selection: bool,
@@ -75,8 +77,13 @@ impl Browser {
     ) {
         let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
         r.leave_duplicates();
+        if let Some(view) = &mut r.content {
+            view.reset();
+            view.requested = false;
+        }
         if r.root != root {
             *r = Report {
+                content: r.content.take(),
                 root: root.clone(),
                 q: Query {
                     sort: if k == Usage {
@@ -235,7 +242,7 @@ impl Browser {
                             r.status = snapshot.status.clone();
                             r.watch = watch.clone();
                             r.next = Some(snapshot.index.clone());
-                            if r.duplicates.is_none() {
+                            if r.duplicates.is_none() && !r.content_snapshot() {
                                 s.query_index(key, cx);
                             }
                         }
@@ -299,7 +306,7 @@ impl Browser {
                                         .is_some_and(|old| Arc::ptr_eq(old, &change.index))
                                     {
                                         r.next = Some(change.index.clone());
-                                        if r.duplicates.is_none() {
+                                        if r.duplicates.is_none() && !r.content_snapshot() {
                                             s.query_index(key, cx);
                                         }
                                     }
@@ -331,8 +338,16 @@ impl Browser {
             self.duplicate_query(cx);
             return;
         }
-        let preserve = std::mem::take(&mut r.keep_selection)
-            || r.next.is_some() && r.index.is_some() && r.q.text == p.text;
+        let content = r.content.as_mut().map(|view| {
+            view.reset();
+            if p.text != r.q.text {
+                view.requested = false;
+            }
+            view.options.caches
+        });
+        let preserve = (std::mem::take(&mut r.keep_selection)
+            || r.next.is_some() && r.index.is_some() && r.q.text == p.text)
+            && content.is_none();
         let expanded = r.expanded.clone();
         if !preserve {
             r.selection.clear();
@@ -377,7 +392,7 @@ impl Browser {
                 return;
             }
             let live = ticket.clone();
-            let (data, areas, index, parent, selection, marks, time, missing) = cx
+            let (data, areas, index, parent, selection, marks, time, missing, content_bytes) = cx
                 .background_executor()
                 .spawn(async move {
                     if let Some(path) = requested {
@@ -391,6 +406,7 @@ impl Browser {
                                 Selection::default(),
                                 Duration::ZERO,
                                 Some(path),
+                                0,
                             );
                         };
                         q.parent = id;
@@ -402,7 +418,12 @@ impl Browser {
                     }
                     let start = Instant::now();
                     let active = || live.strong_count() > 0;
-                    let (data, areas) = if k == Usage {
+                    let mut content_bytes = 0;
+                    let (data, areas) = if let Some(caches) = content {
+                        let (data, bytes) = index.content_plan(&q, caches, active);
+                        content_bytes = bytes;
+                        (data, vec![])
+                    } else if k == Usage {
                         index.usage(&q, &expanded, active)
                     } else {
                         (index.query(&q, active), vec![])
@@ -424,6 +445,7 @@ impl Browser {
                         marks,
                         start.elapsed(),
                         None,
+                        content_bytes,
                     )
                 })
                 .await;
@@ -450,6 +472,9 @@ impl Browser {
                 r.index = Some(index);
                 r.next = None;
                 r.q.parent = parent;
+                if let Some(v) = &mut r.content {
+                    v.bytes = content_bytes;
+                }
                 r.data = data;
                 r.selection = marks;
                 r.areas = areas;
@@ -462,6 +487,9 @@ impl Browser {
                 } else {
                     p.selected = 0;
                     p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                }
+                if k == Search && r.content.as_ref().is_some_and(|v| v.requested) {
+                    s.run_requested_content(cx);
                 }
                 cx.notify()
             });
@@ -489,6 +517,9 @@ impl Browser {
         let dir = index.rows[id].dir();
         if k == Usage && dir && !reveal {
             r.leave_duplicates();
+            if let Some(view) = &mut r.content {
+                view.reset();
+            }
             r.q.parent = id;
             r.areas.clear();
             r.data = Default::default();
@@ -889,7 +920,9 @@ impl Browser {
                 .rect(w, Item::Tool(k))
                 .map_or(0., |r| r.h / units(1.));
             let room = height >= 410. && width >= 375.;
-            if r.duplicates.is_some() {
+            if r.content.is_some() {
+                main = main.child(self.content_bar(r, width, cx));
+            } else if r.duplicates.is_some() {
                 main = main.child(self.duplicate_bar(r, width, cx));
                 status = if r.next.is_some() {
                     "Files changed · F5 to refresh".into()
@@ -943,6 +976,18 @@ impl Browser {
                                 s.query_index(k, cx)
                             }),
                         ),
+                    );
+                }
+                if k == Search {
+                    titles = titles.child(
+                        action("find-in-files", "Contents", false)
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new(
+                                    "Find text inside files    Ctrl+G",
+                                )
+                                .build(w, cx)
+                            })
+                            .on_click(cx.listener(|s, _, w, cx| s.open_contents(w, cx))),
                     );
                 }
                 titles = titles
@@ -1149,7 +1194,31 @@ impl Browser {
                         })
                         .child(s.file_icon(&entry, 16.))
                         .child(div().truncate().flex_1().child(name));
-                if width > 515. {
+                if let Some(hit) = p.report.content_hit(id as u32) {
+                    let mut highlight = gpui::HighlightStyle::default();
+                    highlight.color = Some(rgb(palette.text).into());
+                    highlight.background_color = Some(rgb(s.accent()).opacity(0.38).into());
+                    let label = StyledText::new(hit.excerpt.clone())
+                        .with_highlights([(hit.highlight.clone(), highlight)]);
+                    if width > 830. {
+                        d = d.child(
+                            small(path.parent().unwrap_or(&path).display().to_string())
+                                .w(relative(0.18))
+                                .text_ellipsis_start(),
+                        );
+                    }
+                    d = d
+                        .child(small(format!("L{}", hit.line)).text_color(rgb(s.accent())))
+                        .child(
+                            div()
+                                .w(relative(0.43))
+                                .min_w_0()
+                                .text_size(text_dp(12.))
+                                .text_color(rgb(palette.soft))
+                                .truncate()
+                                .child(label),
+                        );
+                } else if width > 515. {
                     if k == Usage && !p.report.q.files_only {
                         d = d.child(
                             small(if dir {
@@ -1256,7 +1325,11 @@ impl Browser {
                     )
                     .into_any_element()
             });
-            if r.data.ids.is_empty() && !r.pending && r.duplicates.is_none() {
+            if r.data.ids.is_empty()
+                && !r.pending
+                && r.duplicates.is_none()
+                && !r.content.as_ref().is_some_and(|v| v.running)
+            {
                 main = main.child(small("No matching items").m_3())
             }
             main = main.child(list).when_some(map, |d, v| d.child(v));
