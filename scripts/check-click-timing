@@ -20,11 +20,11 @@ sleep 1
 timing_setting 'click on'
 grim timing-up.png
 timing_press 858 445
-test "$(grep -c '"click_on_down": true' "$timing_settings")" = 0
+if grep -q '"click_on_down": true' "$timing_settings"; then exit 1; fi
 timing_release 470 446
-test "$(grep -c '"click_on_down": true' "$timing_settings")" = 0
+if grep -q '"click_on_down": true' "$timing_settings"; then exit 1; fi
 timing_press 858 445
-test "$(grep -c '"click_on_down": true' "$timing_settings")" = 0
+if grep -q '"click_on_down": true' "$timing_settings"; then exit 1; fi
 timing_release 858 445
 grep -q '"click_on_down": true' "$timing_settings"
 grim timing-down.png

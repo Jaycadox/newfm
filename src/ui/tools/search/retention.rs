@@ -77,7 +77,7 @@ impl Browser {
             return;
         }
         self.settings.system_index = !self.settings.system_index;
-        if let Err(e) = crate::files::save(&self.settings) {
+        if let Err(e) = self.preferences.save(&self.settings) {
             self.settings.system_index = !self.settings.system_index;
             self.tools.retention.error = Some(format!("Could not save preference · {e}"));
             cx.notify();

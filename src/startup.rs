@@ -1,7 +1,7 @@
 //! Start the actual requested listings in parallel with platform / GPU setup.
 //! Never serialize filenames or reuse a previous process's permissions.
 use super::{
-    Arc, HashSet, PathBuf, Settings, Snapshot, config, fs, project_view, scan, storage, watch_dirs,
+    Arc, HashSet, PathBuf, Preferences, Settings, Snapshot, project_view, scan, storage, watch_dirs,
 };
 
 use std::{
@@ -19,6 +19,7 @@ pub struct Scan {
 pub struct Launch {
     pub tool: Option<(crate::activation::Tool, Option<PathBuf>)>,
     pub settings: Settings,
+    pub preferences: Preferences,
     pub sidebar: storage::Sidebar,
     pub paths: Vec<PathBuf>,
     pub scans: Vec<Scan>,
@@ -41,10 +42,7 @@ impl Launch {
         let sidebar = storage::Sidebar::start();
         let (watch, events) = watch_dirs();
         let _ = watch.send(paths.iter().cloned().collect());
-        let settings: Settings = fs::read(config())
-            .ok()
-            .and_then(|s| serde_json::from_slice(&s).ok())
-            .unwrap_or_default();
+        let (settings, preferences) = Preferences::read();
         let (done, finished) = mpsc::channel();
         let scans = paths
             .iter()
@@ -61,6 +59,7 @@ impl Launch {
         Self {
             tool,
             settings,
+            preferences,
             sidebar,
             paths,
             scans,
@@ -103,6 +102,7 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn startup_uses_complete_sorted_listing_and_respects_hidden_files() {

@@ -242,14 +242,9 @@ pub fn xdg(key: &str, fallback: &str) -> PathBuf {
 pub fn config() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("settings.json")
 }
-pub fn save(s: &Settings) -> Result<()> {
-    let path = config();
-    fs::create_dir_all(path.parent().unwrap())?;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
-    fs::rename(tmp, path)?;
-    Ok(())
-}
+mod preferences;
+pub(crate) use preferences::Preferences;
+
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub path: PathBuf,

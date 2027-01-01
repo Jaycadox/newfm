@@ -1148,7 +1148,7 @@ impl Browser {
         self.tab().selection.iter().cloned().collect()
     }
     pub fn persist(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = save(&self.settings) {
+        if let Err(e) = self.preferences.save(&self.settings) {
             self.message = e.to_string()
         }
         cx.notify()

@@ -86,6 +86,23 @@ same_owner
 cmp "$live/session.json" "$fixture/expected-session"
 cmp "$login" "$fixture/expected-login"
 test "$parked" = "$(child "$installed/newfm")"
+# Both windows read the same settings before either edit. A write from
+# the second must not restore the first's stale view or visibility choices.
+focus_copy(){
+    swaymsg "[pid=$1] focus" >/dev/null
+    wtype -k Shift_L -s 130 -M ctrl -k "$2" -m ctrl -s 260
+}
+focus_copy "$dev" h
+focus_copy "$first" 2
+focus_copy "$dev" 2
+python3 - "$XDG_CONFIG_HOME/newfm/settings.json" "$HOME" <<'PY'
+import json,sys
+prefs=json.load(open(sys.argv[1]))
+assert prefs["hidden"] is False
+views=dict(prefs["views"])
+for path in ("Installed","Local"):
+    assert views[sys.argv[2]+"/"+path] is True, views
+PY
 # Closing only the local window leaves its own temporary warm renderer.
 swaymsg "[pid=$dev] kill" >/dev/null
 wait "$dev"

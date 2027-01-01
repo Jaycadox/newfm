@@ -318,6 +318,7 @@ struct Browser {
     panes: Vec<Pane>,
     active: usize,
     settings: Settings,
+    preferences: Preferences,
     theme_gallery: bool,
     scale_drag: Option<Bounds<Pixels>>,
     effect_drag: Option<(ui::effects::Layer, Bounds<Pixels>)>,
@@ -447,6 +448,7 @@ impl Browser {
         let startup::Launch {
             tool,
             mut settings,
+            preferences,
             paths,
             scans,
             sidebar,
@@ -694,6 +696,7 @@ impl Browser {
             panes,
             active: 0,
             settings,
+            preferences,
             theme_gallery: false,
             scale_drag: None,
             effect_drag: None,
