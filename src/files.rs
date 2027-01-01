@@ -217,6 +217,7 @@ pub struct Settings {
     #[serde(alias = "sticky_pins", deserialize_with = "read_pin_mode")]
     pub pin_mode: PinMode,
     pub common_sense: bool,
+    pub suggest_wine_mods: bool,
     pub setup_dismissed: bool,
     pub fast_reopen: bool,
     pub system_index: bool,
@@ -999,6 +1000,7 @@ impl Default for Settings {
             mounts_first: true,
             pin_mode: PinMode::default(),
             common_sense: true,
+            suggest_wine_mods: true,
             setup_dismissed: false,
             fast_reopen: true,
             system_index: true,

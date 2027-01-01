@@ -434,7 +434,11 @@ impl Browser {
                 )
                 .on_activate(cx.listener(|s, _, w, cx| s.choose_input(Windows, w, cx))),
             )
-            .when(width >= 540., |d| d.child(self.runtime_line(cx)))
+            .child(
+                action("manage-proton", "Proton…", false)
+                    .on_activate(cx.listener(|s, _, w, cx| s.manage_proton(w, cx))),
+            )
+            .when(width >= 620., |d| d.child(self.runtime_line(cx)))
             .child(
                 glyph(
                     "detect-wine",
@@ -845,6 +849,12 @@ impl Browser {
                     v.detected.wine.is_some()
                 };
                 if steam {
+                    let game = path.clone();
+                    body = body.child(
+                        action("steam-options", "Launch options…", false).on_activate(
+                            cx.listener(move |s, _, w, cx| s.steam_options(game.clone(), w, cx)),
+                        ),
+                    );
                     let mut info = vec![format!("App {}", r.app)];
                     if r.stats.build > 0 {
                         info.push(format!("Build {}", r.stats.build))

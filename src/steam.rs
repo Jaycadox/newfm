@@ -1,5 +1,7 @@
 //! Read only Steam's library registry, manifests and cached artwork. Never
 //! walk an entire collection of game files, wake a sleeping disk or run a shortcut.
+mod keyvalues;
+pub mod settings;
 pub mod table;
 use crate::{
     Arc, Browser, Context, Duration, PathBuf, RenderImage, fs, home, label, prefetch, thumbs,
@@ -151,7 +153,7 @@ fn fields(data: &[u8], depth_limit: usize) -> Vec<(String, String)> {
     }
     pairs
 }
-fn roots(home: &Path, policy: &prefetch::Metadata) -> Vec<(PathBuf, bool)> {
+pub(crate) fn roots(home: &Path, policy: &prefetch::Metadata) -> Vec<(PathBuf, bool)> {
     let mut list = vec![];
     for (relative, flatpak) in [
         (".local/share/Steam", false),

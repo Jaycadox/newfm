@@ -360,13 +360,11 @@ impl Browser {
                                 .child(j.title.clone()),
                         )
                         .when_some(j.percent, |d, pct| d.child(small(format!("{pct}%"))))
-                        .when(j.active() && j.update.is_some(), |d| {
+                        .when(j.active() && (j.update.is_some() || j.cancellable), |d| {
                             let id = id.clone();
-                            d.child(
-                                glyph(("cancel-update", i), "x", "Cancel download").on_release(
-                                    cx.listener(move |s, _, _, cx| s.cancel_update(id.clone(), cx)),
-                                ),
-                            )
+                            d.child(glyph(("cancel-update", i), "x", "Cancel").on_release(
+                                cx.listener(move |s, _, _, cx| s.cancel_update(id.clone(), cx)),
+                            ))
                         })
                         .when(!j.active(), |d| {
                             d.child(glyph(("clear-job", i), "x", "Dismiss").on_activate(

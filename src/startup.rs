@@ -1,7 +1,7 @@
 //! Start the actual requested listings in parallel with platform / GPU setup.
 //! Never serialize filenames or reuse a previous process's permissions.
 use super::{
-    Arc, HashSet, PathBuf, Preferences, Settings, Snapshot, project_view, scan, storage, watch_dirs,
+    Arc, PathBuf, Preferences, Settings, Snapshot, project_view, scan, storage, watch_dirs,
 };
 
 use std::{
@@ -25,8 +25,8 @@ pub struct Launch {
     pub sidebar: storage::Sidebar,
     pub paths: Vec<PathBuf>,
     pub scans: Vec<Scan>,
-    pub watch: std::sync::mpsc::Sender<HashSet<PathBuf>>,
-    pub events: async_channel::Receiver<PathBuf>,
+    pub watch: super::Watch,
+    pub events: async_channel::Receiver<super::Changed>,
 }
 
 impl Launch {
@@ -50,10 +50,10 @@ impl Launch {
         let (done, finished) = mpsc::channel();
         let sidebar = storage::Sidebar::start(done.clone());
         let (watch, events) = watch_dirs();
-        if standalone.is_none() {
-            let _ = watch.send(paths.iter().cloned().collect());
-        }
         let (settings, preferences) = Preferences::read();
+        if standalone.is_none() {
+            let _ = watch.send((paths.iter().cloned().collect(), settings.suggest_wine_mods));
+        }
         let scans = paths
             .iter()
             .filter(|_| standalone.is_none())

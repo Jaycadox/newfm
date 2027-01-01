@@ -34,6 +34,8 @@ pub(crate) struct Job {
     pub origin: Tool,
     pub title: String,
     pub runtime: bool,
+    #[serde(default)]
+    pub cancellable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<crate::update::Release>,
     pub started: u64,
@@ -123,6 +125,46 @@ pub(crate) fn submit_with_services(
     })?;
     send_request("--newfm-transfer", &data)
 }
+#[derive(Serialize, Deserialize)]
+struct WindowsRequest {
+    title: String,
+    windows: crate::runner::manage::Job,
+}
+pub(crate) fn submit_windows(title: String, windows: crate::runner::manage::Job) -> Result<String> {
+    Ok(send_request(
+        "--newfm-transfer",
+        &serde_json::to_vec(&WindowsRequest { title, windows })?,
+    )?
+    .0)
+}
+fn supervise_windows(id: &str, request: WindowsRequest, mut socket: UnixStream) -> Result<i32> {
+    let mut record = journal::Journal::begin(id, Tool::Windows, &request.title, false, None)?;
+    let cancel = directory()?.join(format!("{id}.cancel"));
+    record.job.cancellable = matches!(
+        request.windows,
+        crate::runner::manage::Job::Install(..) | crate::runner::manage::Job::Steam { .. }
+    );
+    record.publish()?;
+    let _ = socket.write_all(&[1]);
+    drop(socket);
+    let result = request.windows.run(&cancel, &mut |stage, percent, rate| {
+        ensure!(!cancel.exists(), "Cancelled");
+        if matches!(stage.as_str(), "Installing" | "Saving Steam options") {
+            record.job.cancellable = false
+        }
+        record.job.stage = stage;
+        record.job.percent = percent;
+        record.job.rate = rate;
+        record.publish()
+    });
+    match &result {
+        Ok(detail) => record.finish(State::Completed, &clean(detail, 260)),
+        Err(_) if cancel.exists() => record.finish(State::Cancelled, "Cancelled"),
+        Err(e) => record.finish(State::Failed, &clean(&format!("{e:#}"), 260)),
+    }
+    let _ = std::fs::remove_file(cancel);
+    Ok(i32::from(result.is_err()))
+}
 pub(crate) fn submit_update(release: &crate::update::Release) -> Result<String> {
     ensure!(release.for_this_copy(), "Invalid release for this copy");
     Ok(send_request("--newfm-download", &serde_json::to_vec(release)?)?.0)
@@ -196,7 +238,10 @@ pub(crate) fn supervise(id: &str, updating: bool) -> Result<i32> {
         }
         return Ok(i32::from(outcome.is_err()));
     }
-    let request: Request = serde_json::from_slice(&data)?;
+    let request: Request = match serde_json::from_slice(&data) {
+        Ok(normal) => normal,
+        Err(_) => return supervise_windows(id, serde_json::from_slice(&data)?, socket),
+    };
     ensure!(matches!(
         request.origin,
         Tool::Software | Tool::Services | Tool::Windows | Tool::Remote

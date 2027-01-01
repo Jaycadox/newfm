@@ -279,6 +279,7 @@ struct Browser {
     steam_places: Option<Vec<(String, PathBuf)>>,
     steam_ticket: Arc<()>,
     tools: ui::tools::Tools,
+    mods: ui::mods::Inbox,
     applications: ui::applications::Applications,
     database: ui::database_view::Database,
     picker_history: Vec<PickerPage>,
@@ -372,27 +373,53 @@ struct Browser {
     thumbs: thumbs::Thumbs,
     cache: VecDeque<CachedDirectory>,
     serial: u64,
-    watch: std::sync::mpsc::Sender<HashSet<PathBuf>>,
+    watch: Watch,
 }
-fn watch_dirs() -> (
-    std::sync::mpsc::Sender<HashSet<PathBuf>>,
-    async_channel::Receiver<PathBuf>,
-) {
+type Watch = std::sync::mpsc::Sender<(HashSet<PathBuf>, bool)>;
+struct Changed {
+    dir: PathBuf,
+    loader: Option<PathBuf>,
+}
+fn watch_dirs() -> (Watch, async_channel::Receiver<Changed>) {
     use notify::{RecursiveMode, Watcher};
-    let (tx, rx) = std::sync::mpsc::channel::<HashSet<PathBuf>>();
+    let (tx, rx) = std::sync::mpsc::channel::<(HashSet<PathBuf>, bool)>();
     let (events, out) = async_channel::bounded(128);
     std::thread::spawn(move || {
         let Ok(mut watcher) =
             notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
-                if let Ok(e) = e
-                    && !e.kind.is_access()
-                {
+                use notify::{
+                    EventKind,
+                    event::{AccessKind, AccessMode, ModifyKind, RenameMode},
+                };
+                if let Ok(e) = e {
+                    let closed = matches!(
+                        e.kind,
+                        EventKind::Access(AccessKind::Close(AccessMode::Write))
+                    );
+                    if e.kind.is_access() && !closed {
+                        return;
+                    }
+                    let finished = closed
+                        || matches!(
+                            e.kind,
+                            EventKind::Create(_)
+                                | EventKind::Modify(ModifyKind::Name(
+                                    RenameMode::To | RenameMode::Both
+                                ))
+                        );
                     for path in e.paths {
                         if transfer::staging(&path) {
                             continue;
                         }
+                        let loader = finished && runner::overrides::loader(&path).is_some();
+                        if closed && !loader {
+                            continue;
+                        }
                         if let Some(dir) = path.parent() {
-                            let _ = events.try_send(dir.to_owned());
+                            let _ = events.try_send(Changed {
+                                dir: dir.into(),
+                                loader: loader.then_some(path),
+                            });
                         }
                     }
                 }
@@ -401,7 +428,15 @@ fn watch_dirs() -> (
             return;
         };
         let mut paths = HashSet::new();
-        while let Ok(next) = rx.recv() {
+        let mut downloads = None;
+        while let Ok((mut next, suggest)) = rx.recv() {
+            if suggest {
+                let paths = downloads.get_or_insert_with(runner::overrides::downloads);
+                next.extend(paths.iter().cloned());
+            } else {
+                downloads = None
+            }
+
             for p in paths.difference(&next) {
                 let _ = watcher.unwatch(p);
             }
@@ -585,15 +620,25 @@ impl Browser {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                let mut changed = HashSet::from([dir]);
-                while let Ok(p) = events.try_recv() {
-                    changed.insert(p);
+                let mut changed = HashSet::new();
+                let mut loaders = HashSet::new();
+                for event in std::iter::once(dir)
+                    .chain(std::iter::from_fn(|| events.try_recv().ok()).take(128))
+                {
+                    changed.insert(event.dir);
+                    if let Some(path) = event.loader {
+                        loaders.insert(path);
+                    }
                 }
+
                 for path in &changed {
                     git::invalidate(path);
                 }
                 if this
                     .update(cx, |s, cx| {
+                        if !loaders.is_empty() {
+                            s.mod_candidates(loaders.into_iter().collect(), cx);
+                        }
                         if s.pinned_parent
                             .as_ref()
                             .is_some_and(|p| changed.contains(p))
@@ -663,6 +708,7 @@ impl Browser {
             steam_places: Some(Vec::new()),
             steam_ticket: Arc::new(()),
             tools: Default::default(),
+            mods: Default::default(),
             store_panel: None,
             applications: Default::default(),
             database: Default::default(),
@@ -828,7 +874,7 @@ impl Browser {
         self.load_target(Some(i), rescan, cx)
     }
     fn watch_visible(&self) {
-        let _ = self.watch.send(
+        let _ = self.watch.send((
             self.panes
                 .iter()
                 .skip(usize::from(self.applications.initial_folder_deferred))
@@ -853,7 +899,8 @@ impl Browser {
                         .filter_map(|p| p.tab().git.as_ref().map(|g| g.git_dir.clone())),
                 )
                 .collect(),
-        );
+            self.settings.suggest_wine_mods,
+        ));
     }
     fn load_target(&mut self, target: Option<usize>, rescan: bool, cx: &mut Context<Self>) {
         let Some(tab) = self.view_tab_mut(target.unwrap_or(PREVIEW)) else {
@@ -1299,10 +1346,20 @@ impl Browser {
             } else {
                 None
             };
-            (result, copy.is_some(), op, review)
+            let loaders = if result.is_ok() {
+                let mut items = copy
+                    .as_deref()
+                    .map(transfer::Progress::loaders)
+                    .unwrap_or_default();
+                runner::overrides::destinations(&op, &mut items);
+                items
+            } else {
+                vec![]
+            };
+            (result, copy.is_some(), op, review, loaders)
         });
         cx.spawn(async move |this, cx| {
-            let (result, copy, op, review) = task.await;
+            let (result, copy, op, review, loaders) = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 if let Some(review) = review {
@@ -1319,6 +1376,7 @@ impl Browser {
                     return;
                 }
                 let ok = result.is_ok();
+                s.mod_candidates(loaders, cx);
                 if ok
                     && let Some(paths) = moved
                     && s.clipboard

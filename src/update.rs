@@ -18,6 +18,7 @@ pub fn install_only() -> Result<PathBuf> {
     files.commit();
     Ok(program)
 }
+pub(crate) use download::encode;
 pub(crate) use download::{cached, cancel, download, verified};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -229,7 +230,7 @@ impl Release {
     }
 }
 
-fn client(seconds: u64) -> ureq::Agent {
+pub(crate) fn client(seconds: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(concat!("NewFM/", env!("CARGO_PKG_VERSION")))
         .https_only(true)

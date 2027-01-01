@@ -56,6 +56,7 @@ pub fn staging(p: &Path) -> bool {
 }
 #[derive(Default)]
 pub struct Progress {
+    loaders: Mutex<Vec<PathBuf>>,
     total: AtomicU64,
     written: AtomicU64,
     verified: AtomicU64,
@@ -69,6 +70,17 @@ pub struct Progress {
     unsupported: AtomicBool,
 }
 impl Progress {
+    pub fn loader(&self, path: &Path) {
+        if crate::runner::overrides::loader(path).is_some() {
+            let mut loaders = self.loaders.lock().unwrap();
+            if loaders.len() < 32 {
+                loaders.push(path.to_owned())
+            }
+        }
+    }
+    pub fn loaders(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.loaders.lock().unwrap())
+    }
     pub fn cancel(&self) {
         self.cancel.store(true, Relaxed);
     }
@@ -210,6 +222,7 @@ impl Progress {
             self.sync(temp.as_file())?;
             self.check()?;
             temp.persist_noclobber(dst)?;
+            self.loader(dst);
         }
         self.done.fetch_add(1, Relaxed);
         Ok(())

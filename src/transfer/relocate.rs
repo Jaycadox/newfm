@@ -128,6 +128,11 @@ impl Progress {
             unchanged(&before, src)?;
             // A rename changes ctime. Check the published inode and mount as
             // well as its length before retiring the original.
+            for p in self.loaders.lock().unwrap().iter_mut() {
+                if let Ok(relative) = p.strip_prefix(&staged) {
+                    *p = dst.join(relative)
+                }
+            }
             let published = dst.symlink_metadata()?;
             ensure!(
                 (saved.dev(), saved.ino(), saved.len())

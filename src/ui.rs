@@ -14,6 +14,7 @@ mod folder_icon;
 use folder_icon::{folder, place_icon};
 mod dock;
 pub(crate) mod drag;
+pub(crate) mod mods;
 mod mount_index;
 pub(crate) mod property_panel;
 mod setup;
@@ -1654,7 +1655,12 @@ impl Browser {
         let tick = self.probes.tick(&e.path);
         let permission = tick.map(|_| true).or_else(|| self.probes.toggle(e));
         let hover_entry = prefetch::hover(hover.clone(), hover_path, Some((i, j)));
+        let mod_loader = !drafting
+            && runner::overrides::supported(e)
+            && self.archives.member(&e.path).is_none()
+            && t.path != recycle::place();
         let execute = permission
+            .or_else(|| mod_loader.then_some(false))
             .filter(|_| !drafting)
             .filter(|&enabled| {
                 enabled
@@ -1698,6 +1704,33 @@ impl Browser {
                 } else {
                     (self.row_height(i) / units(1.) - 4.).min(22.)
                 };
+                if mod_loader {
+                    return button("wine-dll-override")
+                        .h(dp(height))
+                        .w(dp(if compact { 78. } else { 127. }))
+                        .max_w_full()
+                        .gap_1()
+                        .bg(rgb(theme.line))
+                        .text_size(text_dp(if compact { 11. } else { 12. }))
+                        .line_height(text_dp(14.))
+                        .text_color(rgb(ink))
+                        .hover(|d| d.bg(rgb(theme.hover)))
+                        .child(if compact {
+                            "Override…"
+                        } else {
+                            "Wine DLL override…"
+                        })
+                        .tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new(
+                                "Set or remove the override for a game",
+                            )
+                            .build(w, cx)
+                        })
+                        .on_activate(move |_, w, cx| {
+                            let _ = view.update(cx, |s, cx| s.mod_options(path.clone(), w, cx));
+                            cx.stop_propagation();
+                        });
+                }
                 button("execute-permission")
                     .h(dp(height))
                     .w(dp(if compact { 82. } else { 116. }))
@@ -2852,7 +2885,9 @@ impl Render for Browser {
         root = self.layout_events(root, cx);
         root = self.settings_gear(root, w, cx);
         root = self.layout_menu(root, w, cx);
-        root = root.children(self.action_sheet(w, cx));
+        root = root
+            .children(self.mod_notice(w, cx))
+            .children(self.action_sheet(w, cx));
         if let Some(a) = self.dialog
             && self
                 .workspace
@@ -3478,6 +3513,12 @@ impl Browser {
                     "Task Manager processes web browsers games Wine prefixes",
                     s.group_by_application,
                 ),
+                (
+                    "application",
+                    "Suggest Wine DLL overrides",
+                    "Proton game mods downloads Wine mod loader",
+                    s.suggest_wine_mods,
+                ),
             ]
         };
         let toggles = toggle_rows(s);
@@ -3515,6 +3556,7 @@ impl Browser {
                     10 => s.mounts_first = !on,
                     11 => s.vim = !on,
                     13 => return b.toggle_index(cx),
+                    17 => return b.mod_suggestions(!on, cx),
                     14 => s.group_kernel_threads = !on,
                     15 => s.group_service_processes = !on,
                     16 => {
@@ -3573,7 +3615,7 @@ impl Browser {
             };
             let section = match i {
                 0..=3 => &mut listing,
-                4 | 5 | 9 => &mut opening,
+                4 | 5 | 9 | 17 => &mut opening,
                 6..=8 => &mut layout,
                 10 => &mut sorting,
                 11 => &mut fonts,
@@ -3610,6 +3652,7 @@ impl Browser {
                         };
                         gpui::component::tooltip::Tooltip::new(hint).build(w,cx)
                     }))
+                    .when(i==17,|d|d.tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Offer to load common mod DLLs with Wine or Proton after a download, copy, move or extraction.").build(w,cx)))
                     .when(i == 9, |d| {
                         d.tooltip(|w, cx| {
                             let hint = "Protect Home and system folders. Confirm risky changes before writing.";

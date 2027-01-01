@@ -109,7 +109,7 @@ pub fn cached(format: Format) -> Option<Release> {
         && slot.file("part", false).ok()?.metadata().ok()?.len() == info.release.size)
         .then_some(info.release)
 }
-fn encode(bytes: &[u8]) -> String {
+pub(crate) fn encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 fn hash(file: &mut File, item: &Release) -> Result<()> {

@@ -11,6 +11,7 @@ use std::path::{Component, Path};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pick {
     Input(Kind),
+    ModProgram,
     Folder(Kind, usize),
     Save(Kind, usize),
     SaveField,
@@ -18,6 +19,7 @@ pub(super) enum Pick {
 impl Pick {
     fn hint(self) -> &'static str {
         match self {
+            Self::ModProgram => "Choose the game’s EXE",
             Self::Input(Windows) => "Choose an EXE or MSI file",
             Self::Input(Media) => "Choose an ISO, IMG, RAW or DD file",
             Self::Input(Convert) => "Choose a file to convert",
@@ -26,6 +28,7 @@ impl Pick {
     }
     fn accepts(self, path: &Path) -> bool {
         match self {
+            Self::ModProgram => convert::extension(path) == "exe",
             Self::Input(Windows) => matches!(convert::extension(path).as_str(), "exe" | "msi"),
             Self::Input(Media) => flash::supported(path),
             Self::Input(Convert) => convert::source(&convert::extension(path)).is_some(),
@@ -33,7 +36,7 @@ impl Pick {
         }
     }
     fn output(self) -> bool {
-        !matches!(self, Self::Input(_))
+        !matches!(self, Self::Input(_) | Self::ModProgram)
     }
 }
 struct Candidate {
@@ -199,7 +202,7 @@ impl Browser {
         let dir = path.parent().unwrap_or(base).to_owned();
         self.open_pick(Pick::SaveField, dir, Some((field, path)), w, cx)
     }
-    fn open_pick(
+    pub(super) fn open_pick(
         &mut self,
         purpose: Pick,
         location: PathBuf,
@@ -410,6 +413,7 @@ impl Browser {
             Pick::Input(Media) => self.media_inspect(path, w, cx),
             Pick::Save(Media, 0) => self.media_output(path, w, cx),
             Pick::Input(Convert) => self.export_load(vec![path], w, cx),
+            Pick::ModProgram => self.review_target(Some(path), w, cx),
             Pick::Input(Windows) => self.open_tool(Windows, Side::Tab, Some(path), w, cx),
             Pick::Folder(Windows, 0) => self.assign_prefix(&path, w, cx),
             Pick::Folder(k, n) | Pick::Save(k, n) => {

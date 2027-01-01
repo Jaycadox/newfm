@@ -18,7 +18,10 @@ use std::{
 
 mod compatibility;
 mod detection;
+pub mod manage;
+pub mod overrides;
 mod progress;
+pub mod proton;
 pub use detection::Program;
 pub use progress::Setup;
 
@@ -141,6 +144,7 @@ pub struct Profile {
     pub prefix: String,
     pub fps: String,
     pub game_id: String,
+    pub dlls: Vec<String>,
     pub wine_d3d: bool,
     pub no_esync: bool,
     pub no_fsync: bool,
@@ -244,6 +248,10 @@ fn validate(p: &Profile) -> Result<()> {
             "Enter a resolution like 1920x1080"
         );
     }
+    ensure!(
+        p.dlls.len() <= 64 && p.dlls.iter().all(|n| overrides::valid(n)),
+        "Invalid DLL override"
+    );
     shell_words::split(&p.args).context("Check argument quotes")?;
     Ok(())
 }
@@ -627,7 +635,16 @@ impl Runtimes {
         }
         if profile.wine_d3d {
             plan.set("PROTON_USE_WINED3D", "1");
-            plan.set("WINEDLLOVERRIDES", "d3d11,d3d10core,dxgi,d3d9=b")
+        }
+        if profile.wine_d3d || !profile.dlls.is_empty() {
+            let current = activation::session_value("WINEDLLOVERRIDES").unwrap_or_default();
+            plan.set(
+                "WINEDLLOVERRIDES",
+                overrides::for_profile(
+                    current.to_str().context("Invalid WINEDLLOVERRIDES")?,
+                    profile,
+                ),
+            )
         }
         if profile.no_esync {
             plan.set("PROTON_NO_ESYNC", "1");

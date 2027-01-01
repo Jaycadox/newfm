@@ -855,7 +855,10 @@ impl Browser {
         match k {
             Software => self.package_finished(status, cx),
             Remote => self.remote_complete(status, cx),
-            Windows => self.windows_refresh(Some(status), cx),
+            Windows => {
+                self.windows_refresh(Some(status), cx);
+                self.proton_changed(cx)
+            }
             Services => {
                 self.tools.services.status = status;
                 self.units_refresh(cx)

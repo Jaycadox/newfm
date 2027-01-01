@@ -1,0 +1,160 @@
+# Synthetic PE headers, two Steam accounts, and a Wine stub. No user
+# libraries, external programs, network requests or real Steam session.
+(
+export HOME="$tmp/mod-home" XDG_CONFIG_HOME="$tmp/mod-config" XDG_DATA_HOME="$tmp/mod-data" XDG_CACHE_HOME="$tmp/mod-cache" NEWFM_INDEX_ROOT=@home
+client="$HOME/.local/share/Steam"
+game="$client/steamapps/common/Moon"
+tools="$HOME/Games/Valley"
+localconfig="$client/userdata/12/config/localconfig.vdf"
+mkdir -p "$client/config" "$tmp/mod-bin" "$HOME/Downloads" "$tools" "$game" "$XDG_CONFIG_HOME/newfm" "$client/userdata/"{12,13}/config
+echo '{"setup_dismissed":true,"program_terminal":"Never","system_index":false}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+printf '"AppState" { "appid" "42" "installdir" "Moon" "name" "Moon" }' > "$client/steamapps/appmanifest_42.acf"
+printf '"InstallConfigStore" { "software" { "Valve" { "Steam" {} } } }' > "$client/config/config.vdf"
+printf '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "42" { "LaunchOptions" "--untouched" } } } } } }' > "$client/userdata/13/config/localconfig.vdf"
+printf '"users" {"76561197960265740" { "PersonaName" "Player Blue" "MostRecent" "1" }}' >"$client/config/loginusers.vdf"
+sleep .02
+cat > "$localconfig" <<'SETTINGS'
+"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "42" { "LaunchOptions" "WINEDLLOVERRIDES=\"version=n,b\" gamescope -f -- %command% --mods" } } } } } }
+SETTINGS
+mkdir -p "$client/compatibilitytools.d/Moon-Proton"
+printf '"compatibilitytools" {"compat_tools" {"MoonID" {"display_name" "Moon Proton"}}}' > "$client/compatibilitytools.d/Moon-Proton/compatibilitytool.vdf"
+printf '#!/bin/sh\nexit 1\n' > "$client/compatibilitytools.d/Moon-Proton/proton"
+chmod 755 "$client/compatibilitytools.d/Moon-Proton/proton"
+python - "$game" "$tools" <<'PY'
+from pathlib import Path
+import sys
+data=bytearray(100)
+data[:2]=b'MZ'
+data[60]=64
+data[64:70]=b'PE\0\0\x64\x86'
+for folder,name in zip(sys.argv[1:],['Moon.exe','Valley.exe']):
+    (Path(folder)/name).write_bytes(data)
+data[87]=0x20
+(Path.home()/'loader').write_bytes(data)
+PY
+cat >"$tmp/mod-bin/wine" <<'SCRIPT'
+#!/bin/sh
+printf '%s\n' "$WINEDLLOVERRIDES" "$@" > "$HOME/saved-launch"
+SCRIPT
+chmod +x "$tmp/mod-bin/wine"
+ln -s wine "$tmp/mod-bin/umu-run"
+export PATH="$tmp/mod-bin:$PATH"
+export NEWFM_TEST_PROTON="${NEWFM_BIG_PROTON:-$tmp/proton-test}"
+export NEWFM_TEST_STEAM_PID="$HOME/current-steam"
+if [[ -z ${NEWFM_BIG_PROTON:-} ]];then
+mkdir -p "$NEWFM_TEST_PROTON"
+python - "$NEWFM_TEST_PROTON" <<'DATA'
+import pathlib,io,sys,hashlib,tarfile,json
+d=pathlib.Path(sys.argv[1])
+tag="GE-Proton11-1"
+name=tag+"-x86_64.tar.gz"
+url="https://github.com/GloriousEggroll/proton-ge-custom/releases/download/"+tag+"/"+name
+with tarfile.open(d/name,'w:gz') as f:
+    for key,src in [('proton',b'#!/bin/false'),('compatibilitytool.vdf',b'"compatibilitytools" { "compat_tools" { "FixtureGE" {} } }')]:
+        i=tarfile.TarInfo(tag+'/'+key)
+        i.size=len(src)
+        i.mode=0o755
+        f.addfile(i,io.BytesIO(src))
+data=(d/name).read_bytes()
+(d/'proton-ge-custom.json').write_text(json.dumps([dict(tag_name=tag,assets=[dict(name=name,size=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest(),browser_download_url=url)])]))
+DATA
+fi
+save_mod(){ wtype -k Shift_L -s 70 -M ctrl -k s -m ctrl -s 520; }
+close_layer(){ wtype -k Shift_L -s 70 -k Escape -s 180; }
+"$app" "$tools" >mods.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep .85
+cp "$HOME/loader" "$tools/dinput8.dll"
+sleep .72
+grim mod-prompt.png
+click_at 296 811
+sleep .4
+grim mod-review.png
+save_mod
+sleep .6
+grim mod-accepted.png
+cat mods.log
+grep -q '"dlls":\["dinput8"\]' "$XDG_CONFIG_HOME"/newfm/windows/*
+click_at 271 107
+wtype -k Shift_L -s 100 -k Return -s 540
+grep -Fx "dinput8=n,b" "$HOME/saved-launch"
+grep -Fx "$tools/Valley.exe" "$HOME/saved-launch"
+move_cursor 261 78
+sleep .4
+grim mod-inline.png
+click_at 265 78
+wtype -k Shift_L -s 100 -M ctrl -k p -m ctrl -s 180 -d 25 'Wine DLL' -s 150 -k Return -s 330
+grim mod-remove.png
+save_mod
+grep -Fq '"dlls":[]' "$XDG_CONFIG_HOME"/newfm/windows/*
+sleep 35 &
+client_process=$!
+trap 'kill "$pid" "$client_process" 2>/dev/null || true' EXIT
+echo "$client_process" > "$NEWFM_TEST_STEAM_PID"
+cp "$HOME/loader" "$HOME/Downloads/dsound.dll.part"
+mv "$HOME/Downloads/dsound.dll.part" "$HOME/Downloads/dsound.dll"
+sleep .72
+grim mod-download.png
+click_at 295 812
+sleep .32
+grim mod-choose.png
+wtype -k Shift_L -s 100 -M ctrl -k o -m ctrl -s 300 -d 8 "$game/Moon.exe" -s 130 -k Return -s 430
+grim mod-steam.png
+save_mod
+grim mod-wait.png
+[[ ! -e "$game/dsound.dll" ]]
+kill "$pid"
+wait "$pid" || true
+kill "$client_process"
+wait "$client_process" || true
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+for _ in {1..65};do [[ -f "$game/dsound.dll" && -e "$localconfig.newfm-backup" ]] && break;sleep .08;done
+cmp "$HOME/loader" "$game/dsound.dll"
+grep -F 'version=n,b;dsound=n,b' "$localconfig"
+grep -F 'gamescope -f -- %command% --mods' "$localconfig"
+grep -F -- '--untouched' "$client/userdata/13/config/localconfig.vdf"
+
+"$app" --wine >>mods.log 2>&1 &
+pid=$!
+sleep 1
+click_at 321 109
+grim mod-library.png
+click_at 266 831
+sleep .35
+grim mod-steam-panel.png
+click_at 680 408
+sleep .17
+grim mod-tools.png
+click_at 557 323
+sleep .3
+grim mod-assigned.png
+click_at 623 443
+wtype -k Shift_L -s 80 -M ctrl -k End -m ctrl -d 15 ' -fullscreen' -s 200
+save_mod
+grep -F '"MoonID"' "$client/config/config.vdf"
+grep -F -- '--mods -fullscreen' "$localconfig"
+click_at 1143 53
+sleep .65
+grim mod-installed.png
+click_at 485 263
+sleep .46
+grim mod-available.png
+click_at 931 331
+for _ in {1..170};do compgen -G "$client/compatibilitytools.d/GE-Proton*/.newfm-proton.json" >/dev/null && break;sleep .09;done
+sleep .4
+grim mod-built.png
+test -x "$client"/compatibilitytools.d/GE-Proton*/proton
+click_at 416 261
+sleep .4
+grim mod-build-list.png
+click_at 939 296
+sleep .1
+click_at 939 296
+for _ in {1..40};do compgen -G "$client/compatibilitytools.d/GE-Proton*/.newfm-proton.json" >/dev/null || break;sleep .08;done
+sleep .35
+grim mod-removed.png
+if compgen -G "$client/compatibilitytools.d/GE-Proton*/.newfm-proton.json" >/dev/null; then echo "Proton still installed" >&2;exit 1;fi
+test -x "$client/compatibilitytools.d/Moon-Proton/proton"
+cat mods.log
+)

@@ -9,6 +9,31 @@ pub struct Program {
     pub game_dir: Option<PathBuf>,
     pub setup: bool,
 }
+pub(super) fn architecture(f: &mut fs::File, header: &[u8; 64], dll: bool) -> Result<&'static str> {
+    let mut b = *header;
+    ensure!(&b[..2] == b"MZ", "Missing Windows executable header");
+    f.seek(std::io::SeekFrom::Start(
+        u32::from_le_bytes(b[60..64].try_into()?) as u64,
+    ))?;
+    f.read_exact(&mut b[..24])?;
+    ensure!(
+        &b[..4] == b"PE\0\0" && (b[23] & 0x20 != 0) == dll,
+        "{}",
+        if dll {
+            "Not a Windows DLL"
+        } else {
+            "Not a launchable Windows executable"
+        }
+    );
+    let architecture = match u16::from_le_bytes([b[4], b[5]]) {
+        0x14c => "x86",
+        0x8664 => "x64",
+        0xaa64 => "ARM64",
+        0xa641 => "ARM64EC",
+        _ => "PE",
+    };
+    Ok(architecture)
+}
 impl Program {
     pub fn inspect(path: &Path) -> Result<Self> {
         let mut f = fs::OpenOptions::new()
@@ -31,22 +56,7 @@ impl Program {
                 ..Default::default()
             });
         }
-        ensure!(&b[..2] == b"MZ", "Missing Windows executable header");
-        f.seek(std::io::SeekFrom::Start(
-            u32::from_le_bytes(b[60..64].try_into()?) as u64,
-        ))?;
-        f.read_exact(&mut b[..24])?;
-        ensure!(
-            &b[..4] == b"PE\0\0" && b[23] & 0x20 == 0,
-            "Not a launchable Windows executable"
-        );
-        let architecture = match u16::from_le_bytes([b[4], b[5]]) {
-            0x14c => "x86",
-            0x8664 => "x64",
-            0xaa64 => "ARM64",
-            0xa641 => "ARM64EC",
-            _ => "PE",
-        };
+        let architecture = architecture(&mut f, &b, false)?;
         let setup = is_setup(path);
         let mut p = Self {
             architecture,

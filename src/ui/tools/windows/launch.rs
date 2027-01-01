@@ -70,6 +70,9 @@ pub(super) struct Environment {
 
 impl Manager {
     pub(super) fn start(&mut self, path: Option<PathBuf>) {
+        self.catalog = None;
+        self.review = None;
+        self.remove_proton = None;
         self.target = path;
         self.loading = true;
         self.profile = Profile::default();
@@ -319,6 +322,9 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.tools.wine.catalog.is_some() || self.tools.wine.review.is_some() {
+            return self.review_key(key, ctrl, w, cx);
+        }
         let state = &mut self.tools.wine;
         match key {
             "escape" if state.install.is_some() => {
@@ -396,10 +402,22 @@ impl Browser {
 
 impl Browser {
     pub(in crate::ui::tools) fn launch_height(&self, room: f32) -> f32 {
+        if self.tools.wine.catalog.is_some() {
+            return 448.;
+        }
+        if self.tools.wine.review.is_some() {
+            return self.review_height(room);
+        }
         if room < 470. { 430. } else { 344. }
     }
     pub(in crate::ui::tools) fn launch_panel(&self, width: f32, cx: &Context<Self>) -> Div {
         let state = &self.tools.wine;
+        if state.catalog.is_some() {
+            return self.proton_panel(width, cx);
+        }
+        if state.review.is_some() {
+            return self.review_panel(width, cx);
+        }
         let Some(path) = state.target.as_deref() else {
             return col();
         };
@@ -519,12 +537,26 @@ impl Browser {
                         ),
                 );
                 if external {
-                    let hint = if effective == Engine::Steam {
-                        "Steam uses the game’s launch and compatibility settings."
+                    if effective == Engine::Steam {
+                        let game = path.to_path_buf();
+                        body = body.child(
+                            row()
+                                .gap_2()
+                                .child(
+                                    action("edit-steam", "Steam launch options…", true)
+                                        .on_activate(cx.listener(move |s, _, w, cx| {
+                                            s.steam_options(game.clone(), w, cx)
+                                        })),
+                                )
+                                .child(
+                                    action("choose-proton", "Proton builds…", false).on_activate(
+                                        cx.listener(|s, _, w, cx| s.manage_proton(w, cx)),
+                                    ),
+                                ),
+                        );
                     } else {
-                        "Opens with your desktop’s default application."
-                    };
-                    body = body.child(small(hint));
+                        body = body.child(small("Opens with your desktop’s default application."));
+                    }
                 } else {
                     let folder = prefix.clone();
                     let shown = if let Some(name) = state.prefix_name.as_ref() {
@@ -744,7 +776,10 @@ impl Browser {
                     })),
             );
         }
-        list
+        list.child(
+            action("more-proton", "Manage Proton builds…", false)
+                .on_activate(cx.listener(|s, _, w, cx| s.manage_proton(w, cx))),
+        )
     }
     fn compatibility_switches(&self, p: &Profile, effective: &Engine, cx: &Context<Self>) -> Div {
         let mut toggles = row().flex_shrink_0().flex_wrap();
@@ -786,6 +821,22 @@ impl Browser {
                         cx.notify()
                     })),
             );
+        }
+        for (i, loader) in p.dlls.iter().enumerate() {
+            let name = loader.clone();
+            toggles = toggles.child(
+                action(("remove-dll", i), format!("{name}.dll  ×"), true)
+                    .tooltip(|w, cx| {
+                        gpui::component::tooltip::Tooltip::new(
+                            "Remove this override. Save the profile to keep the change.",
+                        )
+                        .build(w, cx)
+                    })
+                    .on_activate(cx.listener(move |s, _, _, cx| {
+                        s.tools.wine.profile.dlls.retain(|n| n != &name);
+                        cx.notify();
+                    })),
+            )
         }
         toggles
     }

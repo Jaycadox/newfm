@@ -614,6 +614,7 @@ impl Browser {
         self.busy = true;
         self.message.clear();
         let p = self.start_progress(verb, &path, cx);
+        let finished = p.clone();
         let task = cx.background_executor().spawn(async move { job(&p) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
@@ -638,6 +639,7 @@ impl Browser {
                         s.message = "Archive updated".into();
                     }
                     Done::Reveal(path) => {
+                        s.mod_candidates(finished.loaders(), cx);
                         s.message = format!("Saved {}", path.display());
                         for pane in &mut s.panes {
                             if Some(pane.tab().path.as_path()) == path.parent() {

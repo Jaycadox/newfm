@@ -66,6 +66,7 @@ commands! {
  ConvertFiles,"Convert files…","arrow-left-right","";
  WindowsApps,"Proton & Wine","application","";
  WindowsOptions,"Windows launch options…","application","";
+ DllOptions,"Wine DLL override…","application","";
  SystemSearch,"System search","search","ctrl-shift-f";
  DiskUsage,"Disk usage","hard-drive","";
  Storage,"Storage","hard-drive","ctrl-shift-d";
@@ -412,6 +413,7 @@ impl Browser {
                 Properties,
                 ConvertFiles,
                 WindowsOptions,
+                DllOptions,
                 OpenArchive,
                 ExtractFolderTo,
                 InstallLocal,
@@ -456,6 +458,7 @@ impl Browser {
                 InstallLocal,
                 BootMedia,
                 WindowsOptions,
+                DllOptions,
                 ConvertFiles,
                 OpenArchive,
                 OpenTab,
@@ -1435,6 +1438,11 @@ impl Browser {
             TaskManager => self.open_tool(ui::tools::Kind::Tasks, Side::Tab, None, w, cx),
             ServiceManager => self.open_tool(ui::tools::Kind::Services, Side::Tab, None, w, cx),
             WindowsApps => self.open_tool(ui::tools::Kind::Windows, Side::Tab, None, w, cx),
+            DllOptions => {
+                if let Some(e) = self.tab().inspected() {
+                    self.mod_options(e.path.clone(), w, cx)
+                }
+            }
             WindowsOptions => {
                 let path = self
                     .tab()
@@ -2393,6 +2401,7 @@ impl Cmd {
                 "Tools",
                 "Manage services, startup, status and logs for systemd, runit and OpenRC.",
             ),
+            DllOptions => ("Tools", "Set a per-game DLL override for Wine or Proton."),
             WindowsApps | WindowsOptions => (
                 "Tools",
                 "Select runners, prefixes and game compatibility options.",
@@ -2542,6 +2551,7 @@ impl Browser {
                 DiskUsage => e.dir,
                 ConvertFiles => convert::supported(e),
                 WindowsOptions => runner::windows(e),
+                DllOptions => runner::overrides::supported(e),
                 BootMedia => e.regular && flash::supported(&e.path),
                 InstallLocal => e.regular && distribution::local_backend(&e.path).is_some(),
                 OpenArchive => {
@@ -2633,6 +2643,12 @@ impl Browser {
                     && t.inspected().is_some_and(|e| {
                         e.regular && !e.link && distribution::local_backend(&e.path).is_some()
                     })
+            }
+            DllOptions => {
+                n == 1
+                    && !inside
+                    && t.path != recycle::place()
+                    && t.inspected().is_some_and(runner::overrides::supported)
             }
             WindowsOptions => n == 1 && !inside && t.inspected().is_some_and(runner::windows),
             OpenArchive => archive,

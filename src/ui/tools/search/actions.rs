@@ -247,6 +247,9 @@ impl Browser {
             ConvertFiles if convert::supported(&entry) => {
                 self.convert_to(vec![entry.path], format, w, cx)
             }
+            DllOptions if runner::overrides::supported(&entry) => {
+                self.mod_options(entry.path, w, cx)
+            }
             WindowsOptions if runner::windows(&entry) => {
                 self.open_tool(Windows, Side::Tab, Some(entry.path), w, cx)
             }

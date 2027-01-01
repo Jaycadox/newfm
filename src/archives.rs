@@ -404,6 +404,9 @@ impl Index {
                 let Some(out) = plan.remove(&m.path) else {
                     return Ok(true);
                 };
+                if !m.dir && crate::runner::overrides::loader(&out).is_some() {
+                    p.loader(&dest.join(&out))
+                }
                 let path = staging.path().join(out);
                 p.current(&m.path);
                 if m.dir {
@@ -715,6 +718,35 @@ pub fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mod_notifications_reference_only_final_outputs() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let src = dir.join("Plugins");
+        fs::create_dir(&src)?;
+        fs::write(src.join("DINPUT8.DLL"), "file")?;
+        fs::write(src.join("other.dll"), "file")?;
+        let zip = dir.join("mod.zip");
+        pack(
+            &[src.clone()],
+            &zip,
+            Format::Zip,
+            "",
+            None,
+            &Progress::default(),
+        )?;
+        let index = Index::read(zip, Zeroizing::default(), &Progress::default())?;
+        let out = dir.join("Out");
+        fs::create_dir(&out)?;
+        let progress = Progress::default();
+        index.extract(&out, true, &[], &progress)?;
+        assert_eq!(progress.loaders(), [out.join("Plugins/DINPUT8.DLL")]);
+        let copy = dir.join("Copy");
+        fs::create_dir(&copy)?;
+        progress.run(&[src], &copy)?;
+        assert_eq!(progress.loaders(), [copy.join("Plugins/DINPUT8.DLL")]);
+        Ok(())
+    }
     #[test]
     fn roundtrip_and_add() -> Result<()> {
         for format in FORMATS {

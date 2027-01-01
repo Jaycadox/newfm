@@ -1,6 +1,8 @@
 use super::*;
+mod catalog;
 mod launch;
 mod library;
+mod review;
 use crate::runner::{self, Engine, Gpu, Plan, Profile, Runtimes, Store, WineArch};
 use launch::{Environment, LaunchPage};
 pub(super) use library::Prepared;
@@ -9,6 +11,11 @@ use std::path::Path;
 pub(super) struct Manager {
     pub(super) target: Option<PathBuf>,
     screen: LaunchPage,
+    catalog: Option<Box<catalog::Catalog>>,
+    proton_busy: bool,
+    remove_proton: Option<Armed<PathBuf>>,
+    review: Option<Box<review::Review>>,
+
     submitting: bool,
     selecting: Arc<()>,
     environments: Vec<Environment>,
@@ -160,6 +167,7 @@ impl Browser {
         self.refresh_steam(cx);
         let state = &mut self.tools.wine;
         if let Some(status) = status {
+            state.proton_busy = false;
             state.status = status;
         }
         state.refresh = Arc::new(());
