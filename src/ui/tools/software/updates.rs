@@ -234,12 +234,8 @@ impl Browser {
                 ));
             }
             tabs = tabs.child(
-                action(
-                    "package-upgrade",
-                    format!("Update all · {}", v.source.name()),
-                    true,
-                )
-                .on_activate(cx.listener(|s, _, _, cx| s.package_action(Action::All, cx))),
+                action("package-upgrade", "Update all", true)
+                    .on_activate(cx.listener(|s, _, _, cx| s.package_action(Action::All, cx))),
             );
         }
         if width > 370. {

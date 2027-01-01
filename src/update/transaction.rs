@@ -35,7 +35,7 @@ pub(super) fn stamp(path: &Path) -> Result<Option<Stamp>> {
     };
     ensure!(
         (meta.is_file() || meta.is_symlink()) && meta.uid() == rustix::process::geteuid().as_raw(),
-        "Not a user-owned file · {}",
+        "Not a user-owned file ({})",
         path.display()
     );
     Ok(Some(identity(&meta)))
@@ -45,7 +45,7 @@ pub(super) fn stamp(path: &Path) -> Result<Option<Stamp>> {
 fn unchanged(path: &Path, expected: Option<Stamp>) -> Result<()> {
     ensure!(
         stamp(path)? == expected,
-        "File changed or already exists · {}",
+        "File changed or already exists ({})",
         path.display()
     );
     Ok(())
@@ -196,7 +196,7 @@ impl Transaction {
         let copied = write(&mut out)?;
         ensure!(
             copied == bytes && out.metadata()?.len() == bytes,
-            "Incomplete component · {}",
+            "Incomplete component ({})",
             target.display()
         );
         out.set_permissions(fs::Permissions::from_mode(mode & 0o777))?;

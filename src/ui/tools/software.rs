@@ -44,6 +44,19 @@ pub(super) struct Store {
     inspect: Arc<()>,
 }
 impl Store {
+    fn package_name<'a>(&'a self, i: usize, p: &'a Package) -> &'a str {
+        let card = self.list.cards.get(&i).map(|c| c.name.as_ref());
+        if matches!(
+            self.package_source(i),
+            Source::Flatpak | Source::FlatpakUser
+        ) && let Some(app) = self.applications.lookup(&p.name)
+            && !app.name.is_empty()
+            && app.name.as_ref() != p.name.as_ref()
+        {
+            return &app.name;
+        }
+        card.unwrap_or(&p.name)
+    }
     fn reset_detail(&mut self) {
         self.inspect = Arc::new(());
         self.details.clear();
@@ -113,7 +126,7 @@ impl Browser {
                         v.source = source;
                         v.review = Some(Review {
                             title: format!("Install {name}"),
-                            warning: " · Only continue if you trust this package",
+                            warning: ". Only install packages you trust.",
                             plan,
                         });
                     }
@@ -296,16 +309,17 @@ impl Browser {
         };
         let name = pkg
             .as_ref()
-            .map(|v| v.name.as_ref())
+            .zip(v.selected)
+            .map(|(p, i)| v.package_name(i, p))
             .unwrap_or_else(|| source.name());
-        let mut title = format!("{}  ·  {name}", action.label());
+        let mut title = format!("{} {name}", action.label());
         if !multiple {
-            title.push_str(&format!("  ·  {}", source.name()))
+            title.push_str(&format!(" ({})", source.name()))
         }
         let warning = if source == Source::Aur && action != Action::Remove {
-            "  ·  Community build scripts run as your user. Review the PKGBUILD."
+            ". Review the PKGBUILD before running community scripts."
         } else if source == Source::Ostree {
-            "  ·  Deployment may require a restart"
+            ". A restart may be required."
         } else {
             ""
         };
@@ -640,20 +654,17 @@ impl Browser {
         let app = v.applications.lookup(&p.name);
         let card = v.list.cards.get(&idx).map(AsRef::as_ref);
         let section = dist::app_category(&p.name.to_ascii_lowercase(), app, card);
-        let display_name = card.map(|c| c.name.as_ref()).unwrap_or(&p.name);
-        let summary = if let Some(c) = card {
+        let display_name = v.package_name(idx, p);
+        let flatpak = matches!(v.package_source(idx), Source::Flatpak | Source::FlatpakUser);
+        let summary = if flatpak {
+            card.map(|c| c.summary.to_string()).unwrap_or_default()
+        } else if let Some(c) = card {
             let description = if c.summary.is_empty() {
                 &p.summary
             } else {
                 &c.summary
             };
-            if display_name.eq_ignore_ascii_case(&p.name) {
-                description.to_string()
-            } else if description.is_empty() {
-                p.name.to_string()
-            } else {
-                format!("{}  ·  {description}", p.name)
-            }
+            description.to_string()
         } else {
             p.summary.to_string()
         };
@@ -730,7 +741,7 @@ impl Browser {
                     small(if p.branch.is_empty() {
                         p.repo.to_string()
                     } else {
-                        format!("{} · {}", p.repo, p.branch)
+                        format!("{}/{}", p.repo, p.branch)
                     })
                     .w(dp(112.)),
                 )
@@ -759,6 +770,11 @@ impl Browser {
     fn package_detail(&self, p: &Package, cx: &Context<Self>) -> Div {
         let v = &self.tools.software;
         let name = p.name.to_string();
+        let title = v
+            .selected
+            .map(|i| v.package_name(i, p))
+            .unwrap_or(&p.name)
+            .to_string();
         let mut detail = col().min_h_0().overflow_hidden().child(
             bar()
                 .child(
@@ -766,7 +782,7 @@ impl Browser {
                         .flex_1()
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(name.clone()),
+                        .child(title),
                 )
                 .child(
                     glyph("copy-package", "copy", "Copy package name").on_activate(
@@ -784,10 +800,10 @@ impl Browser {
                     )),
                 ),
         );
-        let version = if p.branch.is_empty() {
-            p.version_label()
-        } else {
-            format!("{} · {}", p.version_label(), p.branch)
+        let version = match (p.version_label(), p.branch.as_ref()) {
+            (v, "" | "stable") => v,
+            (v, b) if v.is_empty() => b.to_string(),
+            (v, b) => format!("{v} ({b})"),
         };
         let mut actions = bar().flex_wrap().child(small(version).flex_1());
         let source = v.selected.map_or(v.source, |i| v.package_source(i));
@@ -818,10 +834,17 @@ impl Browser {
         }
         detail = detail.child(actions);
         let mut body = col().p_2().gap_1();
-        if !p.summary.is_empty() {
+        let flatpak = matches!(source, Source::Flatpak | Source::FlatpakUser);
+        if !flatpak && !p.summary.is_empty() {
             body = body.child(div().flex_shrink_0().child(p.summary.to_string()))
         }
-        if let Some(app) = v.applications.lookup(&p.name) {
+        if flatpak {
+            if let Some(card) = v.selected.and_then(|i| v.list.cards.get(&i))
+                && !card.summary.is_empty()
+            {
+                body = body.child(div().flex_shrink_0().child(card.summary.to_string()));
+            }
+        } else if let Some(app) = v.applications.lookup(&p.name) {
             let file = app.desktop.clone();
             body = body.child(
                 row()
@@ -866,6 +889,23 @@ impl Browser {
         let mut labels = HashSet::new();
         for (j, line) in v.details.lines().enumerate() {
             let text = line.trim();
+            if flatpak
+                && text.split_once(':').is_none_or(|(k, value)| {
+                    value.trim().is_empty()
+                        || matches!(
+                            k,
+                            "ID" | "Ref"
+                                | "Application"
+                                | "Subject"
+                                | "Parent"
+                                | "Commit"
+                                | "Installation"
+                                | "Version"
+                        )
+                })
+            {
+                continue;
+            }
             if text.is_empty() || text == &*p.name || text == &*p.version || text == &*p.summary {
                 continue;
             }

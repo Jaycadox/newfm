@@ -99,7 +99,7 @@ fn check_status(status: StatusCode, headers: &HeaderMap, now: u64) -> Result<()>
     }
     ensure!(
         status == StatusCode::OK,
-        "Could not check GitHub · {status}"
+        "Could not check GitHub ({status})"
     );
     Ok(())
 }

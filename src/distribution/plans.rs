@@ -203,7 +203,7 @@ fn operations(
 /// A display snapshot can outlive a transaction in another application.
 /// Re-check installed targets at their exact scope before offering changes.
 pub fn review_plan(s: Source, a: Action, pkg: Option<&Package>) -> Result<Plan> {
-    if matches!(a, Remove | Reinstall)
+    if (matches!(a, Remove | Reinstall) || a == Upgrade && matches!(s, Flatpak | FlatpakUser))
         && let Some(p) = pkg
     {
         let local = load(
@@ -231,6 +231,14 @@ pub fn action_plan(s: Source, a: Action, pkg: Option<&Package>) -> Result<Plan> 
     let (bin, root, args) = operations(s, a, pkg)?;
     let mut p = system::plan(bin, root)?;
     p.args(args);
+    if matches!(s, Flatpak | FlatpakUser) {
+        // The in-app review already named this exact origin, scope and
+        // branch. Do not strand the worker on an unrendered TTY chooser.
+        p.arg("--noninteractive");
+        if pkg.is_some() {
+            p.arg("--app");
+        }
+    }
     Ok(p)
 }
 pub fn local_backend(path: &Path) -> Option<Source> {

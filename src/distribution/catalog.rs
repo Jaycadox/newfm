@@ -22,7 +22,7 @@ fn pacman(
                 )?;
                 parse::arch(&data, page)
             } else {
-                *note = "AUR metadata only · Install paru or yay to build packages".to_owned();
+                *note = "AUR builds require paru or yay".to_owned();
                 let part = percent_encoding::utf8_percent_encode(
                     search,
                     percent_encoding::NON_ALPHANUMERIC,
@@ -54,7 +54,7 @@ fn pacman(
             return Ok(results);
         }
         (Aur, Installed) => {
-            *note="Foreign packages · Includes manual installs and packages outside the configured repositories".into();
+            *note = "Includes manually installed packages".into();
             system::query("pacman", &["-Qm", "--color", "never"], 10, 8 << 20, &[0, 1])?
         }
         (Aur, Updates) => system::query(
@@ -72,13 +72,10 @@ fn pacman(
             run("pacman", &["-Qs", "--color", "never"])?
         }
         (Pacman, Updates) if online && runner::executable("checkupdates").is_some() => {
-            *note = "Checked against a separate, freshly synchronized database".into();
             system::query("checkupdates", &["--nocolor"], 60, 8 << 20, &[0, 2])?
         }
         (Pacman, Updates) => {
-            *note =
-                "Local package databases · Update all refreshes repositories and upgrades together"
-                    .into();
+            *note = "Using local repository data".into();
             system::query("pacman", &["-Qu", "--color", "never"], 10, 8 << 20, &[0, 1])?
         }
         _ => unreachable!(),
@@ -96,46 +93,6 @@ fn remote_query(s: Source, query: &str) -> Result<()> {
         s.name()
     );
     Ok(())
-}
-fn flatpak(s: Source, page: Page, online: bool, local: Option<&[Package]>) -> Result<Vec<Package>> {
-    // Flatpak --cached still falls back to a network request when a
-    // remote has no summary. Only load remote refs on an explicit request.
-    ensure!(
-        page == Installed || online,
-        "Refresh to contact configured remotes"
-    );
-    let scope = s.scope();
-    let cols = "--columns=application:f,name:f,version:f,origin:f,branch:f,description:f";
-    let from_cli;
-    let installed = if let Some(rows) = local {
-        rows
-    } else {
-        let output = run("flatpak", &["list", scope, "--app", cols])?;
-        from_cli = parse::other(s, Installed, &output);
-        if page == Installed {
-            return Ok(from_cli);
-        }
-        &from_cli
-    };
-    let mut args = vec!["remote-ls", scope, "--app", cols];
-    if page == Updates {
-        args.push("--updates")
-    }
-    let data = run("flatpak", &args)?;
-    let mut entries = parse::other(s, page, &data);
-    let keys = installed
-        .iter()
-        .map(|p| ((&p.name, &p.branch, &p.repo), &p.version))
-        .collect::<std::collections::HashMap<_, _>>();
-    for p in &mut entries {
-        if let Some(v) = keys.get(&(&p.name, &p.branch, &p.repo)) {
-            p.installed = true;
-            if page == Updates {
-                p.version = (*v).clone()
-            }
-        }
-    }
-    Ok(entries)
 }
 fn portage_local() -> Result<Vec<Package>> {
     let mut list = vec![];
@@ -214,8 +171,8 @@ fn check_profile(s: Source) -> Result<String> {
         .lines()
         .take(8)
         .collect::<Vec<_>>()
-        .join("  ·  ");
-    ensure!(status.success(), "{} profile · {text}", s.name());
+        .join("\n");
+    ensure!(status.success(), "{} profile ({text})", s.name());
     Ok(if text.is_empty() {
         "No pending changes reported".to_string()
     } else {
@@ -253,7 +210,7 @@ pub(super) fn read_catalog(
             };
             parse::apt(&data, page)
         }
-        Flatpak | FlatpakUser => flatpak(s, page, online, known)?,
+        Flatpak | FlatpakUser => flatpak::read(s, page, online, known, &mut note)?,
         Xbps => {
             let data = match page {
                 Installed => run("xbps-query", &["-l"])?,
@@ -351,7 +308,7 @@ pub(super) fn read_catalog(
                 .lines()
                 .take(4)
                 .collect::<Vec<_>>()
-                .join("  ·  ");
+                .join("\n");
             vec![]
         }
         Ostree => parse::other(s, page, &run("rpm-ostree", &["search", query])?),
@@ -389,17 +346,20 @@ pub(super) fn read_catalog(
             Ok(local) => reconcile(&mut rows, &local.rows, page, s),
             Err(e) => {
                 if !note.is_empty() {
-                    note.push_str("  ·  ")
+                    note.push_str(". ")
                 }
-                note.push_str(&format!("Installed versions unavailable  ·  {e:#}"));
+                note.push_str(&format!("Installed versions unavailable ({e:#})"));
             }
         }
     }
-    let cards = if page == Discover {
+    let mut cards = if page == Discover || matches!(s, Flatpak | FlatpakUser) && page == Updates {
         appstream::discover(s, &rows)
     } else {
         Default::default()
     };
+    if matches!(s, Flatpak | FlatpakUser) {
+        flatpak::labels(&rows, &mut cards);
+    }
     Ok(Inventory {
         rows,
         note,
@@ -473,16 +433,10 @@ pub fn details(s: Source, p: &Package) -> Result<String> {
         Flatpak | FlatpakUser if p.installed => {
             run("flatpak", &["info", s.scope(), &p.flatpak_ref()?])
         }
-        Flatpak | FlatpakUser if system::safe_name(&p.repo) => run(
-            "flatpak",
-            &[
-                "remote-info",
-                s.scope(),
-                "--cached",
-                &p.repo,
-                &p.flatpak_ref()?,
-            ],
-        ),
+        // An AppStream cache and a remote-ref cache have independent
+        // lifetimes. The selected, verified catalogue row already contains
+        // the information needed for browsing without a network request.
+        Flatpak | FlatpakUser => return Ok(format!("Origin: {}\nBranch: {}", p.repo, p.branch)),
         Snap if p.installed => run("snap", &["list", name]),
         Brew if p.installed => run("brew", &["info", name]),
         _ => return Ok(p.information()),

@@ -1,5 +1,5 @@
-//! Match local AppStream records to actual repository rows. Metadata can
-//! decorate a row, never add one, change a command, or initiate a download.
+//! Match local AppStream to repository rows. Offline Flatpak discovery uses
+//! only exact application bundles from enabled remotes, with no downloads.
 use super::{Package, Section, Source, tagged_category};
 use crate::{apps::Icon, files, prefetch::Metadata, system};
 use quick_xml::{
@@ -100,6 +100,8 @@ fn feeds(source: Source, policy: &Metadata) -> Vec<Feed> {
 struct Record {
     id: String,
     pkg: String,
+    bundle: String,
+    version: String,
     name: String,
     summary: String,
     name_rank: u8,
@@ -112,6 +114,7 @@ struct Record {
 enum Field {
     Id,
     Package,
+    Bundle,
     Name(u8),
     Summary(u8),
     Category,
@@ -145,6 +148,7 @@ impl Record {
             return;
         }
         match field {
+            Field::Bundle if self.bundle.is_empty() => self.bundle = value.to_owned(),
             Field::Id => self.id = value.trim_end_matches(".desktop").to_owned(),
             Field::Package if self.pkg.is_empty() => self.pkg = value.to_owned(),
             Field::Name(n) if n > self.name_rank => {
@@ -170,6 +174,21 @@ impl Record {
             _ => (),
         }
     }
+    fn card(self, icons: &Path) -> Arc<Card> {
+        let icon = self
+            .cached
+            .and_then(|(side, file)| {
+                let path = icons.join(format!("{side}x{side}")).join(file);
+                Some(Icon::Desktop(path.to_str()?.into()))
+            })
+            .or_else(|| self.stock.as_deref().and_then(Icon::desktop));
+        Arc::new(Card {
+            name: self.name.into(),
+            summary: self.summary.into(),
+            section: self.category.unwrap_or(Section::Apps),
+            icon,
+        })
+    }
     fn finish(self, rows: &[Package], icons: &Path, remote: Option<&str>, out: &mut Matches) {
         let key = if remote.is_some() {
             &self.id
@@ -183,24 +202,13 @@ impl Record {
         if rows.get(start).is_none_or(|p| p.name.as_ref() != key) {
             return;
         }
-        let icon = self
-            .cached
-            .and_then(|(side, file)| {
-                let path = icons.join(format!("{side}x{side}")).join(file);
-                Some(Icon::Desktop(path.to_str()?.into()))
-            })
-            .or_else(|| self.stock.as_deref().and_then(Icon::desktop));
-        let card = Arc::new(Card {
-            name: self.name.into(),
-            summary: self.summary.into(),
-            section: self.category.unwrap_or(Section::Apps),
-            icon,
-        });
+        let key = key.clone();
+        let card = self.card(icons);
         for (i, p) in rows
             .iter()
             .enumerate()
             .skip(start)
-            .take_while(|(_, p)| p.name.as_ref() == key)
+            .take_while(|(_, p)| p.name.as_ref() == key.as_str())
         {
             if remote.is_none_or(|r| p.repo.as_ref() == r) && out.len() < 16_384 {
                 out.entry(i).or_insert_with(|| card.clone());
@@ -209,7 +217,12 @@ impl Record {
     }
 }
 
-fn parse(input: impl BufRead, feed: &Feed, rows: &[Package], locale: &str, out: &mut Matches) {
+fn parse(
+    input: impl BufRead,
+    feed: &Feed,
+    locale: &str,
+    take: &mut impl FnMut(Record, &Path, Option<&str>) -> bool,
+) -> bool {
     let mut reader = Reader::from_reader(input);
     let mut buf = Vec::with_capacity(16384);
     let mut depth = 0;
@@ -223,7 +236,7 @@ fn parse(input: impl BufRead, feed: &Feed, rows: &[Package], locale: &str, out: 
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(node)) => {
                 depth += 1;
-                if depth > 64 || out.len() >= 16_384 {
+                if depth > 64 {
                     break;
                 }
                 if depth == 1 {
@@ -246,6 +259,11 @@ fn parse(input: impl BufRead, feed: &Feed, rows: &[Package], locale: &str, out: 
                     component = Some(Record::default());
                 } else if component.is_some() {
                     let what = match (depth, node.name().as_ref()) {
+                        (3, b"bundle")
+                            if attribute(&node, b"type").as_deref() == Some("flatpak") =>
+                        {
+                            Field::Bundle
+                        }
                         (3, b"id") => Field::Id,
                         (3, b"pkgname") => Field::Package,
                         (3, b"name") => Field::Name(rank(&node, locale)),
@@ -274,11 +292,22 @@ fn parse(input: impl BufRead, feed: &Feed, rows: &[Package], locale: &str, out: 
                     text.clear();
                 }
             }
+            Ok(Event::Empty(node)) if node.name().as_ref() == b"release" && depth == 3 => {
+                if let Some(r) = &mut component
+                    && r.version.is_empty()
+                    && let Some(version) = attribute(&node, b"version")
+                    && !version.chars().any(char::is_control)
+                {
+                    r.version = version;
+                }
+            }
             Ok(Event::End(_)) => {
                 if depth == 2
                     && let Some(item) = component.take()
                 {
-                    item.finish(rows, &icons, feed.remote.as_deref(), out);
+                    if !take(item, &icons, feed.remote.as_deref()) {
+                        return false;
+                    }
                 }
                 if depth == 3 {
                     categories = false
@@ -315,6 +344,7 @@ fn parse(input: impl BufRead, feed: &Feed, rows: &[Package], locale: &str, out: 
             _ => (),
         }
     }
+    true
 }
 pub fn discover(source: Source, rows: &[Package]) -> Matches {
     let mut out = Matches::default();
@@ -331,6 +361,57 @@ pub fn discover(source: Source, rows: &[Package]) -> Matches {
     {
         return out;
     }
+    scan(source, |item, icons, remote| {
+        item.finish(rows, icons, remote, &mut out);
+        out.len() < 16384
+    });
+    out
+}
+pub(super) fn has_catalog(source: Source) -> bool {
+    let policy = Metadata::snapshot();
+    feeds(source, &policy)
+        .iter()
+        .any(|feed| policy.file(&feed.xml).is_some())
+}
+/// Cached AppStream can offer a Flatpak offline only when its bundle
+/// names a real application, the native architecture and an exact branch.
+/// The target still has to resolve in a configured remote at install time.
+fn flatpak_row(r: &Record, origin: &str) -> Option<Package> {
+    let mut parts = r.bundle.split('/');
+    let (kind, id, arch, branch) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some()
+        || kind != "app"
+        || id != r.id
+        || arch != std::env::consts::ARCH
+        || !system::safe_name(id)
+        || !id.contains('.')
+        || !system::safe_name(branch)
+        || !system::safe_name(origin)
+        || r.name.is_empty()
+    {
+        return None;
+    }
+    let mut p = Package::new(id, &r.version, &r.summary, origin, false);
+    p.branch = branch.into();
+    Some(p)
+}
+pub(super) fn flatpak(source: Source, enabled: &[String]) -> super::Inventory {
+    let mut output = super::Inventory::default();
+    let mut seen = std::collections::HashSet::new();
+    scan(source, |r, icons, remote| {
+        if let Some(source) = remote
+            && enabled.iter().any(|s| s == source)
+            && let Some(p) = flatpak_row(&r, source)
+            && seen.insert((p.name.clone(), p.repo.clone(), p.branch.clone()))
+        {
+            output.cards.insert(output.rows.len(), r.card(icons));
+            output.rows.push(p);
+        }
+        output.rows.len() < 16384
+    });
+    output
+}
+fn scan(source: Source, mut take: impl FnMut(Record, &Path, Option<&str>) -> bool) {
     let policy = Metadata::snapshot();
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
@@ -340,7 +421,7 @@ pub fn discover(source: Source, rows: &[Package]) -> Matches {
     let locale = locale.split(['.', '@']).next().unwrap_or_default();
     let mut budget = 96 << 20;
     for feed in feeds(source, &policy).into_iter().take(64) {
-        if budget == 0 || out.len() >= 16_384 {
+        if budget == 0 {
             break;
         }
         let Some(file) = policy.file(&feed.xml) else {
@@ -366,16 +447,16 @@ pub fn discover(source: Source, rows: &[Package]) -> Matches {
             _ => Box::new(file),
         };
         let mut limited = input.take(budget);
-        parse(
+        if !parse(
             BufReader::with_capacity(65536, &mut limited),
             &feed,
-            rows,
             locale,
-            &mut out,
-        );
+            &mut take,
+        ) {
+            break;
+        }
         budget = limited.limit();
     }
-    out
 }
 #[cfg(test)]
 mod tests {
@@ -398,7 +479,10 @@ mod tests {
         };
         let rows = ["other", "picture-viewer"].map(|s| Package::new(s, "", "", "", false));
         let mut out = Matches::default();
-        parse(&xml[..], &feed, &rows, "fr_FR", &mut out);
+        parse(&xml[..], &feed, "fr_FR", &mut |r, icons, remote| {
+            r.finish(&rows, icons, remote, &mut out);
+            true
+        });
         assert_eq!(out.len(), 2);
         assert!(out[&0].icon.is_none());
         assert_eq!(&*out[&1].name, "Visionneuse");
@@ -414,12 +498,41 @@ mod tests {
             ..feed
         };
         let rows = ["other", "shop"].map(|s| Package::new("org.example.Viewer", "", "", s, false));
-        parse(&xml[..], &feed, &rows, "C", &mut out);
+        parse(&xml[..], &feed, "C", &mut |r, icons, remote| {
+            r.finish(&rows, icons, remote, &mut out);
+            true
+        });
         assert_eq!(out.len(), 1);
         assert_eq!(&*out[&1].name, "Viewer");
         assert_eq!(
             out[&1].icon,
             Some(Icon::Desktop("/icons/64x64/viewer.png".into()))
         );
+    }
+
+    #[test]
+    fn only_matching_enabled_desktop_bundles_provide_refs() {
+        let feed = Feed {
+            xml: "fixture".into(),
+            icons: "/icons".into(),
+            remote: Some("studio".into()),
+        };
+        let xml = format!(
+            r#"<components><component type="desktop-application"><id>io.example.Brush</id><name>Brush Studio</name>
+        <releases><release version="9.7" /></releases><bundle type="flatpak">app/io.example.Brush/{}/stable</bundle>
+        </component></components>"#,
+            std::env::consts::ARCH
+        );
+        let mut count = 0;
+        parse(xml.as_bytes(), &feed, "C", &mut |mut r, _, origin| {
+            let row = flatpak_row(&r, origin.unwrap()).unwrap();
+            assert_eq!(row.flatpak_ref().unwrap(), "io.example.Brush//stable");
+            assert_eq!(row.version.as_ref(), "9.7");
+            r.id = "other.application".into();
+            assert!(flatpak_row(&r, "studio").is_none());
+            count += 1;
+            true
+        });
+        assert_eq!(count, 1);
     }
 }

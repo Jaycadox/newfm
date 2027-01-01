@@ -20,8 +20,10 @@ case "$tool $1" in
   'pacman -Qu') printf 'pencil 1.1 -> 1.2\n';;
   'checkupdates --nocolor') /usr/bin/sleep .35; printf 'pencil 1.1 -> 1.3\n';;
   'paru -Qua') printf 'glyph-edit 2.7 -> 2.9\n';;
+  'flatpak remotes') printf 'studio\ttrusted\nmissing\ttrusted\n';;
   'flatpak list') printf 'org.example.Shared\tShared\t1.0\tstudio\tstable\tArt\n';;
   'flatpak remote-ls')
+    if [[ ${!#} == missing ]]; then echo 'Unavailable' >&2; exit 1; fi
     version=2.0; [[ $2 == --user ]] && version=3.0
     printf 'org.example.Shared\tShared\t%s\tstudio\tstable\tArt\n' "$version";;
   'flatpak info') printf 'Fixture %s\n' "$2";;
@@ -46,7 +48,7 @@ pkg_key -M ctrl -k Return -m ctrl -s 550
 grim source-online.png
 grep -q 'paru -Ss .*shared$' "$HOME/queries"
 grep -q '^snap find shared$' "$HOME/queries"
-test "$(grep -c 'remote-ls' "$HOME/queries")" -eq 2
+test "$(grep -c 'remote-ls' "$HOME/queries")" -eq 4
 test "$(grep -c '^pacman -Ss' "$HOME/queries")" -eq 1
 python - <<'PY'
 from PIL import Image
@@ -90,7 +92,7 @@ for scope in user system; do
   click_at 1306 123
   sleep .9
   cat "$HOME/queries"
-  grep -qx "update --$scope org.example.Shared//stable" "$HOME/reviewed"
+  grep -qx "update --$scope org.example.Shared//stable --noninteractive --app" "$HOME/reviewed"
 done
 test "$(wc -l < "$HOME/reviewed")" -eq 2
 ! grep -q UNEXPECTED "$HOME/queries"

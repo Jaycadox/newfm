@@ -93,6 +93,8 @@ The list combines systemd, runit and OpenRC. User services appear first in blue.
 
 ## Packages
 
+Flatpak shows app names and separates user and system installations. Browse the local AppStream catalog offline. **Search online** checks each enabled repository independently. Copy the package name in details for its exact ID.
+
 Installed packages appear first in blue. Typing filters local results. **Search online** or **Ctrl+Enter** includes configured remote sources. Use the source tabs to narrow the same results. In **Updates**, choose **Check all sources**. A source failure leaves the other results available.
 
 - **What installed this?** on a system file and **Package** on a process look up the owning package.

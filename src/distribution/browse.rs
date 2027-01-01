@@ -62,6 +62,11 @@ impl Inventory {
         }
         let local = load(source, Installed, "", false);
         if !discover {
+            if matches!(source, Flatpak | FlatpakUser)
+                && let Some(cached) = flatpak::offline(source)
+            {
+                return local.map(|list| merge(source, list, cached));
+            }
             return local;
         }
         let available = catalog::read_catalog(
@@ -73,7 +78,14 @@ impl Inventory {
         );
         match (local, available) {
             (Ok(local), Ok(remote)) => Ok(merge(source, local, remote)),
-            (Ok(mut local), Err(_)) => {
+            (Ok(mut local), Err(e)) => {
+                if matches!(source, Flatpak | FlatpakUser) {
+                    if let Some(cached) = flatpak::offline(source) {
+                        local = merge(source, local, cached);
+                    }
+                    local.note = e.to_string();
+                    return Ok(local);
+                }
                 local.note = "Couldn’t read available packages. Showing installed items.".into();
                 Ok(local)
             }

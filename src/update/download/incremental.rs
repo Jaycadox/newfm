@@ -156,7 +156,7 @@ fn fetch(
             let speed = (elapsed.as_millis() > 90)
                 .then(|| format!("{}/s", bytes((n as f64 / elapsed.as_secs_f64()) as u64)));
             result = report(
-                format!("Update · {} / {}", bytes(n), bytes(total)),
+                format!("{} / {}", bytes(n), bytes(total)),
                 Some((n * 82 / total) as u8),
                 speed,
             );
@@ -368,14 +368,8 @@ pub(super) fn download(
     cancel: &Path,
     report: &mut Report,
 ) -> Result<()> {
-    let count = item.patches.len();
-    let label = if count == 1 {
-        "Fetching smaller update".to_owned()
-    } else {
-        format!("Fetching {count} updates")
-    };
     report(
-        format!("{label} · {}", bytes(item.download_size())),
+        format!("Downloading {}", bytes(item.download_size())),
         Some(0),
         None,
     )?;

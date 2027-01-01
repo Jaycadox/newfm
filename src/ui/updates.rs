@@ -393,9 +393,9 @@ impl Browser {
         let subtitle = if source.is_none() {
             version.to_owned()
         } else if installed {
-            format!("{format} · {version}")
+            format!("{format} {version}")
         } else {
-            format!("Portable · {format} · {version}")
+            format!("Portable {format} {version}")
         };
         let action = |id: &'static str, text: &'static str| {
             button(id)
@@ -484,12 +484,9 @@ impl Browser {
             .child(marked("Updates", &self.query, false));
         if let Some(job) = &u.job {
             let id = job.id.clone();
-            let label = match &job.rate {
-                Some(speed) => format!("{} · {}", job.stage, speed),
-                None => job.stage.clone(),
-            };
             line =
-                line.child(small(label).flex_1().min_w_0().truncate())
+                line.child(small(job.stage.clone()).flex_1().min_w_0().truncate())
+                    .when_some(job.rate.as_ref(), |d, rate| d.child(small(rate.clone())))
                     .when_some(job.percent, |d, n| d.child(small(format!("{n}%"))))
                     .child(action("cancel-newfm", "Cancel").on_release(
                         cx.listener(move |s, _, _, cx| s.cancel_update(id.clone(), cx)),
@@ -503,21 +500,14 @@ impl Browser {
                 "Install a user copy to update".into()
             } else if apply {
                 if u.policy.mode == update::automatic::Mode::Apply {
-                    format!("{} · Verified · Applies on close", r.short())
+                    "Applies on close".to_string()
                 } else {
-                    format!("{} · SHA-256 verified", r.short())
+                    "Ready to apply".to_string()
                 }
             } else if !u.note.is_empty() && !u.error {
                 u.note.clone()
-            } else if r.download_size() < r.size {
-                format!(
-                    "{} · {} update · saves {}",
-                    r.short(),
-                    bytes(r.download_size()),
-                    bytes(r.size - r.download_size())
-                )
             } else {
-                format!("{} · {}", r.short(), bytes(r.size))
+                bytes(r.download_size())
             };
             let release = r.clone();
             line = line.child(small(details).flex_1()).child(

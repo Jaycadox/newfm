@@ -273,7 +273,7 @@ fn open_range(
         ureq::Error::StatusCode(404) => {
             anyhow::anyhow!("This release changed. Check for updates again.")
         }
-        _ => anyhow::anyhow!("Download interrupted · {e}"),
+        _ => anyhow::anyhow!("Download interrupted ({e})"),
     })?;
     let offset = match reply.status().as_u16() {
         200 if end == size => 0,

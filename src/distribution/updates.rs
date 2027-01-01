@@ -54,7 +54,7 @@ impl Inventory {
         if updates && all.rows.is_empty() && messages.is_empty() {
             messages.push("No updates reported by the checked sources".into());
         }
-        all.note = messages.join("  ·  ");
+        all.note = messages.join(". ");
         all
     }
     pub fn group(&self, source: Source) -> Option<&Group> {

@@ -11,6 +11,7 @@ mod appstream;
 mod browse;
 mod catalog;
 pub mod files;
+mod flatpak;
 mod parse;
 mod plans;
 mod updates;
@@ -93,8 +94,8 @@ impl Source {
             Xbps => "XBPS",
             Zypper => "Zypper",
             Apk => "APK",
-            Flatpak => "Flatpak · System",
-            FlatpakUser => "Flatpak · User",
+            Flatpak => "Flatpak (system)",
+            FlatpakUser => "Flatpak (user)",
             Snap => "Snap",
             Brew => "Homebrew",
             Portage => "Portage",

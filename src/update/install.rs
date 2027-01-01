@@ -240,7 +240,7 @@ fn owned(path: &Path, receipt: Option<&Receipt>) -> Result<Option<Stamp>> {
     let expected = receipt.and_then(|r| r.files.get(name));
     ensure!(
         expected.is_some() && Some(&fingerprint(path)?) == expected,
-        "Won’t replace an unrelated or modified file · {}",
+        "Won’t replace an unrelated or modified file ({})",
         path.display()
     );
     Ok(Some(old))
@@ -274,7 +274,7 @@ fn native(
         let size = entry.size();
         ensure!(
             !*seen && entry.header().entry_type().is_file() && (1..=limit).contains(&size),
-            "Invalid native component · {name}"
+            "Invalid native component ({name})"
         );
         *seen = true;
         component(name, size, &mut entry)?;

@@ -121,11 +121,12 @@ pub fn other(s: Source, page: Page, text: &str) -> Vec<Package> {
                     let summary = if desc.is_empty() {
                         name.to_string()
                     } else {
-                        format!("{name} · {desc}")
+                        format!("{name}\n{desc}")
                     };
                     Package {
                         branch: branch.into(),
-                        ..Package::new(id, version, &summary, repo, installed)
+                        summary: summary.chars().take(1024).collect::<String>().into(),
+                        ..Package::new(id, version, "", repo, installed)
                     }
                 }
                 Snap => {

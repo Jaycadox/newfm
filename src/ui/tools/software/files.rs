@@ -512,7 +512,7 @@ impl Browser {
         let summary = if v.loading {
             "Reading…".to_owned()
         } else if v.files.truncated {
-            format!("{total}+ paths · partial")
+            format!("{total}+ paths")
         } else if !page.text.trim().is_empty() {
             if n == 1 {
                 "1 match".to_owned()
