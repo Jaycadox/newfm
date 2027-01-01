@@ -45,6 +45,7 @@ pub struct Volume {
     pub index_target: Option<Arc<catalog::manual::Target>>,
     pub application: Option<Application>,
     pub app_icon: Option<Arc<RenderImage>>,
+    hidden_instance: bool,
     id: String,
 }
 // Index the same snapshot as Storage. Never stat a visible path on the UI thread.
@@ -617,6 +618,11 @@ fn monitor(
         &Value::Null,
     );
     restore(&mut previous, &saved);
+    let mut applications = HashMap::<String, appimage::Metadata>::new();
+    let mut rows = appimage::Rows::new();
+    let now = Instant::now();
+    rows.observe(&previous, &mut applications, now, true);
+    rows.present(&mut previous, &applications, now);
     if tx.send_blocking(Update::Volumes(previous.clone())).is_err() {
         return;
     }
@@ -626,7 +632,6 @@ fn monitor(
     let mut pending = HashSet::new();
     let mut jobs = Arc::new(Vec::new());
     let mut check_jobs = Instant::now();
-    let mut applications = HashMap::<String, appimage::Metadata>::new();
     let mut cached: HashMap<_, _> = previous
         .iter()
         .filter_map(|v| Some((v.id.clone(), (v.total, v.free?))))
@@ -636,6 +641,7 @@ fn monitor(
     let mut blocks = Value::Null;
     let mut probe_blocks = true;
     let mut refresh = Instant::now();
+    let mut capacities_at = refresh;
     let mut save_at = None;
     let mut next_write = refresh;
     let mut items = vec![];
@@ -677,15 +683,27 @@ fn monitor(
                 devices = current;
                 probe_blocks = false;
             }
-            let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+            let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") else {
+                // A transient read failure is not an unmount notification.
+                refresh = Instant::now() + Duration::from_secs(1);
+                continue;
+            };
+            let prior = std::mem::take(&mut items);
             items = from_mounts(&mounts, &blocks);
             if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") {
                 items.extend(installed::flatpaks(Path::new(&run)));
             }
             applications.retain(|id, _| items.iter().any(|v| &v.id == id));
+            rows.observe(&items, &mut applications, Instant::now(), false);
             cached.retain(|id, _| items.iter().any(|v| &v.id == id));
+            let probe_all = now >= capacities_at;
             for v in &items {
                 let Some(path) = v.path.clone() else { continue };
+                // AppImage launchers can mount and unmount several times.
+                // Avoid waking every unrelated disk or share with statvfs.
+                if !probe_all && v.application.is_none() && prior.iter().any(|p| p.id == v.id) {
+                    continue;
+                }
                 if applications.contains_key(&v.id) || !pending.insert(v.id.clone()) {
                     continue;
                 }
@@ -715,20 +733,19 @@ fn monitor(
                     let _ = reply.send(Request::Probed(id, space));
                 });
             }
-            refresh = Instant::now() + Duration::from_secs(12);
+            if probe_all {
+                capacities_at = Instant::now() + Duration::from_secs(12);
+            }
+            refresh = capacities_at;
         }
         let mut list = items.clone();
         for v in &mut list {
-            if let Some(meta) = applications.get(&v.id) {
-                if let Some(name) = &meta.name {
-                    v.name.clone_from(name);
-                }
-                v.app_icon = meta.icon.clone();
-            } else if let Some(&(total, avail)) = cached.get(&v.id) {
+            if let Some(&(total, avail)) = cached.get(&v.id) {
                 v.total = total;
                 v.free = Some(avail);
             }
         }
+        let reveal = rows.present(&mut list, &applications, Instant::now());
         if list != previous {
             if tx.send_blocking(Update::Volumes(list.clone())).is_err() {
                 break;
@@ -755,6 +772,7 @@ fn monitor(
             save_at = None;
         }
         let deadline = refresh.min(check_jobs);
+        let deadline = reveal.unwrap_or(deadline).min(deadline);
         let wait = save_at
             .unwrap_or(deadline)
             .min(deadline)
@@ -771,6 +789,7 @@ fn monitor(
                     Request::Refresh => {
                         probe_blocks = true;
                         refresh = Instant::now();
+                        capacities_at = refresh;
                         next_write = refresh;
                     }
                     Request::Application(id, meta) => {
@@ -902,8 +921,9 @@ impl Browser {
                 }
             }
             Update::Indexes(jobs) => self.mount_jobs = jobs,
-            Update::Volumes(list) => {
+            Update::Volumes(mut list) => {
                 self.mounts = mount_index(&list);
+                list.retain(|v| !v.hidden_instance);
                 self.volumes = list;
             }
         }

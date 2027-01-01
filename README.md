@@ -398,6 +398,8 @@ Batch rename follows the visible sort order. Use `{n}` for the sequence number a
 
 ## Storage and transfers
 
+**AppImages** shows one row for NewFM, even when several windows and the background service are running. Click it to browse the mounted files for this window. Other AppImages with matching desktop entries and the same source also share a row. Short-lived launchers disappear before the list updates.
+
 Click Storage or press Ctrl+Shift+D. Type a label, device, mount path, filesystem or category such as USB. Use the arrow keys and Enter to open a mount or request mounting. The sidebar shows available bytes. Hover for totals, or open Storage to compare drives. Capacity bars turn amber at 80% used, orange at 90% and red at 95%. The root filesystem and mounted /boot appear first, followed by removable media, network shares and other mounts. Expand More volumes for offline internal partitions.
 
 NewFM watches kernel mount events, device nodes, udev records and desktop mounts. It caches lsblk output across free-space checks and rechecks the device inventory every 12 seconds to recover missed events. Block device actions require UDisks2 and the permissions of your desktop session. Mounting is explicit. Network entries are existing filesystem mounts or GVfs locations. NewFM does not scan the LAN or force unmounts. Active file operations block unmount requests.

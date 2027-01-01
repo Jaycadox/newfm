@@ -1,11 +1,40 @@
 // Read only metadata from the mounted AppDir. Never invoke AppRun or Exec.
 use super::*;
 use std::io::{Cursor, Read};
+mod rows;
+pub(super) use rows::Rows;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Identity {
+    NewFM,
+    Desktop(blake3::Hash),
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Metadata {
     pub name: Option<String>,
     pub icon: Option<Arc<RenderImage>>,
+    identity: Option<Identity>,
+}
+impl Metadata {
+    fn newfm() -> Self {
+        // A 48 px rendering of the shipped .DirIcon, including the letter.
+        // Do not enumerate system fonts or open another FUSE mount on launch.
+        static ICON: std::sync::OnceLock<Option<Arc<RenderImage>>> = std::sync::OnceLock::new();
+        Self {
+            name: Some("NewFM".into()),
+            icon: ICON
+                .get_or_init(|| {
+                    thumbs::render(
+                        image::load_from_memory(include_bytes!("../../assets/newfm-48.png"))
+                            .ok()?
+                            .into_rgba8(),
+                    )
+                })
+                .clone(),
+            identity: Some(Identity::NewFM),
+        }
+    }
 }
 
 pub(super) fn fallback(path: &Path, fs: &str, source: &str) -> Option<String> {
@@ -181,11 +210,31 @@ pub(super) fn inspect(path: &Path, desktop_dir: &str, app_id: Option<&str>) -> M
             .map(|e| Path::new(desktop_dir).join(e.file_name()))
             .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
             .collect();
-        files.sort_by_key(|p| p.file_stem().and_then(|s| s.to_str()) != app_id);
+        // readdir order can differ across mounts of the same bundle.
+        files.sort_by(|a, b| {
+            let missing = |p: &Path| p.file_stem().and_then(|s| s.to_str()) != app_id;
+            missing(a).cmp(&missing(b)).then_with(|| a.cmp(b))
+        });
         for file in files {
-            let Some((name, icon)) = read(&root, &file, 128 << 10).and_then(|b| desktop(&b)) else {
+            let Some(bytes) = read(&root, &file, 128 << 10) else {
                 continue;
             };
+            let Some((name, icon)) = desktop(&bytes) else {
+                continue;
+            };
+            if desktop_dir.is_empty() && name.is_some() {
+                if file == Path::new("newfm.desktop")
+                    && name.as_deref() == Some("NewFM")
+                    && icon.as_deref() == Some("newfm")
+                {
+                    return Metadata::newfm();
+                }
+                let mut key = blake3::Hasher::new();
+                key.update(file.as_os_str().as_encoded_bytes())
+                    .update(&[0])
+                    .update(&bytes);
+                meta.identity = Some(Identity::Desktop(key.finalize()));
+            }
             meta.name = name;
             if let Some(icon) = icon {
                 candidates.extend(icons(&icon));
