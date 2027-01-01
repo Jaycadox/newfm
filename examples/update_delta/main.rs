@@ -114,7 +114,7 @@ fn patch(old: &State, new: &State) -> Result<Vec<u8>> {
     output.write_all(blocks::MAGIC)?;
     output.write_all(&(data.len() as u32).to_le_bytes())?;
     output.write_all(&data)?;
-    output.write_all(&diff::encode(&old.bytes, &new.bytes))?;
+    diff::encode(old, new, &mut output)?;
     Ok(output.finish()?)
 }
 fn replay(old: &State, patch: &[u8]) -> Result<State> {
@@ -276,6 +276,79 @@ mod tests {
         }
     }
 
+    fn noise(len: usize, mut seed: u32) -> Vec<u8> {
+        (0..len)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect()
+    }
+
+    fn bundle(prefix: &[u8], program: &[u8], suffix: &[u8]) -> State {
+        let mut state = sample([prefix, program, suffix].concat());
+        state.layout.offset = prefix.len();
+        state.layout.plain = program.len();
+        state.layout.packed = program.len().div_ceil(2);
+        state
+    }
+
+    #[test]
+    fn moving_executable_keeps_the_shifted_bundle_small_in_both_directions() -> Result<()> {
+        let prefix = noise(90_000, 12);
+        let tail = noise((2 << 20) + 5, 23);
+        let a = bundle(&prefix, b"tiny", &tail);
+        let b = bundle(
+            &prefix[..65_539],
+            &vec![7; (3 << 20) + 1],
+            &tail[..tail.len() - 2],
+        );
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let delta = patch(from, to)?;
+            assert!(delta.len() < 32 << 10);
+            let rebuilt = replay(from, &delta)?;
+            assert_eq!(rebuilt.layout, to.layout);
+            assert!(rebuilt.bytes == to.bytes);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn probes_cannot_hide_edits_or_mistake_page_headers_for_unchanged_content() -> Result<()> {
+        let source = sample(noise(128 * 8192 + 7, 9));
+        let mut changed = sample(source.bytes.clone());
+        // Outside the first probe, at a scratch buffer boundary and in the final tail.
+        for at in [91, (128 << 10) - 1, 128 << 10, source.bytes.len() - 1] {
+            changed.bytes[at] ^= 7;
+        }
+        let delta = patch(&source, &changed)?;
+        assert!(delta.len() < 1024);
+        assert!(replay(&source, &delta)?.bytes == changed.bytes);
+        for page in changed.bytes.chunks_exact_mut(8192) {
+            page[64..].rotate_left(4096);
+        }
+        let delta = patch(&source, &changed)?;
+        assert!(delta.len() < changed.bytes.len() / 10);
+        assert!(replay(&source, &delta)?.bytes == changed.bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn replaced_compressed_sections_and_empty_or_short_tails() -> Result<()> {
+        let a = bundle(&noise((1 << 20) + 1, 10), b"abc", b"");
+        let b = bundle(&noise((1 << 20) + 9, 11), b"defgh", b"x");
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let delta = patch(from, to)?;
+            assert!(delta.len() < to.bytes.len() + 2048);
+            assert!(replay(from, &delta)?.bytes == to.bytes);
+        }
+        // Propagate a failed writer, including failure at the final flush.
+        assert!(diff::encode(&a, &b, &mut [0; 20][..]).is_err());
+        let tiny = sample(vec![1]);
+        assert!(diff::encode(&tiny, &tiny, &mut [0; 1][..]).is_err());
+        Ok(())
+    }
+
     fn picture(blocks: [u8; 3]) -> Result<(State, Vec<u8>)> {
         let mut bytes = b"runtime".to_vec();
         let offset = bytes.len();
@@ -313,15 +386,7 @@ mod tests {
 
     #[test]
     fn replays_insertions_relocations_and_truncation() -> Result<()> {
-        let mut seed = 42u32;
-        let source = sample(
-            (0..250_000)
-                .map(|_| {
-                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                    (seed >> 24) as u8
-                })
-                .collect(),
-        );
+        let source = sample(noise(250_000, 42));
         let mut data = source.bytes.clone();
         data.splice(0..47, [1, 2, 3]);
         data.splice(8191..8195, vec![42; 8000]);

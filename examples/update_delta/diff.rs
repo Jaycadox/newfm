@@ -1,5 +1,8 @@
 //! Generate alignment runs for executables with relocated functions. A small
 //! sampled index avoids sorting a suffix array of the entire AppImage.
+use super::State;
+use std::io::{self, BufWriter, Write};
+
 const STEP: usize = 8;
 const PROBE: usize = 8;
 const SLOTS: usize = 1 << 23;
@@ -15,17 +18,108 @@ fn score(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take(72).filter(|(x, y)| x == y).count()
 }
 
-pub(super) fn encode(old: &[u8], new: &[u8]) -> Vec<u8> {
+// A regularly aligned probe would match every page header even when the
+// contents of the pages have moved. Vary the offset within each page.
+// Sampling chooses an encoding only. It never skips writing a changed byte.
+fn aligned(a: &[u8], b: &[u8]) -> bool {
+    const PAGE: usize = 8192;
+    const SAMPLE: usize = 64;
+    let pages = a.len().min(b.len()) / PAGE;
+    if pages < 8 {
+        return false;
+    }
+    let budget = pages / 100;
+    (0..pages)
+        .filter(|&i| {
+            let at = i * PAGE + i * 5003 % (PAGE - SAMPLE + 1);
+            a[at..at + SAMPLE] != b[at..at + SAMPLE]
+        })
+        .take(budget + 1)
+        .count()
+        <= budget
+}
+
+pub(super) fn encode(old: &State, new: &State, writer: impl Write) -> io::Result<()> {
+    // SquashFS gives us exact boundaries. Its unchanged libraries may
+    // shift by megabytes when the program grows. No need to discover
+    // those offsets again, or to index compressed media as machine code.
+    let split = |s: &State| {
+        let at = s.layout.offset;
+        [0, at, at + s.layout.plain, s.bytes.len()]
+    };
+    let (a, b) = (split(old), split(new));
+    let mut out = Runs {
+        output: BufWriter::with_capacity(128 << 10, writer),
+        buffer: vec![0; 128 << 10],
+    };
+    for i in 0..3 {
+        let before = &old.bytes[a[i]..a[i + 1]];
+        let after = &new.bytes[b[i]..b[i + 1]];
+        if after.is_empty() {
+            continue;
+        }
+        let n = before.len().min(after.len());
+        if n < PROBE || aligned(before, after) {
+            out.emit(a[i], before, after)?;
+        } else if i != 1
+            && n > 1 << 20
+            && (1..=12).all(|k| {
+                let start = k * after.len() / 13;
+                memchr::memmem::find(before, &after[start..start + 24]).is_none()
+            })
+        {
+            // A change in the bundle compressor can replace all of the
+            // already-compressed payload. Searching noise only makes it larger.
+            out.emit(a[i], &[], after)?;
+        } else {
+            align(&mut out, a[i], before, after)?;
+        }
+    }
+    // Drain the staging buffer without forcing a partial block in zstd.
+    out.output.into_inner().map_err(|err| err.into_error())?;
+    Ok(())
+}
+
+// Stream runs into zstd. A single unchanged extent may span almost the
+// entire bundle, so keep only a small scratch block for the differences.
+struct Runs<W: Write> {
+    output: BufWriter<W>,
+    buffer: Vec<u8>,
+}
+
+impl<W: Write> Runs<W> {
+    fn emit(&mut self, offset: usize, old: &[u8], new: &[u8]) -> io::Result<()> {
+        let n = old.len().min(new.len());
+        if n != 0 {
+            self.output.write_all(&(n as u32).to_le_bytes())?;
+            self.output.write_all(&(offset as u32).to_le_bytes())?;
+            let size = self.buffer.len();
+            for (a, b) in old[..n].chunks(size).zip(new[..n].chunks(size)) {
+                let diff = &mut self.buffer[..a.len()];
+                for ((byte, &x), &y) in diff.iter_mut().zip(a).zip(b) {
+                    *byte = y.wrapping_sub(x);
+                }
+                self.output.write_all(diff)?;
+            }
+        }
+        if n < new.len() {
+            self.output
+                .write_all(&((new.len() - n) as u32).to_le_bytes())?;
+            self.output.write_all(&EMPTY.to_le_bytes())?;
+            self.output.write_all(&new[n..])?;
+        }
+        Ok(())
+    }
+}
+
+fn align(out: &mut Runs<impl Write>, origin: usize, old: &[u8], new: &[u8]) -> io::Result<()> {
     let slots = old
         .len()
         .div_ceil(STEP)
         .next_power_of_two()
         .clamp(1024, SLOTS);
     let mut table = vec![[EMPTY; 2]; slots];
-    for i in (0..=old.len().saturating_sub(PROBE)).step_by(STEP) {
-        if old.len() < PROBE {
-            break;
-        }
+    for i in (0..=old.len() - PROBE).step_by(STEP) {
         let slot = &mut table[hash(&old[i..], slots)];
         if slot[0] != EMPTY && old[slot[0] as usize..].starts_with(&old[i..i + PROBE]) {
             continue;
@@ -120,26 +214,9 @@ pub(super) fn encode(old: &[u8], new: &[u8]) -> Vec<u8> {
         cursor = at + PROBE;
         base = source + PROBE;
     }
-    let mut out = Vec::with_capacity(new.len() + 8 * runs.len());
     for (r, &(pos, offset)) in runs.iter().enumerate() {
         let end = runs.get(r + 1).map_or(new.len(), |p| p.0);
-        let len = end - pos;
-        let n = len.min(old.len().saturating_sub(offset));
-        if n != 0 {
-            out.extend_from_slice(&(n as u32).to_le_bytes());
-            out.extend_from_slice(&(offset as u32).to_le_bytes());
-            out.extend(
-                new[pos..pos + n]
-                    .iter()
-                    .zip(&old[offset..offset + n])
-                    .map(|(x, y)| x.wrapping_sub(*y)),
-            );
-        }
-        if len > n {
-            out.extend_from_slice(&((len - n) as u32).to_le_bytes());
-            out.extend_from_slice(&EMPTY.to_le_bytes());
-            out.extend_from_slice(&new[pos + n..end]);
-        }
+        out.emit(origin + offset, &old[offset..], &new[pos..end])?;
     }
-    out
+    Ok(())
 }
