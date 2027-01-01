@@ -56,8 +56,8 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target/dist/incremental
-          key: app-${{ steps.keys.outputs.deps }}-${{ hashFiles('src/**', 'assets/**', 'build.rs') }}
-          restore-keys: app-${{ steps.keys.outputs.deps }}-
+          key: app-v2-${{ steps.keys.outputs.deps }}-${{ hashFiles('src/**', 'assets/**', 'build.rs') }}
+          restore-keys: app-v2-${{ steps.keys.outputs.deps }}-
       - name: Compile changed Rust crates
         env:
           MATCH: ${{ steps.crates.outputs.cache-matched-key }}
@@ -71,8 +71,12 @@ jobs:
             rm -rf target/dist/build/gpui-fast-{linux,wgpu}
           fi
           set -o pipefail
-          unset CARGO_INCREMENTAL
-          cargo build --locked --profile dist --timings 2>&1 | tee "$RUNNER_TEMP/build.log"
+          # Cargo 1.101 disables even explicit profile incremental settings
+          # whenever CI is present. Apply the profile only to the app,
+          # leaving vendored and registry crates in the shared cache.
+          env -u CI -u CARGO_INCREMENTAL cargo build --locked --profile dist --timings 2>&1 | tee "$RUNNER_TEMP/build.log"
+          test -s "$(find target/dist/incremental/newfm-* -name dep-graph.bin -print -quit)"
+          du -sh target/dist/incremental >> "$GITHUB_STEP_SUMMARY"
           count=$(grep -c '^ *Compiling ' "$RUNNER_TEMP/build.log" || true)
           echo "Compiled $count Rust crates. Dependency cache hit: ${{ steps.crates.outputs.cache-hit == 'true' }}." >> "$GITHUB_STEP_SUMMARY"
       - name: Save dependencies once per dependency graph
