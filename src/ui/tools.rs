@@ -61,6 +61,7 @@ impl Kind {
 pub struct Tools {
     pages: HashMap<Kind, Page>,
     pub return_to: Option<Kind>,
+    pub inspect: Option<(Kind, Entry)>,
     wine: windows::Manager,
     export: export::Export,
     tasks: tasks::Monitor,
@@ -334,6 +335,15 @@ impl Browser {
             "f" if m.control => self.tools.pages[&k]
                 .input
                 .update(cx, |i, cx| i.select_all(w, cx)),
+            "escape"
+                if self
+                    .tools
+                    .inspect
+                    .as_ref()
+                    .is_some_and(|(source, _)| *source == k) =>
+            {
+                self.close_preview(w, cx)
+            }
             "escape" if k == Software && self.software_escape(cx) => {}
             "escape" if k == Services && self.clear_unit_review(w, cx) => {}
             "escape" if k == Tasks && self.clear_task_review(cx) => {}

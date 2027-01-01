@@ -275,12 +275,15 @@ impl Entry {
         }
     }
     pub fn read(path: PathBuf) -> Self {
+        let meta = path.symlink_metadata().ok();
+        Self::from_metadata(path, meta, true)
+    }
+    pub fn from_metadata(path: PathBuf, meta: Option<fs::Metadata>, follow: bool) -> Self {
         let name = label(&path);
         let lower = name.to_lowercase();
-        let meta = path.symlink_metadata().ok();
         let link = meta.as_ref().is_some_and(|m| m.is_symlink());
         let dir = if link {
-            path.is_dir()
+            follow && path.is_dir()
         } else {
             meta.as_ref().is_some_and(|m| m.is_dir())
         };

@@ -2825,11 +2825,14 @@ impl Render for Browser {
         }
         self.archive_preview(cx);
         let entry = if self.inspector_dir.is_some() {
-            self.pinned.as_ref().or_else(|| {
-                self.panes[self.workspace.follow.unwrap_or(self.active)]
-                    .tab()
-                    .previewed(&self.peek)
-            })
+            self.pinned
+                .as_ref()
+                .or_else(|| self.tools.inspect.as_ref().map(|(_, e)| e))
+                .or_else(|| {
+                    self.panes[self.workspace.follow.unwrap_or(self.active)]
+                        .tab()
+                        .previewed(&self.peek)
+                })
         } else {
             None
         };
@@ -4516,18 +4519,24 @@ impl Browser {
             self.toggle_full(w, cx);
         }
         self.pinned = None;
+        let tool = self.tools.inspect.take().map(|(k, _)| k);
         self.workspace.follow = None;
         self.inspector_dir = None;
         self.peek = None;
         self.resizing_preview = false;
         if self.preview_focus.is_focused(w) {
-            self.focus.focus(w, cx);
+            if let Some(k) = tool.filter(|k| self.workspace.active_here(w, Item::Tool(*k))) {
+                self.tools.focus(k, w, cx)
+            } else {
+                self.focus.focus(w, cx);
+            }
         }
         cx.notify();
     }
-    fn preview_entry(&self) -> Option<&Entry> {
+    pub(crate) fn preview_entry(&self) -> Option<&Entry> {
         self.pinned
             .as_ref()
+            .or_else(|| self.tools.inspect.as_ref().map(|(_, e)| e))
             .or_else(|| self.source_tab().previewed(&self.peek))
     }
     fn preview_fields(&self, e: &Entry) -> Vec<String> {
@@ -5703,14 +5712,20 @@ impl Browser {
             return;
         }
         if !self.full {
-            if self.pinned.is_none() && self.source_tab().previewed(&self.peek).is_none() {
+            if self.preview_entry().is_none() {
                 return;
             }
             self.inspector_dir = Some(self.source_tab().path.clone());
             self.restore_full = !w.is_fullscreen();
             self.focus.focus(w, cx);
         } else {
-            self.preview_focus.focus(w, cx);
+            if let Some((k, _)) = &self.tools.inspect
+                && self.workspace.active_here(w, Item::Tool(*k))
+            {
+                self.tools.focus(*k, w, cx)
+            } else {
+                self.preview_focus.focus(w, cx);
+            }
         }
         if self.restore_full {
             w.toggle_fullscreen()
@@ -5742,7 +5757,17 @@ impl Browser {
         }
         cx.notify()
     }
-    pub fn cycle(&mut self, step: isize, cx: &mut Context<Self>) {
+    pub fn cycle(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some((cursor, n)) = self.tools.result_position() {
+            if n > 0 {
+                self.show_result(
+                    (cursor as isize + step).rem_euclid(n as isize) as usize,
+                    w,
+                    cx,
+                );
+            }
+            return;
+        }
         let n = self.source_tab().ids.len();
         if n == 0 {
             return;
@@ -5762,8 +5787,10 @@ impl Browser {
         }
     }
     fn carousel(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let n = self.source_tab().ids.len();
-        let current = self.preview_index();
+        let (current, n) = self
+            .tools
+            .result_position()
+            .unwrap_or_else(|| (self.preview_index(), self.source_tab().ids.len()));
         let count = ((f32::from(content_bounds(w).size.width) - units(100.)) / units(72.)) as usize;
         let start = current
             .saturating_sub(count / 2)
@@ -5773,7 +5800,7 @@ impl Browser {
                 .child(icon(name, 18., palette().text))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| s.cycle(step, cx)),
+                    cx.listener(move |s, _, w, cx| s.cycle(step, w, cx)),
                 )
         };
         row()
@@ -5798,7 +5825,10 @@ impl Browser {
                             row()
                                 .gap_1()
                                 .children((start..(start + count).min(n)).map(|j| {
-                                    let e = self.source_tab().entry(j);
+                                    let result = self.tools.result_entry(j);
+                                    let e = result
+                                        .as_ref()
+                                        .unwrap_or_else(|| self.source_tab().entry(j));
                                     let visual = self
                                         .thumbs
                                         .get(e)
@@ -5830,7 +5860,13 @@ impl Browser {
                                         .child(visual)
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |s, _, _, cx| s.show_index(j, cx)),
+                                            cx.listener(move |s, _, w, cx| {
+                                                if s.tools.inspect.is_some() {
+                                                    s.show_result(j, w, cx)
+                                                } else {
+                                                    s.show_index(j, cx)
+                                                }
+                                            }),
                                         )
                                 })),
                             cx,

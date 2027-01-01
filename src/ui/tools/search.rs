@@ -1,4 +1,5 @@
 use super::*;
+mod actions;
 mod space_map;
 use crate::catalog::{self, Catalog, Query, Results, Sort as Order};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +18,8 @@ pub(super) struct Report {
     hide_map: bool,
     q: Query,
     ticket: Arc<()>,
+    action: Arc<()>,
+    engaged: bool,
     query: Arc<()>,
     progress: Option<Arc<AtomicUsize>>,
     warning: bool,
@@ -264,6 +267,10 @@ impl Browser {
         let preserve = std::mem::take(&mut r.keep_selection)
             || r.next.is_some() && r.index.is_some() && r.q.text == p.text;
         let expanded = r.expanded.clone();
+        if !preserve {
+            r.engaged = false;
+            r.action = Default::default();
+        }
         r.q.text = p.text.clone();
         r.query = Arc::new(());
         let Some(index) = r.next.clone().or_else(|| r.index.clone()) else {
@@ -397,7 +404,22 @@ impl Browser {
         let r = &mut p.report;
         let n = r.data.ids.len();
         match key {
+            "f11"
+                if self
+                    .tools
+                    .inspect
+                    .as_ref()
+                    .is_some_and(|(origin, _)| *origin == k) =>
+            {
+                self.toggle_full(w, cx)
+            }
+            "a" if m.control => {
+                r.engaged = false;
+                return false;
+            }
             "up" | "down" | "pageup" | "pagedown" if n > 0 => {
+                r.engaged = true;
+                r.action = Default::default();
                 p.selected = match key {
                     "up" => p.selected.saturating_sub(1),
                     "pageup" => p.selected.saturating_sub(15),
@@ -405,6 +427,15 @@ impl Browser {
                     _ => (p.selected + 1).min(n - 1),
                 };
                 p.scroll.scroll_to_item(p.selected, ScrollStrategy::Nearest);
+                if let Some((from, e)) = self.tools.inspect.as_ref()
+                    && *from == k
+                    && let Some(index) = &r.index
+                {
+                    let path = index.path(r.data.ids[p.selected] as usize);
+                    if path != e.path {
+                        self.index_action(k, path, Info, w, cx)
+                    }
+                }
                 cx.notify()
             }
             "left" | "right"
@@ -441,7 +472,32 @@ impl Browser {
             }
             "enter" if !r.pending && n > 0 => {
                 let id = r.data.ids[p.selected.min(n - 1)] as usize;
-                self.open_result(k, id, m.control, w, cx)
+                if m.alt || m.shift {
+                    let path = r.index.as_ref().unwrap().path(id);
+                    self.index_action(k, path, if m.alt { Properties } else { Open }, w, cx);
+                } else {
+                    self.open_result(k, id, m.control, w, cx)
+                }
+            }
+            "space"
+                if n > 0
+                    && !r.pending
+                    && (r.engaged || p.text.is_empty() || m.control || m.shift) =>
+            {
+                let path = r
+                    .index
+                    .as_ref()
+                    .unwrap()
+                    .path(r.data.ids[p.selected.min(n - 1)] as usize);
+                self.index_action(k, path, if m.shift { PinPreview } else { Info }, w, cx);
+            }
+            "c" if m.control && !m.shift && n > 0 && (r.engaged || p.text.is_empty()) => {
+                let path = r
+                    .index
+                    .as_ref()
+                    .unwrap()
+                    .path(r.data.ids[p.selected.min(n - 1)] as usize);
+                self.index_action(k, path, Copy, w, cx);
             }
             "escape" | "backspace" if p.text.is_empty() && r.q.parent > 0 => {
                 let id = r.index.as_ref().unwrap().parent(r.q.parent);
@@ -757,12 +813,23 @@ impl Browser {
                             d.child(div().w(dp(17.)).flex_shrink_0())
                         }
                     })
-                    .when(dir, |d| {
+                    .map(|d| {
                         let target = path.clone();
+                        let middle = path.clone();
                         d.on_mouse_down(
                             MouseButton::Right,
-                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                                s.context(e.position, Some(target.clone()), w, cx)
+                            cx.listener(move |s, _, w, cx| {
+                                let p = s.tools.pages.get_mut(&k).unwrap();
+                                p.selected = i;
+                                p.report.engaged = true;
+                                s.tools.focus(k, w, cx);
+                                s.index_action(k, target.clone(), Palette, w, cx)
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |s, _, w, cx| {
+                                s.index_action(k, middle.clone(), OpenTab, w, cx)
                             }),
                         )
                     })
@@ -796,7 +863,23 @@ impl Browser {
                                 .text_right(),
                         );
                 }
+                let preview = path.clone();
+                let target = path.clone();
                 d.child(div().text_right().w(dp(85.)).child(bytes(size)))
+                    .when(width >= 488., |d| {
+                        d.child(
+                            glyph(("see", i), "eye", "Preview    Ctrl+Space").on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    let p = s.tools.pages.get_mut(&k).unwrap();
+                                    p.selected = i;
+                                    p.report.engaged = true;
+                                    s.index_action(k, preview.clone(), Info, w, cx)
+                                }),
+                            ),
+                        )
+                    })
                     .child(glyph(("copy", i), "copy", "Copy path").on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |_, _, _, cx| {
@@ -823,10 +906,22 @@ impl Browser {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
-                            s.tools.pages.get_mut(&k).unwrap().selected = i;
+                            let p = s.tools.pages.get_mut(&k).unwrap();
+                            p.selected = i;
+                            p.report.engaged = true;
+                            p.report.action = Default::default();
                             s.tools.focus(k, w, cx);
-                            if (k == Usage && dir) || ev.click_count == 2 {
+                            if ev.click_count == 2 && !dir {
+                                s.index_action(k, target.clone(), Open, w, cx)
+                            } else if dir && (k == Usage || ev.click_count == 2) {
                                 s.open_result(k, id, false, w, cx)
+                            } else if s
+                                .tools
+                                .inspect
+                                .as_ref()
+                                .is_some_and(|(from, e)| *from == k && e.path != target)
+                            {
+                                s.index_action(k, target.clone(), Info, w, cx)
                             }
                             cx.notify()
                         }),

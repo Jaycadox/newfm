@@ -1074,15 +1074,18 @@ impl Browser {
         if i >= self.tab().ids.len() {
             return;
         }
-        let e = self.tab().entry(i);
+        let e = self.tab().entry(i).clone();
+        self.open_entry(e, w, cx)
+    }
+    fn open_entry(&mut self, e: Entry, w: &mut Window, cx: &mut Context<Self>) {
         let p = e.path.clone();
         if e.dir {
             self.go(p, true, cx)
-        } else if self.settings.archives_as_folders && archives::folder_format(e) {
+        } else if self.settings.archives_as_folders && archives::folder_format(&e) {
             self.archive_start(Cmd::Open, vec![p], w, cx)
         } else if let Some(index) = self.archives.member(&p).cloned() {
             self.archive_open_member(index, p, cx)
-        } else if runner::windows(e) {
+        } else if runner::windows(&e) {
             self.launch_windows(p, w, cx)
         } else if e.mode & 0o111 != 0 && (e.regular || e.link) {
             self.launch_file(p, self.program_mode(w), cx)

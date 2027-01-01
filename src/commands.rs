@@ -119,6 +119,7 @@ struct VolumeActions {
     ticket: Arc<()>,
 }
 pub struct ActionMenu {
+    result: Option<(ui::tools::Kind, Box<Entry>)>,
     volume: Option<Box<VolumeActions>>,
     pub position: Point<Pixels>,
     // None uses the current list selection, including multi-selection.
@@ -152,6 +153,20 @@ impl Browser {
         }
     }
     pub fn action_name(&self, cmd: Cmd) -> &'static str {
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|m| m.result.is_some())
+        {
+            match cmd {
+                Other => return "Show in folder",
+                OpenTab => return "Show in new tab",
+                OpenPane => return "Show in new pane",
+                OpenWindow => return "Show in new window",
+                Info => return "Preview",
+                _ => {}
+            }
+        }
         if cmd == BootMedia && self.context_menu.is_some() {
             if self
                 .context_menu
@@ -181,6 +196,24 @@ impl Browser {
         let mut buf = vec![];
         let candidates: &[Cmd] = match &self.context_menu {
             None => ALL,
+            Some(menu) if menu.result.is_some() => &[
+                Open,
+                Info,
+                PinPreview,
+                Other,
+                OpenTab,
+                OpenPane,
+                OpenWindow,
+                Copy,
+                CopyPath,
+                Properties,
+                ConvertFiles,
+                WindowsOptions,
+                OpenArchive,
+                ExtractFolderTo,
+                InstallLocal,
+                BootMedia,
+            ],
             Some(menu) if menu.volume.is_some() => &[
                 Open,
                 OpenTab,
@@ -251,6 +284,13 @@ impl Browser {
                 self.context_menu.is_none()
                     || self.available(a)
                         && match a {
+                            _ if self
+                                .context_menu
+                                .as_ref()
+                                .is_some_and(|m| m.result.is_some()) =>
+                            {
+                                true
+                            }
                             OpenArchive => {
                                 !self.settings.archives_as_folders
                                     || !self.tab().inspected().is_some_and(archives::folder_format)
@@ -309,6 +349,7 @@ impl Browser {
         let ticket = Arc::new(());
         let token = Arc::downgrade(&ticket);
         self.context_menu = Some(ActionMenu {
+            result: None,
             position,
             folder: volume.path.clone(),
             terminal: self.settings.program_terminal,
@@ -340,6 +381,27 @@ impl Browser {
             .detach();
         }
     }
+    pub fn result_context(
+        &mut self,
+        position: Point<Pixels>,
+        k: ui::tools::Kind,
+        entry: Entry,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if entry.dir {
+            self.context(position, Some(entry.path), w, cx);
+            return;
+        }
+        self.context_menu = Some(ActionMenu {
+            position,
+            result: Some((k, Box::new(entry))),
+            folder: None,
+            volume: None,
+            terminal: self.settings.program_terminal,
+        });
+        self.popup(Palette, String::new(), w, cx);
+    }
     pub fn context(
         &mut self,
         position: Point<Pixels>,
@@ -350,6 +412,7 @@ impl Browser {
         let executable = (folder.is_none() && self.available(WithTerminal))
             .then(|| self.tab().inspected().unwrap().path.clone());
         self.context_menu = Some(ActionMenu {
+            result: None,
             position,
             volume: None,
             folder,
@@ -792,6 +855,11 @@ impl Browser {
             cx.notify();
             return;
         }
+        if let Some((k, e)) = self.context_menu.as_mut().and_then(|m| m.result.take()) {
+            self.dismiss(w, cx);
+            self.index_action(k, e.path, a, w, cx);
+            return;
+        }
         let target = if matches!(a, OpenTab | OpenPane | OpenWindow | ShellHere)
             || (a == Pin && self.context_menu.is_some())
         {
@@ -987,12 +1055,7 @@ impl Browser {
                 self.show_properties(paths, w, cx);
             }
             EditImage => {
-                if let Some(e) = self
-                    .pinned
-                    .as_ref()
-                    .or_else(|| self.tab().previewed(&self.peek))
-                    .cloned()
-                {
+                if let Some(e) = self.preview_entry().cloned() {
                     self.start_edit(e, w, cx)
                 }
             }
@@ -1013,11 +1076,13 @@ impl Browser {
                     .or_else(|| self.hovered_index(w).map(|j| self.tab().entry(j)))
                     .cloned()
                 {
+                    self.tools.inspect = None;
                     self.pinned = Some(e);
                     self.inspector_dir = Some(self.tab().path.clone())
                 }
             }
             Info => {
+                self.tools.inspect = None;
                 if self.inspector_dir.is_some()
                     && self.workspace.custom()
                     && !self.workspace.active_here(w, Item::Preview)
@@ -1480,13 +1545,10 @@ impl Browser {
             {
                 match key {
                     "f11" | "escape" => self.toggle_full(w, cx),
-                    "left" | "right" => self.cycle(if key == "left" { -1 } else { 1 }, cx),
+                    "left" | "right" => self.cycle(if key == "left" { -1 } else { 1 }, w, cx),
                     "k" | "m" | "j" | "l" => {}
                     "space" if fullscreen => {
-                        if let Some(e) = self
-                            .pinned
-                            .as_ref()
-                            .or_else(|| self.source_tab().previewed(&self.peek))
+                        if let Some(e) = self.preview_entry()
                             && (thumbs::video(&e.ext) || media::audio(&e.ext))
                         {
                             self.player
@@ -1558,10 +1620,7 @@ impl Browser {
             && !m.alt
             && !m.shift
             && self.inspector_dir.is_some()
-            && let Some(entry) = self
-                .pinned
-                .as_ref()
-                .or_else(|| self.source_tab().previewed(&self.peek))
+            && let Some(entry) = self.preview_entry()
             && (thumbs::video(&entry.ext) || media::audio(&entry.ext))
         {
             use video::Control;
@@ -1587,7 +1646,7 @@ impl Browser {
             && !self.workspace.visible(w, self.active)
         {
             if matches!(key, "left" | "right" | "up" | "down") {
-                self.cycle(if matches!(key, "left" | "up") { -1 } else { 1 }, cx);
+                self.cycle(if matches!(key, "left" | "up") { -1 } else { 1 }, w, cx);
             }
             cx.stop_propagation();
             w.prevent_default();
@@ -1958,6 +2017,22 @@ impl Browser {
             .map(|e| e.path.clone())
     }
     pub fn available(&self, a: Cmd) -> bool {
+        if let Some((_, e)) = self.context_menu.as_ref().and_then(|m| m.result.as_ref()) {
+            return match a {
+                ConvertFiles => convert::supported(e),
+                WindowsOptions => runner::windows(e),
+                BootMedia => e.regular && flash::supported(&e.path),
+                InstallLocal => e.regular && distribution::local_backend(&e.path).is_some(),
+                OpenArchive => {
+                    archives::supported(e)
+                        && !(self.settings.archives_as_folders && archives::folder_format(e))
+                }
+                ExtractFolderTo => archives::supported(e),
+                Info | PinPreview | Open => e.regular,
+                Copy | CopyPath | Properties | Other | OpenTab | OpenPane | OpenWindow => true,
+                _ => false,
+            };
+        }
         if let Some(v) = self.context_menu.as_ref().and_then(|m| m.volume.as_ref()) {
             return match a {
                 BootMedia => v.device.is_some(),
@@ -2013,11 +2088,7 @@ impl Browser {
             Compress => n > 0 && !inside,
             File | Folder | Trash | Rename | Cut | Properties | ShellHere if inside => false,
             OpenTab | OpenPane | OpenWindow if archive => true,
-            EditImage => self
-                .pinned
-                .as_ref()
-                .or_else(|| t.previewed(&self.peek))
-                .is_some_and(editor::supported),
+            EditImage => self.preview_entry().is_some_and(editor::supported),
             OpenTab | OpenPane | OpenWindow | ShellHere => self.action_folder().is_some(),
             Open | Other | CopyPath | Properties
                 if self

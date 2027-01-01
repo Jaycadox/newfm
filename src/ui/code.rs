@@ -61,9 +61,7 @@ impl Browser {
             return;
         }
         let Some(entry) = self
-            .pinned
-            .as_ref()
-            .or_else(|| self.source_tab().previewed(&self.peek))
+            .preview_entry()
             .filter(|e| {
                 self.archives.member(&e.path).is_none()
                     && e.regular
@@ -91,11 +89,7 @@ impl Browser {
                     if s.code.is_some()
                         || s.inspector_dir.is_none()
                         || s.dialog.is_some()
-                        || !s
-                            .pinned
-                            .as_ref()
-                            .or_else(|| s.source_tab().previewed(&s.peek))
-                            .is_some_and(|e| e.path == entry.path)
+                        || !s.preview_entry().is_some_and(|e| e.path == entry.path)
                     {
                         return;
                     }
@@ -133,7 +127,7 @@ impl Browser {
                         }
                     })
                     .detach();
-                    let was_pinned = s.pinned.is_some();
+                    let was_pinned = s.pinned.is_some() || s.tools.inspect.take().is_some();
                     let path = entry.path.clone();
                     s.pinned = Some(entry);
                     s.strip_visible = false;

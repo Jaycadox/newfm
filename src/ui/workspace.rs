@@ -307,6 +307,9 @@ impl Browser {
         self.workspace.select(item);
         match item {
             Files(i) => {
+                if self.tools.inspect.is_some() {
+                    self.close_preview(w, cx);
+                }
                 self.active = i;
                 self.focus.focus(w, cx)
             }
@@ -341,6 +344,14 @@ impl Browser {
                     self.message = "Cancel the active job before closing this tab".into();
                     cx.notify();
                     return;
+                }
+                if self
+                    .tools
+                    .inspect
+                    .as_ref()
+                    .is_some_and(|(origin, _)| *origin == k)
+                {
+                    self.close_preview(w, cx);
                 }
                 self.tools.close(k, cx);
                 self.workspace.discard(|t| t != item, cx);
@@ -536,7 +547,7 @@ impl Browser {
         self.workspace.select(Files(source));
         self.detach_tile(new_tab, cx);
     }
-    fn detach_tile(&mut self, item: Item, cx: &mut Context<Self>) {
+    pub(super) fn detach_tile(&mut self, item: Item, cx: &mut Context<Self>) {
         let Some(owner) = self.workspace.owner(item) else {
             return;
         };
@@ -1047,7 +1058,10 @@ impl Browser {
                                             return;
                                         }
                                         if s.pinned.take().is_none() {
-                                            s.pinned = s.source_tab().previewed(&s.peek).cloned()
+                                            s.pinned =
+                                                s.tools.inspect.take().map(|(_, e)| e).or_else(
+                                                    || s.source_tab().previewed(&s.peek).cloned(),
+                                                )
                                         }
                                         cx.notify()
                                     }),

@@ -1,0 +1,65 @@
+# Hold the search focus through a preview, jump to properties and copy a
+# result without overwriting the unrelated folder pane's selection.
+(
+export HOME="$tmp/results" XDG_CONFIG_HOME="$tmp/result-config" XDG_CACHE_HOME="$tmp/result-cache"
+mkdir -p "$HOME/Music/Songs" "$XDG_CONFIG_HOME/newfm" "$tmp/result-bin"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+printf 'First document\n\nNewFM preview fixture\n' >"$HOME/Music/Songs/Neon Summer.txt"
+printf 'Second document\n\nOther preview\n' >"$HOME/Music/Songs/Neon Summer 2.txt"
+cat >"$tmp/result-bin/xdg-open" <<'MOCK'
+#!/bin/sh
+printf '%s' "$1" > "$HOME/opened"
+MOCK
+chmod +x "$tmp/result-bin/xdg-open"
+PATH="$tmp/result-bin:$PATH" "$app" "$HOME" >search-actions.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+result_keys(){ wtype -k Shift_L -s 100 "$@" -s 430; }
+result_path(){ result_keys -M ctrl -M shift -k c -m shift -m ctrl; wl-paste -n; }
+result_keys -M ctrl -M shift -k f -m shift -m ctrl
+if [[ $(stat -f -c %T "$HOME") == tmpfs ]]; then click_at 1312 121; sleep .3; fi
+result_keys -d 15 "neon summer ext:txt"
+grim search-hits.png
+first=$(result_path)
+result_keys -M ctrl -k space -m ctrl
+grim search-quick.png
+result_keys -k Down
+second=$(result_path)
+grim search-next.png
+python - <<'PY'
+from PIL import Image, ImageChops
+def preview(name):
+    return Image.open(f"search-{name}.png").convert("RGB").crop((797,75,1260,157))
+assert ImageChops.difference(preview("quick"),preview("next")).getbbox()
+PY
+result_keys -k F11 -s 550 -k Left
+grim search-full.png
+result_keys -k Escape
+test "$(result_path)" = "$first"
+result_keys -k Down
+test -f "$first" && test -f "$second" && test "$first" != "$second"
+result_keys -k Escape
+grim search-resume.png
+test "$(result_path)" = "$second"
+result_keys -M alt -k Return -m alt
+grim search-properties.png
+result_keys -k Escape
+test "$(result_path)" = "$second"
+result_keys -M shift -k Return -m shift
+test "$(cat "$HOME/opened")" = "$second"
+move_cursor 385 154
+echo '385 154 5' >&3
+sleep .1
+echo '385 154 4' >&3
+sleep .45
+grim search-actions.png
+result_keys -d 15 'copy path' -s 200 -k Return
+test "$(wl-paste -n)" = "$first"
+result_keys -M ctrl -k c -m ctrl
+result_keys -M ctrl -k w -m ctrl
+result_keys -M ctrl -k v -m ctrl
+sleep .5
+cmp "$first" "$HOME/$(basename "$first")"
+cat search-actions.log
+)

@@ -142,6 +142,22 @@ impl Catalog {
         .context("Choose a real directory, outside symlinks")?;
         Ok(dir)
     }
+    /// Recheck the selected result underneath the original root. An old
+    /// snapshot cannot turn a preview into a traversal through a new symlink,
+    /// nested mount, or special device.
+    pub fn resolve(root: &Path, path: PathBuf) -> Result<crate::Entry> {
+        let relative = path.strip_prefix(root)?;
+        let dir = Self::open_root(root)?;
+        let fd = rfs::openat2(
+            &dir,
+            relative,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        )?;
+        let meta = fs::File::from(fd).metadata()?;
+        Ok(crate::Entry::from_metadata(path, Some(meta), false))
+    }
     pub fn scan(root: &Path, progress: &AtomicUsize, live: impl Fn() -> bool) -> Result<Self> {
         let dir = Self::open_root(root)?;
         let meta = rfs::fstat(&dir)?;
@@ -419,3 +435,23 @@ mod tests {
 
 #[cfg(test)]
 mod bench;
+
+#[test]
+fn resolve_refuses_new_ancestor_symlinks_and_preserves_non_utf8() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let folder = root.join("tree");
+    let file = folder.join(OsStr::from_bytes(b"data-\xff"));
+    fs::create_dir(&folder)?;
+    fs::write(&file, [1, 2, 3])?;
+    let e = Catalog::resolve(root, file.clone())?;
+    assert!(e.regular && e.path == file && e.size == 3);
+    fs::rename(&folder, root.join("moved"))?;
+    symlink("moved", &folder)?;
+    assert!(Catalog::resolve(root, file).is_err());
+    assert!(Catalog::resolve(root, root.join("../outside")).is_err());
+    let link = Catalog::resolve(root, folder)?;
+    assert!(link.link && !link.dir && !link.regular);
+    Ok(())
+}
