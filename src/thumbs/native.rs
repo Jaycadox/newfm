@@ -66,6 +66,8 @@ pub(super) fn decode(path: &Path, fmt: &str, edge: u32) -> Option<RgbaImage> {
         }
         "jpeg" => ImageFormat::Jpeg,
         "png" => ImageFormat::Png,
+        "webp" => ImageFormat::WebP,
+        "gif" => ImageFormat::Gif,
         "bmp" => ImageFormat::Bmp,
         "tiff" => ImageFormat::Tiff,
         "tga" => ImageFormat::Tga,

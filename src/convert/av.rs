@@ -1,10 +1,10 @@
 use super::*;
 use crate::{helper, runner};
-use std::{
-    io::{BufRead, BufReader},
-    process::{Command, Stdio},
-    thread,
-};
+use std::process::{Command, Stdio};
+mod codecs;
+pub use codecs::Codec;
+mod execute;
+use execute::execute;
 #[derive(Default, Clone, Debug)]
 pub struct Probe {
     pub duration: f64,
@@ -12,6 +12,7 @@ pub struct Probe {
     pub h: u32,
     pub has_audio: bool,
     pub codec: String,
+    pub tracks: Vec<String>,
 }
 pub fn probe(path: &Path) -> Result<Probe> {
     let mut cmd = Command::new(runner::executable("ffprobe").unwrap_or_else(|| "ffprobe".into()));
@@ -22,7 +23,7 @@ pub fn probe(path: &Path) -> Result<Probe> {
         "-protocol_whitelist",
         "file",
         "-show_entries",
-        "stream=codec_type,codec_name,width,height,duration:format=duration",
+        "stream=codec_type,codec_name,width,height,duration,sample_rate,channels:stream_disposition=attached_pic:stream_tags=language,title:stream_side_data=rotation:format=duration",
         "-of",
         "json",
     ])
@@ -45,84 +46,56 @@ pub fn probe(path: &Path) -> Result<Probe> {
     for st in data["streams"].as_array().context("No media streams")? {
         p.duration = p.duration.max(duration(st));
         match st["codec_type"].as_str() {
-            Some("video") if p.w == 0 => {
+            Some("video") if p.w == 0 && st["disposition"]["attached_pic"].as_u64() != Some(1) => {
                 p.w = st["width"].as_u64().unwrap_or_default() as u32;
-                p.h = st["height"].as_u64().unwrap_or_default() as u32
+                p.h = st["height"].as_u64().unwrap_or_default() as u32;
+                if st["side_data_list"].as_array().is_some_and(|s| {
+                    s.iter().any(|v| {
+                        v["rotation"]
+                            .as_i64()
+                            .is_some_and(|v| v.rem_euclid(180) == 90)
+                    })
+                }) {
+                    std::mem::swap(&mut p.w, &mut p.h);
+                }
             }
-            Some("audio") => p.has_audio = true,
+            Some("audio") => {
+                p.has_audio = true;
+                let mut tags = vec![];
+                for k in ["language", "title"] {
+                    if let Some(s) = st["tags"][k]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && *s != "und")
+                    {
+                        tags.push(
+                            s.chars()
+                                .filter(|c| !c.is_control())
+                                .take(32)
+                                .collect::<String>(),
+                        );
+                    }
+                }
+                if let Some(s) = st["codec_name"].as_str() {
+                    tags.push(s.to_string());
+                }
+                if let Some(ch) = st["channels"].as_u64() {
+                    tags.push(format!("{ch} ch"));
+                }
+                if let Some(hz) = st["sample_rate"].as_str() {
+                    tags.push(format!("{hz} Hz"));
+                }
+                p.tracks.push(tags.join(" · "));
+            }
             _ => continue,
         }
         if let Some(c) = st["codec_name"].as_str() {
-            labels.push(c)
+            if !labels.contains(&c) && labels.len() < 6 {
+                labels.push(c)
+            }
         }
     }
     p.codec = labels.join(" + ");
     Ok(p)
-}
-fn execute(
-    mut cmd: Command,
-    label: String,
-    total: f64,
-    progress: &Progress,
-    base: f32,
-    weight: f32,
-) -> Result<()> {
-    progress.check()?;
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Install FFmpeg with the desired encoders")?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let report = progress.clone();
-    progress.set(label.clone(), base);
-    let updates = thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Some(n) = line
-                .strip_prefix("out_time_us=")
-                .and_then(|s| s.parse::<u64>().ok())
-            {
-                let seconds = n as f64 / 1e6;
-                let fraction = if total > 0. {
-                    (seconds / total).clamp(0., 1.) as f32
-                } else {
-                    0.
-                };
-                report.set(
-                    format!("{label} · {seconds:.1} s"),
-                    base + fraction * weight,
-                )
-            }
-        }
-    });
-    let errors = thread::spawn(move || {
-        let mut e = vec![];
-        let mut r = stderr;
-        let _ = r.by_ref().take(4096).read_to_end(&mut e);
-        let _ = std::io::copy(&mut r, &mut std::io::sink());
-        e
-    });
-    let status = loop {
-        if progress.cancelled() {
-            let _ = child.kill();
-            break child.wait()?;
-        }
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        thread::sleep(Duration::from_millis(70))
-    };
-    let _ = updates.join();
-    let msg = errors.join().unwrap_or_default();
-    progress.check()?;
-    ensure!(
-        status.success(),
-        "FFmpeg · {}",
-        String::from_utf8_lossy(&msg).trim()
-    );
-    Ok(())
 }
 fn video_filter(opts: &Options, probe: &Probe, even: bool) -> Result<String> {
     let mut filters = vec![];
@@ -150,9 +123,33 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
     let target = opts.format.as_str();
     let audio = media::audio(target);
     let frame = matches!(target, "jpg" | "png");
-    let gif = target == "gif";
-    let video = !audio && !frame && !gif;
-    let muted = !p.has_audio || opts.mute || frame || gif;
+    let animation = matches!(target, "gif" | "webp");
+    let video = !audio && !frame && !animation;
+    let muted = !p.has_audio || (opts.mute && !audio) || frame || animation;
+    let codecs = Codec::choices(target);
+    let codec = opts.codec.or_else(|| codecs.first().copied());
+    ensure!(
+        codec.is_none_or(|v| codecs.contains(&v)) && video == codec.is_some(),
+        "Incompatible video codec"
+    );
+    let copy = codec == Some(Codec::Copy);
+    ensure!(
+        !copy
+            || (opts.limit.is_none()
+                && opts.crop.is_none()
+                && opts.fps.is_none()
+                && opts.width.is_none()
+                && opts.start == 0.
+                && opts.end.is_none()
+                && !opts.normalize
+                && !opts.mono
+                && opts.sample_rate.is_none()),
+        "Copy streams requires the full, unmodified clip"
+    );
+    ensure!(
+        muted || opts.track < p.tracks.len(),
+        "This audio track is unavailable"
+    );
     ensure!(!audio || p.has_audio, "No audio track in this file");
     ensure!(audio || p.w > 0, "No video stream");
     ensure!(
@@ -176,7 +173,11 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
         "Target size requires a known duration"
     );
     ensure!(
-        opts.limit.is_none() || !matches!(target, "wav" | "aiff" | "flac" | "gif" | "png" | "jpg"),
+        opts.limit.is_none()
+            || !matches!(
+                target,
+                "wav" | "aiff" | "flac" | "gif" | "webp" | "png" | "jpg"
+            ),
         "Use a lossy audio or video format for a size target"
     );
     let mut rate = opts
@@ -205,7 +206,7 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
                 "Target too small for this duration. Trim the clip or increase the target."
             )
         }
-        let passes = if video && rate.is_some() && target != "avi" {
+        let passes = if video && rate.is_some() && codec != Some(Codec::Hevc) {
             2
         } else {
             1
@@ -239,8 +240,11 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
             }
             cmd.args(["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"]);
             if !audio {
-                cmd.args(["-map", "0:v:0"]);
-                let vf = video_filter(opts, &p, video)?;
+                cmd.args(["-map", "0:V:0"]);
+                let mut vf = video_filter(opts, &p, video && !copy)?;
+                if animation {
+                    codecs::animation(&mut cmd, &mut vf, opts);
+                }
                 if !vf.is_empty() {
                     cmd.arg("-vf").arg(vf);
                 }
@@ -253,41 +257,8 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
                         "-q:v",
                         &opts.quality.pick([9, 5, 3, 2]).to_string(),
                     ]);
-                } else if gif {
-                    if opts.fps.is_none() {
-                        cmd.args(["-r", "15"]);
-                    }
-                    cmd.args(["-loop", "0"]);
-                } else {
-                    cmd.args(["-pix_fmt", "yuv420p", "-threads", "4"]);
-                    match target {
-                        "webm" => {
-                            cmd.args(["-c:v", "libvpx-vp9", "-row-mt", "1", "-cpu-used", "4"]);
-                            if rate.is_none() {
-                                cmd.args([
-                                    "-b:v",
-                                    "0",
-                                    "-crf",
-                                    &opts.quality.pick([43, 32, 25, 19]).to_string(),
-                                ]);
-                            }
-                        }
-                        "avi" => {
-                            cmd.args(["-c:v", "mpeg4"]);
-                            if rate.is_none() {
-                                cmd.args(["-q:v", &opts.quality.pick([10, 6, 3, 2]).to_string()]);
-                            }
-                        }
-                        _ => {
-                            cmd.args(["-c:v", "libx264", "-preset", "fast"]);
-                            if rate.is_none() {
-                                cmd.args([
-                                    "-crf",
-                                    &opts.quality.pick([30, 23, 18, 14]).to_string(),
-                                ]);
-                            }
-                        }
-                    }
+                } else if let Some(codec) = codec {
+                    codec.configure(&mut cmd, opts);
                     if rate.is_some() {
                         cmd.arg("-b:v").arg(format!("{vb}k"));
                     }
@@ -299,29 +270,10 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
                     }
                 }
             }
-            if first || muted && !audio {
+            if first || muted {
                 cmd.arg("-an");
             } else {
-                cmd.args(["-map", "0:a:0"]);
-                if opts.mono {
-                    cmd.args(["-ac", "1"]);
-                } else if audio {
-                    cmd.args(["-ac", "2"]);
-                }
-                let codec = match target {
-                    "mp3" | "avi" => "libmp3lame",
-                    "webm" | "opus" => "libopus",
-                    "ogg" => "libvorbis",
-                    "wma" => "wmav2",
-                    "wav" => "pcm_s16le",
-                    "aiff" => "pcm_s16be",
-                    "flac" => "flac",
-                    _ => "aac",
-                };
-                cmd.args(["-c:a", codec]);
-                if !matches!(target, "wav" | "flac" | "aiff") {
-                    cmd.arg("-b:a").arg(format!("{ab}k"));
-                }
+                codecs::sound(&mut cmd, opts, ab, copy)?;
             }
             if first {
                 cmd.args(["-f", "null", "-"]);
@@ -333,6 +285,8 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
             }
             let step = if first {
                 "Analyzing"
+            } else if copy {
+                "Copying streams"
             } else if audio {
                 "Encoding audio"
             } else if frame {
@@ -365,4 +319,179 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
         break;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::AnimationDecoder;
+    use std::io::BufReader;
+    #[test]
+    fn selected_audio_lossless_remux_and_animated_frames() -> Result<()> {
+        if runner::executable("ffmpeg").is_none() || runner::executable("ffprobe").is_none() {
+            return Ok(());
+        }
+        let d = tempfile::tempdir()?;
+        let input = d.path().join("input.mp4");
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=176x96:r=12:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=stereo:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=700:d=1",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-metadata:s:a:1",
+            "language=fra",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&input);
+        ensure!(cmd.status()?.success());
+        let p = probe(&input)?;
+        assert_eq!(p.tracks.len(), 2);
+        assert!(p.tracks[1].contains("fra"));
+        let out = d.path().join("test.wav");
+        let mut options = Options {
+            format: "wav".into(),
+            track: 1,
+            mono: true,
+            normalize: true,
+            sample_rate: Some(32000),
+            ..Default::default()
+        };
+        let job = Progress::default();
+        run(&input, &out, &options, &job)?;
+        let audio = probe(&out)?;
+        assert!(audio.tracks[0].contains("32000 Hz") && audio.tracks[0].contains("1 ch"));
+        assert!(fs::read(&out)?[1024..].iter().any(|&v| v != 0));
+        options.track = 2;
+        assert!(run(&input, &d.path().join("missing.wav"), &options, &job).is_err());
+        let copy = d.path().join("repacked.mkv");
+        options = Options {
+            format: "mkv".into(),
+            codec: Some(Codec::Copy),
+            track: 1,
+            ..Default::default()
+        };
+        run(&input, &copy, &options, &job)?;
+        let moved = probe(&copy)?;
+        assert_eq!(moved.tracks.len(), 1);
+        assert_eq!(moved.codec, p.codec);
+        // Compare the video packet data, independent of container metadata.
+        let stream = |file: &Path| {
+            Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(file)
+                .args(["-map", "0:V:0", "-c", "copy", "-f", "hash", "-"])
+                .output()
+        };
+        let before = stream(&input)?;
+        let after = stream(&copy)?;
+        assert!(before.status.success() && after.status.success() && !before.stdout.is_empty());
+        assert_eq!(before.stdout, after.stdout);
+        options.crop = Some([0, 0, 8, 8]);
+        assert!(run(&input, &d.path().join("invalid.mkv"), &options, &job).is_err());
+        for ext in ["gif", "webp"] {
+            let out = destination(&input, ext);
+            let o = Options {
+                format: ext.into(),
+                width: Some(144),
+                fps: Some(8),
+                ..Default::default()
+            };
+            if ext == "webp" && !has_encoder("libwebp") {
+                continue;
+            }
+            run(&input, &out, &o, &job)?;
+            let src = BufReader::new(fs::File::open(out)?);
+            let frames = if ext == "gif" {
+                image::codecs::gif::GifDecoder::new(src)?.into_frames()
+            } else {
+                image::codecs::webp::WebPDecoder::new(src)?.into_frames()
+            };
+            let frames = frames.collect_frames()?;
+            assert_eq!(frames.len(), 8);
+            assert_eq!(frames[0].buffer().width(), 144);
+            assert!(frames[0].buffer() != frames[7].buffer());
+        }
+        Ok(())
+    }
+    fn has_encoder(name: &str) -> bool {
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-encoders"])
+            .output()
+            .is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some(name))
+            })
+    }
+    #[test]
+    #[ignore = "test optional encoders available on this host"]
+    fn extra_codecs() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let input = d.path().join("input.mp4");
+        ensure!(
+            Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=160x120:r=12:d=1",
+                    "-c:v",
+                    "libx264",
+                    "-threads",
+                    "1"
+                ])
+                .arg(&input)
+                .status()?
+                .success()
+        );
+        for (codec, encoder, label, target) in [
+            (Codec::Hevc, "libx265", "hevc", "mp4"),
+            (Codec::Av1, "libaom-av1", "av1", "webm"),
+            (Codec::Vp9, "libvpx-vp9", "vp9", "mkv"),
+            (Codec::Mpeg4, "mpeg4", "mpeg4", "avi"),
+        ] {
+            if !has_encoder(encoder) {
+                continue;
+            }
+            for limit in [None, Some(50 << 10)] {
+                let o = Options {
+                    format: target.into(),
+                    codec: Some(codec),
+                    limit,
+                    ..Default::default()
+                };
+                let out = d
+                    .path()
+                    .join(format!("out-{label}-{}.{target}", limit.is_some()));
+                let n = run(&input, &out, &o, &Progress::default())?;
+                assert_eq!(probe(&out)?.codec, label);
+                eprintln!("{codec:?} · {limit:?} · {n} bytes");
+            }
+        }
+        Ok(())
+    }
 }

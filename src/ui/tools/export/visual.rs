@@ -53,7 +53,7 @@ fn movie(path: &std::path::Path, sec: f64) -> Option<image::RgbaImage> {
     .arg(path)
     .args([
         "-map",
-        "0:v:0",
+        "0:V:0",
         "-frames:v",
         "1",
         "-vf",
@@ -155,7 +155,7 @@ impl Browser {
         }
         let mut visual = col().flex_shrink_0().w(dp(room)).gap_2().items_center();
         let (sw, sh) = v.size;
-        let crop = sw > 0 && sh > 0 && !media::audio(&state.format);
+        let crop = sw > 0 && sh > 0 && !media::audio(&state.format) && !state.copy_streams();
         if let Some(frame) = &v.frame {
             let aspect = if sw > 0 && sh > 0 {
                 sw as f32 / sh as f32
@@ -263,7 +263,7 @@ impl Browser {
             }
             visual = visual.child(picture);
         }
-        if v.duration > 0. {
+        if v.duration > 0. && !state.copy_streams() {
             let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
             let measure = bounds.clone();
             let press = bounds.clone();

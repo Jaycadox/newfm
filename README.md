@@ -108,6 +108,10 @@ You can also right-click a local Arch package, DEB, RPM, Flatpak bundle or refer
 
 Select a file or several files of the same kind and choose **Convert files**. The preview toolbar also converts the specific file on display. Drag on an image or video to crop it. Scrub the timeline and mark the start and end, or type exact times. Select an audio format to extract a soundtrack, or PNG or JPEG for a still at the start time. **Ctrl+Enter** starts the export.
 
+The video container determines which codecs you can select. H.264, H.265, AV1 and VP9 require the corresponding host FFmpeg encoder. **Copy streams** repacks the full original video and selected soundtrack without changing their quality. The output container must support those codecs. Choose an encoder for a precise trim, crop, resize or file size target. Choose GIF or WebP for a looping animation.
+
+Use the Track arrows to choose an audio stream. You can remove sound, mix to mono, choose a sample rate or normalize loudness to a target of −16 LUFS. Normalization is optional. NewFM strips chapters and general metadata from video exports.
+
 Size targets apply per file. JPEG adjusts quality first, then dimensions if needed. Other image formats can reduce dimensions. Video size targets use a bitrate budget and, where supported, two passes. A result that exceeds the target is discarded. Files are staged next to their destination and published individually without overwriting anything. Cancelling a batch keeps completed files.
 
 Common still images and JSON, JSON Lines, TOML, CSV and TSV conversions run in-process. Animated image inputs export their first frame. Video and audio exports require a full host FFmpeg installation with the relevant encoders. Some camera formats need ImageMagick. Office exports use LibreOffice in bubblewrap. PDF page rendering is built in, and text extraction uses pdftotext.

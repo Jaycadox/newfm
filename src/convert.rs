@@ -14,7 +14,7 @@ use std::{
 };
 mod av;
 mod images;
-pub use av::probe;
+pub use av::{Codec, probe};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Image,
@@ -91,7 +91,7 @@ impl Source {
             ],
             Video => &[
                 "mp4", "webm", "mkv", "mov", "avi", "gif", "mp3", "opus", "flac", "m4a", "wav",
-                "ogg", "aac", "png", "jpg",
+                "ogg", "aac", "png", "jpg", "webp", "aiff", "wma",
             ],
             Pdf => &["png", "jpg", "webp", "tiff", "txt"],
             Office => &["pdf", "docx", "odt", "rtf", "txt", "html", "doc"],
@@ -128,6 +128,10 @@ pub struct Options {
     pub mono: bool,
     pub page: u32,
     pub fps: Option<u32>,
+    pub codec: Option<Codec>,
+    pub track: usize,
+    pub normalize: bool,
+    pub sample_rate: Option<u32>,
     pub table: String,
     pub filter: String,
 }

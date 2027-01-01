@@ -1,7 +1,8 @@
 use super::*;
+mod sound;
 mod visual;
 use crate::{
-    convert::{self, Options, Quality, Source},
+    convert::{self, Codec, Options, Quality, Source},
     job::Progress,
 };
 use anyhow::{Context as _, Result, ensure};
@@ -13,6 +14,11 @@ pub(super) struct Export {
     quality: Quality,
     muted: bool,
     mono: bool,
+    codec: Option<Codec>,
+    tracks: Option<Vec<String>>,
+    track: usize,
+    normalize: bool,
+    sample_rate: Option<u32>,
     metadata: String,
     tables: Vec<String>,
     note: String,
@@ -92,21 +98,23 @@ impl Browser {
                     }
                     let mut result = bytes(n);
                     let mut dims = ((0, 0), 0.);
+                    let mut tracks = None;
                     if paths.len() == 1
                         && matches!(k, Source::Video | Source::Audio)
                         && let Ok(p) = convert::probe(&paths[0])
                     {
                         dims = ((p.w, p.h), p.duration);
+                        tracks = Some(p.tracks);
                         if p.w > 0 {
                             result.push_str(&format!("  ·  {} × {}", p.w, p.h))
                         }
                         result.push_str(&format!("  ·  {:.2} s  ·  {}", p.duration, p.codec))
                     }
                     let tables = (k == Source::Sqlite).then(|| database::names(&paths[0]));
-                    Some((ticket, result, dims, tables))
+                    Some((ticket, result, dims, tables, tracks))
                 });
                 cx.spawn(async move |view, cx| {
-                    if let Some((ticket, result, dims, tables)) = info.await
+                    if let Some((ticket, result, dims, tables, tracks)) = info.await
                         && ticket.strong_count() > 0
                     {
                         let _ = view.update(cx, |s, cx| {
@@ -121,6 +129,7 @@ impl Browser {
                                     }
                                 }
                             }
+                            s.tools.export.tracks = tracks;
                             s.tools.export.metadata = result;
                             s.tools.export.visual.metadata(dims.0, dims.1);
                             s.export_frame(cx);
@@ -254,12 +263,15 @@ impl Browser {
                 "Choose a table to export"
             );
         }
-        if target_available(k, fmt) {
+        if target_available(k, fmt) && !state.copy_streams() {
             opts.limit = convert::limit(&text(1))?
         }
         if matches!(k, Source::Video | Source::Audio) {
-            opts.mute = state.muted;
-            opts.mono = state.mono;
+            opts.codec = state.video_codec();
+            state.sound_options(&mut opts);
+            if state.copy_streams() {
+                return Ok((files, opts));
+            }
             opts.start = convert::seconds(&text(4))?;
             if !text(5).trim().is_empty() {
                 opts.end = Some(convert::seconds(&text(5))?)
@@ -578,7 +590,12 @@ impl Browser {
                     .ml(dp(91.)),
                 );
         }
-        if target_available(k, fmt) {
+        if k == Source::Video {
+            body = self.export_codecs(body, cx);
+        }
+        let fits = target_available(k, fmt) && !state.copy_streams();
+        let animation = k == Source::Video && matches!(fmt, "gif" | "webp");
+        if fits || animation {
             let mut d = row()
                 .flex_shrink_0()
                 .gap_2()
@@ -607,16 +624,18 @@ impl Browser {
                 d = d.child(presets);
                 body = body.child(d)
             }
-            body = body.child(row().flex_shrink_0().child(self.form_field(
-                Convert,
-                1,
-                "Target size",
-            )));
+            if fits {
+                body = body.child(row().flex_shrink_0().child(self.form_field(
+                    Convert,
+                    1,
+                    "Target size",
+                )));
+            }
             if k == Source::Image {
                 body = body.child(small("A size target may reduce dimensions to fit.").ml(dp(91.)))
             }
         }
-        if visual(k, fmt) {
+        if visual(k, fmt) && !state.copy_streams() {
             body = body
                 .child(
                     row()
@@ -644,32 +663,16 @@ impl Browser {
             }
         }
         if matches!(k, Source::Video | Source::Audio) {
-            body = body.child(
-                row()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(self.form_field(Convert, 4, "Start"))
-                    .child(self.form_field(Convert, 5, "End")),
-            );
-            if !matches!(fmt, "png" | "jpg" | "gif") {
-                let audio = media::audio(fmt);
-                let on = if audio { state.mono } else { state.muted };
+            if !state.copy_streams() {
                 body = body.child(
-                    form_toggle(
-                        "export-audio",
-                        if audio { "Mix to mono" } else { "Remove audio" },
-                        on,
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if audio {
-                            s.tools.export.mono = !on
-                        } else {
-                            s.tools.export.muted = !on
-                        };
-                        cx.notify()
-                    })),
-                )
+                    row()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(self.form_field(Convert, 4, "Start"))
+                        .child(self.form_field(Convert, 5, "End")),
+                );
             }
+            body = self.export_sound(body, cx);
         }
         if state.paths.len() > 1 {
             for path in state.paths.iter().take(64) {
@@ -708,5 +711,8 @@ fn visual(k: Source, fmt: &str) -> bool {
 fn target_available(k: Source, fmt: &str) -> bool {
     k == Source::Image
         || matches!(k, Source::Video | Source::Audio)
-            && !matches!(fmt, "wav" | "flac" | "aiff" | "gif" | "png" | "jpg")
+            && !matches!(
+                fmt,
+                "wav" | "flac" | "aiff" | "gif" | "png" | "jpg" | "webp"
+            )
 }
