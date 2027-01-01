@@ -103,8 +103,8 @@ impl Source {
             .filter(|s| s.available())
             .collect()
     }
-    fn available(self) -> bool {
-        let bin = match self {
+    pub fn command_name(self) -> &'static str {
+        match self {
             Pacman | Aur => "pacman",
             Apt => "apt",
             Dnf => "dnf",
@@ -118,8 +118,10 @@ impl Source {
             Nix => "nix",
             Ostree => "rpm-ostree",
             Guix => "guix",
-        };
-        if runner::executable(bin).is_none() {
+        }
+    }
+    fn available(self) -> bool {
+        if runner::executable(self.command_name()).is_none() {
             return false;
         }
         if self == Dnf && Path::new("/run/ostree-booted").exists() {
