@@ -2,7 +2,7 @@
 //! block devices, run lsblk, or touch a mount to find out if it's local.
 use std::{fs, path::Path};
 
-pub(super) fn fast(dev: &str, kind: &str, source: &str) -> bool {
+pub(crate) fn fast(dev: &str, kind: &str, source: &str) -> bool {
     let sys = Path::new("/sys");
     if kind == "btrfs" {
         return btrfs(sys, source);

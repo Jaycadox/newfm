@@ -22,6 +22,29 @@ impl Changes {
             change.replace = true
         }
     }
+    pub fn visit(
+        &self,
+        path: &Path,
+        apply: &mut impl FnMut(&Path, bool) -> Result<()>,
+    ) -> Result<()> {
+        if self.replace && !path.as_os_str().is_empty() {
+            return apply(path, false);
+        }
+        if self.listing {
+            apply(path, true)?;
+        }
+        for (name, child) in &self.children {
+            child.visit(&path.join(name), apply)?;
+        }
+        Ok(())
+    }
+    pub fn merge(&mut self, other: Changes) {
+        self.listing |= other.listing;
+        self.replace |= other.replace;
+        for (name, edit) in other.children {
+            self.children.entry(name).or_default().merge(edit);
+        }
+    }
     pub fn any(&self) -> bool {
         self.listing || self.replace || !self.children.is_empty()
     }
@@ -214,15 +237,14 @@ impl Catalog {
         Some(parent)
     }
     pub(super) fn patch(&self, edits: &Changes, live: &dyn Fn() -> bool) -> Result<Self> {
-        ensure!(!self.truncated, "Partial snapshot");
         let dir = Self::open_root(&self.root)?;
         let metadata = rfs::fstat(&dir)?;
         let progress = AtomicUsize::default();
         let mut scan = Scan {
             data: Self {
                 root: self.root.clone(),
-                rows: Vec::with_capacity(self.rows.len() + 128),
-                names: Vec::with_capacity(self.names.len() + 4096),
+                mounts: Mounts::detect(&self.root),
+
                 skipped: self.skipped,
                 ..Default::default()
             },
@@ -231,6 +253,7 @@ impl Catalog {
             progress: &progress,
             live,
         };
+        scan.data.reserve(self.rows.len(), self.names.len())?;
         scan.data.push(
             0,
             b"",
@@ -246,7 +269,6 @@ impl Catalog {
             !scan.link_change && scan.hardlinks.is_empty(),
             "Hard links changed"
         );
-        ensure!(!scan.data.truncated, "Index limit reached");
         scan.data.rows.shrink_to_fit();
         scan.data.names.shrink_to_fit();
         scan.data.large.shrink_to_fit();
@@ -264,10 +286,7 @@ impl Scan<'_> {
             .map_or(old.names.len(), |r| r.start as usize);
         let names = &old.names[offset as usize..last];
         let base = self.data.names.len() as u32;
-        ensure!(
-            at + (end - id) <= MAX_ROWS && names.len() + self.data.names.len() <= MAX_NAMES,
-            "Index limit reached"
-        );
+        self.data.reserve(end - id, names.len())?;
         self.data.names.extend_from_slice(names);
         // Rebase all offset fields. The first row alone has an external parent.
         let shift = (at as u32).wrapping_sub(id as u32);

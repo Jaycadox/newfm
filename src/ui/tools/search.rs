@@ -15,7 +15,7 @@ struct Snapshot {
     index: Arc<Catalog>,
     pub(super) status: String,
     watch_since: Option<std::time::SystemTime>,
-    save: bool,
+    writer: Option<std::fs::File>,
 }
 
 #[derive(Default)]
@@ -159,34 +159,26 @@ impl Browser {
         }
         let ticket = Arc::downgrade(&active);
         let live = ticket.clone();
-        let save = self.settings.index_home && root == home();
+        let save = self.settings.system_index && root == catalog::system_root();
         let job = cx.background_executor().spawn(async move {
             let start = Instant::now();
-            let now = std::time::SystemTime::now();
             let local = prefetch::local_volume(&root);
             if !local && !allow_slow {
                 return Ok::<_, anyhow::Error>(None);
             }
-            if save
-                && local
-                && !refresh
-                && let Ok((c, since)) = Catalog::load()
-            {
-                let age = since.elapsed().unwrap_or_default();
-                return Ok(Some(Snapshot {
-                    index: Arc::new(c),
-                    status: format!("Cached · {} min old", age.as_secs() / 60),
-                    watch_since: Some(since),
-                    save: false,
-                }));
-            }
-            let index = Catalog::scan(&root, &progress, || live.strong_count() > 0)?;
-            let status = format!("Scanned in {:.2} s", start.elapsed().as_secs_f32());
+            let loaded = Catalog::acquire(&root, &progress, save && local, refresh, || {
+                live.strong_count() > 0
+            })?;
+            let status = if loaded.cached {
+                "Saved index".into()
+            } else {
+                format!("Indexed in {:.2} s", start.elapsed().as_secs_f32())
+            };
             Ok(Some(Snapshot {
-                index: Arc::new(index),
+                index: loaded.index,
                 status,
-                watch_since: local.then_some(now),
-                save: local && save,
+                watch_since: local.then_some(loaded.since),
+                writer: loaded.writer,
             }))
         });
         let poll = ticket.clone();
@@ -222,7 +214,6 @@ impl Browser {
             let mut watch = None;
             if let Ok(Some(snapshot)) = &result
                 && let Some(since) = snapshot.watch_since
-                && !snapshot.index.truncated
                 && let Ok((handle, rx)) = catalog::live::follow(snapshot.index.clone(), since)
             {
                 watch = Some(handle);
@@ -259,15 +250,16 @@ impl Browser {
             if let Some(Snapshot {
                 index,
                 watch_since: Some(since),
-                save: true,
+                writer: Some(lease),
                 ..
             }) = result.ok().flatten()
             {
                 let saving = ticket.clone();
                 let target = this.clone();
-                let job = cx
-                    .background_executor()
-                    .spawn(async move { index.save(since) });
+                let job = cx.background_executor().spawn(async move {
+                    let _guard = lease;
+                    index.save(since)
+                });
                 cx.spawn(async move |cx| {
                     if let Err(e) = job.await {
                         let _ = target.update(cx, |s, cx| {
@@ -361,9 +353,6 @@ impl Browser {
             return;
         };
         let mut q = r.q.clone();
-        if k == Search && q.text.trim().is_empty() {
-            q.recursive = false
-        }
         let requested = r.requested.clone();
         let parent = if r.next.is_some() && q.parent != 0 {
             r.index.as_ref().map(|c| c.path(q.parent))
@@ -374,9 +363,8 @@ impl Browser {
         let held = r.selection.remember(&r.index, &r.data, p.selected);
         let selected = if preserve && held.is_none() {
             r.data
-                .ids
                 .get(p.selected)
-                .and_then(|&i| r.index.as_ref().map(|c| c.path(i as usize)))
+                .and_then(|i| r.index.as_ref().map(|c| c.path(i as usize)))
         } else {
             None
         };
@@ -426,14 +414,14 @@ impl Browser {
                     } else if k == Usage {
                         index.usage(&q, &expanded, active)
                     } else {
-                        (index.query(&q, active), vec![])
+                        (index.display(&q, active), vec![])
                     };
                     let (selected, marks) = if let Some(held) = held {
                         held.restore(&index, &data)
                     } else {
                         let selected = selected
                             .and_then(|path| index.locate(&path))
-                            .and_then(|id| data.ids.iter().position(|&i| i as usize == id));
+                            .and_then(|id| data.position(id as u32));
                         (selected, Selection::default())
                     };
                     (
@@ -454,7 +442,7 @@ impl Browser {
                     return;
                 }
                 if let Some(path) = missing {
-                    // New, skipped, truncated or independently mounted. Start
+                    // New, skipped or independently mounted. Start
                     // a separate scan with the usual slow-drive check.
                     s.scan_index(k, path, false, false, cx);
                     return;
@@ -482,8 +470,8 @@ impl Browser {
                 r.pending = false;
                 r.elapsed = time;
                 if preserve {
-                    p.selected = selection
-                        .unwrap_or_else(|| p.selected.min(r.data.ids.len().saturating_sub(1)));
+                    p.selected =
+                        selection.unwrap_or_else(|| p.selected.min(r.data.len().saturating_sub(1)));
                 } else {
                     p.selected = 0;
                     p.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -572,7 +560,7 @@ impl Browser {
     ) -> bool {
         let p = self.tools.pages.get_mut(&k).unwrap();
         let r = &mut p.report;
-        let n = r.data.ids.len();
+        let n = r.data.len();
         p.selected = p.selected.min(n.saturating_sub(1));
         match key {
             "f11"
@@ -616,7 +604,7 @@ impl Browser {
                     && *from == k
                     && let Some(index) = &r.index
                 {
-                    let path = index.path(r.data.ids[p.selected] as usize);
+                    let path = index.path(r.data.get(p.selected).unwrap() as usize);
                     if path != e.path {
                         self.index_action(k, path, Info, w, cx)
                     }
@@ -627,7 +615,7 @@ impl Browser {
                 if k == Usage && !r.q.files_only && p.text.is_empty() && !r.pending && n > 0 =>
             {
                 let index = r.index.as_ref().unwrap();
-                let id = r.data.ids[p.selected.min(n - 1)] as usize;
+                let id = r.data.get(p.selected.min(n - 1)).unwrap() as usize;
                 r.selection.clear();
                 r.engaged = true;
                 r.action = Default::default();
@@ -661,7 +649,7 @@ impl Browser {
                 }
             }
             "enter" if !r.pending && n > 0 => {
-                let id = r.data.ids[p.selected.min(n - 1)] as usize;
+                let id = r.data.get(p.selected.min(n - 1)).unwrap() as usize;
                 if m.alt || m.shift {
                     let path = r.index.as_ref().unwrap().path(id);
                     self.index_action(k, path, if m.alt { Properties } else { Open }, w, cx);
@@ -678,7 +666,7 @@ impl Browser {
                     .index
                     .as_ref()
                     .unwrap()
-                    .path(r.data.ids[p.selected.min(n - 1)] as usize);
+                    .path(r.data.get(p.selected.min(n - 1)).unwrap() as usize);
                 self.index_action(k, path, if m.shift { PinPreview } else { Info }, w, cx);
             }
             "c" if m.control && !m.shift && n > 0 && (r.engaged || p.text.is_empty()) => {
@@ -686,7 +674,7 @@ impl Browser {
                     .index
                     .as_ref()
                     .unwrap()
-                    .path(r.data.ids[p.selected.min(n - 1)] as usize);
+                    .path(r.data.get(p.selected.min(n - 1)).unwrap() as usize);
                 self.index_action(k, path, Copy, w, cx);
             }
             "escape" | "backspace" if p.text.is_empty() && r.q.parent > 0 => {
@@ -709,7 +697,7 @@ impl Browser {
                     .index
                     .as_ref()
                     .unwrap()
-                    .path(r.data.ids[p.selected.min(n - 1)] as usize);
+                    .path(r.data.get(p.selected.min(n - 1)).unwrap() as usize);
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()))
             }
             _ => return false,
@@ -717,9 +705,9 @@ impl Browser {
         true
     }
     pub fn toggle_index(&mut self, cx: &mut Context<Self>) {
-        self.settings.index_home = !self.settings.index_home;
+        self.settings.system_index = !self.settings.system_index;
         self.persist(cx);
-        if !self.settings.index_home {
+        if !self.settings.system_index {
             cx.background_executor()
                 .spawn(async { catalog::forget() })
                 .detach();
@@ -727,9 +715,9 @@ impl Browser {
             self.tools
                 .pages
                 .get(k)
-                .is_some_and(|p| p.report.root == home())
+                .is_some_and(|p| p.report.root == catalog::system_root())
         }) {
-            self.scan_index(key, home(), false, true, cx)
+            self.scan_index(key, catalog::system_root(), false, false, cx)
         }
     }
     pub(super) fn index_panel(&self, k: Kind, width: f32, w: &Window, cx: &Context<Self>) -> Div {
@@ -865,14 +853,6 @@ impl Browser {
                     },
                 )));
             }
-        } else {
-            let enabled = self.settings.index_home;
-            let label = match (enabled, self.prewarm.enabled) {
-                (false, _) => "Keep Home index",
-                (true, true) => "Home index · Background",
-                (true, false) => "Home index · On demand",
-            };
-            opts=opts.child(action("cache",label,enabled).tooltip(move |w,cx|gpui::component::tooltip::Tooltip::new(if enabled{"Remove the saved Home index and stop scheduled scans"}else{"Save a private Home index on local SSDs. The background service refreshes it every six hours when enabled."}).build(w,cx)).on_click(cx.listener(|s,_,_,cx|s.toggle_index(cx))));
         }
         let mut main = col().child(header);
         if r.filters {
@@ -1021,20 +1001,17 @@ impl Browser {
                     ),
                 );
             }
-            if r.data.total > r.data.ids.len() {
-                status.push_str(&format!(" · Best {}", r.data.ids.len()))
+            if r.data.total > r.data.len() {
+                status.push_str(&format!(" · Best {}", r.data.len()))
             }
             if c.skipped > 0 {
                 status.push_str(&format!(" · {} skipped", c.skipped))
-            }
-            if c.truncated {
-                status.push_str(" · Partial index (memory limit)")
             }
             let map = (k == Usage && room && !r.hide_map && !r.areas.is_empty())
                 .then(|| self.usage_map(width, (height * 0.25).clamp(98., 235.), c, r, cx));
             let c = c.clone();
             let disk = r.q.disk;
-            let list = self.tool_list(k, r.data.ids.len(), cx, move |s, i, _, cx| {
+            let list = self.tool_list(k, r.data.len(), cx, move |s, i, _, cx| {
                 let p = &s.tools.pages[&k];
                 if p.report
                     .index
@@ -1043,7 +1020,7 @@ impl Browser {
                 {
                     return div().into_any_element();
                 }
-                let Some(&id) = p.report.data.ids.get(i) else {
+                let Some(id) = p.report.data.get(i) else {
                     return div().into_any_element();
                 };
                 let id = id as usize;
@@ -1168,7 +1145,7 @@ impl Browser {
                                 MouseButton::Right,
                                 cx.listener(move |s, _, w, cx| {
                                     let p = s.tools.pages.get_mut(&k).unwrap();
-                                    if p.report.data.ids.get(i) != Some(&(id as u32)) {
+                                    if p.report.data.get(i) != Some(id as u32) {
                                         return;
                                     }
                                     if p.report.selection.includes(i) {
@@ -1297,7 +1274,7 @@ impl Browser {
                                 .index
                                 .as_ref()
                                 .is_none_or(|index| !rendered.ptr_eq(&Arc::downgrade(index)))
-                                || p.report.data.ids.get(i) != Some(&(id as u32))
+                                || p.report.data.get(i) != Some(id as u32)
                             {
                                 return;
                             }
@@ -1325,7 +1302,7 @@ impl Browser {
                     )
                     .into_any_element()
             });
-            if r.data.ids.is_empty()
+            if r.data.len() == 0
                 && !r.pending
                 && r.duplicates.is_none()
                 && !r.content.as_ref().is_some_and(|v| v.running)

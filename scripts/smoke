@@ -26,7 +26,7 @@ exec 3<>"$tmp/mouse"
 "$tmp/pointer" <"$tmp/mouse" &
 pointer=$!
 sleep .2
-export HOME=$tmp/Home
+export HOME=$tmp/Home NEWFM_INDEX_ROOT=@home
 mkdir -p "$HOME"/{Documents,Downloads,Pictures,Music,Desktop,Videos,Projects,Public}
 for file in .hidden Notes.txt Report.pdf Cargo.toml map.json Sample.mp4 Album.flac Archive.zip; do touch "$HOME/$file"; done
 for color in orange slateblue steelblue tomato; do magick -size 400x300 "gradient:$color-black" "$HOME/Videos/$color.png"; done

@@ -14,8 +14,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_NAMES: usize = 192 << 20;
-const MAX_ROWS: usize = 5_000_000;
+// Only on-disk format limits. Large tables move to reclaimable file-backed
+// pages. Exhaustion must fail a rebuild, never replace a good tree with half.
+const MAX_NAMES: usize = u32::MAX as usize;
+const MAX_ROWS: usize = INDIRECT as usize - 1;
+
+pub fn system_root() -> PathBuf {
+    // Headless tests run entire product flows in an isolated synthetic home.
+    // If a test override is invalid, fail closed instead of walking the host.
+    match std::env::var_os("NEWFM_INDEX_ROOT") {
+        None => PathBuf::from("/"),
+        Some(p) if p == "@home" => home(),
+        Some(p) => PathBuf::from(p),
+    }
+}
+
 const DEPTH: usize = 256;
 const LIMIT: usize = 10_000;
 // A row number fits below the three flags in parent.
@@ -25,10 +38,16 @@ const INDIRECT: u32 = 1 << 29;
 const FLAGS: u32 = LINKED | DIRECTORY | INDIRECT;
 const _: () = assert!(MAX_ROWS < INDIRECT as usize);
 mod changes;
+mod column;
+mod journal;
+mod mounts;
+use column::Column;
+use mounts::Mounts;
 pub mod live;
 use changes::{Reuse, Visit};
 
-#[derive(Default, Clone, Copy, Debug)]
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Record {
     parent: u32,
     start: u32,
@@ -93,11 +112,11 @@ impl Record {
 #[derive(Default)]
 pub struct Catalog {
     pub root: PathBuf,
-    pub rows: Vec<Record>,
-    names: Vec<u8>,
+    mounts: Mounts,
+    pub rows: Column<Record>,
+    names: Column<u8>,
     large: Vec<(u64, u64)>,
     pub skipped: usize,
-    pub truncated: bool,
 }
 fn mask(name: &[u8]) -> u32 {
     if !name.is_ascii() {
@@ -106,6 +125,14 @@ fn mask(name: &[u8]) -> u32 {
     name.iter().fold(0, |m, b| m | 1 << (b & 31))
 }
 impl Catalog {
+    fn reserve(&mut self, rows: usize, names: usize) -> Result<()> {
+        ensure!(
+            rows <= MAX_ROWS - self.rows.len() && names <= MAX_NAMES - self.names.len(),
+            "Index exceeds the storage format"
+        );
+        self.rows.reserve(rows)?;
+        self.names.reserve(names)
+    }
     fn push(&mut self, parent: usize, name: &[u8], size: u64, disk: u64, dir: bool) -> usize {
         let i = self.rows.len();
         let mut row = Record {
@@ -177,14 +204,10 @@ impl Catalog {
     ) -> Option<(fs::File, fs::Metadata)> {
         let path = self.path(id as usize);
         let relative = path.strip_prefix(&self.root).ok()?;
-        let fd = rfs::openat2(
-            root,
-            relative,
-            OFlags::PATH | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
-        )
-        .ok()?;
+        let fd = self
+            .mounts
+            .open(root, relative, OFlags::PATH | OFlags::CLOEXEC)
+            .ok()?;
         let pin = fs::File::from(fd);
         let meta = pin.metadata().ok()?;
         (meta.is_file() && meta.len() == size).then_some((pin, meta))
@@ -216,20 +239,19 @@ impl Catalog {
     /// snapshot cannot turn a preview into a traversal through a new symlink,
     /// nested mount, or special device.
     pub fn resolve(root: &Path, path: PathBuf) -> Result<crate::Entry> {
-        Self::resolve_in(root, &Self::open_root(root)?, path)
+        Self::resolve_in(root, &Self::open_root(root)?, path, &Mounts::detect(root))
     }
     fn resolve_in(
         root: &Path,
         dir: &impl std::os::fd::AsFd,
         path: PathBuf,
+        mounts: &Mounts,
     ) -> Result<crate::Entry> {
         let relative = path.strip_prefix(root)?;
-        let fd = rfs::openat2(
+        let fd = mounts.open(
             dir,
             relative,
             OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
         )?;
         let meta = fs::File::from(fd).metadata()?;
         Ok(crate::Entry::from_metadata(path, Some(meta), false))
@@ -242,12 +264,13 @@ impl Catalog {
             .map(|&id| {
                 ensure!(live(), "Cancelled");
                 let path = self.path(id as usize);
-                let entry = Self::resolve_in(&self.root, &dir, path).with_context(|| {
-                    format!(
-                        "Could not resolve {}",
-                        self.name(id as usize).to_string_lossy()
-                    )
-                })?;
+                let entry =
+                    Self::resolve_in(&self.root, &dir, path, &self.mounts).with_context(|| {
+                        format!(
+                            "Could not resolve {}",
+                            self.name(id as usize).to_string_lossy()
+                        )
+                    })?;
                 ensure!(
                     entry.dir == self.rows[id as usize].dir(),
                     "Item changed · {}",
@@ -264,6 +287,7 @@ impl Catalog {
         let mut scan = Scan {
             data: Catalog {
                 root: root.to_owned(),
+                mounts: Mounts::detect(root),
                 ..Default::default()
             },
             hardlinks: HashSet::new(),
@@ -303,13 +327,6 @@ impl Scan<'_> {
         let (mut total, mut allocated) = self.data.sizes(parent);
         let mut processed = 0usize;
         while let Some(entry) = iter.next() {
-            if self.data.truncated {
-                break;
-            }
-            if self.data.rows.len() >= MAX_ROWS || self.data.names.len() >= MAX_NAMES {
-                self.data.truncated = true;
-                break;
-            }
             processed += 1;
             if processed & 255 == 1 {
                 self.progress.store(self.data.rows.len(), Ordering::Relaxed);
@@ -326,6 +343,14 @@ impl Scan<'_> {
             // Resolve the directory with NO_XDEV *before* stat, even for bind
             // mounts on our own filesystem. Never follow symlinks or autofs.
             let kind = entry.file_type();
+            // Do not feed index publications and change journals back into
+            // the index or reveal the private scratch directory in results.
+            if name.to_bytes() == cache::FOLDER.as_bytes()
+                && self.data.path(parent).join(cache::FOLDER) == cache::directory()
+            {
+                continue;
+            }
+
             let mut nested = None;
             if let Some(old) = &mut reuse {
                 match old.visit(OsStr::from_bytes(name.to_bytes()), kind, self, parent)? {
@@ -352,6 +377,25 @@ impl Scan<'_> {
                 ) {
                     Ok(d) => child = Some(d),
                     Err(rustix::io::Errno::NOTDIR) if kind == FileType::Unknown => {}
+                    Err(rustix::io::Errno::XDEV) => {
+                        let path = self
+                            .data
+                            .path(parent)
+                            .join(OsStr::from_bytes(name.to_bytes()));
+                        let opened = self.data.mounts.cross(fd, &path).and_then(|pin| {
+                            rfs::openat(
+                                pin,
+                                ".",
+                                OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
+                                Mode::empty(),
+                            )
+                        });
+                        let Ok(d) = opened else {
+                            self.data.skipped += 1;
+                            continue;
+                        };
+                        child = Some(d);
+                    }
                     Err(_) => {
                         self.data.skipped += 1;
                         continue;
@@ -386,6 +430,7 @@ impl Scan<'_> {
             } else {
                 (st.st_blocks as u64).saturating_mul(512)
             };
+            self.data.reserve(1, name.to_bytes().len())?;
             let id = self.data.push(parent, name.to_bytes(), size, disk, dir);
             if !dir && st.st_nlink > 1 {
                 self.data.rows[id].parent |= LINKED;
@@ -425,50 +470,67 @@ mod cache;
 use cache::enabled;
 pub use cache::forget;
 
-// Called by the already running supervisor. Recheck preferences at most once
-// per minute, coalesce requests and release every page once the snapshot lands.
+// The supervisor owns the indexer, independently of parked GPU renderers.
+// It remains cancellable when preferences change or the service exits.
 #[derive(Default)]
 pub struct Maintenance {
     last: Option<Instant>,
     worker: Option<std::thread::JoinHandle<()>>,
+    watcher: Option<std::sync::Arc<live::Subscription>>,
 }
 impl Maintenance {
     pub fn tick(&mut self) {
         if self
             .last
-            .is_some_and(|v| v.elapsed() < Duration::from_secs(60))
-            || self.worker.as_ref().is_some_and(|w| !w.is_finished())
+            .is_some_and(|v| v.elapsed() < Duration::from_secs(15))
         {
             return;
         }
         self.last = Some(Instant::now());
-        if !enabled() || !cache::available() || cache::fresh() {
+        if !enabled() || !cache::available() {
+            self.watcher = None;
             return;
         }
+        if self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            return;
+        }
+        let Ok((watcher, cancel)) = live::channel() else {
+            return;
+        };
+        let life = std::sync::Arc::downgrade(&watcher);
+        self.watcher = Some(watcher);
         self.worker = std::thread::Builder::new()
             .name("catalog-idle".into())
-            .spawn(|| {
-                // Linux nice applies to this thread only.
+            .spawn(move || {
                 unsafe {
                     libc::nice(15);
                 }
-                if !crate::prefetch::local_volume(&home()) {
+                let root = system_root();
+                if !crate::prefetch::local_volume(&root) {
                     return;
                 }
-                let last = Instant::now();
-                let live = std::cell::Cell::new(last);
-                let progress = AtomicUsize::default();
-                let started = std::time::SystemTime::now();
-                if let Ok(c) = Catalog::scan(&home(), &progress, || {
-                    let last = live.get();
-                    if last.elapsed() < Duration::from_secs(1) {
+                let last = std::cell::Cell::new(Instant::now());
+                let active = || {
+                    if life.strong_count() == 0 {
+                        return false;
+                    }
+                    if last.get().elapsed() < Duration::from_secs(1) {
                         return true;
                     }
-                    live.set(Instant::now());
+                    last.set(Instant::now());
                     enabled()
-                }) {
-                    let _ = c.save(started);
+                };
+                let Ok(snapshot) =
+                    Catalog::acquire(&root, &AtomicUsize::default(), true, false, active)
+                else {
+                    return;
+                };
+                if let Some(_guard) = snapshot.writer
+                    && snapshot.index.save(snapshot.since).is_err()
+                {
+                    return;
                 }
+                let _ = live::maintenance(snapshot.index, snapshot.since, life, cancel);
             })
             .ok();
     }

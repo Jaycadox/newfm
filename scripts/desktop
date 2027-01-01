@@ -13,6 +13,7 @@ ssh "$host" "cd $job && bash -s -- $mode" <<'REMOTE'
 set -euo pipefail
 exec 9>../lock
 flock 9
+export NEWFM_INDEX_ROOT=@home
 export CARGO_TARGET_DIR="$(dirname "$PWD")/target"
 # rsync preserves the client's mtimes. A checkout, revert or second client can
 # supply different contents older than a cached artifact. Give each source

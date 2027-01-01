@@ -210,6 +210,7 @@ impl Browser {
             Some(menu) if menu.batch.is_some() => &[Copy, CopyPath, Properties, ConvertFiles],
             Some(menu) if menu.result.is_some() => &[
                 Open,
+                DiskUsage,
                 Info,
                 PinPreview,
                 Other,
@@ -908,6 +909,7 @@ impl Browser {
         } else {
             None
         };
+        let contextual = self.context_menu.is_some();
         let mut menu = self.context_menu.take();
         let volume = menu.as_mut().and_then(|m| m.volume.take());
         let explicit = menu.and_then(|m| m.folder);
@@ -1065,7 +1067,7 @@ impl Browser {
             DiskUsage => self.open_tool(
                 ui::tools::Kind::Usage,
                 Side::Tab,
-                explicit.or_else(|| self.action_folder().cloned()),
+                explicit.or_else(|| contextual.then(|| self.action_folder().cloned()).flatten()),
                 w,
                 cx,
             ),
@@ -2083,6 +2085,7 @@ impl Browser {
         }
         if let Some((_, e)) = self.context_menu.as_ref().and_then(|m| m.result.as_ref()) {
             return match a {
+                DiskUsage => e.dir,
                 ConvertFiles => convert::supported(e),
                 WindowsOptions => runner::windows(e),
                 BootMedia => e.regular && flash::supported(&e.path),
@@ -2114,6 +2117,7 @@ impl Browser {
         let inside = self.archives.find(&t.path).is_some();
         let archive = n == 1 && t.inspected().is_some_and(archives::supported);
         match a {
+            DiskUsage => self.context_menu.is_none() || self.action_folder().is_some(),
             BootMedia => self.context_menu.is_none() || self.boot_image().is_some(),
             PackageOwner => {
                 n == 1

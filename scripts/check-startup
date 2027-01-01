@@ -349,6 +349,7 @@ def bench(session):
         env = dict(
             os.environ,
             HOME=str(home),
+            NEWFM_INDEX_ROOT="@home",
             XDG_RUNTIME_DIR=directory,
             XDG_CACHE_HOME=str(temp / "cache"),
             XDG_CONFIG_HOME=str(temp / "config"),

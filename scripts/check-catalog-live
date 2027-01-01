@@ -4,7 +4,7 @@ live_root=$(mktemp -d "$PWD/live-test.XXXXXXXX")
 export HOME=$live_root/home XDG_CACHE_HOME=$live_root/cache XDG_CONFIG_HOME=$live_root/config
 trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$live_root"' EXIT
 mkdir -p "$HOME/Projects/Documents" "$HOME/Videos" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
-echo '{"setup_dismissed":true,"index_home":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+echo '{"setup_dismissed":true,"system_index":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
 echo 'old' > "$HOME/Projects/Documents/Copper-Old.txt"
 live_start(){
     "$app" "$HOME" >>catalog-live.log 2>&1 &
@@ -22,8 +22,9 @@ live_start
 live_keys -d 8 'copper ext:txt'
 grim catalog-live.png
 live_assert "Projects/Documents/Copper-Old.txt"
-cache="$XDG_CACHE_HOME/newfm/home-index.v2.zst"
+cache="$XDG_CACHE_HOME/newfm/catalog/system-index.v3.zst"
 test "$(stat -c '%a' "$cache")" = 600
+checkpoint=$(stat -c %i "$cache")
 mv "$HOME/Projects/Documents/Copper-Old.txt" "$HOME/Videos/Copper-Updated.txt"
 sleep .8
 grim catalog-changed.png
@@ -50,7 +51,6 @@ sleep .8
 live_keys -d 8 'sincesnapshot'
 grim catalog-reopened.png
 live_assert "Notices/SinceSnapshot.md"
-click_at 1249 88
-sleep .4
-test ! -e "$cache"
+# Reopening and navigating the other view must reuse the same checkpoint.
+test "$(stat -c %i "$cache")" = "$checkpoint"
 )

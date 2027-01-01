@@ -178,8 +178,6 @@ fn live_merge_cost() -> Result<()> {
         for _ in 0..7 {
             let mut scan = Scan {
                 data: Catalog {
-                    rows: Vec::with_capacity(before.rows.len()),
-                    names: Vec::with_capacity(before.names.len()),
                     ..Default::default()
                 },
                 hardlinks: HashSet::new(),
@@ -187,6 +185,7 @@ fn live_merge_cost() -> Result<()> {
                 progress: &AtomicUsize::default(),
                 live: &|| true,
             };
+            scan.data.reserve(before.rows.len(), before.names.len())?;
             scan.data.push(0, b"", 0, 0, true);
             let start = Instant::now();
             let mut reuse = Reuse::new(&before, 0, &changes);

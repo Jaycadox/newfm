@@ -85,13 +85,9 @@ impl Selection {
         }
         Some(Remembered {
             index: index.clone()?,
-            ids: self
-                .rows
-                .iter()
-                .filter_map(|&i| data.ids.get(i).copied())
-                .collect(),
-            cursor: *data.ids.get(cursor)?,
-            anchor: *data.ids.get(self.anchor.unwrap_or(cursor))?,
+            ids: self.rows.iter().filter_map(|&i| data.get(i)).collect(),
+            cursor: data.get(cursor)?,
+            anchor: data.get(self.anchor.unwrap_or(cursor))?,
         })
     }
 }
@@ -111,6 +107,14 @@ impl Remembered {
             .collect();
         let mut selection = Selection::default();
         let mut cursor = None;
+        if data.first_range() {
+            selection
+                .rows
+                .extend(needed.iter().filter_map(|&id| data.position(id)));
+            cursor = remap.get(&self.cursor).and_then(|&id| data.position(id));
+            selection.anchor = remap.get(&self.anchor).and_then(|&id| data.position(id));
+            needed.clear();
+        }
         for (i, id) in data.ids.iter().enumerate() {
             if needed.remove(id) {
                 if remap.get(&self.cursor) == Some(id) {
@@ -136,7 +140,7 @@ impl Remembered {
 impl Page {
     pub(super) fn pick_result(&mut self, next: usize, ctrl: bool, shift: bool) {
         let r = &mut self.report;
-        if next >= r.data.ids.len() {
+        if next >= r.data.len() {
             return;
         }
         let previous = (r.engaged || shift).then_some(self.selected);
@@ -150,7 +154,7 @@ impl Page {
         }
     }
     pub(super) fn select_results(&mut self) {
-        let n = self.report.data.ids.len();
+        let n = self.report.data.len();
         if n > MAX_BATCH {
             self.report.notice = "Narrow the results to 10,000 or fewer to select all".into();
         } else if n > 0 {
@@ -180,7 +184,7 @@ impl Report {
             .selection
             .rows
             .iter()
-            .map(|&i| self.data.ids.get(i).copied())
+            .map(|&i| self.data.get(i))
             .collect::<Option<_>>()?;
         let family = |id: u32| {
             if index.rows[id as usize].dir() {

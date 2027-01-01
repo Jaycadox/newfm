@@ -2,6 +2,7 @@
 use super::*;
 use std::path::Path;
 mod drives;
+pub(crate) use drives::fast as fast_drive;
 mod metadata;
 pub use metadata::Metadata;
 

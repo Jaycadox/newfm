@@ -1,5 +1,8 @@
 use super::*;
-use std::{os::unix::fs::MetadataExt, time::SystemTime};
+use std::{
+    os::unix::fs::{DirBuilderExt, FileExt, MetadataExt},
+    time::SystemTime,
+};
 
 const DIR: u8 = 0x80;
 const EXTRA: u8 = 0x40;
@@ -10,28 +13,37 @@ fn take<const N: usize>(input: &mut impl Read) -> Result<[u8; N]> {
     Ok(buf)
 }
 
-// This cache is opt-in, private to the user and versioned independently of
-// settings. Paths are untrusted even on readback. Never use them for writes.
+// Keep private catalog traffic out of the indexed tree. The compressed
+// snapshot is the checkpoint. A small file lock serializes cold starts
+// across browsers, windows and the login service.
+pub(super) const FOLDER: &str = "catalog";
+pub(super) fn directory() -> PathBuf {
+    xdg("XDG_CACHE_HOME", ".cache").join(FOLDER)
+}
 fn cache() -> PathBuf {
-    xdg("XDG_CACHE_HOME", ".cache").join("home-index.v2.zst")
+    directory().join("system-index.v3.zst")
 }
 pub(super) fn available() -> bool {
-    home() != Path::new("/") && crate::prefetch::local_destination(&cache())
+    home() != Path::new("/") && crate::prefetch::local_destination(&directory())
 }
 pub(super) fn enabled() -> bool {
-    fs::read(config())
-        .ok()
-        .and_then(|v| serde_json::from_slice::<crate::files::Settings>(&v).ok())
-        .is_some_and(|s| s.index_home)
+    match fs::read(config()) {
+        Ok(v) => serde_json::from_slice::<crate::files::Settings>(&v).is_ok_and(|s| s.system_index),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 fn remove_old() {
-    let _ = fs::remove_file(cache().with_file_name("home-index.v1.zst"));
+    let old = xdg("XDG_CACHE_HOME", ".cache");
+    for p in ["home-index.v1.zst", "home-index.v2.zst"] {
+        let _ = fs::remove_file(old.join(p));
+    }
 }
 pub fn forget() {
-    if !crate::prefetch::local_destination(cache().parent().unwrap()) {
+    if !crate::prefetch::local_destination(&directory()) {
         return;
     }
     let _ = fs::remove_file(cache());
+    let _ = fs::remove_file(directory().join("changes"));
     remove_old();
 }
 fn fresh_since(meta: &fs::Metadata) -> Option<SystemTime> {
@@ -39,15 +51,123 @@ fn fresh_since(meta: &fs::Metadata) -> Option<SystemTime> {
     (meta.is_file()
         && meta.mode() & 0o077 == 0
         && meta.uid() == rustix::process::geteuid().as_raw()
-        && since.elapsed().ok()? < Duration::from_secs(6 * 3600))
+        && meta.nlink() == 1
+        && since <= SystemTime::now())
     .then_some(since)
 }
-pub(super) fn fresh() -> bool {
-    fs::symlink_metadata(cache()).is_ok_and(|m| fresh_since(&m).is_some())
+pub(super) fn private(name: &str, flags: OFlags) -> Result<fs::File> {
+    let dir = directory();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    let metadata = fs::symlink_metadata(&dir)?;
+    ensure!(
+        metadata.is_dir()
+            && metadata.uid() == rustix::process::geteuid().as_raw()
+            && metadata.mode() & 0o022 == 0,
+        "Unsafe index directory"
+    );
+    let fd = rfs::openat2(
+        rfs::CWD,
+        dir.join(name),
+        flags | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        if flags.contains(OFlags::CREATE) {
+            Mode::RUSR | Mode::WUSR
+        } else {
+            Mode::empty()
+        },
+        ResolveFlags::NO_SYMLINKS,
+    )?;
+    let file = fs::File::from(fd);
+    ensure!(
+        fresh_since(&file.metadata()?).is_some(),
+        "Unsafe index file"
+    );
+    Ok(file)
+}
+
+pub struct Acquired {
+    pub index: std::sync::Arc<Catalog>,
+    pub since: SystemTime,
+    pub cached: bool,
+    pub writer: Option<fs::File>,
+}
+impl Acquired {
+    fn cached() -> Result<Self> {
+        let (c, since) = Catalog::load()?;
+        Ok(Self {
+            index: std::sync::Arc::new(c),
+            since,
+            cached: true,
+            writer: None,
+        })
+    }
 }
 impl Catalog {
+    pub fn acquire(
+        root: &Path,
+        progress: &AtomicUsize,
+        keep: bool,
+        refresh: bool,
+        live: impl Fn() -> bool,
+    ) -> Result<Acquired> {
+        // Never let a fixture/test process walk a parent of its declared scope.
+        ensure!(root.starts_with(system_root()), "Outside the search root");
+        let mut writer = None;
+        if keep && root == system_root() && available() && enabled() {
+            let mut waited = false;
+            if !refresh && let Ok(hit) = Acquired::cached() {
+                return Ok(hit);
+            }
+            if let Ok(lock) = private("building", OFlags::RDWR | OFlags::CREATE) {
+                loop {
+                    match lock.try_lock() {
+                        Ok(()) => break,
+                        Err(fs::TryLockError::WouldBlock) => {
+                            ensure!(live(), "Stopped");
+                            let mut n = [0; 8];
+                            if lock.read_exact_at(&mut n, 0).is_ok() {
+                                progress.store(u64::from_le_bytes(n) as _, Ordering::Relaxed);
+                            }
+                            waited = true;
+                            std::thread::sleep(Duration::from_millis(90));
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                if (waited || !refresh)
+                    && cache().is_file()
+                    && let Ok(hit) = Acquired::cached()
+                {
+                    return Ok(hit);
+                }
+                let _ = lock.write_all_at(&[0; 8], 0);
+                writer = Some(lock);
+            }
+        }
+        let last = std::cell::Cell::new(Instant::now());
+        let since = SystemTime::now();
+        let c = Self::scan(root, progress, || {
+            if let Some(lock) = &writer
+                && last.get().elapsed() > Duration::from_millis(400)
+            {
+                last.set(Instant::now());
+                let _ =
+                    lock.write_all_at(&(progress.load(Ordering::Relaxed) as u64).to_le_bytes(), 0);
+            }
+            live()
+        })?;
+        Ok(Acquired {
+            index: std::sync::Arc::new(c),
+            since,
+            cached: false,
+            writer,
+        })
+    }
+
     pub fn save(&self, started: SystemTime) -> Result<()> {
-        if self.root != home() || !enabled() {
+        if self.root != system_root() || !enabled() {
             return Ok(());
         }
         ensure!(available(), "Choose a local SSD for the cache");
@@ -80,12 +200,12 @@ impl Catalog {
         let mut stream = zstd::stream::Encoder::new(out, 2)?;
         stream.include_checksum(true)?;
         let mut w = std::io::BufWriter::new(&mut stream);
-        w.write_all(b"NFM2")?;
+        w.write_all(b"NFM3")?;
         for n in [
             self.rows.len(),
             self.names.len(),
             self.skipped,
-            self.truncated as usize,
+            0,
             self.root.as_os_str().len(),
         ] {
             w.write_all(&(n as u32).to_le_bytes())?
@@ -132,8 +252,8 @@ impl Catalog {
             ResolveFlags::NO_SYMLINKS,
         )?;
         let file = fs::File::from(fd);
-        let since = fresh_since(&file.metadata()?).context("Stale Home index")?;
-        Ok((Self::read(file, &home())?, since))
+        let since = fresh_since(&file.metadata()?).context("Invalid search index")?;
+        Ok((Self::read(file, &system_root())?, since))
     }
     pub(super) fn read(input: impl Read, root: &Path) -> Result<Self> {
         let mut stream = zstd::stream::Decoder::new(input)?;
@@ -141,7 +261,7 @@ impl Catalog {
         let mut r = std::io::BufReader::new(stream);
         let mut magic = [0u8; 4];
         r.read_exact(&mut magic)?;
-        ensure!(&magic == b"NFM2");
+        ensure!(&magic == b"NFM3");
         let mut u = || -> Result<usize> {
             let mut a = [0; 4];
             r.read_exact(&mut a)?;
@@ -151,13 +271,14 @@ impl Catalog {
         ensure!(
             count > 0
                 && count <= MAX_ROWS
-                && bytes <= MAX_NAMES + 4096
+                && !truncated
+                && bytes <= MAX_NAMES
                 && path_len == root.as_os_str().len()
         );
         let mut path = vec![0; path_len];
         r.read_exact(&mut path)?;
         ensure!(path == root.as_os_str().as_bytes());
-        let mut rows = Vec::with_capacity(count);
+        let mut rows = Column::default();
         let mut large = Vec::new();
         let mut stack = vec![];
         let mut start = 0;
@@ -203,12 +324,13 @@ impl Catalog {
                 ..Default::default()
             };
             row.store_size(size, disk, &mut large);
+            rows.reserve(1)?;
             rows.push(row);
             start += length;
         }
         ensure!(start == bytes);
-        let mut names = vec![0; bytes];
-        r.read_exact(&mut names)?;
+        rows.shrink_to_fit();
+        let names = Column::read(&mut r, bytes)?;
         ensure!(r.read(&mut [0])? == 0);
         // Lengths, offsets and the empty root have already been validated.
         // Scan separators once using memchr's vector path, even for non-UTF-8.
@@ -229,8 +351,8 @@ impl Catalog {
             names,
             large,
             root: root.to_owned(),
+            mounts: Mounts::detect(root),
             skipped,
-            truncated,
         })
     }
 }
@@ -262,13 +384,13 @@ fn index_names(rows: &mut [Record], names: &[u8], mut end: usize, parallel: bool
 mod tests {
     use super::*;
     #[test]
-    fn only_private_recent_regular_snapshots_are_usable() -> Result<()> {
+    fn private_checkpoints_do_not_expire_or_trigger_rebuilds() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::NamedTempFile::new()?;
         let file = temp.as_file();
         let now = SystemTime::now();
         file.set_modified(now - Duration::from_secs(6 * 3600))?;
-        assert!(fresh_since(&file.metadata()?).is_none());
+        assert!(fresh_since(&file.metadata()?).is_some());
         file.set_modified(now - Duration::from_secs(60))?;
         assert!(fresh_since(&file.metadata()?).is_some());
         file.set_permissions(fs::Permissions::from_mode(0o644))?;
@@ -297,7 +419,7 @@ mod tests {
         assert!(
             c.rows
                 .iter()
-                .zip(&decoded.rows)
+                .zip(decoded.rows.iter())
                 .all(|(x, y)| x.mask == y.mask)
         );
         for (i, invalid) in [

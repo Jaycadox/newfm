@@ -7,7 +7,7 @@ impl Tools {
         let count = if *k == Software {
             self.manifest_count()
         } else {
-            p.report.data.ids.len()
+            p.report.data.len()
         };
         Some((p.selected, count))
     }
@@ -22,7 +22,7 @@ impl Tools {
                 item
             });
         }
-        let id = *p.report.data.ids.get(i)? as usize;
+        let id = p.report.data.get(i)? as usize;
         let index = p.report.index.as_ref()?;
         let path = index.path(id);
         if path == inspected.path {
@@ -149,6 +149,7 @@ impl Browser {
                 self.clipboard = Some((vec![entry.path.clone()], false));
                 note(self, format!("Ready to copy · {}", entry.name))
             }
+            DiskUsage if entry.dir => self.open_tool(Usage, Side::Tab, Some(entry.path), w, cx),
             PackageOwner => self.package_owner(entry.path, w, cx),
             FileUsers => self.file_users(entry.path, w, cx),
             Properties => self.show_properties(vec![entry.path], w, cx),

@@ -26,13 +26,17 @@ pub struct Update {
 }
 type Feed = async_channel::Sender<Result<Update>>;
 
+pub(super) fn channel() -> Result<(Arc<Subscription>, UnixStream)> {
+    let (stop, cancel) = UnixStream::pair()?;
+    Ok((Arc::new(Subscription { _stop: stop }), cancel))
+}
+
 pub fn follow(
     index: Arc<Catalog>,
     since: SystemTime,
 ) -> Result<(Arc<Subscription>, async_channel::Receiver<Result<Update>>)> {
     let (tx, rx) = async_channel::bounded(1);
-    let (stop, cancel) = UnixStream::pair()?;
-    let subscription = Arc::new(Subscription { _stop: stop });
+    let (subscription, cancel) = channel()?;
     let life = Arc::downgrade(&subscription);
     std::thread::Builder::new()
         .name("catalog-events".into())
@@ -52,12 +56,13 @@ pub fn follow(
 struct Listener {
     fd: OwnedFd,
     root: OwnedFd,
+    mounts: Mounts,
     paths: HashMap<i32, Arc<Path>>,
     known: HashSet<Arc<Path>>,
     limit: usize,
     total: usize,
 }
-fn eligible(name: &OsStr) -> bool {
+fn priority(name: &OsStr) -> bool {
     let b = name.as_bytes();
     !b.starts_with(b".")
         && !matches!(
@@ -76,9 +81,10 @@ impl Listener {
         Ok(Self {
             fd: inotify::init(flags)?,
             root: Catalog::open_root(&index.root)?,
+            mounts: Mounts::detect(&index.root),
             paths: HashMap::new(),
             known: HashSet::new(),
-            limit: (limit / 32).min(8192),
+            limit: (limit / 8).min(65536),
             total: 0,
         })
     }
@@ -95,12 +101,10 @@ impl Listener {
         };
         // Resolve under a pinned root before registering the actual inode, so
         // a symlink swap, autofs entry or newly mounted share cannot redirect us.
-        let dir = rfs::openat2(
+        let dir = self.mounts.open(
             &self.root,
             name,
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV | ResolveFlags::BENEATH,
         )?;
         let id = inotify::add_watch(
             &self.fd,
@@ -138,8 +142,21 @@ impl Listener {
         let mut edits = Changes::default();
         self.total = index.rows.iter().filter(|r| r.dir()).count();
         let mut queue = VecDeque::from([0]);
+        // Look after the user's writable tree first. Register build outputs
+        // and hidden locations with the remaining kernel allowance.
+        if let Some(id) = index
+            .locate(&home())
+            .filter(|&id| id > 0 && index.rows[id].dir())
+        {
+            queue.push_front(id);
+        }
+        let mut delayed = VecDeque::new();
+        let mut visited = HashSet::new();
         let mut added = 0usize;
-        while let Some(id) = queue.pop_front() {
+        while let Some(id) = queue.pop_front().or_else(|| delayed.pop_front()) {
+            if !visited.insert(id) {
+                continue;
+            }
             if self.known.len() >= self.limit {
                 break;
             }
@@ -147,7 +164,21 @@ impl Listener {
             let path = index.path(id);
             let relative = path.strip_prefix(&index.root)?;
             if !self.known.contains(relative) {
-                if self.attach(relative, since, &mut edits).is_err() {
+                if let Err(reason) = self.attach(relative, since, &mut edits) {
+                    if let Some(e) = reason.downcast_ref::<Errno>()
+                        && matches!(
+                            *e,
+                            Errno::NOENT
+                                | Errno::NOTDIR
+                                | Errno::ACCESS
+                                | Errno::XDEV
+                                | Errno::LOOP
+                        )
+                    {
+                        edits.mark(relative, false)
+                    } else if reason.downcast_ref::<Errno>() == Some(&Errno::NOSPC) {
+                        break;
+                    }
                     continue;
                 }
                 added += 1;
@@ -157,8 +188,12 @@ impl Listener {
             }
             let mut child = id + 1;
             while child < index.rows[id].end() && queue.len() < self.limit {
-                if index.rows[child].dir() && eligible(index.name(child)) {
-                    queue.push_back(child);
+                if index.rows[child].dir() {
+                    if priority(index.name(child)) {
+                        queue.push_back(child)
+                    } else if delayed.len() < self.limit {
+                        delayed.push_back(child)
+                    }
                 }
                 child = index.after(child);
             }
@@ -206,12 +241,12 @@ impl Listener {
             }
         }
     }
-    fn batch(&mut self, cancel: &UnixStream) -> Result<(Changes, bool)> {
+    fn batch(&mut self, cancel: &UnixStream, background: bool) -> Result<(Changes, bool)> {
         let mut edits = Changes::default();
         let mut topology = false;
         let mut buf = [MaybeUninit::uninit(); 16384];
         let mut received = 0;
-        let mut until = None;
+        let mut until = background.then(|| Instant::now() + Duration::from_secs(60));
         let mut deadline = None;
         while self.ready(
             cancel,
@@ -252,8 +287,16 @@ impl Listener {
             // Group editor save/rename sequences into one patch. A sustained
             // download or build has a hard cap on the number of redraws.
             let now = Instant::now();
-            let end = *deadline.get_or_insert_with(|| now + Duration::from_millis(350));
-            let quiet = if received > 32 { 180 } else { 70 };
+            let end = *deadline.get_or_insert_with(|| {
+                now + Duration::from_millis(if background { 3000 } else { 600 })
+            });
+            let quiet = if background {
+                600
+            } else if received > 32 {
+                220
+            } else {
+                90
+            };
             until = Some(end.min(now + Duration::from_millis(quiet)));
             if now >= end {
                 break;
@@ -273,6 +316,10 @@ fn watch(
     ensure!(crate::prefetch::local_volume(&index.root), "Drive changed");
     let mut listener = Listener::new(&index)?;
     let mut edits = listener.register(&index, Some(since), &live)?;
+    let saved = index.root == system_root() && cache::available() && enabled();
+    if saved {
+        let _ = journal::replay(&mut edits);
+    }
     let mut topology = edits.any();
     let mut last_rescan: Option<Instant> = None;
     loop {
@@ -317,7 +364,64 @@ fn watch(
         (edits, topology) = if follow_up.any() {
             (follow_up, true)
         } else {
-            listener.batch(&cancel)?
+            let (edits, topology) = listener.batch(&cancel, false)?;
+            if saved {
+                let _ = journal::append(&edits);
+            }
+            (edits, topology)
         };
+    }
+}
+
+// The service records small dirty paths while no views are open. It doesn't
+// copy or recompress millions of rows for every editor save. Checkpoint only
+// after enough edits, or periodically while the disk has actually changed.
+pub(super) fn maintenance(
+    mut index: Arc<Catalog>,
+    mut since: SystemTime,
+    life: Weak<Subscription>,
+    cancel: UnixStream,
+) -> Result<()> {
+    let live = || life.strong_count() > 0;
+    let mut listener = Listener::new(&index)?;
+    let mut edits = listener.register(&index, Some(since), &live)?;
+    let mut pending = edits.any() || journal::length() > 0;
+    let mut force = journal::append(&edits)?;
+    let mut check = Instant::now();
+    let mut topology = false;
+    let mut register = Instant::now();
+    loop {
+        ensure!(live() && enabled(), "Indexing stopped");
+        if pending && (force || check.elapsed() > Duration::from_secs(900)) {
+            let started = SystemTime::now();
+            let seen = journal::length();
+            let _ = journal::replay(&mut edits);
+            if edits.any() {
+                ensure!(crate::prefetch::local_volume(&index.root), "Drive changed");
+                index = Arc::new(index.patch(&edits, &live)?);
+                journal::checkpoint(&index, started, seen)?;
+                since = started;
+                topology = true;
+            }
+            edits = Changes::default();
+            pending = false;
+            force = false;
+            check = Instant::now();
+        }
+        if topology && register.elapsed() > Duration::from_secs(60) {
+            // Changes below a newly created directory are covered by its
+            // replacement marker until the next checkpoint adds its watches.
+            let update = listener.register(&index, Some(since), &live)?;
+            force |= journal::append(&update)?;
+            pending |= update.any();
+            edits.merge(update);
+            topology = false;
+            register = Instant::now();
+        }
+        let (batch, structure) = listener.batch(&cancel, true)?;
+        topology |= structure;
+        pending |= batch.any();
+        force |= journal::append(&batch)?;
+        edits.merge(batch);
     }
 }

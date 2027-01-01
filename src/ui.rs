@@ -3440,9 +3440,9 @@ impl Browser {
                 ),
                 (
                     "search",
-                    "Keep Home index",
-                    "Background indexing for system search and disk usage on local SSDs",
-                    s.index_home,
+                    "Remember system index",
+                    "Keep a private search and disk usage index on local SSDs. The background service updates it while the app is closed.",
+                    s.system_index,
                 ),
             ]
         };

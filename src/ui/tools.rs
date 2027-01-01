@@ -278,13 +278,7 @@ impl Browser {
             }
             Windows if new || path.is_some() => self.windows_load(path, w, cx),
             Search | Usage if new || path.is_some() => {
-                let root = path.unwrap_or_else(|| {
-                    if k == Search {
-                        home()
-                    } else {
-                        self.tab().path.clone()
-                    }
-                });
+                let root = path.unwrap_or_else(crate::catalog::system_root);
                 self.choose_scope(k, root, cx);
             }
             _ => {}

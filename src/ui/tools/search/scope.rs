@@ -79,24 +79,14 @@ impl Browser {
         root: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        // Reuse a ready ancestor, including the sibling tool's index. The
-        // potentially linear directory lookup runs on the query worker.
-        let base = [k, if k == Usage { Search } else { Usage }]
-            .into_iter()
-            .filter_map(|key| self.tools.pages.get(&key))
-            .map(|p| &p.report)
-            .filter(|r| {
-                r.progress.is_none()
-                    && (r.next.is_some() || r.index.is_some())
-                    && root.starts_with(&r.root)
-            })
-            .map(|r| &r.root)
-            .max_by_key(|path| path.as_os_str().len())
-            .cloned();
         self.tools.pages.get_mut(&k).unwrap().fields.clear();
-        match base {
-            Some(base) if base != root => self.scan_at(k, base, false, false, Some(root), cx),
-            _ => self.scan_index(k, root, false, false, cx),
+        let system = crate::catalog::system_root();
+        if root == system {
+            self.scan_index(k, system, false, false, cx)
+        } else {
+            // Narrow the shared tree even while the initial build is running.
+            // An explicit folder outside the tree goes through the drive gate.
+            self.scan_at(k, system, false, false, Some(root), cx)
         }
     }
     pub(super) fn scope_editor(&self, k: Kind, cx: &Context<Self>) -> Div {

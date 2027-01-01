@@ -20,8 +20,36 @@ pub enum Sort {
 #[derive(Default)]
 pub struct Results {
     pub ids: Vec<u32>,
+    pub(super) first: Option<u32>,
     pub total: usize,
     pub(super) sorted_bytes: Option<u64>,
+}
+impl Results {
+    pub fn first_range(&self) -> bool {
+        self.first.is_some()
+    }
+    pub fn len(&self) -> usize {
+        if self.first.is_some() {
+            self.total
+        } else {
+            self.ids.len()
+        }
+    }
+    pub fn get(&self, row: usize) -> Option<u32> {
+        match self.first {
+            Some(first) => (row < self.total).then(|| first + row as u32),
+            None => self.ids.get(row).copied(),
+        }
+    }
+    pub fn position(&self, id: u32) -> Option<usize> {
+        if let Some(first) = self.first {
+            return id
+                .checked_sub(first)
+                .map(|n| n as usize)
+                .filter(|&i| i < self.total);
+        }
+        self.ids.iter().position(|&i| i == id)
+    }
 }
 #[derive(Clone, Default)]
 pub struct Query {
@@ -232,6 +260,24 @@ impl Catalog {
         matches
     }
 
+    // An empty recursive search already *is* the preorder array. The list
+    // resolves IDs on demand, including selection, scrolling and previews.
+    pub fn display(&self, q: &Query, live: impl Fn() -> bool + Sync) -> Results {
+        if q.recursive
+            && q.sort == Sort::Relevance
+            && q.text.trim().is_empty()
+            && !q.files_only
+            && let Some(parent) = self.rows.get(q.parent)
+        {
+            let first = q.parent + 1;
+            return Results {
+                first: Some(first as u32),
+                total: parent.end().saturating_sub(first),
+                ..Default::default()
+            };
+        }
+        self.query(q, live)
+    }
     pub fn query(&self, q: &Query, live: impl Fn() -> bool + Sync) -> Results {
         let Some(parent) = self.rows.get(q.parent) else {
             return Results::default();
@@ -291,6 +337,7 @@ impl Catalog {
                 ids,
                 total,
                 sorted_bytes: None,
+                first: None,
             };
         }
         let mut parts = parts.into_iter();
@@ -308,6 +355,7 @@ impl Catalog {
             ids,
             total,
             sorted_bytes,
+            first: None,
         }
     }
 }
