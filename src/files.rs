@@ -621,6 +621,46 @@ pub fn named(dir: &Path, name: &str) -> Result<PathBuf> {
     );
     Ok(dir.join(name))
 }
+// Both editors offer a file name relative to the open document, a typed
+// destination, or the absolute path returned by the embedded chooser.
+pub fn save_as_path(source: &Path, name: &str) -> Result<PathBuf> {
+    ensure!(
+        !name.contains('\0') && !matches!(name.rsplit('/').next(), Some("" | "." | "..")),
+        "Choose a file name"
+    );
+    let path = if let Some(relative) = name.strip_prefix("~/") {
+        home().join(relative)
+    } else {
+        source.parent().context("Missing folder")?.join(name)
+    };
+    ensure!(path != source, "Choose a different file name");
+    Ok(path)
+}
+
+#[test]
+fn destination_resolves_against_document() {
+    let p = Path::new("/example/notes");
+    for value in [
+        "",
+        "notes",
+        "copy/",
+        "copy/..",
+        "/example/notes",
+        "path\0/name",
+    ] {
+        assert!(save_as_path(p, value).is_err());
+    }
+    assert_eq!(
+        save_as_path(p, "v2/file").unwrap(),
+        Path::new("/example/v2/file")
+    );
+    assert_eq!(
+        save_as_path(p, "/elsewhere/new.txt").unwrap(),
+        Path::new("/elsewhere/new.txt")
+    );
+    assert_eq!(save_as_path(p, "~/copy").unwrap(), home().join("copy"));
+}
+
 pub(crate) fn move_new(src: &Path, dst: &Path) -> Result<()> {
     rustix::fs::renameat_with(
         rustix::fs::CWD,

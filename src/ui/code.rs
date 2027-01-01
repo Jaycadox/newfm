@@ -74,32 +74,53 @@ impl Browser {
             delta - (ed.scroll_y_f64() - before) as f32
         }))
     }
-    pub fn start_code(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn editable_file(&self) -> Option<&Entry> {
+        self.preview_entry().filter(|e| {
+            e.regular
+                && !e.link
+                && self.archives.member(&e.path).is_none()
+                && (editor::supported(e)
+                    || (!media::archive(&e.ext)
+                        && !media::office(&e.ext)
+                        && (thumbs::format(&e.ext).is_none()
+                            || matches!(e.ext.as_str(), "svg" | "flatpakref"))))
+        })
+    }
+    pub fn edit_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.code.is_some() {
             return;
         }
-        let Some(entry) = self
-            .preview_entry()
-            .filter(|e| {
-                self.archives.member(&e.path).is_none()
-                    && e.regular
-                    && !e.link
-                    && !media::archive(&e.ext)
-                    && !media::office(&e.ext)
-            })
-            .cloned()
-        else {
+        let Some(entry) = self.editable_file().cloned() else {
             return;
         };
-        let Some(doc) = self.text.document() else {
+        if editor::supported(&entry) {
+            self.start_edit(entry, w, cx);
             return;
-        };
-        let language = doc.language.clone();
+        }
+        if self.inspector_dir.is_none() {
+            self.inspector_dir = Some(self.source_tab().path.clone());
+        }
+        self.workspace.select(Item::Preview);
+        cx.notify();
         let path = entry.path.clone();
-        let window = w.window_handle();
-        let task = cx
-            .background_executor()
-            .spawn(async move { code_io::open(&path) });
+        let window = self
+            .workspace
+            .owner(Item::Preview)
+            .and_then(|id| {
+                cx.windows()
+                    .into_iter()
+                    .find(|handle| handle.window_id() == id)
+            })
+            .unwrap_or_else(|| w.window_handle());
+        let detached = window.window_id() != w.window_handle().window_id();
+        // Ctrl+E may arrive before even the first preview batch. Read the
+        // editable source independently and detect syntax from that revision.
+        let task = cx.background_executor().spawn(async move {
+            code_io::open(&path).map(|data| {
+                let language = text::syntax(&path, &data.text).name.clone();
+                (data, language)
+            })
+        });
         cx.spawn(async move |view, cx| {
             let data = task.await;
             let _ = window.update(cx, |_, w, cx| {
@@ -111,7 +132,7 @@ impl Browser {
                     {
                         return;
                     }
-                    let data = match data {
+                    let (data, language) = match data {
                         Ok(d) => d,
                         Err(e) => {
                             s.message = e.to_string();
@@ -121,6 +142,9 @@ impl Browser {
                     };
                     let was_pinned = s.pinned.is_some() || s.tools.inspect.take().is_some();
                     let buffer = Buffer::fresh(data, language, was_pinned, s.settings.vim);
+                    if detached && !w.is_window_active() {
+                        w.activate_window();
+                    }
                     s.attach_code(entry, buffer, true, w, cx);
                 })
             });
@@ -277,20 +301,13 @@ impl Browser {
                     return;
                 };
                 let name = input.read(cx).value();
-                if name.is_empty() {
-                    return;
+                match save_as_path(&d.path, &name) {
+                    Ok(path) => self.save_code(Some(path), Method::Normal, w, cx),
+                    Err(error) => {
+                        d.notify(error.to_string(), true);
+                        cx.notify();
+                    }
                 }
-                let path = if let Some(name) = name.strip_prefix("~/") {
-                    home().join(name)
-                } else {
-                    d.path.parent().unwrap().join(name.as_ref())
-                };
-                if path == d.path {
-                    d.notify("Choose a different file name", true);
-                    cx.notify();
-                    return;
-                }
-                self.save_code(Some(path), Method::Normal, w, cx);
             }
             Some(Prompt::Password) => {
                 let Some(input) = d.field.take() else {
@@ -456,22 +473,13 @@ impl Browser {
             return false;
         }
         if self.code.is_none() {
-            if m.control
-                && key == "e"
-                && self.inspector_dir.is_some()
-                && self.text.document().is_some()
-            {
-                self.start_code(w, cx);
-                cx.stop_propagation();
-                w.prevent_default();
-                return true;
-            }
             return false;
         }
         let d = self.code.as_ref().unwrap();
         if d.prompt.is_some() {
             match key {
                 "escape" => self.cancel_code(w, cx),
+                "o" if m.control && d.prompt == Some(Prompt::Path) => self.browse_code(w, cx),
                 "enter" if d.prompt != Some(Prompt::Discard) || m.control => {
                     self.submit_code(w, cx)
                 }
@@ -516,6 +524,17 @@ impl Browser {
         cx.stop_propagation();
         w.prevent_default();
         true
+    }
+    fn browse_code(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self
+            .code
+            .as_ref()
+            .filter(|d| d.prompt == Some(Prompt::Path))
+            && let Some(field) = d.field.clone()
+        {
+            let base = d.path.parent().map(PathBuf::from).unwrap_or_else(home);
+            self.choose_save_path(field, &base, w, cx)
+        }
     }
     pub(super) fn code_panel(&self, panel: Div, w: &Window, cx: &Context<Self>) -> Div {
         let d = self.code.as_ref().unwrap();
@@ -642,6 +661,9 @@ impl Browser {
         let Some(prompt) = d.prompt else {
             return root;
         };
+        if self.choosing_save_path(w) {
+            return root;
+        }
         if !self.workspace.active_here(w, Item::Preview)
             && self.workspace.full_window != Some(w.window_handle().window_id())
         {
@@ -710,6 +732,18 @@ impl Browser {
                 .child(
                     action("code-elsewhere", "Save as…")
                         .on_activate(cx.listener(|s, _, w, cx| s.prompt_code(Prompt::Path, w, cx))),
+                )
+                .child(div().flex_1());
+        }
+        if prompt == Prompt::Path {
+            bar = bar
+                .child(
+                    action("code-browse", "Browse…")
+                        .tooltip(|w, cx| {
+                            gpui::component::tooltip::Tooltip::new("Choose destination    Ctrl+O")
+                                .build(w, cx)
+                        })
+                        .on_activate(cx.listener(|s, _, w, cx| s.browse_code(w, cx))),
                 )
                 .child(div().flex_1());
         }

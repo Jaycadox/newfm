@@ -1,0 +1,42 @@
+# Editors share the same folder picker as the conversion and boot dialogs.
+# Ctrl+E must also work immediately without a prior Space or a loaded preview.
+(
+set -euo pipefail
+export XDG_CONFIG_HOME="$tmp/save-as-config"
+folder="$HOME/Save As"
+mkdir -p "$folder"/{Text,Image,"Copies here"}
+printf 'before\n' > "$folder/Text/report.txt"
+magick -size 80x40 xc:'#ed491d' "$folder/Image/picture.png"
+for kind in Text Image; do
+    "$app" "$folder/$kind" >"$tmp/save-as-$kind.log" 2>&1 &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || true' EXIT
+    sleep .9
+    wtype -k Shift_L -s 110 -M ctrl -k e -m ctrl -s 500
+    grim "direct-editor-$kind.png"
+    if [[ $kind == Text ]]; then
+        wtype -k Shift_L -s 110 -M ctrl -k a -m ctrl -d 10 revised -s 180
+        name='saved.txt'
+    else
+        name='saved.png'
+    fi
+    wtype -k Shift_L -s 110 -M ctrl -M shift -k s -m shift -m ctrl -s 250
+    wtype -k Shift_L -s 110 -M ctrl -k a -m ctrl -d 15 "$name" -s 150 -M ctrl -k o -m ctrl -s 370
+    grim "save-picker-$kind.png"
+    # Cancel only the chooser. Reopen with the same name, navigate and apply.
+    wtype -k Shift_L -s 110 -k Escape -s 220 -M ctrl -k o -m ctrl -s 350
+    wtype -k Shift_L -s 110 -M alt -k Up -m alt -s 300 -d 15 Copies -s 250 -k Return -s 400
+    grim "save-destination-$kind.png"
+    wtype -k Shift_L -s 110 -M ctrl -k Return -m ctrl -s 300
+    test ! -e "$folder/Copies here/$name"
+    wtype -k Shift_L -s 110 -k Return -s 580
+    grim "save-result-$kind.png"
+    test -s "$folder/Copies here/$name"
+    test ! -e "$folder/$kind/$name"
+    kill "$pid"; wait "$pid" || true
+    trap - EXIT
+done
+test "$(cat "$folder/Text/report.txt")" = before
+test "$(cat "$folder/Copies here/saved.txt")" = revised
+magick compare -metric AE "$folder/Image/picture.png" "$folder/Copies here/saved.png" null: 2>/dev/null
+)

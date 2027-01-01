@@ -626,6 +626,7 @@ kill "$pid"; wait "$pid" || true
 source scripts/check-properties
 source scripts/check-create
 source scripts/check-editor
+source scripts/check-editor-picker
 source scripts/check-terminals
 source scripts/check-clicks
 source scripts/check-single-entry

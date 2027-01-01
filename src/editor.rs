@@ -43,7 +43,7 @@ pub struct Editor {
     token: Arc<()>,
 }
 pub fn supported(e: &Entry) -> bool {
-    e.regular && matches!(e.ext.as_str(), "png" | "jpg" | "jpeg" | "webp")
+    e.regular && !e.link && matches!(e.ext.as_str(), "png" | "jpg" | "jpeg" | "webp")
 }
 fn decode(path: &Path) -> Result<RgbaImage> {
     let reader = image::ImageReader::open(path)?.with_guessed_format()?;
@@ -367,10 +367,7 @@ impl Browser {
         let dst = if replace {
             entry.path.clone()
         } else {
-            match named(
-                entry.path.parent().unwrap(),
-                ed.filename.read(cx).value().as_ref(),
-            ) {
+            match save_as_path(&entry.path, ed.filename.read(cx).value().as_ref()) {
                 Ok(p) => p,
                 Err(err) => {
                     ed.error = err.to_string();

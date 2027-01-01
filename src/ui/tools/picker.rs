@@ -13,6 +13,7 @@ pub(super) enum Pick {
     Input(Kind),
     Folder(Kind, usize),
     Save(Kind, usize),
+    SaveField,
 }
 impl Pick {
     fn hint(self) -> &'static str {
@@ -46,6 +47,8 @@ pub(super) struct Picker {
     location: PathBuf,
     input: Entity<InputState>,
     filename: Option<Entity<InputState>>,
+    // Another dialog can use the chooser without becoming a workspace tool.
+    return_field: Option<Entity<InputState>>,
     all: Arc<[Candidate]>,
     rows: Vec<usize>,
     selected: usize,
@@ -153,7 +156,7 @@ impl Browser {
             .filter(|p| p.is_absolute())
             .unwrap_or(&self.tab().path)
             .to_owned();
-        self.open_pick(Pick::Input(k), dir, w, cx)
+        self.open_pick(Pick::Input(k), dir, None, w, cx)
     }
     pub(super) fn pick_field(&mut self, purpose: Pick, w: &mut Window, cx: &mut Context<Self>) {
         let (Pick::Save(k, i) | Pick::Folder(k, i)) = purpose else {
@@ -175,12 +178,29 @@ impl Browser {
         } else {
             current
         };
-        self.open_pick(purpose, start, w, cx)
+        self.open_pick(purpose, start, None, w, cx)
+    }
+    pub(in crate::ui) fn choosing_save_path(&self, w: &Window) -> bool {
+        self.tools.picker.as_ref().is_some_and(|p| {
+            p.window == w.window_handle().window_id() && p.purpose == Pick::SaveField
+        })
+    }
+    pub(in crate::ui) fn choose_save_path(
+        &mut self,
+        field: Entity<InputState>,
+        base: &Path,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = typed(base, field.read(cx).value().as_ref());
+        let dir = path.parent().unwrap_or(base).to_owned();
+        self.open_pick(Pick::SaveField, dir, Some((field, path)), w, cx)
     }
     fn open_pick(
         &mut self,
         purpose: Pick,
         location: PathBuf,
+        target: Option<(Entity<InputState>, PathBuf)>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -202,9 +222,18 @@ impl Browser {
             }
         })
         .detach();
-        let filename = if let Pick::Save(k, i) = purpose {
-            let value = PathBuf::from(self.form_value(k, i, cx));
-            Some(cx.new(|cx| {
+        let (return_field, current) = match target {
+            Some((field, path)) => (Some(field), Some(path)),
+            None => (
+                None,
+                match purpose {
+                    Pick::Save(k, i) => Some(PathBuf::from(self.form_value(k, i, cx))),
+                    _ => None,
+                },
+            ),
+        };
+        let filename = current.map(|value| {
+            cx.new(|cx| {
                 let mut field = InputState::new(w, cx)
                     .placeholder("File name")
                     .context_menu(false);
@@ -218,16 +247,15 @@ impl Browser {
                     cx,
                 );
                 field
-            }))
-        } else {
-            None
-        };
+            })
+        });
         self.tools.picker = Some(Picker {
             window: w.window_handle().window_id(),
             purpose,
             location: location.clone(),
             input,
             filename,
+            return_field,
             all: Arc::default(),
             rows: vec![],
             selected: 0,
@@ -337,8 +365,9 @@ impl Browser {
     }
     pub(super) fn close_pick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.motion.stop();
-        self.tools.picker = None;
-        if self.tools.sheet.is_none() && self.workspace.active_here(w, Item::Tool(Windows)) {
+        if let Some(f) = self.tools.picker.take().and_then(|p| p.return_field) {
+            f.update(cx, |i, cx| i.focus(w, cx));
+        } else if self.tools.sheet.is_none() && self.workspace.active_here(w, Item::Tool(Windows)) {
             self.tools.focus(Windows, w, cx);
         } else {
             self.focus.focus(w, cx);
@@ -350,6 +379,15 @@ impl Browser {
             return;
         };
         let purpose = p.purpose;
+        if let Some(f) = &p.return_field {
+            let Some(name) = path.to_str() else {
+                self.tools.picker.as_mut().unwrap().error =
+                    "The destination must have a UTF-8 path".into();
+                cx.notify();
+                return;
+            };
+            f.update(cx, |i, cx| i.set_value(name.to_owned(), w, cx));
+        }
         self.close_pick(w, cx);
         match purpose {
             Pick::Input(Media) => self.media_inspect(path, w, cx),

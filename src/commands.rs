@@ -101,7 +101,7 @@ commands! {
  Materials,"Transparency and blur","layers","";
  Doctor,"Doctor","pulse","";
  Git,"Git changes and history","source-branch","ctrl-g";
- EditImage,"Edit image","pencil","ctrl-e";
+ EditFile,"Edit file","pencil","ctrl-e";
  Palette,"Command palette","command","ctrl-p";
 
  InterfaceFont,"Interface font","format-text","";
@@ -1208,7 +1208,7 @@ impl Browser {
             }
             return;
         }
-        if self.code.is_some() && matches!(a, Info | PinPreview | EditImage) {
+        if self.code.is_some() && matches!(a, Info | PinPreview | EditFile) {
             self.workspace.select(Item::Preview);
             cx.notify();
             return;
@@ -1436,11 +1436,7 @@ impl Browser {
                 }
                 self.show_properties(paths, w, cx);
             }
-            EditImage => {
-                if let Some(e) = self.preview_entry().cloned() {
-                    self.start_edit(e, w, cx)
-                }
-            }
+            EditFile => self.edit_preview(w, cx),
             Storage => {
                 self.storage_note.clear();
                 self.popup(Storage, String::new(), w, cx);
@@ -1832,6 +1828,7 @@ impl Browser {
                 "escape" => self.end_edit(w, cx),
                 "s" if m.control && m.shift => self.edit_as(w, cx),
                 "s" if m.control => self.save_edit(w, cx),
+                "o" if m.control && ed.saving_as => self.browse_image(w, cx),
                 "enter" if ed.saving_as => self.save_edit(w, cx),
                 "enter" => self.focus.focus(w, cx),
                 "z" if m.control
@@ -1917,8 +1914,8 @@ impl Browser {
                 w.prevent_default();
                 return;
             }
-            if m.control && key == "e" && self.available(EditImage) {
-                self.run(EditImage, w, cx);
+            if m.control && key == "e" && self.available(EditFile) {
+                self.run(EditFile, w, cx);
                 cx.stop_propagation();
                 w.prevent_default();
                 return;
@@ -2414,7 +2411,7 @@ impl Cmd {
             ),
             ShowTrash => ("Trash", "Browse deleted files and folders."),
             PinPreview => ("File", "Keep this preview while browsing other items."),
-            EditImage => ("Tools", "Crop, draw, label and filter a photo."),
+            EditFile => ("File", "Edit text or a picture in the preview."),
             SortBy => ("View", "Order by name, type, modification time or size."),
             Storage => ("Places", "Drives, USB devices, mounts and network shares."),
             Git => ("Tools", "Branch, staged changes, history and worktrees."),
@@ -2554,7 +2551,7 @@ impl Browser {
             Compress => n > 0 && !inside,
             File | Folder | Trash | Rename | Cut | Properties | ShellHere if inside => false,
             OpenTab | OpenPane | OpenWindow if archive => true,
-            EditImage => self.preview_entry().is_some_and(editor::supported),
+            EditFile => self.editable_file().is_some(),
             OpenTab | OpenPane | OpenWindow | ShellHere => self.action_folder().is_some(),
             Open | Other | CopyPath | Properties
                 if self

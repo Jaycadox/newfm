@@ -1037,7 +1037,7 @@ impl Browser {
                     }
                     if edit {
                         bar = bar.child(if editor::supported(e) {
-                            self.tool(EditImage, self.active, cx)
+                            self.tool(EditFile, self.active, cx)
                         } else {
                             button("code-edit")
                                 .child(icon("pencil", 16., palette().text))
@@ -1045,7 +1045,7 @@ impl Browser {
                                     gpui::component::tooltip::Tooltip::new("Edit text    Ctrl+E")
                                         .build(w, cx)
                                 })
-                                .on_activate(cx.listener(|s, _, w, cx| s.start_code(w, cx)))
+                                .on_activate(cx.listener(|s, _, w, cx| s.edit_preview(w, cx)))
                         });
                     }
                 }

@@ -29,7 +29,7 @@ The model preview shows geometry under studio lighting. It reads 3MF components 
 
 ## Text editor
 
-Select text in a preview and press **Ctrl+C** to copy it. Syntax detection uses the filename, extension and first line. **Settings → Syntax theme** previews the available palettes. The default is Gruvbox Dark.
+Press **Ctrl+E** on a selected file to start editing directly. Select text in a preview and press **Ctrl+C** to copy it. Syntax detection uses the filename, extension and first line. **Settings → Syntax theme** previews the available palettes. The default is Gruvbox Dark.
 
 | Keys | Action |
 | --- | --- |
@@ -38,6 +38,8 @@ Select text in a preview and press **Ctrl+C** to copy it. Syntax detection uses 
 | Ctrl+Shift+S | Save to a new file and switch to it |
 | Ctrl+Enter | Check the draft, where supported |
 | Ctrl+W | Leave the editor, with a prompt for unsaved changes |
+
+In **Save as**, type a path or press **Ctrl+O** to browse. **Use name** fills the field. Press Enter to save. Escape backs out without losing your draft.
 
 Previews stop at 128 KiB or 2,000 lines. The editor accepts regular UTF-8 and BOM-marked UTF-16 files up to 8 MiB. It preserves encoding and LF or CRLF endings. Open a symlink’s target directly. Mixed line endings, invalid text and binary files are rejected.
 
@@ -55,7 +57,7 @@ The **Check** button reads the draft without applying it. It recognises fstab, h
 
 **Ctrl+E** edits static PNG, JPEG and WebP images up to 48 megapixels. Drag to crop, draw or add a line. Type a caption and click to position it. Use **Ctrl+Z** and **Ctrl+Shift+Z** to undo or redo.
 
-**Ctrl+S** replaces the original. **Ctrl+Shift+S** creates a copy in the same folder using the new extension. NewFM applies edits at full resolution. Re-encoding can discard metadata and colour profiles. JPEG also discards transparency.
+**Ctrl+S** replaces the original. **Ctrl+Shift+S** creates a copy. Enter a name or path, or press **Ctrl+O** to browse to another folder. The new extension selects PNG, JPEG or WebP. NewFM applies edits at full resolution. Re-encoding can discard metadata and colour profiles. JPEG also discards transparency.
 
 ## SQLite
 

@@ -2527,7 +2527,13 @@ impl Render for Browser {
                 .input_window
                 .is_none_or(|id| id == w.window_handle().window_id())
         {
-            return self.with_prompts(chrome::decorate(self.edit_surface(w, cx), w, cx), cx);
+            let root = self
+                .edit_surface(w, cx)
+                .relative()
+                .when(self.choosing_save_path(w), |d| {
+                    d.children(self.action_sheet(w, cx))
+                });
+            return self.with_prompts(chrome::decorate(root, w, cx), cx);
         }
         self.layout_sync(w, cx);
         let tiled = self.tiled(w);
@@ -6210,6 +6216,17 @@ impl Browser {
         });
         cx.notify()
     }
+    pub fn browse_image(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ed) = self.editor.as_ref().filter(|ed| ed.saving_as) {
+            let base = ed
+                .entry
+                .path
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(home);
+            self.choose_save_path(ed.filename.clone(), &base, w, cx);
+        }
+    }
     fn edit_surface(&self, w: &Window, cx: &Context<Self>) -> Div {
         use editor::{Edit, Tool};
         let ed = self.editor.as_ref().unwrap();
@@ -6250,11 +6267,24 @@ impl Browser {
                 );
         } else {
             if ed.saving_as {
-                header = header.child(
-                    div()
-                        .w(dp(264.))
-                        .child(Input::new(&ed.filename).appearance(false)),
-                )
+                header = header
+                    .child(
+                        div()
+                            .w(dp(320.))
+                            .min_w_0()
+                            .child(Input::new(&ed.filename).appearance(false)),
+                    )
+                    .child(
+                        button("image-browse")
+                            .child(icon("folder-open", 16., palette().text))
+                            .tooltip(|w, cx| {
+                                gpui::component::tooltip::Tooltip::new(
+                                    "Choose destination    Ctrl+O",
+                                )
+                                .build(w, cx)
+                            })
+                            .on_activate(cx.listener(|s, _, w, cx| s.browse_image(w, cx))),
+                    )
             }
             header = header
                 .child(
