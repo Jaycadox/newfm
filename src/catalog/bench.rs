@@ -218,3 +218,120 @@ fn live_merge_cost() -> Result<()> {
     }
     Ok(())
 }
+
+// Larger than both limits in the old implementation. No fixture directories
+// or real files need to be crawled for this benchmark.
+#[test]
+#[ignore = "large release timing and memory sample"]
+fn millions() -> Result<()> {
+    let count = 6_100_000usize;
+    let mut c = Catalog {
+        root: "/fixture".into(),
+        ..Default::default()
+    };
+    c.reserve(count + 1, count * 43)?;
+    c.push(0, b"", 0, 0, true);
+    let stems = [
+        "Report",
+        "chart",
+        "DSC11190",
+        "item",
+        "archive",
+        "Companion",
+        "manual",
+        "d3d12",
+        "render",
+        "toolkit",
+        "Note",
+        "README",
+        "My_Document",
+        "OpenGL",
+        "shader",
+        "design",
+        "libstd",
+        "assembly",
+        "startup",
+        "source",
+        "buttons",
+        "invoice",
+        "Camera",
+        "favicon",
+    ];
+    let extensions = [
+        "zip", "txt", "md", "pdf", "rs", "css", "mp4", "png", "mov", "jpg", "ts", "o",
+    ];
+    let mut state = 47u32;
+    for i in 0..count {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let stem = stems[state as usize % stems.len()];
+        let ext = extensions[(state >> 11) as usize % extensions.len()];
+        let n = format!("{stem}-{state:08x}-{i:08}-{state:08x}.{ext}");
+        c.reserve(1, n.len())?;
+        c.push(0, n.as_bytes(), state as u64, 4096, false);
+    }
+    c.rows[0].extent = c.rows.len() as u32;
+    eprintln!(
+        "{} rows, {} name bytes, {} capacity",
+        c.rows.len() - 1,
+        c.names.len(),
+        c.memory()
+    );
+    assert!(c.names.len() > 192 << 20);
+    let q = |text: &str| Query {
+        text: text.into(),
+        recursive: true,
+        ..Default::default()
+    };
+    let now = Instant::now();
+    c.prepare();
+    eprintln!("Prepare {:?}", now.elapsed());
+    let now = Instant::now();
+    let all = c.display(&q(""), || true);
+    eprintln!("empty {:?} in {:?}", all.len(), now.elapsed());
+    assert_eq!(all.get(count - 1), Some(count as u32));
+    assert_eq!(all.get(count), None);
+    for text in [
+        "a", "re", "rend", "d3d12", "zzz", "img", "000", "manual", "startup",
+    ] {
+        let query = q(text);
+        let mut times = vec![];
+        let start = Instant::now();
+        let normal = c.query(&query, || true);
+        let before = start.elapsed();
+        for _ in 0..5 {
+            c.recents = Default::default();
+            let start = Instant::now();
+            let found = c.display(&query, || true);
+            times.push(start.elapsed());
+            assert_eq!(found.total, normal.total, "{text}");
+        }
+        times.sort();
+        eprintln!(
+            "{text} {} hits, median {:.2?}, general {:.2?}",
+            normal.total, times[2], before
+        );
+    }
+    c.recents = Default::default();
+    for text in [
+        "r", "re", "ren", "rend", "rende", "render", "rende", "rend", "render", "zz",
+    ] {
+        let now = Instant::now();
+        let found = c.display(&q(text), || true);
+        eprintln!("typed {text} {} hits in {:.2?}", found.total, now.elapsed());
+    }
+    let mut packed = tempfile::tempfile()?;
+    let now = Instant::now();
+    c.write(&mut packed)?;
+    use std::io::Seek;
+    eprintln!(
+        "save {:?} {} bytes",
+        now.elapsed(),
+        packed.rewind().and_then(|_| packed.metadata())?.len()
+    );
+    drop(c);
+    let now = Instant::now();
+    let restored = Catalog::read(packed, Path::new("/fixture"))?;
+    eprintln!("load {:?}", now.elapsed());
+    assert_eq!(restored.display(&q(""), || true).len(), count);
+    Ok(())
+}

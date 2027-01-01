@@ -371,11 +371,6 @@ impl Browser {
         r.pending = true;
         let ticket = Arc::downgrade(&r.query);
         cx.spawn(async move |this, cx| {
-            if !q.text.is_empty() && !preserve {
-                cx.background_executor()
-                    .timer(Duration::from_millis(3))
-                    .await;
-            }
             if ticket.strong_count() == 0 {
                 return;
             }
@@ -457,6 +452,19 @@ impl Browser {
                     return;
                 }
                 r.requested = None;
+                if k == Search && r.next.is_some() && index.rows.len() >= 100_000 {
+                    let prepare = Arc::downgrade(&index);
+                    let ticket = Arc::downgrade(&r.ticket);
+                    cx.background_executor()
+                        .spawn(async move {
+                            if ticket.strong_count() > 0
+                                && let Some(tree) = prepare.upgrade()
+                            {
+                                tree.prepare();
+                            }
+                        })
+                        .detach();
+                }
                 r.index = Some(index);
                 r.next = None;
                 r.q.parent = parent;

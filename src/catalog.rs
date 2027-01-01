@@ -113,6 +113,8 @@ impl Record {
 pub struct Catalog {
     pub root: PathBuf,
     mounts: Mounts,
+    recents: query::Recents,
+    postings: std::sync::OnceLock<query::Postings>,
     pub rows: Column<Record>,
     names: Column<u8>,
     large: Vec<(u64, u64)>,
@@ -122,7 +124,24 @@ fn mask(name: &[u8]) -> u32 {
     if !name.is_ascii() {
         return u32::MAX;
     }
-    name.iter().fold(0, |m, b| m | 1 << (b & 31))
+    // Letter bits are exact. Reserve five bits for digit pairs and
+    // one for punctuation. Non-ASCII always takes the Unicode path.
+    const BITS: [u32; 128] = {
+        let mut bits = [1 << 31; 128];
+        let mut i = 0;
+        while i < 26 {
+            bits[b'a' as usize + i] = 1 << i;
+            bits[b'A' as usize + i] = 1 << i;
+            i += 1;
+        }
+        let mut i = 0;
+        while i < 10 {
+            bits[b'0' as usize + i] = 1 << (26 + i / 2);
+            i += 1;
+        }
+        bits
+    };
+    name.iter().fold(0, |m, b| m | BITS[(*b & 127) as usize])
 }
 impl Catalog {
     fn reserve(&mut self, rows: usize, names: usize) -> Result<()> {

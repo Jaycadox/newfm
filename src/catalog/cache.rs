@@ -352,6 +352,8 @@ impl Catalog {
             large,
             root: root.to_owned(),
             mounts: Mounts::detect(root),
+            recents: Default::default(),
+            postings: Default::default(),
             skipped,
         })
     }

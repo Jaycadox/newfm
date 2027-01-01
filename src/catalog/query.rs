@@ -61,8 +61,12 @@ pub struct Query {
     pub sort: Sort,
 }
 mod filters;
+mod postings;
 mod sorting;
+mod typing;
 pub(crate) use filters::words;
+pub(super) use postings::Postings;
+pub(super) use typing::Recents;
 
 struct Plan<'a> {
     q: &'a Query,
@@ -276,7 +280,7 @@ impl Catalog {
                 ..Default::default()
             };
         }
-        self.query(q, live)
+        self.typed(q, &live).unwrap_or_else(|| self.query(q, live))
     }
     pub fn query(&self, q: &Query, live: impl Fn() -> bool + Sync) -> Results {
         let Some(parent) = self.rows.get(q.parent) else {
@@ -366,7 +370,7 @@ pub(crate) fn pool() -> Option<&'static rayon::ThreadPool> {
             .ok()?
             .get()
             .saturating_sub(1)
-            .min(4);
+            .min(8);
         if threads < 2 {
             return None;
         }
