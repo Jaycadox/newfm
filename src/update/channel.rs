@@ -103,6 +103,7 @@ fn check_status(status: StatusCode, headers: &HeaderMap, now: u64) -> Result<()>
 pub(super) fn latest(
     format: Format,
     current: &str,
+    prior_builds: &str,
     mut get: impl FnMut(&str) -> Result<Vec<u8>>,
 ) -> Result<Option<Release>> {
     let (item, newer) = match get(INDEX).and_then(|data| parse(&data, format, current)) {
@@ -112,7 +113,11 @@ pub(super) fn latest(
             (Release::parse(&data, format)?, false)
         }
     };
-    if item.revision.eq_ignore_ascii_case(current) {
+    if item.revision.eq_ignore_ascii_case(current)
+        || prior_builds
+            .split_ascii_whitespace()
+            .any(|id| item.revision.eq_ignore_ascii_case(id))
+    {
         return Ok(None);
     }
     // Absence from bounded history does not establish ordering. A developer
@@ -176,7 +181,7 @@ mod tests {
         for (format, size) in [(Format::AppImage, 1123), (Format::Native, 632)] {
             for current in ["a", "d", "e"] {
                 let mut requests = 0;
-                let offer = latest(format, &current.repeat(40), |url| {
+                let offer = latest(format, &current.repeat(40), "", |url| {
                     requests += 1;
                     assert_eq!(url, INDEX);
                     Ok(data.clone())
@@ -191,6 +196,17 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn checkout_ahead_of_release_needs_no_api_comparison() -> Result<()> {
+        let history = format!("{} {} {}", "b".repeat(40), "a".repeat(40), "c".repeat(40));
+        let result = latest(Format::Native, &"f".repeat(40), &history, |url| {
+            assert_eq!(url, INDEX);
+            Ok(to_vec(&index())?)
+        })?;
+        assert!(result.is_none());
         Ok(())
     }
 
@@ -226,7 +242,7 @@ mod tests {
         let current = "d".repeat(40);
         for data in bad {
             let mut urls = vec![];
-            let result = latest(Format::Native, &current, |url| {
+            let result = latest(Format::Native, &current, "", |url| {
                 urls.push(url.to_owned());
                 match urls.len() {
                     1 if data.is_empty() => bail!("404"),
@@ -255,7 +271,7 @@ mod tests {
     #[test]
     fn unknown_builds_require_a_confirmed_upgrade() {
         for status in ["ahead", "behind", "identical", "diverged", "429"] {
-            let result = latest(Format::AppImage, &"f".repeat(40), |url| {
+            let result = latest(Format::AppImage, &"f".repeat(40), "", |url| {
                 if url == INDEX {
                     return Ok(to_vec(&index())?);
                 }
@@ -291,7 +307,7 @@ mod tests {
             release["body"].as_str().unwrap()
         ));
         let expected = Release::parse(&to_vec(release)?, Format::Native)?;
-        let item = latest(Format::Native, REVISION, |url| {
+        let item = latest(Format::Native, REVISION, "", |url| {
             assert_eq!(url, INDEX);
             Ok(to_vec(&manifest)?)
         })?

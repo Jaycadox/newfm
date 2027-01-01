@@ -3,6 +3,7 @@ use std::{env, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=NEWFM_BUILD_REVISION");
+    println!("cargo:rerun-if-env-changed=NEWFM_BUILD_HISTORY");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     let revision = env::var("NEWFM_BUILD_REVISION")
         .ok()
@@ -29,6 +30,10 @@ fn main() {
         .filter(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit()))
         .unwrap_or_default();
     println!("cargo:rustc-env=NEWFM_REVISION={revision}");
+    println!(
+        "cargo:rustc-env=NEWFM_PRIOR_BUILDS={}",
+        prior_builds(&revision)
+    );
     println!("cargo:rerun-if-env-changed=NEWFM_PACK_RELOCS");
     // Only the host loader is known here. Cross builds and older loaders
     // keep ordinary RELA records. The native Rust x86-64 linker supports RELR.
@@ -41,6 +46,32 @@ fn main() {
     if glibc_version().is_some_and(|v| v >= (2, 36)) {
         println!("cargo:rustc-link-arg-bin=newfm=-Wl,-z,pack-relative-relocs");
     }
+}
+
+// A local build can be ahead of the published binary while CI runs.
+// Recognize recent predecessors without querying the comparison API.
+fn prior_builds(revision: &str) -> String {
+    if revision.is_empty() || env::var_os("GITHUB_SHA").is_some() {
+        return String::new();
+    }
+    let history = env::var("NEWFM_BUILD_HISTORY")
+        .ok()
+        .or_else(|| {
+            if std::path::Path::new(".git").exists() {
+                git(&["rev-list", "--max-count=33", revision])
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+    let mut ids = history.split_ascii_whitespace();
+    if ids.next() != Some(revision) {
+        return String::new();
+    }
+    ids.take(32)
+        .filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn glibc_version() -> Option<(u32, u32)> {

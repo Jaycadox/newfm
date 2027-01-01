@@ -250,7 +250,9 @@ pub fn check(format: Format) -> Result<Option<Release>> {
         let update = Release::parse(&fs::read(dir.join("preview.json"))?, format)?;
         return Ok((update.revision != REVISION).then_some(update));
     }
-    let Some(mut item) = channel::latest(format, REVISION, channel::fetch)? else {
+    let Some(mut item) =
+        channel::latest(format, REVISION, env!("NEWFM_PRIOR_BUILDS"), channel::fetch)?
+    else {
         return Ok(None);
     };
     // The same commit can produce different bytes on a developer machine.
