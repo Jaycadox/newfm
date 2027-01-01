@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run from the checkout root on Ubuntu 24.04 after packaging/rust.
+# Run from the checkout root on Ubuntu 24.04 after packaging/rust and packaging/launcher.
 set -euo pipefail
 media=$(realpath "${1:?pass the prefix built by packaging/media}")
 work=$(mktemp -d)
@@ -40,13 +40,13 @@ patchelf --remove-rpath "$lib/libpulse.so.0"
 packaging/modules finish "$app"
 
 # Static Type 2 runtime, followed by a single Zstandard-compressed SquashFS.
-packaging/runtime "$work/runtime"
+test -x target/dist/newfm-type2
 # Use the same codec and block size as the built-in update reader.
 test -s target/dist/update-codec.so
 SOURCE_DATE_EPOCH=0 NEWFM_PACK_PROGRAM="$lib/newfm/app.so" LD_PRELOAD="$PWD/target/dist/update-codec.so" \
     mksquashfs "$app" "$work/rootfs" -noappend -all-root -comp zstd -Xcompression-level 18 -b 1M -no-progress
 name=NewFM-x86_64.AppImage
-cat "$work/runtime" "$work/rootfs" > "dist/$name"
+cat target/dist/newfm-type2 "$work/rootfs" > "dist/$name"
 chmod +x "dist/$name"
 (cd dist && sha256sum "$name" > "$name.sha256" && du -h "$name")
 packaging/check "$PWD/dist/$name" "$work"

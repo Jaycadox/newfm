@@ -8,7 +8,7 @@ case $mode in build|test|smoke|dist|update-test|update-smoke) ;; *) echo "usage:
 job=$(ssh "$host" 'mkdir -p ~/.cache/newfm-build && mktemp -d ~/.cache/newfm-build/job.XXXXXXXX')
 [[ $job =~ ^/[a-zA-Z0-9_./-]+/.cache/newfm-build/job\.[[:alnum:]]+$ ]] || exit 1
 trap 'ssh "$host" "rm -rf -- $job"' EXIT
-rsync -azR Cargo.toml Cargo.lock rust-toolchain.toml build.rs src runtime assets examples scripts vendor packaging/modules "$host:$job/"
+rsync -azR Cargo.toml Cargo.lock rust-toolchain.toml build.rs src runtime assets examples scripts vendor packaging/{modules,launcher,launcher.ld,runtime} "$host:$job/"
 rev=$(git rev-parse --verify HEAD 2>/dev/null || true)
 [[ $rev =~ ^[0-9a-f]{40}$ ]] || rev=""
 history=$(git rev-list --max-count=33 "$rev" 2>/dev/null | paste -sd' ' - || true)
@@ -66,6 +66,8 @@ if [[ $1 == dist || $1 == update-* ]]; then
     cp "$CARGO_TARGET_DIR/dist/examples/update_delta" update_delta
   fi
   package . live-update
+  packaging/launcher
+  cp "$CARGO_TARGET_DIR/dist/newfm-type2" .
   if [[ $1 == update-* ]]; then
     cmp <(tail -c32 fixture/newfm) <(tail -c32 newfm)
     if [[ $1 == update-smoke ]]; then
@@ -90,7 +92,11 @@ if [[ $1 == smoke ]]; then
 fi
 REMOTE
 profile=release
-if [[ $mode == dist || $mode == update-* ]]; then profile=dist; fi
+if [[ $mode == dist || $mode == update-* ]]; then
+  profile=dist
+  mkdir -p target/dist
+  rsync -az "$host:$job/newfm-type2" target/dist/
+fi
 if [[ $mode == update-* ]]; then
   mkdir -p target/dist/{fixture,examples}
   rsync -az "$host:$job/fixture/newfm" "$host:$job/fixture/newfm-launch" target/dist/fixture/

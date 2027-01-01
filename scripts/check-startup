@@ -25,6 +25,11 @@ parser.add_argument(
     action="store_true",
     help="also test inline creation after the last activation",
 )
+parser.add_argument(
+    "--direct",
+    action="store_true",
+    help="require warm AppImage launches to reuse the existing mount",
+)
 parser.add_argument("--runs", type=int, default=12)
 parser.add_argument(
     "--idle",
@@ -200,6 +205,12 @@ def run(env, warm, session, verify=False):
             or not any("warm activation" in v for v in log)
         ):
             raise RuntimeError("activation failed")
+        if (
+            warm
+            and args.direct
+            and "NewFM AppImage direct activation" not in lines(launcher, 0.3)
+        ):
+            raise RuntimeError("AppImage remounted during warm activation")
         gpu = next((v for v in log if v.startswith("GPU:")), "unknown")
         expected = len(os.listdir(env["HOME"]))
         ready = any(v.endswith(f"ready=true rows={expected}") for v in log)

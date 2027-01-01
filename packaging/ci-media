@@ -25,7 +25,6 @@ case "$1" in
         sudo apt-get install -y --no-install-recommends "${deps[@]}"
         mkdir -p "$RUNNER_TEMP/media-sources" playback
         dest=$PWD/playback
-        packaging/runtime "$dest/runtime"
         cp packaging/media "$RUNNER_TEMP/media-sources/"
         cd "$RUNNER_TEMP/media-sources"
         apt-get --only-source source ffmpeg mpv libplacebo

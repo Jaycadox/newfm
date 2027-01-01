@@ -1526,6 +1526,8 @@ fn main() {
     {
         return;
     }
+    #[cfg(feature = "live-update")]
+    runtime::warm_image();
     let launch = (!standby).then(|| startup::Launch::start(request, false));
     gpui::application()
         .with_assets(icons::Icons)

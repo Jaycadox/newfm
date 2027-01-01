@@ -29,6 +29,52 @@ pub(crate) fn share_pages() {
         (host.publish)(-1, -1);
     }
 }
+/// The first page fault in a compressed AppImage block can stall a frame
+/// on FUSE. Let the kernel fetch code in parallel with GPU initialization.
+/// These are reclaimable cache pages. No private copy or retained mapping.
+pub(crate) fn warm_image() {
+    let Some(image) = activation::image_file() else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("image-warm".into())
+        .spawn(move || {
+            use rustix::fs::{Advice, fadvise};
+            use std::num::NonZeroU64;
+            if !crate::prefetch::local_volume(&image) {
+                return;
+            }
+            let Ok(bin) = std::env::current_exe() else {
+                return;
+            };
+            let Some(usr) = bin.parent().and_then(Path::parent) else {
+                return;
+            };
+            // Extract-and-run writes these files into the page cache already.
+            if !rustix::fs::statfs(&bin).is_ok_and(|fs| fs.f_type == libc::FUSE_SUPER_MAGIC) {
+                return;
+            }
+            let dir = usr.join("lib/newfm");
+            // Linux caps each WILLNEED request. Match the SquashFS block
+            // size so faults do not have to repeatedly decompress a block.
+            const BLOCK: u64 = 1 << 20;
+            for name in ["app.so", "display.so", "std.so"] {
+                let Ok(file) = File::open(dir.join(name)) else {
+                    continue;
+                };
+                let Ok(meta) = file.metadata() else { continue };
+                if !meta.is_file() || meta.len() > 160 << 20 {
+                    continue;
+                }
+                for offset in (0..meta.len()).step_by(BLOCK as usize) {
+                    if fadvise(&file, offset, NonZeroU64::new(BLOCK), Advice::WillNeed).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+}
+
 pub(crate) fn compatibility() -> Option<[u8; 32]> {
     HOST.get().map(|h| h.compatibility)
 }

@@ -1,6 +1,7 @@
 use std::{env, process::Command};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(newfm_type2)");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=NEWFM_BUILD_REVISION");
     println!("cargo:rerun-if-env-changed=NEWFM_BUILD_HISTORY");

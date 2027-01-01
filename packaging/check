@@ -6,12 +6,26 @@ test -s notices
 # Test the same installation on a runner without a fuse mount. Isolate the
 # profile, verify the outer AppImage and leave the host desktop untouched.
 (
-    # The packaging work directory already has a regular file named runtime.
     profile=$(mktemp -d "$PWD/install-profile.XXXXXXXX")
     trap 'rm -rf -- "$profile"' EXIT
     export HOME="$profile/test home" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/test data"
     export XDG_RUNTIME_DIR="$profile/runtime" XDG_CACHE_HOME="$profile/cache" NEWFM_INDEX_ROOT=@home NEWFM_NO_STANDBY=1
     mkdir -m700 -p "$HOME" "$XDG_RUNTIME_DIR"
+    # The static entry point must preserve Type 2 metadata and profile flags,
+    # including paths with spaces. Never write next to the release asset.
+    image="$HOME/Test Copy.AppImage"
+    ln "$1" "$image" || cp "$1" "$image"
+    "$image" --appimage-help > "$profile/help" 2>&1
+    grep -q -- --appimage-offset "$profile/help"
+    test -z "$("$image" --appimage-updateinformation)"
+    test -z "$("$image" --appimage-signature)"
+    "$image" --appimage-portable-home
+    "$image" --appimage-portable-config
+    test -d "$image.home"
+    test -d "$image.config"
+    APPIMAGE_EXTRACT_AND_RUN=1 "$image" --version 2>"$profile/portable"
+    grep -Fq "$image.home" "$profile/portable"
+    grep -Fq "$image.config" "$profile/portable"
     "$1" --appimage-extract-and-run --install-only
     cmp "$1" "$HOME/.local/bin/newfm"
     desktop-file-validate "$XDG_DATA_HOME/applications/newfm.desktop"

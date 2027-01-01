@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Build only the outer entry point as a static PIE. The host, UI, and all
+# dependencies keep their usual profiles and can reuse Cargo's cache.
+set -euo pipefail
+dir=${CARGO_TARGET_DIR:-target}/dist
+mkdir -p "$dir"
+dir=$(realpath "$dir")
+work=$(mktemp -d "$dir/launcher.XXXXXXXX")
+# Move Cargo's native hard link aside only for this build.
+if [[ -f "$dir/newfm-launch" ]]; then mv "$dir/newfm-launch" "$work/native"; fi
+cleanup() {
+    rm -f -- "$dir/newfm-launch"
+    if [[ -f "$work/native" ]]; then mv -f "$work/native" "$dir/newfm-launch"; fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+# Keep the download across desktop builds. Always verify the cached bytes.
+cache="$(dirname "$dir")/type2"
+if [[ -z ${NEWFM_RUNTIME:-} ]]; then
+    if ! [[ -f $cache ]] || ! NEWFM_RUNTIME="$cache" packaging/runtime "$work/runtime" 2>/dev/null; then
+        packaging/runtime "$work/runtime"
+        cp "$work/runtime" "$cache"
+    fi
+else
+    packaging/runtime "$work/runtime"
+fi
+NEWFM_TYPE2_RUNTIME="$work/runtime" env -u CI -u CARGO_INCREMENTAL cargo rustc \
+    --locked --profile dist --features live-update --bin newfm-launch -- \
+    --cfg newfm_type2 -Ctarget-feature=+crt-static -Clink-arg=-Wl,-T,packaging/launcher.ld
+# Never modify Cargo's hard-linked outputs in place.
+cp "$dir/newfm-launch" "$work/entry"
+printf 'AI\002' | dd of="$work/entry" bs=1 seek=8 conv=notrunc status=none
+test "$("$work/entry" --appimage-offset)" = "$(stat -c %s "$work/entry")"
+test "$(stat -c %s "$work/entry")" -lt 4194304
+"$work/entry" --appimage-version
+mv "$work/entry" "$dir/newfm-type2"

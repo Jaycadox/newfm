@@ -97,10 +97,14 @@ const WARM_ICONS: &[(f32, &[&str])] = &[
     (19., &["trash-2", "hard-drive", "folder-network"]),
 ];
 
-pub struct Slot(Option<Entity<Browser>>, gpui::Font);
+pub struct Slot {
+    browser: Option<Entity<Browser>>,
+    font: gpui::Font,
+    setup: bool,
+}
 impl Render for Slot {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if let Some(browser) = &self.0 {
+        if let Some(browser) = &self.browser {
             return browser.clone().into_any_element();
         }
         // Fill the real window's glyph atlas. This scene is replaced in the
@@ -110,7 +114,7 @@ impl Render for Slot {
         div()
             .bg(rgb(0x171717))
             .rounded(px(4.))
-            .font(self.1.clone())
+            .font(self.font.clone())
             .flex()
             .flex_col()
             .child(
@@ -191,6 +195,16 @@ impl Render for Slot {
                     .map(|cmd| ui::icon(cmd.icon(), 16., 0xffffff)),
                 ),
             )
+            // Inter has a separate semibold face. Resolve and rasterize it
+            // here when the setup card will be visible on the first frame.
+            .when(self.setup, |d| {
+                d.child(
+                    div()
+                        .text_size(ui::appearance::text_dp(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Quick setup"),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -228,6 +242,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     // Match the saved UI scale when warming the atlas. Re-read settings
     // on activation, since the user can still change them while we wait.
     let mut table = Default::default();
+    let mut setup = true;
     let font = if let Ok(bytes) = fs::read(config())
         && let Ok(mut settings) = serde_json::from_slice::<Settings>(&bytes)
     {
@@ -236,14 +251,19 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
         w.set_background_appearance(settings.effects.window());
         ui::appearance::apply(&settings, cx);
         table = settings.library;
+        setup = !settings.setup_dismissed;
         settings.fonts.ui_font()
     } else {
         typefaces::Fonts::default().ui_font()
     };
-    let slot = cx.new(|_| Slot(None, font));
+    let slot = cx.new(|_| Slot {
+        browser: None,
+        font,
+        setup,
+    });
     let view = slot.downgrade();
     w.on_window_should_close(cx, move |_, cx| {
-        let browser = view.upgrade().and_then(|v| v.read(cx).0.clone());
+        let browser = view.upgrade().and_then(|v| v.read(cx).browser.clone());
         browser.is_none_or(|v| v.update(cx, |s, cx| s.can_close(cx)))
     });
     let root = slot.clone();
@@ -278,7 +298,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
                 }
                 rearm(browser.read(cx).settings.fast_reopen);
                 root.update(cx, |s, cx| {
-                    s.0 = Some(browser);
+                    s.browser = Some(browser);
                     cx.notify()
                 });
                 w.refresh();
