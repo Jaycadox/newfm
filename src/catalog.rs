@@ -541,18 +541,25 @@ pub use query::{Query, Results, Sort};
 pub use tree::Area;
 
 mod cache;
-use cache::enabled;
-pub use cache::forget;
+pub use cache::{Generation, forget, size as saved_size};
 
 // The supervisor owns the indexer, independently of parked GPU renderers.
 // It remains cancellable when preferences change or the service exits.
 #[derive(Default)]
 pub struct Maintenance {
+    generation: Option<Generation>,
     last: Option<Instant>,
     worker: Option<std::thread::JoinHandle<()>>,
     watcher: Option<std::sync::Arc<live::Subscription>>,
 }
 impl Maintenance {
+    pub fn changed(&mut self) {
+        // Closing the watcher wakes a blocked inotify poll immediately.
+        // Reattach to the generation just published by an explicit rescan.
+        self.watcher = None;
+        self.worker = None;
+        self.last = None;
+    }
     pub fn tick(&mut self) {
         if self
             .last
@@ -562,10 +569,12 @@ impl Maintenance {
         }
         self.last = Some(Instant::now());
         manual::restore();
-        if !enabled() || !cache::available() {
+        let generation = Generation::begin(false).ok().flatten();
+        if generation != self.generation {
             self.watcher = None;
-            return;
+            self.generation = generation;
         }
+        let Some(generation) = generation else { return };
         if self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
             return;
         }
@@ -593,19 +602,26 @@ impl Maintenance {
                         return true;
                     }
                     last.set(Instant::now());
-                    enabled()
+                    generation.current()
                 };
-                let Ok(snapshot) =
-                    Catalog::acquire(&root, &AtomicUsize::default(), true, false, active)
-                else {
+                let Ok(snapshot) = Catalog::acquire(
+                    &root,
+                    &AtomicUsize::default(),
+                    Some(generation),
+                    false,
+                    active,
+                ) else {
                     return;
                 };
                 if let Some(_guard) = snapshot.writer
-                    && snapshot.index.save(snapshot.since).is_err()
+                    && !snapshot
+                        .index
+                        .save(snapshot.since, generation)
+                        .unwrap_or(false)
                 {
                     return;
                 }
-                let _ = live::maintenance(snapshot.index, snapshot.since, life, cancel);
+                let _ = live::maintenance(snapshot.index, snapshot.since, generation, life, cancel);
             })
             .ok();
     }

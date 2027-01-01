@@ -1,5 +1,7 @@
 use super::*;
 mod actions;
+mod retention;
+pub(super) use retention::Storage;
 mod content;
 mod duplicates;
 mod filters;
@@ -17,6 +19,7 @@ struct Snapshot {
     pub(super) status: String,
     watch_since: Option<std::time::SystemTime>,
     writer: Option<std::fs::File>,
+    generation: Option<catalog::Generation>,
 }
 
 #[derive(Default)]
@@ -186,7 +189,12 @@ impl Browser {
             if !local && !allow_slow {
                 return Ok::<_, anyhow::Error>(None);
             }
-            let loaded = Catalog::acquire(&root, &progress, save && local, refresh, || {
+            let generation = if save && local && live.strong_count() > 0 {
+                catalog::Generation::begin(true).ok().flatten()
+            } else {
+                None
+            };
+            let loaded = Catalog::acquire(&root, &progress, generation, refresh, || {
                 live.strong_count() > 0
             })?;
             let status = if loaded.cached {
@@ -199,6 +207,7 @@ impl Browser {
                 status,
                 watch_since: local.then_some(loaded.since),
                 writer: loaded.writer,
+                generation,
             }))
         });
         let poll = ticket.clone();
@@ -234,7 +243,8 @@ impl Browser {
             let mut watch = None;
             if let Ok(Some(snapshot)) = &result
                 && let Some(since) = snapshot.watch_since
-                && let Ok((handle, rx)) = catalog::live::follow(snapshot.index.clone(), since)
+                && let Ok((handle, rx)) =
+                    catalog::live::follow(snapshot.index.clone(), since, snapshot.generation)
             {
                 watch = Some(handle);
                 feed = Some(rx);
@@ -271,6 +281,7 @@ impl Browser {
                 index,
                 watch_since: Some(since),
                 writer: Some(lease),
+                generation: Some(generation),
                 ..
             }) = result.ok().flatten()
             {
@@ -278,7 +289,11 @@ impl Browser {
                 let target = this.clone();
                 let job = cx.background_executor().spawn(async move {
                     let _guard = lease;
-                    index.save(since)
+                    index.save(since, generation).map(|published| {
+                        if published {
+                            crate::service::index_changed();
+                        }
+                    })
                 });
                 cx.spawn(async move |cx| {
                     if let Err(e) = job.await {
@@ -740,22 +755,6 @@ impl Browser {
             _ => return false,
         }
         true
-    }
-    pub fn toggle_index(&mut self, cx: &mut Context<Self>) {
-        self.settings.system_index = !self.settings.system_index;
-        self.persist(cx);
-        if !self.settings.system_index {
-            cx.background_executor()
-                .spawn(async { catalog::forget() })
-                .detach();
-        } else if let Some(key) = [Search, Usage].into_iter().find(|k| {
-            self.tools
-                .pages
-                .get(k)
-                .is_some_and(|p| p.report.root == catalog::system_root())
-        }) {
-            self.scan_index(key, catalog::system_root(), false, false, cx)
-        }
     }
     pub(super) fn index_panel(&self, k: Kind, width: f32, w: &Window, cx: &Context<Self>) -> Div {
         let page = &self.tools.pages[&k];

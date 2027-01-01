@@ -413,6 +413,10 @@ fn capture_display() -> Result<bool> {
     }
     Ok(false)
 }
+pub(crate) fn index_changed() {
+    signal(b"catalog");
+}
+
 fn signal(message: &[u8]) {
     if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
         let _ = s.set_nonblocking(true);
@@ -566,6 +570,7 @@ fn supervise() -> Result<()> {
         match control.recv(&mut buf) {
             Ok(n) => match &buf[..n] {
                 b"stop" => break,
+                b"catalog" => catalog.changed(),
                 b"refresh" => {
                     pipe = None;
                     retry = 0;

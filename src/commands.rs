@@ -846,6 +846,9 @@ impl Browser {
         if a == Doctor {
             self.refresh_doctor(cx);
         }
+        if a == Settings {
+            self.watch_index_size(cx);
+        }
         if a == Settings && standby::available() {
             self.service_action(service::Action::Inspect, cx);
         }
@@ -1212,6 +1215,11 @@ impl Browser {
         let mut menu = self.context_menu.take();
         let volume = menu.as_mut().and_then(|m| m.volume.take());
         let explicit = menu.and_then(|m| m.folder);
+        // Dispatch also runs for direct keyboard shortcuts. Keep the tool
+        // as the origin even when there was no previous dialog to dismiss.
+        if self.dialog.is_none() && self.tools.return_to.is_none() {
+            self.tools.return_to = self.tools.focused(w, cx);
+        }
         self.dismiss(w, cx);
         self.workspace.input_window = Some(w.window_handle().window_id());
         self.message.clear();

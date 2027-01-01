@@ -3394,7 +3394,7 @@ impl Browser {
                 continue;
             }
             let forced = i == 12 && self.prewarm.enabled;
-            let locked = forced || (i == 12 && self.prewarm.busy);
+            let locked = forced || (i == 12 && self.prewarm.busy) || (i == 13 && self.index_busy());
             let on = forced || on;
             let toggle = move |b: &mut Browser, cx: &mut Context<Browser>| {
                 let s = &mut b.settings;
@@ -3498,7 +3498,7 @@ impl Browser {
                             gpui::component::tooltip::Tooltip::new(hint).build(w,cx)
                         })
                     })
-                    .when(i == 13, |d|d.tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Share a private index of names and sizes on local SSDs. The background service keeps it up to date. Turn off to delete the saved index.").build(w,cx)))
+                    .when(i == 13, |d|d.child(self.index_controls(cx)).tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Share a private index of names and sizes on local SSDs. The background service keeps it up to date. Turn off to delete the saved index.").build(w,cx)))
                     .when((14..=16).contains(&i), |d| d.tooltip(move |w,cx| {
                         let hint = match i {
                             14 => "Show Linux kernel threads as one expandable row in Task Manager. Search for a thread or PID to see it directly.",

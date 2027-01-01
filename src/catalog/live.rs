@@ -34,6 +34,7 @@ pub(super) fn channel() -> Result<(Arc<Subscription>, UnixStream)> {
 pub fn follow(
     index: Arc<Catalog>,
     since: SystemTime,
+    generation: Option<Generation>,
 ) -> Result<(Arc<Subscription>, async_channel::Receiver<Result<Update>>)> {
     let (tx, rx) = async_channel::bounded(1);
     let (subscription, cancel) = channel()?;
@@ -45,7 +46,7 @@ pub fn follow(
             unsafe {
                 libc::nice(8);
             }
-            let result = watch(index, since, life, cancel, &tx);
+            let result = watch(index, since, generation, life, cancel, &tx);
             if let Err(error) = result {
                 let _ = tx.send_blocking(Err(error));
             }
@@ -308,6 +309,7 @@ impl Listener {
 fn watch(
     mut index: Arc<Catalog>,
     since: SystemTime,
+    generation: Option<Generation>,
     life: Weak<Subscription>,
     cancel: UnixStream,
     tx: &Feed,
@@ -316,9 +318,8 @@ fn watch(
     ensure!(crate::prefetch::local_volume(&index.root), "Drive changed");
     let mut listener = Listener::new(&index)?;
     let mut edits = listener.register(&index, Some(since), &live)?;
-    let saved = index.root == system_root() && cache::available() && enabled();
-    if saved {
-        let _ = journal::replay(&mut edits);
+    if let Some(saved) = generation {
+        let _ = journal::replay(&mut edits, saved);
     }
     let mut topology = edits.any();
     let mut last_rescan: Option<Instant> = None;
@@ -382,8 +383,8 @@ fn watch(
             (follow_up, true)
         } else {
             let (edits, topology) = listener.batch(&cancel, false)?;
-            if saved {
-                let _ = journal::append(&edits);
+            if let Some(saved) = generation {
+                let _ = journal::append(&edits, saved);
             }
             (edits, topology)
         };
@@ -396,28 +397,30 @@ fn watch(
 pub(super) fn maintenance(
     mut index: Arc<Catalog>,
     mut since: SystemTime,
+    generation: Generation,
     life: Weak<Subscription>,
     cancel: UnixStream,
 ) -> Result<()> {
     let live = || life.strong_count() > 0;
+    ensure!(generation.current(), "Indexing stopped");
     let server = sharing::Server::start(index.clone(), since).ok();
     let mut listener = Listener::new(&index)?;
     let mut edits = listener.register(&index, Some(since), &live)?;
     let mut pending = edits.any() || journal::length() > 0;
-    let mut force = journal::append(&edits)?;
+    let mut force = journal::append(&edits, generation)?;
     let mut check = Instant::now();
     let mut topology = false;
     let mut register = Instant::now();
     loop {
-        ensure!(live() && enabled(), "Indexing stopped");
+        ensure!(live() && generation.current(), "Indexing stopped");
         if pending && (force || check.elapsed() > Duration::from_secs(900)) {
             let started = SystemTime::now();
             let seen = journal::length();
-            let _ = journal::replay(&mut edits);
+            let _ = journal::replay(&mut edits, generation);
             if edits.any() {
                 ensure!(crate::prefetch::local_volume(&index.root), "Drive changed");
                 index = Arc::new(index.patch(&edits, &live)?);
-                journal::checkpoint(&index, started, seen)?;
+                journal::checkpoint(&index, started, seen, generation)?;
                 since = started;
                 if let Some(server) = &server {
                     let _ = server.update(index.clone(), since);
@@ -433,7 +436,7 @@ pub(super) fn maintenance(
             // Changes below a newly created directory are covered by its
             // replacement marker until the next checkpoint adds its watches.
             let update = listener.register(&index, Some(since), &live)?;
-            force |= journal::append(&update)?;
+            force |= journal::append(&update, generation)?;
             pending |= update.any();
             edits.merge(update);
             topology = false;
@@ -442,7 +445,7 @@ pub(super) fn maintenance(
         let (batch, structure) = listener.batch(&cancel, true)?;
         topology |= structure;
         pending |= batch.any();
-        force |= journal::append(&batch)?;
+        force |= journal::append(&batch, generation)?;
         edits.merge(batch);
     }
 }

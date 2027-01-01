@@ -52,10 +52,13 @@ fn file() -> Result<fs::File> {
     f.lock()?;
     Ok(f)
 }
-pub(super) fn append(edits: &Changes) -> Result<bool> {
-    if !edits.any() || !cache::enabled() {
+pub(super) fn append(edits: &Changes, generation: Generation) -> Result<bool> {
+    if !edits.any() {
         return Ok(false);
     }
+    let Some(_guard) = generation.guard()? else {
+        return Ok(false);
+    };
     let mut log = file()?;
     let len = log.seek(std::io::SeekFrom::End(0))?;
     if len >= MAX_LOG {
@@ -66,18 +69,28 @@ pub(super) fn append(edits: &Changes) -> Result<bool> {
     w.flush()?;
     Ok(log.metadata()?.len() >= MAX_LOG / 2)
 }
-pub(super) fn replay(edits: &mut Changes) -> Result<()> {
+pub(super) fn replay(edits: &mut Changes, generation: Generation) -> Result<()> {
+    let Some(guard) = generation.guard()? else {
+        return Ok(());
+    };
     let log = file()?;
+    drop(guard);
     decode(BufReader::new(log.take(MAX_LOG + 1024 * 1024)), edits)
 }
 
 // Do not drop concurrent changes while the low-priority checkpoint is
 // encoding. Keep all hints if the file grew in the meantime.
-pub(super) fn checkpoint(index: &Catalog, since: SystemTime, seen: u64) -> Result<()> {
+pub(super) fn checkpoint(
+    index: &Catalog,
+    since: SystemTime,
+    seen: u64,
+    generation: Generation,
+) -> Result<()> {
     let writer = cache::private("building", OFlags::CREATE | OFlags::RDWR)?;
     writer.try_lock()?;
-    index.save(since)?;
-    if cache::enabled() {
+    if index.save(since, generation)?
+        && let Some(_guard) = generation.guard()?
+    {
         let log = file()?;
         if log.metadata()?.len() == seen {
             log.set_len(0)?;

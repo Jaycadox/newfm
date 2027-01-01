@@ -60,6 +60,7 @@ impl Kind {
 #[derive(Default)]
 pub struct Tools {
     downloads: downloads::Downloads,
+    retention: search::Storage,
     sheet: Option<sheet::Sheet>,
     minimized: Option<Kind>,
     picker: Option<picker::Picker>,

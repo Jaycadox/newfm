@@ -1,4 +1,6 @@
 use super::*;
+mod retention;
+pub use retention::{Generation, forget, size};
 use std::{
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt},
     time::SystemTime,
@@ -37,14 +39,6 @@ fn remove_old() {
     for p in ["home-index.v1.zst", "home-index.v2.zst"] {
         let _ = fs::remove_file(old.join(p));
     }
-}
-pub fn forget() {
-    if !crate::prefetch::local_destination(&directory()) {
-        return;
-    }
-    let _ = fs::remove_file(cache());
-    let _ = fs::remove_file(directory().join("changes"));
-    remove_old();
 }
 fn fresh_since(meta: &fs::Metadata) -> Option<SystemTime> {
     let since = meta.modified().ok()?;
@@ -108,14 +102,17 @@ impl Catalog {
     pub fn acquire(
         root: &Path,
         progress: &AtomicUsize,
-        keep: bool,
+        generation: Option<Generation>,
         refresh: bool,
         live: impl Fn() -> bool,
     ) -> Result<Acquired> {
         // Never let a fixture/test process walk a parent of its declared scope.
         ensure!(root.starts_with(system_root()), "Outside the search root");
         let mut writer = None;
-        if keep && root == system_root() && available() && enabled() {
+        if let Some(epoch) = generation
+            && root == system_root()
+            && epoch.current()
+        {
             let mut waited = false;
             if !refresh && let Ok(hit) = Acquired::cached() {
                 return Ok(hit);
@@ -166,9 +163,9 @@ impl Catalog {
         })
     }
 
-    pub fn save(&self, started: SystemTime) -> Result<()> {
-        if self.root != system_root() || !enabled() {
-            return Ok(());
+    pub fn save(&self, started: SystemTime, generation: Generation) -> Result<bool> {
+        if self.root != system_root() || !generation.current() {
+            return Ok(false);
         }
         ensure!(available(), "Choose a local SSD for the cache");
         let path = cache();
@@ -179,22 +176,20 @@ impl Catalog {
         // Watchers need to reconcile changes *during* a long scan, so the
         // file timestamp represents when enumeration began, not publication.
         file.as_file().set_modified(started)?;
-        if enabled() {
-            // A slower scan from the background service may finish last.
-            if fs::symlink_metadata(&path)
-                .ok()
-                .and_then(|m| fresh_since(&m))
-                .is_some_and(|current| current > started)
-            {
-                return Ok(());
-            }
-            file.persist(&path)?;
-            remove_old();
-            if !enabled() {
-                forget()
-            }
+        let Some(_guard) = generation.guard()? else {
+            return Ok(false);
+        };
+        // A slower scan from the background service may finish last.
+        if fs::symlink_metadata(&path)
+            .ok()
+            .and_then(|m| fresh_since(&m))
+            .is_some_and(|current| current > started)
+        {
+            return Ok(false);
         }
-        Ok(())
+        file.persist(&path)?;
+        remove_old();
+        Ok(true)
     }
     pub(super) fn write(&self, out: impl Write) -> Result<()> {
         ensure!(self.overlay.is_none());

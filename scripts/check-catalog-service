@@ -38,6 +38,39 @@ service_keys -M ctrl -M shift -k c -m shift -m ctrl
 test "$(wl-paste -n)" = "$fixture/root/opt/project/Renamed.txt"
 test "$identity" = "$(stat -c %i "$index")"
 grep -q 'attached shared index' catalog-client.log
+service_keys -M ctrl -k comma -m ctrl -s 200 -d 10 'remember system index'
+sleep .3
+grim catalog-size.png
+# Clear just the checkpoint and its change log while both the Search and
+# background service watchers are active. The preference remains checked.
+journal="$XDG_CACHE_HOME/newfm/catalog/changes"
+printf 'manual volume sentinel' >"$XDG_CACHE_HOME/newfm/catalog/manual-sentinel"
+move_cursor 905 444
+sleep .9
+grim catalog-delete-tip.png
+click_at 905 444
+sleep .35
+grim catalog-cleared.png
+test ! -e "$index" && test ! -e "$journal" || exit 1
+grep -Eq '"system_index": *true' "$XDG_CONFIG_HOME/newfm/settings.json"
+service_keys -k Escape
+mv "$fixture/root/opt/project/Renamed.txt" "$fixture/root/opt/project/StillLive.txt"
+sleep .9
+service_keys -M ctrl -k f -m ctrl -s 120 -M ctrl -k a -m ctrl -d 10 stilllive
+grim catalog-unsaved.png
+service_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$fixture/root/opt/project/StillLive.txt"
+test ! -e "$index" && test ! -e "$journal" || exit 1
+test -s "$XDG_CACHE_HOME/newfm/catalog/manual-sentinel"
+# Cross the maintenance interval and trigger another change.
+sleep 16
+touch "$HOME/AfterClear"
+sleep .5
+test ! -e "$index" && test ! -e "$journal" || exit 1
+service_keys -k F5
+for _ in {1..100}; do [[ -s $index ]] && break; sleep .05; done
+test -s "$index"
+test -s "$XDG_CACHE_HOME/newfm/catalog/manual-sentinel"
 kill "$supervisor"
 wait "$supervisor" || true
 service_keys -M ctrl -k a -m ctrl -d 10 "visible"
