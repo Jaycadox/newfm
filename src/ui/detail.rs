@@ -103,6 +103,14 @@ impl Element for Name {
     }
 }
 impl Name {
+    pub(super) fn plain(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            bold: false,
+            fallback: false,
+        }
+    }
+
     fn style(&self, w: &Window) -> TextStyle {
         let mut style = w.text_style();
         if self.bold {

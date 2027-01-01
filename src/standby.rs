@@ -80,21 +80,9 @@ pub fn prepare() {
 
 // Warm only the sizes used by the sidebar, file rows and window chrome.
 // Each size is a separate rasterization and GPU upload.
-const PLACES: &[&str] = &[
-    "house",
-    "download",
-    "file-text",
-    "image",
-    "music",
-    "film",
-    "monitor",
-    "folder-code",
-];
 #[rustfmt::skip]
 const WARM_ICONS: &[(f32, &[&str])] = &[
     (10., &["house"]),
-    (11., PLACES),
-    (12., PLACES),
     (12., &["hard-drive", "bookmark", "chevron-right"]),
     (13., &["x", "pin", "file", "folder", "chevron-right", "window-minimize", "window-maximize", "window-restore"]),
     (14., &["x", "plus", "folder", "chevron-right", "chevron-left", "arrow-down", "arrow-up", "panels-top-left", "window-close", "check"]),
@@ -124,6 +112,35 @@ impl Render for Slot {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, w, cx| {
+                        // The window keeps the previous frame's line layouts.
+                        // Warm static labels without reading any directory or retaining paths.
+                        let style = w.text_style();
+                        let prime = |label: &'static str, size| {
+                            w.text_system().layout_line(
+                                label,
+                                ui::appearance::text_dp(size),
+                                &[style.to_run(label.len())],
+                                None,
+                            );
+                        };
+                        for label in STANDARD_PLACES
+                            .iter()
+                            .map(|p| p.0)
+                            .chain(activation::Tool::ALL.iter().map(|t| t.title()))
+                            .chain(["Root", "Trash", "Places"])
+                        {
+                            prime(label, 12.5);
+                        }
+                        for label in [
+                            "Storage",
+                            "Bookmarks",
+                            "Tools",
+                            "Folder",
+                            "More volumes",
+                            "File system",
+                        ] {
+                            prime(label, 12.);
+                        }
                         for (row, size) in [11., 12., 12.5, 13.].into_iter().enumerate() {
                             let line = w.text_system().shape_line(
                                 glyphs.into(),
@@ -178,6 +195,10 @@ impl Render for Slot {
                             .iter()
                             .map(|k| ui::icon(k.icon(), 17., 0xffffff)),
                     )
+                    .children(STANDARD_PLACES.into_iter().flat_map(|(_, glyph)| {
+                        let name = if glyph == "files" { "file-text" } else { glyph };
+                        [11., 12.].map(|size| ui::icon(name, size, 0xffffff))
+                    }))
                     .children(WARM_ICONS.iter().flat_map(|&(size, names)| {
                         names
                             .iter()

@@ -380,7 +380,7 @@ impl Browser {
                                         palette().soft
                                     },
                                 ))
-                                .child(div().truncate().flex_1().child(kind.title()))
+                                .child(detail::Name::plain(kind.title()))
                                 .map(|d| {
                                     self.sortable(d, Key::Tool(kind), kind.title().into(), j, cx)
                                 })
@@ -492,7 +492,7 @@ impl Browser {
                                 cx,
                             )
                         })
-                        .child(div().truncate().child(name))
+                        .child(detail::Name::plain(detail::single_line(name)))
                         .map(|d| {
                             drag::target(
                                 d,

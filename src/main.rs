@@ -237,17 +237,28 @@ struct CachedDirectory {
     ids: Arc<Vec<usize>>,
     options: (bool, Sort, bool, String, Arc<DirectoryPins>),
 }
+const STANDARD_PLACES: [(&str, &str); 8] = [
+    ("Home", "house"),
+    ("Downloads", "download"),
+    ("Documents", "files"),
+    ("Pictures", "image"),
+    ("Music", "music"),
+    ("Videos", "film"),
+    ("Desktop", "monitor"),
+    ("Projects", "folder-code"),
+];
 fn standard_places(home: &std::path::Path) -> Vec<(String, &'static str, PathBuf)> {
-    vec![
-        ("Home".to_string(), "house", home.to_owned()),
-        ("Downloads".into(), "download", home.join("Downloads")),
-        ("Documents".into(), "files", home.join("Documents")),
-        ("Pictures".into(), "image", home.join("Pictures")),
-        ("Music".into(), "music", home.join("Music")),
-        ("Videos".into(), "film", home.join("Videos")),
-        ("Desktop".into(), "monitor", home.join("Desktop")),
-        ("Projects".into(), "folder-code", home.join("Projects")),
-    ]
+    STANDARD_PLACES
+        .into_iter()
+        .map(|(label, glyph)| {
+            let path = if label == "Home" {
+                home.to_owned()
+            } else {
+                home.join(label)
+            };
+            (label.into(), glyph, path)
+        })
+        .collect()
 }
 const PREVIEW: usize = usize::MAX;
 struct Browser {
