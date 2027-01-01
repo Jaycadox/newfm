@@ -2,6 +2,7 @@ use super::*;
 mod dashboard;
 mod facts;
 mod plot;
+mod traffic;
 use crate::monitor::{Pressure, Traffic};
 pub(super) use dashboard::Focus;
 use plot::Metric;
@@ -29,6 +30,7 @@ struct Tick {
     watts: Option<f32>,
     disk_total: [u64; 2],
     net_total: [u64; 2],
+    owners: HashMap<Identity, [u64; 2]>,
 }
 // Only graph rates belong in history. The raw counters, queue data and
 // cumulative totals stay in the latest Snapshot.
@@ -83,6 +85,16 @@ impl History {
             memory: s.memory.percent(),
             disk_total,
             net_total,
+            owners: s
+                .owners
+                .iter()
+                .filter(|o| o.sampled)
+                .take(128)
+                .filter_map(|o| {
+                    let t = o.transfer?;
+                    Some((o.id?, [t.rx, t.tx]))
+                })
+                .collect(),
             disks,
             net,
             watts: s.power.watts,

@@ -1,0 +1,48 @@
+# Exchange a known payload locally, without packet capture or a network peer.
+(
+export HOME="$tmp/flow-home" XDG_CONFIG_HOME="$tmp/flow-configuration"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+python - <<'PY' &
+import ctypes, socket, time
+ctypes.CDLL(None).prctl(15, b'nfmtcp-test', 0, 0, 0)
+with socket.socket() as listener:
+    listener.bind(('127.0.0.1',0))
+    listener.listen()
+    with socket.create_connection(listener.getsockname()) as client, listener.accept()[0] as peer:
+        for i in range(1800):
+            client.sendall(b'x' * 16384)
+            assert len(peer.recv(16384,socket.MSG_WAITALL)) == 16384
+            time.sleep(.02)
+PY
+worker=$!
+"$app" --tasks >"$tmp/traffic-log" 2>&1 &
+pid=$!
+trap 'kill "$pid" "$worker" 2>/dev/null || true' EXIT
+sleep 1.3
+click_at 468 52
+wtype -k Shift_L -s 125 -d 12 'nfmtcp-test' -s 2900
+grim traffic-owners.png
+click_at 1325 302
+sleep .35
+grim traffic-peer.png
+wtype -k Shift_L -s 120 -M ctrl -k a -k c -m ctrl -s 180
+test "$(wl-paste -n)" = "pid:$worker"
+# The two payload rates are real, nonzero and rendered in distinct colours.
+python - <<'TEST'
+from PIL import Image
+im=Image.open("traffic-owners.png").convert("RGB")
+for x,c in [(1110,(98,214,173)),(1200,(111,186,255))]:
+    colors=im.crop((x,287,x+83,318)).getcolors(65536)
+    assert sum(n for n,p in colors if max(abs(a-b) for a,b in zip(c,p))<9)>3
+TEST
+click_at 791 302
+sleep .45
+wtype -k Shift_L -s 120 -M ctrl -k a -k c -m ctrl -s 180
+test "$(wl-paste -n)" = "$worker"
+wtype -k Shift_L -s 120 -k Escape -s 300 -M ctrl -k a -k c -m ctrl -s 120
+test "$(wl-paste -n)" = "pid:$worker"
+wtype -k Shift_L -s 120 -k Escape -s 300 -M ctrl -k a -k c -m ctrl -s 120
+test "$(wl-paste -n)" = "nfmtcp-test"
+cat "$tmp/traffic-log"
+)

@@ -211,7 +211,7 @@ impl Browser {
         }
         if !fixed {
             if width >= 413. {
-                let min = if v.page == View::Network { 2000 } else { 500 };
+                let min = if v.page == View::Network { 1000 } else { 500 };
                 d = d.child(
                     action(
                         "task-interval",

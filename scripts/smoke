@@ -694,6 +694,7 @@ source scripts/check-convert-animation
 source scripts/check-convert-streams
 source scripts/check-convert-pdf
 source scripts/check-tasks
+source scripts/check-task-traffic
 source scripts/check-kernel
 source scripts/check-task-services
 source scripts/check-task-apps

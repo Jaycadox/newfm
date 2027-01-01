@@ -1,6 +1,7 @@
 //! Local kernel socket table, sampled only on the Network page. Numeric
 //! endpoints only, no DNS lookups or connections to the displayed addresses.
 use super::*;
+mod diag;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[derive(Debug)]
 pub struct Socket {
@@ -11,6 +12,9 @@ pub struct Socket {
     pub pid: Option<u32>,
     pub uid: u32,
     inode: u64,
+    cookie: u64,
+    pub traffic: Option<Traffic>,
+    pub sampled: bool,
     fd: Option<u32>,
 }
 fn addr(v: &str) -> Option<SocketAddr> {
@@ -33,20 +37,10 @@ fn parse(line: &str, protocol: &'static str) -> Option<Socket> {
     let mut columns = line.split_ascii_whitespace().skip(1);
     let local = addr(columns.next()?)?;
     let peer = addr(columns.next()?)?;
-    let state = match columns.next()? {
-        "01" => "Connected",
-        "02" => "Connecting",
-        "03" => "Handshake",
-        "04" | "05" => "Closing",
-        "06" => "Time wait",
-        "07" if protocol.starts_with("UDP") => "Bound",
-        "07" => "Closed",
-        "08" => "Close wait",
-        "09" => "Last ACK",
-        "0A" => "Listening",
-        "0B" => "Closing",
-        _ => "Other",
-    };
+    let state = status(
+        u8::from_str_radix(columns.next()?, 16).ok()?,
+        protocol.starts_with("UDP"),
+    );
     let uid = columns.nth(3)?.parse().ok()?;
     let inode = columns.nth(1)?.parse().ok()?;
     Some(Socket {
@@ -56,9 +50,27 @@ fn parse(line: &str, protocol: &'static str) -> Option<Socket> {
         state,
         uid,
         inode,
+        cookie: 0,
+        traffic: None,
+        sampled: false,
         pid: None,
         fd: None,
     })
+}
+fn status(state: u8, udp: bool) -> &'static str {
+    match state {
+        1 => "Connected",
+        2 => "Connecting",
+        3 | 12 => "Handshake",
+        4 | 5 | 11 => "Closing",
+        6 => "Time wait",
+        7 if udp => "Bound",
+        7 => "Closed",
+        8 => "Close wait",
+        9 => "Last ACK",
+        10 => "Listening",
+        _ => "Other",
+    }
 }
 fn socket_id(link: &str) -> Option<u64> {
     link.strip_prefix("socket:[")?
@@ -86,7 +98,12 @@ fn recheck(
     (socket_id(std::str::from_utf8(&buf[..count]).ok()?)? == row.inode).then_some((pid, fd))
 }
 
-pub(super) fn read(processes: &HashMap<u32, Process>, previous: Option<&Snapshot>) -> Vec<Socket> {
+pub(super) fn read(
+    processes: &HashMap<u32, Process>,
+    previous: Option<&Snapshot>,
+    seconds: f64,
+    refresh: bool,
+) -> Vec<Socket> {
     let mut rows = Vec::new();
     for (file, protocol) in [
         ("tcp", "TCP"),
@@ -94,6 +111,16 @@ pub(super) fn read(processes: &HashMap<u32, Process>, previous: Option<&Snapshot
         ("udp", "UDP"),
         ("udp6", "UDP6"),
     ] {
+        if protocol.starts_with("TCP")
+            && let Some(sockets) = diag::read(if file == "tcp" {
+                libc::AF_INET
+            } else {
+                libc::AF_INET6
+            })
+        {
+            rows.extend(sockets);
+            continue;
+        }
         if let Some(text) = string(format!("/proc/net/{file}"), 4 << 20) {
             rows.extend(
                 text.lines()
@@ -111,7 +138,12 @@ pub(super) fn read(processes: &HashMap<u32, Process>, previous: Option<&Snapshot
         .collect();
     // A table with tens of thousands of sockets can be cheaper to
     // enumerate in a single pass than to revalidate item by item.
-    let previous = previous.filter(|s| s.connections.len() < 4096);
+    let earlier: HashMap<_, _> = previous
+        .into_iter()
+        .flat_map(|s| s.connections.iter())
+        .filter_map(|s| Some(((s.inode, s.cookie), (s, s.traffic?))))
+        .collect();
+    let previous = previous.filter(|s| !refresh && s.connections.len() < 4096);
     if let Some(old) = previous {
         for row in &old.connections {
             if let Some(owner) = owners.get_mut(&row.inode) {
@@ -149,6 +181,20 @@ pub(super) fn read(processes: &HashMap<u32, Process>, previous: Option<&Snapshot
         if let Some(&Some((pid, fd))) = owners.get(&row.inode) {
             row.pid = Some(pid);
             row.fd = Some(fd);
+        }
+        if let Some(traffic) = row.traffic.as_mut()
+            && let Some((old, prior)) = earlier.get(&(row.inode, row.cookie))
+            && old.local == row.local
+            && old.peer == row.peer
+            && row.uid == old.uid
+            && row.pid == old.pid
+            && traffic.input >= prior.input
+            && traffic.output >= prior.output
+            && seconds > 0.
+            && seconds <= 10.
+        {
+            traffic.delta(Some(prior), seconds);
+            row.sampled = true;
         }
     }
     rows.sort_unstable_by_key(|r| (r.pid.is_none(), r.pid, r.local, r.peer));
@@ -204,4 +250,46 @@ fn cached_attribution_rechecks_inode_and_owner() {
             .into_string()
             .unwrap()
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Owner {
+    pub id: Option<Identity>,
+    pub count: usize,
+    pub transfer: Option<Traffic>,
+    pub sampled: bool,
+}
+
+pub(super) fn owners(snapshot: &Snapshot) -> Vec<Owner> {
+    let mut grouped = HashMap::new();
+    for row in &snapshot.connections {
+        let id = row
+            .pid
+            .and_then(|pid| snapshot.processes.get(&pid))
+            .map(|p| p.id);
+        let owner = grouped.entry(id).or_insert_with(|| Owner {
+            id,
+            ..Default::default()
+        });
+        owner.count += 1;
+        if let Some(t) = row.traffic {
+            let v = owner.transfer.get_or_insert_with(Traffic::default);
+            v.input = v.input.saturating_add(t.input);
+            v.output = v.output.saturating_add(t.output);
+            v.rx = v.rx.saturating_add(t.rx);
+            v.tx = v.tx.saturating_add(t.tx);
+            owner.sampled |= row.sampled;
+        }
+    }
+    let mut items = grouped.into_values().collect::<Vec<_>>();
+    items.sort_unstable_by_key(|r| {
+        let v = r.transfer.unwrap_or_default();
+        (
+            std::cmp::Reverse(v.rx.saturating_add(v.tx)),
+            r.id.is_none(),
+            std::cmp::Reverse(v.input.saturating_add(v.output)),
+            r.id.map(|i| i.pid),
+        )
+    });
+    items
 }

@@ -27,7 +27,7 @@ pub use startup::{Startup, autostart, change_startup};
 mod connections;
 mod fds;
 pub mod open_files;
-pub use connections::Socket;
+pub use connections::{Owner, Socket};
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Page {
@@ -219,6 +219,7 @@ pub struct Snapshot {
     pub users: HashMap<u32, String>,
     pub tasks: u64,
     pub connections: Vec<Socket>,
+    pub owners: Vec<Owner>,
     pub info: std::sync::Arc<Info>,
     pub startups: Vec<Startup>,
     pub detail: Option<Detail>,
@@ -301,7 +302,8 @@ impl Snapshot {
                     snap.power = power::Power::sample(last.map(|s| &s.power), refresh, energy);
                 }
                 if page == Page::Network {
-                    snap.connections = connections::read(&snap.processes, last.filter(|_| !refresh))
+                    snap.connections = connections::read(&snap.processes, last, seconds, refresh);
+                    snap.owners = connections::owners(&snap);
                 }
                 if let Some(id) = selected {
                     snap.detail = detail(id).ok()

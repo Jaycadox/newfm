@@ -179,8 +179,10 @@ pub fn scan(
         if let Some(old) = old {
             p.cpu = (100. * p.ticks.saturating_sub(old.ticks) as f64 / hz / seconds) as f32;
         }
-        if with_io && p.mem > 0 {
+        if p.mem > 0 {
             services::sample(&mut p, old.filter(|_| !refresh), uid, now);
+        }
+        if with_io && p.mem > 0 {
             families::identify(
                 &mut p,
                 old.filter(|_| {
@@ -200,8 +202,8 @@ pub fn scan(
         }
         result.insert(pid, p);
     }
+    services::supervisors(&mut result);
     if with_io {
-        services::supervisors(&mut result);
         families::assign(&mut result, apps, steam);
     }
     result

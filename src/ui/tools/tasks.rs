@@ -8,6 +8,7 @@ mod hold;
 mod inspector;
 mod lists;
 mod menu;
+mod network;
 mod performance;
 mod process;
 mod threads;
@@ -38,6 +39,8 @@ pub(super) struct Monitor {
     overview: ScrollHandle,
     metric: Option<performance::Focus>,
     connections_from: Option<(Identity, String)>,
+    sockets: bool,
+    owner_scope: Option<(Identity, String)>,
     drill: Option<threads::ThreadView>,
     files: Option<files::FileView>,
     sort: Order,
@@ -79,6 +82,8 @@ impl Default for Monitor {
             overview: Default::default(),
             metric: None,
             connections_from: None,
+            sockets: false,
+            owner_scope: None,
             drill: None,
             files: None,
             sort: Order::Cpu,
@@ -266,7 +271,7 @@ impl Browser {
                 let v = &mut s.tools.tasks;
                 v.timer.pending = false;
                 let interval = if v.page == View::Network {
-                    v.interval.max(2000)
+                    v.interval.max(1000)
                 } else {
                     v.interval
                 };
@@ -378,6 +383,7 @@ impl Browser {
             }
         }
         v.connections_from = None;
+        v.owner_scope = None;
         v.resizing = None;
         if page != View::Performance {
             v.power = None;
@@ -435,6 +441,7 @@ impl Browser {
         let query = self.tools.pages[&Tasks].text.clone();
         self.task_page(View::Network, w, cx);
         self.tools.tasks.connections_from = Some((id, query));
+        self.tools.tasks.sockets = true;
         self.set_tool_input(Tasks, format!("pid:{}", id.pid), w, cx);
     }
     fn connections_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -487,6 +494,12 @@ impl Browser {
             v.specs = false;
             v.metric = None;
             cx.notify();
+            return true;
+        }
+        if let Some((_, previous)) = v.owner_scope.take() {
+            v.sockets = false;
+            self.set_tool_input(Tasks, previous, w, cx);
+            self.reset_tool_position(Tasks);
             return true;
         }
         if v.connections_from.is_some() {
@@ -679,7 +692,7 @@ impl Browser {
             View::Processes if v.drill.is_some() => self.thread_table(width, cx),
             View::Processes => self.task_processes(width, room, cx),
             View::Performance => self.task_performance(width, room, &q, cx),
-            View::Network => self.task_network(width, &q, cx),
+            View::Network => self.task_network(width, room, &q, cx),
             View::Startup => self.task_startup(width, &q, cx),
         };
         root.relative()
@@ -702,6 +715,8 @@ pub(super) struct Bookmark {
     specs: bool,
     facts: ScrollHandle,
     connections: Option<(Identity, String)>,
+    sockets: bool,
+    owner_scope: Option<(Identity, String)>,
     files: Option<(monitor::open_files::Scope, String)>,
     threads: Option<(Identity, String)>,
 }
@@ -738,6 +753,8 @@ impl Monitor {
             specs: self.specs,
             facts: std::mem::take(&mut self.facts),
             connections: self.connections_from.take(),
+            sockets: self.sockets,
+            owner_scope: self.owner_scope.take(),
             files: self
                 .files
                 .as_ref()
@@ -766,6 +783,8 @@ impl Browser {
         v.specs = saved.specs;
         v.facts = saved.facts;
         v.connections_from = saved.connections;
+        v.sockets = saved.sockets;
+        v.owner_scope = saved.owner_scope;
         v.selected = saved
             .selected
             .filter(|id| v.sample.processes.get(&id.pid).is_some_and(|p| p.id == *id));

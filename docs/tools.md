@@ -62,7 +62,7 @@ Right-click a folder and choose **Disk usage** to start there. Expand the tree w
 | --- | --- |
 | **Processes** | Select a process for its controls, files, threads and connections. Right-click a process or group to pause, end or force quit. Confirm on the same button within five seconds. Controls apply to your own processes. Click a service to manage it. |
 | **Performance** | Click a graph for counters or the computer name for specifications, sensors and volumes. Hover for an earlier sample. Pause freezes the most recent 90 samples. Drag the divider beside the process graphs to resize them. |
-| **Connections** | Local kernel socket data with process information where permitted. No DNS lookups. |
+| **Connections** | Inspect download and upload history. Click the socket count for live TCP rates by process. Click a process or service for details. Escape goes back. |
 | **Startup** | Manage XDG desktop entries for your account. Disabling a system entry creates a per-user override. On systemd, the slowest service activations appear below. Click one to inspect it. |
 
 **What’s using this?** on a file, folder or mount finds your processes with open paths there. Enter jumps to the owner. Use **Open files** to inspect access modes and reveal paths. This check can miss other users, mappings and inaccessible file descriptors. Always unmount before disconnecting a drive.
@@ -74,6 +74,7 @@ Settings can group applications, Wine prefixes, kernel threads and processes in 
 - Process CPU uses 100% per logical CPU. Group memory can count shared pages more than once. Pressure is time stalled over the past ten seconds.
 - **Energy** estimates a task’s share of busy CPU package or discrete GPU watts from activity counters. The inspector integrates measured intervals in mWh and estimates the share of battery drain while discharging. Idle power and missing counters are excluded. With no meter, the rating reflects CPU and GPU activity.
 - GPU and VRAM depend on driver counters. NewFM uses NVML on active NVIDIA adapters and DRM client statistics where available. A dash means the counter is unavailable.
+- Network totals use interface counters, excluding loopback. Per-process rates sample open TCP sockets, including loopback. Short-lived sockets can disappear between samples. UDP, inaccessible owners and unavailable counters show a dash.
 - The orange line reads watts on its own scale. An integrated GPU’s power reading can include other parts of the package. **CPU power** can request temporary read-only access via GVfs.
 
 For recurring access, enable the background service and choose **Settings → CPU power access → Grant**. This needs systemd 253 or later, a supported restricted package energy counter and a standard per-user runtime directory.
