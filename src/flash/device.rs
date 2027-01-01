@@ -425,6 +425,9 @@ impl Device {
     pub fn list() -> Result<Vec<Self>> {
         #[cfg(feature = "ui-test")]
         if std::env::var_os("NEWFM_TEST_DRIVES").is_some() {
+            if crate::files::home().join("unplugged").exists() {
+                return Ok(vec![]);
+            }
             // This ID can never be an eligible Linux device name. Revalidation
             // fails unconditionally, even if the confirmation was correct.
             let seq = if crate::files::home().join("replug").exists() {

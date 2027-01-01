@@ -128,7 +128,12 @@ struct Formats {
     previous: (String, usize, UniformListScrollHandle),
     paths: Vec<PathBuf>,
 }
+struct MediaProbe {
+    warning: Option<&'static str>,
+    _watch: Task<()>,
+}
 pub struct ActionMenu {
+    media: Option<MediaProbe>,
     formats: Option<Formats>,
     batch: Option<ui::tools::Batch>,
     result: Option<(ui::tools::Kind, Box<Entry>)>,
@@ -285,7 +290,7 @@ impl Browser {
             {
                 "Write disk image…"
             } else {
-                "Create boot media…"
+                "Create bootable media…"
             }
         } else if cmd == Pin
             && self.context_menu.is_some()
@@ -538,6 +543,7 @@ impl Browser {
         let ticket = Arc::new(());
         let token = Arc::downgrade(&ticket);
         self.context_menu = Some(ActionMenu {
+            media: None,
             formats: None,
             batch: None,
             result: None,
@@ -581,6 +587,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = Some(ActionMenu {
+            media: None,
             formats: None,
             batch: Some(batch),
             result: None,
@@ -590,6 +597,56 @@ impl Browser {
             terminal: self.settings.program_terminal,
         });
         self.popup(Palette, String::new(), w, cx)
+    }
+    // Only an open image menu needs this watcher. Dropping the menu cancels it.
+    // Reuse the writer's eligibility check, including system-volume protections.
+    fn watch_media_targets(&mut self, cx: &mut Context<Self>) {
+        if self
+            .context_menu
+            .as_ref()
+            .is_none_or(|m| m.folder.is_some())
+            || !self.available(BootMedia)
+        {
+            return;
+        }
+        let watch = cx.spawn(async move |view, cx| {
+            loop {
+                let warning = cx
+                    .background_executor()
+                    .spawn(async {
+                        match flash::Device::list() {
+                            Ok(devices) if devices.is_empty() => Some("No removable drives"),
+                            Ok(_) => None,
+                            Err(_) => Some("Couldn’t check removable drives"),
+                        }
+                    })
+                    .await;
+                if view
+                    .update(cx, |s, cx| {
+                        if let Some(probe) = s.context_menu.as_mut().and_then(|m| m.media.as_mut())
+                            && probe.warning != warning
+                        {
+                            probe.warning = warning;
+                            cx.notify()
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        });
+        self.context_menu.as_mut().unwrap().media = Some(MediaProbe {
+            warning: Some("Checking removable drives…"),
+            _watch: watch,
+        });
+    }
+    pub fn context_warning(&self, a: Cmd) -> Option<&'static str> {
+        if a != BootMedia {
+            return None;
+        }
+        self.context_menu.as_ref()?.media.as_ref()?.warning
     }
     pub fn result_context(
         &mut self,
@@ -604,6 +661,7 @@ impl Browser {
             return;
         }
         self.context_menu = Some(ActionMenu {
+            media: None,
             formats: None,
             position,
             batch: None,
@@ -612,6 +670,7 @@ impl Browser {
             volume: None,
             terminal: self.settings.program_terminal,
         });
+        self.watch_media_targets(cx);
         self.popup(Palette, String::new(), w, cx);
     }
     pub fn context(
@@ -638,6 +697,7 @@ impl Browser {
         let executable = (folder.is_none() && self.available(WithTerminal))
             .then(|| self.tab().inspected().unwrap().path.clone());
         self.context_menu = Some(ActionMenu {
+            media: None,
             formats: None,
             batch: None,
             result: None,
@@ -646,6 +706,7 @@ impl Browser {
             folder,
             terminal: self.settings.program_terminal,
         });
+        self.watch_media_targets(cx);
         self.popup(Palette, String::new(), w, cx);
         // Resolve per-program overrides without blocking the popup on metadata I/O.
         if let Some(path) = executable {
@@ -1074,6 +1135,9 @@ impl Browser {
         }
     }
     pub fn run(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
+        if self.context_warning(a).is_some() {
+            return;
+        }
         let parent = self.picker_page();
         let mut stack = std::mem::take(&mut self.picker_history);
         self.dispatch_command(a, w, cx);

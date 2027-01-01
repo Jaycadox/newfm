@@ -9,6 +9,26 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep 1
 boot_keys(){ wtype -k Shift_L -s 100 "$@" -s 400; }
+# File context actions stay put through both keyboard and pointer attempts
+# while the selected image has no eligible removable target.
+touch "$HOME/unplugged"
+move_cursor 284 80
+echo '284 80 5' >&3; sleep .1; echo '284 80 4' >&3; sleep .3
+boot_keys -d 8 "bootable"
+move_cursor 532 134
+sleep .85
+grim flash-unplugged.png
+boot_keys -k Return
+click_at 410 136
+move_cursor 600 312
+sleep .2
+grim flash-disabled.png
+rm "$HOME/unplugged"
+sleep 2.3
+grim flash-enabled.png
+boot_keys -k Return
+grim flash-from-file.png
+boot_keys -k Escape
 move_cursor 75 205
 echo '75 205 5' >&3; sleep .1; echo '75 205 4' >&3; sleep .4
 grim flash-devices.png
@@ -40,6 +60,14 @@ cat boot-device.log
 # another sequence number must revoke confirmation even though its size matches.
 python - <<'PY'
 from PIL import Image
+def menu(name):
+    return Image.open('flash-'+name+'.png').convert('RGB')
+for state in ('unplugged','disabled'):
+    icons = menu(state).crop((542,124,563,144)).getcolors(1<<16)
+    assert sum(n for n,(r,g,b) in icons if r>175 and g>115 and b<115)>15, state
+assert sum(n for n,(r,g,b) in menu('unplugged').crop((550,150,710,176)).getcolors(1<<16) if r>145)>70
+assert sum(n for n,(r,g,b) in menu('enabled').crop((325,124,530,144)).getcolors(1<<16) if r<25 and g>90 and b>120)>1800
+assert sum(n for n,(r,g,b) in menu('from-file').crop((380,384,656,446)).getcolors(1<<16) if r>120)>140
 def reds(name,box):
     rgb=Image.open('flash-'+name+'.png').convert('RGB').crop(box)
     return sum(n for n,(r,g,b) in rgb.getcolors(1<<20) if r>150 and r>g+60 and r>b+60)

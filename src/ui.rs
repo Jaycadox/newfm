@@ -4835,7 +4835,7 @@ impl Browser {
         let acts = if family.is_none() {
             self.matches()
                 .into_iter()
-                .map(|a| (a, self.action_name(a)))
+                .map(|a| (a, self.action_name(a), self.context_warning(a)))
                 .collect::<Vec<_>>()
         } else {
             vec![]
@@ -4927,7 +4927,7 @@ impl Browser {
             let list = uniform_list("context-actions", n, move |range, _, _| {
                 range
                     .map(|j| {
-                        let (act, title) = acts[j];
+                        let (act, title, warning) = acts[j];
                         let view = entity.clone();
                         row()
                             .h(dp(28.))
@@ -4935,14 +4935,19 @@ impl Browser {
                             .gap_2()
                             .w(dp(280.))
                             .rounded(dp(3.))
-                            .cursor_pointer()
-                            .when(j == active, |d| d.bg(rgb(color)).text_color(rgb(0xffffff)))
+                            .when(j == active && warning.is_none(), |d| {
+                                d.bg(rgb(color)).text_color(rgb(0xffffff))
+                            })
                             .id(("action", j))
-                            .hover(|d| d.bg(rgb(color)).text_color(rgb(0xffffff)))
+                            .when(warning.is_none(), |d| {
+                                d.cursor_pointer()
+                                    .hover(|d| d.bg(rgb(color)).text_color(rgb(0xffffff)))
+                            })
+                            .when(warning.is_some(), |d| d.text_color(rgb(palette().soft)))
                             .child(icon(
                                 act.icon(),
                                 14.,
-                                if j == active {
+                                if j == active && warning.is_none() {
                                     palette().text
                                 } else if matches!(act, DeleteNow | ClearTrash) {
                                     if palette().light { 0xb63c31 } else { 0xff897a }
@@ -4955,8 +4960,20 @@ impl Browser {
                                 d.child(icon("chevron-right", 15., palette().soft))
                             })
                             .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))))
-                            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                                let _ = view.update(cx, |s, cx| s.run(act, w, cx));
+                            .when_some(warning, |d, hint| {
+                                d.child(icon(
+                                    "alert",
+                                    14.,
+                                    if palette().light { 0xad6400 } else { 0xe1ad63 },
+                                ))
+                                .tooltip(move |w, cx| {
+                                    gpui::component::tooltip::Tooltip::new(hint).build(w, cx)
+                                })
+                            })
+                            .when(warning.is_none(), |d| {
+                                d.on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                                    let _ = view.update(cx, |s, cx| s.run(act, w, cx));
+                                })
                             })
                     })
                     .collect()
