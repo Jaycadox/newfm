@@ -288,7 +288,7 @@ impl Snapshot {
                     processes::scan(last, seconds, page == Page::Processes, &snap.applications);
                 snap.tasks = snap.processes.values().map(|p| p.threads).sum();
                 if page == Page::Network {
-                    snap.connections = connections::read(&snap.processes)
+                    snap.connections = connections::read(&snap.processes, last.filter(|_| !refresh))
                 }
                 if let Some(id) = selected {
                     snap.detail = detail(id).ok()

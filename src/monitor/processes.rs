@@ -86,11 +86,13 @@ fn sysconf(key: i32, default: u64) -> u64 {
         .unwrap_or(default)
 }
 fn read(pid: u32, page: u64) -> Option<Process> {
-    let stat = fs::File::open(format!("/proc/{pid}/stat")).ok()?;
+    let mut stat = fs::File::open(format!("/proc/{pid}/stat")).ok()?;
     let uid = stat.metadata().ok()?.uid();
-    let mut text = Vec::with_capacity(512);
-    stat.take(4096).read_to_end(&mut text).ok()?;
-    let mut p = stat_line(&text, page)?;
+    // Both stat and io are small procfs single-record files. One bounded
+    // read avoids allocating and issuing a second read for EOF per task.
+    let mut text = [0u8; 4096];
+    let count = stat.read(&mut text).ok()?;
+    let mut p = stat_line(&text[..count], page)?;
     p.uid = uid;
     Some(p)
 }
@@ -105,7 +107,12 @@ fn stat_line(text: &[u8], page: u64) -> Option<Process> {
     stat(&String::from_utf8_lossy(text), page)
 }
 fn io(pid: u32) -> Option<Traffic> {
-    let data = string(format!("/proc/{pid}/io"), 1024)?;
+    let mut buf = [0u8; 1024];
+    let count = fs::File::open(format!("/proc/{pid}/io"))
+        .ok()?
+        .read(&mut buf)
+        .ok()?;
+    let data = std::str::from_utf8(&buf[..count]).ok()?;
     let mut io = Traffic::default();
     for line in data.lines() {
         if let Some(v) = line.strip_prefix("read_bytes: ") {
@@ -125,6 +132,7 @@ pub fn scan(
     let hz = sysconf(libc::_SC_CLK_TCK, 100) as f64;
     let page = sysconf(libc::_SC_PAGESIZE, 4096);
     let mut result = HashMap::with_capacity(last.map(|s| s.processes.len()).unwrap_or(512));
+    let uid = process::geteuid().as_raw();
     for pid in names("/proc")
         .filter_map(|n| n.parse::<u32>().ok())
         .take(262144)
@@ -146,7 +154,7 @@ pub fn scan(
                 old.app
             } else {
                 apps.id(&p.name).or_else(|| {
-                    if p.uid != process::geteuid().as_raw() {
+                    if p.uid != uid {
                         return None;
                     }
                     let bin = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
@@ -156,7 +164,7 @@ pub fn scan(
         }
         if with_io
             && p.mem > 0
-            && p.uid == process::geteuid().as_raw()
+            && p.uid == uid
             && let Some(mut traffic) = io(pid)
         {
             traffic.delta(old.and_then(|v| v.io.as_ref()), seconds);

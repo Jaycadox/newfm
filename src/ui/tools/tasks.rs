@@ -140,7 +140,7 @@ impl Browser {
         let result = cx.background_executor().spawn(async move {
             let mut sample = Snapshot::read(Some(&last), page, selected, manual);
             if graphics {
-                sample.gpu_processes(Some(&last));
+                sample.gpu_processes((!manual).then_some(&last));
             }
             let detail = sample.detail.take();
             let threads = threads.map(|(id, old)| monitor::Threads::read(id, old.as_deref()));

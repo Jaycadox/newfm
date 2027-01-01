@@ -27,6 +27,7 @@ struct Key {
 }
 #[derive(Default)]
 pub(super) struct Report {
+    handles: super::fds::GraphicsIndex,
     nodes: HashMap<String, PathBuf>,
     engines: HashMap<Key, Vec<(String, u64)>>,
     usage: HashMap<u32, GpuUse>,
@@ -132,16 +133,18 @@ impl Snapshot {
                 .map(|(a, b)| b.saturating_duration_since(a).as_secs_f64())
                 .unwrap_or(1.)
                 .max(0.001);
-            super::fds::visit(&self.processes, |id, fd, target| {
-                if target.starts_with("/dev/dri/")
-                    && let Some(device) = report.nodes.get(target)
-                    && !hardware::sleeping(device)
-                    && let Some(text) = string(format!("/proc/{}/fdinfo/{fd}", id.pid), 16384)
-                {
-                    report.record(id, target, &text, previous, elapsed);
-                }
-                true
-            });
+            report.handles = super::fds::graphics(
+                &self.processes,
+                previous.map(|s| &s.handles),
+                |id, fd, target| {
+                    if let Some(device) = report.nodes.get(target)
+                        && !hardware::sleeping(device)
+                        && let Some(text) = string(format!("/proc/{}/fdinfo/{fd}", id.pid), 16384)
+                    {
+                        report.record(id, target, &text, previous, elapsed);
+                    }
+                },
+            );
         }
         for (pid, stats) in &report.usage {
             if let Some(proc) = self.processes.get_mut(pid) {

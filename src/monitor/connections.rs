@@ -11,6 +11,7 @@ pub struct Socket {
     pub pid: Option<u32>,
     pub uid: u32,
     inode: u64,
+    fd: Option<u32>,
 }
 fn addr(v: &str) -> Option<SocketAddr> {
     let (ip, port) = v.split_once(':')?;
@@ -56,9 +57,36 @@ fn parse(line: &str, protocol: &'static str) -> Option<Socket> {
         uid,
         inode,
         pid: None,
+        fd: None,
     })
 }
-pub fn read(processes: &HashMap<u32, Process>) -> Vec<Socket> {
+fn socket_id(link: &str) -> Option<u64> {
+    link.strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+// A PID and a descriptor number can both be reused between samples. Only
+// keep a link when the process start time *and* the kernel inode still match.
+fn recheck(
+    row: &Socket,
+    before: &Snapshot,
+    processes: &HashMap<u32, Process>,
+) -> Option<(u32, u32)> {
+    use rustix::fs::{CWD, readlinkat_raw};
+    let (pid, fd) = (row.pid?, row.fd?);
+    let task = processes.get(&pid)?;
+    if task.id != before.processes.get(&pid)?.id || task.uid != rustix::process::geteuid().as_raw()
+    {
+        return None;
+    }
+    let mut buf = [0u8; 48];
+    let count = readlinkat_raw(CWD, format!("/proc/{pid}/fd/{fd}"), &mut buf[..]).ok()?;
+    (socket_id(std::str::from_utf8(&buf[..count]).ok()?)? == row.inode).then_some((pid, fd))
+}
+
+pub(super) fn read(processes: &HashMap<u32, Process>, previous: Option<&Snapshot>) -> Vec<Socket> {
     let mut rows = Vec::new();
     for (file, protocol) in [
         ("tcp", "TCP"),
@@ -75,29 +103,53 @@ pub fn read(processes: &HashMap<u32, Process>) -> Vec<Socket> {
             )
         }
     }
-    let mut owners: HashMap<u64, Option<u32>> = rows
+    let uid = rustix::process::geteuid().as_raw();
+    let mut owners: HashMap<u64, Option<(u32, u32)>> = rows
         .iter()
         .filter(|r| r.inode != 0)
         .map(|r| (r.inode, None))
         .collect();
-    let mut missing = owners.len();
-    if missing != 0 {
-        super::fds::visit(processes, |id, _, target| {
-            if let Some(ino) = target
-                .strip_prefix("socket:[")
-                .and_then(|v| v.strip_suffix(']'))
-                .and_then(|v| v.parse::<u64>().ok())
+    // A table with tens of thousands of sockets can be cheaper to
+    // enumerate in a single pass than to revalidate item by item.
+    let previous = previous.filter(|s| s.connections.len() < 4096);
+    if let Some(old) = previous {
+        for row in &old.connections {
+            if let Some(owner) = owners.get_mut(&row.inode) {
+                *owner = recheck(row, old, processes);
+            }
+        }
+    }
+    // A persistent system listener should not cause a scan through every
+    // application's handles on every tick. Try other UIDs on initial/manual
+    // discovery as sockets can be inherited from a different account.
+    let thorough = previous.is_none_or(|s| s.connections.is_empty());
+    let mut missing = rows
+        .iter()
+        .filter(|row| {
+            row.inode != 0
+                && (thorough || row.uid == uid)
+                && owners.get(&row.inode).is_some_and(Option::is_none)
+        })
+        .map(|s| s.inode)
+        .collect::<std::collections::HashSet<_>>();
+    if !missing.is_empty() {
+        super::fds::visit(processes, |id, fd, target| {
+            if let Some(ino) = socket_id(target)
+                && let Ok(fd) = fd.parse::<u32>()
                 && let Some(owner) = owners.get_mut(&ino)
                 && owner.is_none()
             {
-                *owner = Some(id.pid);
-                missing -= 1;
+                *owner = Some((id.pid, fd));
+                missing.remove(&ino);
             }
-            missing != 0
+            !missing.is_empty()
         });
     }
     for row in &mut rows {
-        row.pid = owners.get(&row.inode).copied().flatten()
+        if let Some(&Some((pid, fd))) = owners.get(&row.inode) {
+            row.pid = Some(pid);
+            row.fd = Some(fd);
+        }
     }
     rows.sort_unstable_by_key(|r| (r.pid.is_none(), r.pid, r.local, r.peer));
     rows
@@ -118,4 +170,38 @@ fn socket_rows() {
             .to_string(),
         "[::1]:53"
     )
+}
+
+#[test]
+fn cached_attribution_rechecks_inode_and_owner() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    let (a, b) = UnixStream::pair().unwrap();
+    let pid = std::process::id();
+    let fd = a.as_raw_fd() as u32;
+    let inode = socket_id(&value_for_link(pid, fd)).unwrap();
+    let mut row = parse(
+        "0: 00000000:FF10 00000000:0000 0A 0:0 00:0 0 1000 0 12",
+        "TCP",
+    )
+    .unwrap();
+    row.inode = inode;
+    row.pid = Some(pid);
+    row.fd = Some(fd);
+    let mut prev = Snapshot::default();
+    let task = service_process(pid).unwrap();
+    prev.processes.insert(pid, task);
+    assert_eq!(recheck(&row, &prev, &prev.processes), Some((pid, fd)));
+    let mut current = service_process(pid).unwrap();
+    current.id.start += 1;
+    assert!(recheck(&row, &prev, &HashMap::from([(pid, current)])).is_none());
+    row.fd = Some(b.as_raw_fd() as u32);
+    assert!(recheck(&row, &prev, &prev.processes).is_none());
+    fn value_for_link(pid: u32, fd: u32) -> String {
+        fs::read_link(format!("/proc/{pid}/fd/{fd}"))
+            .unwrap()
+            .into_os_string()
+            .into_string()
+            .unwrap()
+    }
 }

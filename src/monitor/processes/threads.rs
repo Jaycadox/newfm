@@ -40,6 +40,7 @@ impl Threads {
         let hz = sysconf(libc::_SC_CLK_TCK, 100) as f64;
         let mut data = Vec::new();
         let mut truncated = false;
+        let mut buf = [0u8; 4096];
         for entry in fs::read_dir(format!("/proc/{}/task", owner.pid))?
             .flatten()
             .take(LIMIT + 1)
@@ -48,14 +49,13 @@ impl Threads {
                 truncated = true;
                 break;
             }
-            let Ok(file) = fs::File::open(entry.path().join("stat")) else {
+            let Ok(mut file) = fs::File::open(entry.path().join("stat")) else {
                 continue;
             };
-            let mut buf = Vec::with_capacity(512);
-            if file.take(4096).read_to_end(&mut buf).is_err() {
+            let Ok(count) = file.read(&mut buf) else {
                 continue;
-            }
-            let Some(mut t) = parse(&String::from_utf8_lossy(&buf), hz) else {
+            };
+            let Some(mut t) = parse(&String::from_utf8_lossy(&buf[..count]), hz) else {
                 continue;
             };
             t.cpu = old.get(&t.id).map(|ticks| {
