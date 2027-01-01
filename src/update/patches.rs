@@ -9,16 +9,43 @@ const MAX_PATCH: u64 = 48 << 20;
 const MAX_CHAIN: u64 = 96 << 20;
 const MAX_BUNDLE: u64 = 384 << 20;
 pub(super) const FILE: &str = "NewFM-x86_64.updates";
+pub(super) const SEGMENTS: usize = 8;
+const PREFIX_LEN: usize = (SEGMENTS - 1) * 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Bundle {
     pub size: u64,
     pub sha256: String,
+    // Seven cumulative SHA-256 checkpoints for the chosen final link.
+    // The eighth is already in Patch. Older bundles have no checkpoints.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefixes: String,
 }
 
 impl Bundle {
     fn valid(&self) -> bool {
-        (1..=MAX_BUNDLE).contains(&self.size) && hex(&self.sha256, 64)
+        (1..=MAX_BUNDLE).contains(&self.size)
+            && hex(&self.sha256, 64)
+            && (self.prefixes.is_empty() || hex(&self.prefixes, PREFIX_LEN))
+    }
+
+    // The optional acceleration table may be absent, stale or malformed.
+    // In any of those cases we still check the patch as a whole.
+    fn checkpoints(&self, body: &str, last: &Patch) -> Option<String> {
+        let mut markers = body
+            .lines()
+            .filter_map(|s| s.strip_prefix("<!-- newfm-prefixes-v1 "));
+        let (digest, data) = markers.next()?.strip_suffix(" -->")?.split_once(' ')?;
+        if markers.next().is_some()
+            || digest != self.sha256
+            || data.len() > 24 << 10
+            || last.size < SEGMENTS as u64
+        {
+            return None;
+        }
+        let table: HashMap<&str, &str> = serde_json::from_str(data).ok()?;
+        let value = table.get(last.sha256.as_str())?;
+        hex(value, PREFIX_LEN).then(|| (*value).to_owned())
     }
 }
 
@@ -64,6 +91,7 @@ fn directory(assets: &[Asset], body: &str, format: Format) -> Option<(Bundle, Ve
     let bundle = Bundle {
         size: file.size,
         sha256: digest.to_owned(),
+        prefixes: String::new(),
     };
     if markers.next().is_some()
         || !bundle.valid()
@@ -110,10 +138,13 @@ pub(super) fn route(
     if !hex(from, 40) || from == to || assets.len() > 256 {
         return Default::default();
     }
-    let Some((bundle, edges)) = directory(assets, body, format) else {
+    let Some((mut bundle, edges)) = directory(assets, body, format) else {
         return Default::default();
     };
     let path = choose(&edges, from, to, full);
+    if let Some(last) = path.last() {
+        bundle.prefixes = bundle.checkpoints(body, last).unwrap_or_default();
+    }
     ((!path.is_empty()).then_some(bundle), path)
 }
 
@@ -175,7 +206,14 @@ impl Release {
             current = &link.to;
             sum += link.size;
         }
-        current == self.revision && sum < self.size && sum <= MAX_CHAIN
+        current == self.revision
+            && sum < self.size
+            && sum <= MAX_CHAIN
+            && (bundle.prefixes.is_empty()
+                || self
+                    .patches
+                    .last()
+                    .is_some_and(|p| p.size >= SEGMENTS as u64))
     }
     pub(crate) fn download_size(&self) -> u64 {
         if self.patches.is_empty() {
@@ -218,6 +256,42 @@ mod tests {
         let chain = (0..11).map(|i| edge(i, i + 1, 1)).collect::<Vec<_>>();
         assert_eq!(choose(&chain, &rev(0), &rev(10), 200).len(), 10);
         assert!(choose(&chain, &rev(0), &rev(11), 200).is_empty());
+    }
+
+    #[test]
+    fn only_a_matching_checkpoint_table_accelerates_the_selected_final_hop() {
+        let key = "1".repeat(64);
+        let sha = "2".repeat(64);
+        let prefix = "3".repeat(PREFIX_LEN);
+        let files = [Asset {
+            name: FILE.into(),
+            size: 32,
+            state: "uploaded".into(),
+            digest: Some(format!("sha256:{key}")),
+        }];
+        let rows = serde_json::json!([
+            ["native", rev(1), rev(2), 16, sha],
+            ["native", rev(0), rev(1), 16, "a".repeat(64)]
+        ]);
+        let main = format!("<!-- newfm-bundle-v2 {key} {rows} -->");
+        let extra = format!("<!-- newfm-prefixes-v1 {key} {{\"{sha}\":\"{prefix}\"}} -->");
+        let read = |marker: &str| {
+            let body = format!("{main}\r\n{marker}\r\n");
+            let (bundle, path) = route(&files, &body, Format::Native, &rev(0), &rev(2), 100);
+            assert_eq!(path.len(), 2);
+            bundle.unwrap().prefixes
+        };
+        assert_eq!(read(&extra), prefix);
+        for bad in [
+            extra.replace(&key, &"9".repeat(64)),
+            extra.replace(&sha, &"a".repeat(64)),
+            extra.replace(&prefix, &"z".repeat(PREFIX_LEN)),
+            extra.replace(&prefix, "short"),
+            format!("{extra}\n{extra}"),
+            String::new(),
+        ] {
+            assert!(read(&bad).is_empty());
+        }
     }
 
     #[test]

@@ -31,6 +31,7 @@ root=pathlib.Path(sys.argv[1])
 asset=pathlib.Path(sys.argv[2])
 bundle=root/"NewFM-x86_64.updates"
 rows=[]
+checkpoints={}
 with bundle.open("wb") as out:
     # Both hops sit at non-zero offsets, in reverse order. Include
     # unrelated bytes for a second platform that must never be applied.
@@ -41,12 +42,16 @@ with bundle.open("wb") as out:
         _,_,_,kind,source,target=path.stem.split("-")
         part=path.read_bytes()
         rows.append([kind,source,target,len(part),hashlib.sha256(part).hexdigest()])
+        if target==sys.argv[3]:
+            checkpoints[rows[-1][-1]]=''.join(hashlib.sha256(part[:len(part)*i//8]).hexdigest() for i in range(1,8))
         out.write(part)
 def entry(f):
     return dict(name=f.name,state="uploaded",size=f.stat().st_size,digest="sha256:"+hashlib.sha256(f.read_bytes()).hexdigest())
 assets=[entry(asset),entry(bundle)]
 assert len(rows)==3 and assets[1]["size"]<assets[0]["size"]
 body=f"Built from {sys.argv[3]}. Test\n<!-- newfm-bundle-v2 {assets[1]['digest'][7:]} {json.dumps(rows)} -->"
+if not (root/'legacy').exists():
+    body+=f"\n<!-- newfm-prefixes-v1 {assets[1]['digest'][7:]} {json.dumps(checkpoints)} -->"
 (root/'preview.json').write_text(json.dumps(dict(tag_name="preview",draft=False,body=body,assets=assets)))
 PY
 }
@@ -87,14 +92,21 @@ download(){
     grim "delta-$1.png"
     grep -qs '"ready":true' "$XDG_CACHE_HOME"/newfm/updates/*/*.json
     grep -qs '"patches":' "$XDG_CACHE_HOME"/newfm/updates/*/*.json
+    if [[ $1 == chain ]]; then grep -qs '"prefixes":' "$XDG_CACHE_HOME"/newfm/updates/*/*.json; fi
     cmp "$XDG_CACHE_HOME"/newfm/updates/*/*.part "$dir/$asset"
     test "$original" = "$(sha256sum "$dir/old/newfm")"
     stop_delta
     rm -rf -- "$XDG_CACHE_HOME/newfm/updates"
 }
 info
+touch "$NEWFM_TEST_RELEASE/hold-rebuild"
 download cancel
+rm "$NEWFM_TEST_RELEASE/hold-rebuild"
 download chain
+touch "$NEWFM_TEST_RELEASE/legacy"
+info
+download legacy
+rm "$NEWFM_TEST_RELEASE/legacy"
 # A different, valid tar stream for the same pair. Patch and intermediate
 # hashes are all correct. Only the independent full asset SHA-256 differs.
 tar -C "$(dirname "$production")" --format=ustar -cf - newfm newfm-launch |
@@ -107,5 +119,5 @@ printf 'damaged' | dd of="$NEWFM_TEST_RELEASE/NewFM-x86_64.updates" bs=1 seek=9 
 download corrupt
 rm "$NEWFM_TEST_RELEASE/NewFM-x86_64.updates"
 download missing
-echo 'Cancellation, two-hop download, independent final hash and automatic full-file recovery passed'
+echo 'Cancellation, streamed and legacy two-hop downloads, independent final hash and automatic full-file recovery passed'
 )

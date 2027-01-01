@@ -13,6 +13,23 @@ use std::{
     path::Path,
 };
 
+impl State {
+    fn write(
+        &self,
+        out: impl Write,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        let mut bytes = self.bytes();
+        self.layout.pack(
+            &self.frames,
+            |batch| Ok(bytes.read_exact(batch)?),
+            out,
+            None,
+            progress,
+        )
+    }
+}
+
 fn native(dir: &Path) -> Result<State> {
     let a = File::open(dir.join("newfm"))?;
     let b = File::open(dir.join("newfm-launch"))?;
@@ -191,11 +208,20 @@ fn main() -> Result<()> {
         [mode, base, asset, steps @ ..] if *mode == Path::new("verify") && !steps.is_empty() => {
             ensure!(steps.len() <= 10, "Too many update steps");
             let mut state = load(base)?;
-            for step in steps {
+            let (last, earlier) = steps.split_last().unwrap();
+            for step in earlier {
                 ensure!(step.metadata()?.len() <= 48 << 20, "Update too large");
                 state = replay(&state, &fs::read(step)?)?;
             }
-            confirm(&state, asset)
+            ensure!(last.metadata()?.len() <= 48 << 20, "Update too large");
+            let mut stream = zstd::Decoder::new(File::open(last)?)?;
+            stream.window_log_max(25)?;
+            let mut input = BufReader::new(stream);
+            let header = Header::read(&mut input)?;
+            let mut compare = Compare(File::open(asset)?, vec![0; 128 << 10]);
+            state.rebuild(&header, &mut input, &mut compare, || false, |_, _| Ok(()))?;
+            ensure!(compare.0.read(&mut [0])? == 0, "Incomplete rebuilt release");
+            Ok(())
         }
         [mode, old, new, asset, dest] if *mode == Path::new("diff") => {
             let old = load(old)?;

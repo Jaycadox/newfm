@@ -253,60 +253,8 @@ impl State {
         Ok(Self::new(layout, bytes, frames))
     }
 
-    /// Never seek or write into an installed program. A run is either a
-    /// literal or a byte difference relative to a bounded source slice.
-    pub fn apply(
-        &self,
-        header: &Header,
-        input: &mut impl Read,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<Self> {
-        ensure!(
-            self.layout == header.old && self.digest() == header.before,
-            "The installed files differ from this update"
-        );
-        let mut bytes = vec![0u8; header.new.total];
-        let mut pos = 0;
-        let mut runs = 0;
-        let mut check = 0;
-        while pos < bytes.len() {
-            if pos >= check {
-                ensure!(!cancelled(), "Update cancelled");
-                check = pos + BLOCK;
-            }
-            let n = number(input)?;
-            let at = number(input)?;
-            runs += 1;
-            ensure!(
-                n != 0 && n <= bytes.len() - pos && runs <= MAX_RUNS,
-                "Invalid update range"
-            );
-            let old = if at == u32::MAX as usize {
-                None
-            } else {
-                Some(
-                    self.bytes()
-                        .get(at..)
-                        .and_then(|tail| tail.get(..n))
-                        .context("Invalid update offset")?,
-                )
-            };
-            // A single literal or copy can span the entire application.
-            for (index, out) in bytes[pos..pos + n].chunks_mut(BLOCK).enumerate() {
-                if index != 0 {
-                    ensure!(!cancelled(), "Update cancelled");
-                }
-                input.read_exact(out)?;
-                if let Some(old) = old {
-                    for (a, b) in out.iter_mut().zip(&old[index * BLOCK..]) {
-                        *a = a.wrapping_add(*b);
-                    }
-                }
-            }
-            pos += n;
-        }
-        ensure!(input.read(&mut [0])? == 0, "Trailing update data");
-        // In a chain, a frame is reusable only if every step preserved it.
+    fn reusable(&self, header: &Header) -> Vec<Option<Frame>> {
+        // A frame is reusable only when every step preserved it.
         let mut frames = Vec::new();
         if !header.reuse.is_empty() {
             frames.resize(header.new.plain.div_ceil(BLOCK), None);
@@ -315,7 +263,22 @@ impl State {
             let i = i as usize;
             frames[i] = self.frames.get(i).cloned().flatten();
         }
-        let state = Self::new(header.new, bytes, frames);
+        frames
+    }
+
+    /// Intermediate links need random access to the previous step. Only
+    /// these links materialize a second, complete uncompressed image.
+    pub fn apply(
+        &self,
+        header: &Header,
+        input: &mut impl Read,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self> {
+        let mut patch = Runs::new(self, header, input)?;
+        let mut bytes = vec![0u8; header.new.total];
+        patch.fill(&mut bytes, cancelled)?;
+        patch.finish()?;
+        let state = Self::new(header.new, bytes, self.reusable(header));
         ensure!(
             state.digest() == header.after,
             "Update step failed its integrity check"
@@ -323,53 +286,190 @@ impl State {
         Ok(state)
     }
 
-    pub fn write(
+    /// Final link. Repack directly from authenticated sections, hashing the
+    /// reconstructed plain bytes alongside compression. The destination is
+    /// private and disposable until the independent release hash also passes.
+    pub fn rebuild(
         &self,
+        header: &Header,
+        input: &mut impl Read,
+        out: impl Write,
+        cancelled: impl Fn() -> bool,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        let mut patch = Runs::new(self, header, input)?;
+        let mut sum = Sha256::new();
+        header.new.pack(
+            &self.reusable(header),
+            |batch| patch.fill(batch, &cancelled),
+            out,
+            Some(&mut sum),
+            progress,
+        )?;
+        patch.finish()?;
+        let digest: [u8; 32] = sum.finalize().into();
+        ensure!(
+            digest == header.after,
+            "Update step failed its integrity check"
+        );
+        Ok(())
+    }
+}
+
+/// Carry a partial run across buffer, frame and SquashFS boundaries.
+/// Both intermediate and final steps use this same bounded decoder.
+struct Runs<'a, R> {
+    source: &'a [u8],
+    input: &'a mut R,
+    remaining: usize,
+    old: Option<&'a [u8]>,
+    left: usize,
+    runs: usize,
+}
+
+impl<'a, R: Read> Runs<'a, R> {
+    fn new(base: &'a State, header: &Header, input: &'a mut R) -> Result<Self> {
+        ensure!(
+            base.layout == header.old && base.digest() == header.before,
+            "The installed files differ from this update"
+        );
+        Ok(Self {
+            source: base.bytes(),
+            input,
+            remaining: header.new.total,
+            old: None,
+            left: 0,
+            runs: 0,
+        })
+    }
+
+    fn fill(&mut self, dest: &mut [u8], cancelled: impl Fn() -> bool) -> Result<()> {
+        for mut chunk in dest.chunks_mut(BLOCK) {
+            ensure!(!cancelled(), "Update cancelled");
+            while !chunk.is_empty() {
+                if self.left == 0 {
+                    let n = number(self.input)?;
+                    let at = number(self.input)?;
+                    self.runs += 1;
+                    ensure!(
+                        n != 0 && n <= self.remaining && self.runs <= MAX_RUNS,
+                        "Invalid update range"
+                    );
+                    self.old = if at == u32::MAX as usize {
+                        None
+                    } else {
+                        Some(
+                            self.source
+                                .get(at..)
+                                .and_then(|s| s.get(..n))
+                                .context("Invalid update offset")?,
+                        )
+                    };
+                    self.left = n;
+                }
+                let n = self.left.min(chunk.len());
+                let (out, tail) = chunk.split_at_mut(n);
+                self.input.read_exact(out)?;
+                if let Some(source) = self.old {
+                    let (diff, rest) = source.split_at(n);
+                    for (a, b) in out.iter_mut().zip(diff) {
+                        *a = a.wrapping_add(*b);
+                    }
+                    self.old = Some(rest);
+                }
+                chunk = tail;
+                self.left -= n;
+                self.remaining -= n;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        ensure!(
+            self.remaining == 0 && self.input.read(&mut [0])? == 0,
+            "Trailing or incomplete update data"
+        );
+        Ok(())
+    }
+}
+
+impl Layout {
+    // Both CI and the client must write exactly the same zstd frames.
+    pub fn pack(
+        self,
+        reusable: &[Option<Frame>],
+        mut fill: impl FnMut(&mut [u8]) -> Result<()>,
         mut out: impl Write,
+        mut sum: Option<&mut Sha256>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<()> {
         use rayon::prelude::*;
         let Layout {
             offset,
-            packed,
             plain,
-            ..
-        } = self.layout;
-        let end = offset + plain;
+            packed,
+            total,
+        } = self;
         let block = if offset == 0 { 4 * BLOCK } else { BLOCK };
-        out.write_all(&self.bytes[..offset])?;
-        let mut written = 0;
         const BATCH: usize = 4;
+        let mut buffer = vec![0; total.min(BATCH * block)];
         let mut codecs = [const { None }; BATCH];
-        // Bounded batches also bound cancellation latency and scratch memory
-        // on machines with very high logical core counts.
-        for (i, batch) in self.bytes[offset..end].chunks(BATCH * block).enumerate() {
-            progress(i * BATCH * block, plain)?;
-            let frames: Vec<_> = batch
-                .par_chunks(block)
-                .zip(codecs.par_iter_mut())
-                .enumerate()
-                .map(|(j, (chunk, codec))| match self.frames.get(BATCH * i + j) {
-                    Some(Some(frame)) => frame.read(),
-                    _ => match codec {
-                        Some(c) => c,
-                        None => codec.insert(zstd::bulk::Compressor::new(PROGRAM_LEVEL)?),
+        let mut written = 0;
+        // Keep compressed libraries, the runtime and filesystem metadata
+        // verbatim. Only the middle region contains program frames.
+        let mut pos = 0;
+        for end in [offset, offset + plain, total] {
+            while pos < end {
+                progress(pos, total)?;
+                let n = (end - pos).min(buffer.len());
+                let batch = &mut buffer[..n];
+                fill(batch)?;
+                if pos < offset || pos >= offset + plain {
+                    if let Some(hash) = sum.as_deref_mut() {
+                        hash.update(&*batch);
                     }
-                    .compress(chunk),
-                })
-                .collect();
-            for frame in frames {
-                let frame = frame?;
-                written += frame.len();
-                out.write_all(&frame)?;
+                    out.write_all(batch)?;
+                } else {
+                    let index = (pos - offset) / block;
+                    let batch: &[u8] = batch;
+                    let (frames, ()) = rayon::join(
+                        || {
+                            batch
+                                .par_chunks(block)
+                                .zip(codecs.par_iter_mut())
+                                .enumerate()
+                                .map(|(j, (chunk, codec))| match reusable.get(index + j) {
+                                    Some(Some(frame)) => frame.read(),
+                                    _ => match codec {
+                                        Some(c) => c,
+                                        None => codec
+                                            .insert(zstd::bulk::Compressor::new(PROGRAM_LEVEL)?),
+                                    }
+                                    .compress(chunk),
+                                })
+                                .collect::<Vec<_>>()
+                        },
+                        || {
+                            if let Some(hash) = sum.as_deref_mut() {
+                                hash.update(batch);
+                            }
+                        },
+                    );
+                    for frame in frames {
+                        let frame = frame?;
+                        written += frame.len();
+                        out.write_all(&frame)?;
+                    }
+                }
+                pos += n;
             }
         }
         ensure!(
             offset == 0 || packed == written,
             "Compression format changed"
         );
-        out.write_all(&self.bytes[end..])?;
-        progress(plain, plain)
+        progress(total, total)
     }
 }
 
@@ -416,6 +516,16 @@ mod tests {
             run(3, 0, &[0, 1, 0]),
         ] {
             assert!(apply(&bad).is_err());
+            assert!(
+                base.rebuild(
+                    &header,
+                    &mut bad.as_slice(),
+                    std::io::sink(),
+                    || false,
+                    |_, _| Ok(())
+                )
+                .is_err()
+            );
         }
         assert!(State::native(&b"file"[..], 7, &b"app"[..], 3).is_err());
         assert!(

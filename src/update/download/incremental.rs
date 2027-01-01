@@ -2,6 +2,7 @@
 //! private memory, keeping the normal release verification and installer.
 use super::*;
 use crate::update::blocks::{Header, State};
+use sections::{Inbox, Outbox};
 use std::{
     io::BufReader,
     ops::Range,
@@ -43,7 +44,7 @@ fn fetch(
     item: &Release,
     cancel: &Path,
     report: &mut Report,
-    ready: Vec<mpsc::Sender<File>>,
+    ready: Vec<Outbox>,
     stopped: &AtomicBool,
 ) -> Result<()> {
     let bundle = item.bundle.as_ref().context("Missing update bundle")?;
@@ -80,6 +81,15 @@ fn fetch(
                 start..end,
             )?;
             ensure!(origin == start, "Server ignored the update range");
+            let parts = &ready[*i];
+            // Split requests always begin on eighths of the input. Each
+            // checkpoint therefore has exactly one writer, including odd sizes.
+            let mut section = 0;
+            if parts.len() > 1 {
+                section = (0..parts.len())
+                    .find(|&n| sections::boundary(patch.size, n) == range.start)
+                    .context("Unaligned update range")?;
+            }
             let mut pos = range.start;
             while pos < range.end {
                 if stopped.load(Ordering::Relaxed) || cancel.exists() {
@@ -91,15 +101,24 @@ fn fetch(
                 files[*i].write_all_at(&buffer[..n], pos)?;
                 pos += n as u64;
                 received.fetch_add(n as u64, Ordering::Relaxed);
+                while parts.len() > 1
+                    && section < parts.len()
+                    && sections::boundary(patch.size, section + 1) <= pos
+                {
+                    parts[section]
+                        .send(files[*i].try_clone()?)
+                        .map_err(|_| anyhow::anyhow!("Update verification stopped"))?;
+                    section += 1;
+                }
             }
             ensure!(
                 input.read(&mut [0])? == 0,
                 "Update exceeds the expected length"
             );
-            // The last range to finish releases the patch to the verifier.
+            // Without checkpoints only the last range can release the patch.
             // Writes use pwrite, so the reader's cursor is independent.
-            if pending[*i].fetch_sub(1, Ordering::AcqRel) == 1 {
-                ready[*i]
+            if parts.len() == 1 && pending[*i].fetch_sub(1, Ordering::AcqRel) == 1 {
+                parts[0]
                     .send(files[*i].try_clone()?)
                     .map_err(|_| anyhow::anyhow!("Update verification stopped"))?;
             }
@@ -107,7 +126,7 @@ fn fetch(
         Ok(())
     };
     thread::scope(|scope| -> Result<()> {
-        let (sender, rx) = std::sync::mpsc::channel();
+        let (sender, rx) = mpsc::channel();
         for _ in 0..jobs.len().min(PARALLEL) {
             let tx = sender.clone();
             let task = &work;
@@ -176,47 +195,90 @@ fn source(format: Format) -> Result<State> {
 }
 
 // Prepare and hash the local bytes during the HTTP handshake. Each link
-// has its own one-shot channel: a slow earlier range never serializes the
-// remaining downloads. A failed sender drops its channel and wakes replay.
+// and each authenticated section has an independent channel. A failed
+// sender drops its channel, waking replay even on a lost connection.
 fn replay(
     item: &Release,
-    ready: Vec<mpsc::Receiver<File>>,
+    ready: Vec<Inbox>,
     cancel: &Path,
     mut state: State,
     completed: &AtomicUsize,
-) -> Result<State> {
+    out: impl Write,
+    progress: impl FnMut(usize, usize) -> Result<()>,
+) -> Result<()> {
     ensure!(ready.len() == item.patches.len());
+    let bundle = item.bundle.as_ref().context("Missing update bundle")?;
     for (i, (patch, receiver)) in item.patches.iter().zip(ready).enumerate() {
-        let mut input = receiver.recv().context("Incomplete update")?;
         ensure!(!cancel.exists(), "Download cancelled");
-        verify_file(&mut input, patch.size, &patch.sha256)?;
+        let input = sections::open(receiver, patch, &bundle.prefixes)?;
         let mut stream = zstd::Decoder::new(input)?;
         stream.window_log_max(25)?;
         let mut reader = BufReader::new(stream);
         let header = Header::read(&mut reader)?;
+        if i + 1 == item.patches.len() {
+            return state.rebuild(&header, &mut reader, out, || cancel.exists(), progress);
+        }
         state = state.apply(&header, &mut reader, || cancel.exists())?;
         completed.store(i + 1, Ordering::Relaxed);
     }
-    Ok(state)
+    bail!("Missing update patch")
+}
+
+#[cfg(feature = "ui-test")]
+fn hold_for_cancel(cancel: &Path) -> Result<()> {
+    // A rebuild can finish between two input frames. Only the explicit UI
+    // cancellation fixture holds the first batch until the real click.
+    if let Some(dir) = fixture() {
+        let hold = dir.join("hold-rebuild");
+        let start = Instant::now();
+        while hold.exists() && !cancel.exists() {
+            ensure!(
+                start.elapsed() < Duration::from_secs(10),
+                "Timed out waiting for Cancel"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        ensure!(!cancel.exists(), "Download cancelled");
+    }
+    Ok(())
 }
 
 fn pipeline(
     item: &Release,
     cancel: &Path,
     report: &mut Report,
+    out: impl Write + Send,
     base: impl FnOnce() -> Result<State> + Send,
-    receive: impl FnOnce(Vec<mpsc::Sender<File>>, &AtomicBool, &mut Report) -> Result<()>,
-) -> Result<State> {
-    let (send, ready) = (0..item.patches.len()).map(|_| mpsc::channel()).unzip();
+    receive: impl FnOnce(Vec<Outbox>, &AtomicBool, &mut Report) -> Result<()>,
+) -> Result<()> {
+    let checkpoints = item.bundle.as_ref().is_some_and(|b| !b.prefixes.is_empty());
+    let (send, ready) = (0..item.patches.len())
+        .map(|i| sections::pipe(checkpoints && i + 1 == item.patches.len()))
+        .unzip();
     let completed = AtomicUsize::new(0);
     let stopped = AtomicBool::new(false);
+    let (tx, progress) = mpsc::channel();
     thread::scope(|scope| {
         let done = &completed;
         let stop = &stopped;
         let builder = thread::Builder::new()
             .name("update-replay".into())
             .spawn_scoped(scope, move || {
-                let result = base().and_then(|state| replay(item, ready, cancel, state, done));
+                let mut last = None;
+                let notify = |n: usize, total: usize| {
+                    let pct = (84 + n * 15 / total) as u8;
+                    if last != Some(pct) {
+                        tx.send(pct)?;
+                        #[cfg(feature = "ui-test")]
+                        if last.is_none() {
+                            hold_for_cancel(cancel)?;
+                        }
+                        last = Some(pct);
+                    }
+                    Ok(())
+                };
+                let result =
+                    base().and_then(|state| replay(item, ready, cancel, state, done, out, notify));
                 if result.is_err() {
                     stop.store(true, Ordering::Relaxed);
                 }
@@ -224,15 +286,28 @@ fn pipeline(
             })?;
         let network = receive(send, &stopped, report);
         if network.is_ok() && !cancel.exists() {
+            // The builder can already be partway through, or even finished.
+            // Coalesce work done during transfer instead of animating a backlog.
             let parts = item.patches.len();
             let next = (completed.load(Ordering::Relaxed) + 1).min(parts);
-            report(format!("Checking update {next} of {parts}"), Some(83), None)?;
+            if let Ok(pct) = progress.try_recv() {
+                report(
+                    "Rebuilding release…".into(),
+                    Some(progress.try_iter().last().unwrap_or(pct)),
+                    None,
+                )?;
+            } else {
+                report(format!("Checking update {next} of {parts}"), Some(83), None)?;
+            }
+            for pct in progress {
+                report("Rebuilding release…".into(), Some(pct), None)?;
+            }
         }
-        let state = builder
+        let result = builder
             .join()
             .map_err(|_| anyhow::anyhow!("Update verification stopped"))?;
         network?;
-        state
+        result
     })
 }
 
@@ -253,24 +328,15 @@ pub(super) fn download(
         Some(0),
         None,
     )?;
-    let state = pipeline(
+    let mut temp = tempfile::NamedTempFile::new_in(&slot.dir)?;
+    pipeline(
         item,
         cancel,
         report,
+        temp.as_file_mut(),
         || source(item.format),
         |send, stopped, report| fetch(slot, item, cancel, report, send, stopped),
     )?;
-    let mut temp = tempfile::NamedTempFile::new_in(&slot.dir)?;
-    let mut last = None;
-    state.write(temp.as_file_mut(), |n, total| {
-        ensure!(!cancel.exists(), "Download cancelled");
-        let pct = (88 + n * 11 / total) as u8;
-        if last != Some(pct) {
-            report("Rebuilding release…".into(), Some(pct), None)?;
-            last = Some(pct);
-        }
-        Ok(())
-    })?;
     report("Verifying SHA-256…".into(), Some(99), None)?;
     hash(temp.as_file_mut(), item)?;
     ensure!(!cancel.exists(), "Download cancelled");
@@ -334,16 +400,19 @@ mod tests {
             size: 10000,
             bundle: Some(patches::Bundle {
                 size: first.size + second.size,
+                prefixes: String::new(),
                 sha256: "b".repeat(64),
             }),
             patches: vec![first, second],
         };
         let mut report = |_: String, _: Option<u8>, _: Option<String>| Ok(());
         let (prepared, started) = mpsc::channel();
-        let rebuilt = pipeline(
+        let mut rebuilt = Vec::new();
+        pipeline(
             &release,
             &cancel,
             &mut report,
+            &mut rebuilt,
             || {
                 prepared.send(())?;
                 Ok(a)
@@ -351,26 +420,40 @@ mod tests {
             |send, _, _| {
                 started.recv_timeout(Duration::from_secs(3))?;
                 // Finish out of order, preserving application order.
-                send[1].send(part2.try_clone()?)?;
-                send[0].send(part1.try_clone()?)?;
+                send[1][0].send(part2.try_clone()?)?;
+                send[0][0].send(part1.try_clone()?)?;
                 Ok(())
             },
         )?;
-        assert_eq!(rebuilt.bytes(), c.bytes());
+        assert_eq!(zstd::decode_all(rebuilt.as_slice())?, c.bytes());
         let done = AtomicUsize::new(0);
         thread::scope(|scope| -> Result<()> {
-            let (send1, rx1) = mpsc::channel();
-            let (send2, rx2) = mpsc::channel();
-            let task =
-                scope.spawn(|| replay(&release, vec![rx1, rx2], &cancel, state(b"before")?, &done));
-            send1.send(part1)?;
+            let (send1, rx1) = sections::pipe(false);
+            let (send2, rx2) = sections::pipe(false);
+            let mut bytes = Vec::new();
+            let task = scope.spawn(|| {
+                replay(
+                    &release,
+                    vec![rx1, rx2],
+                    &cancel,
+                    state(b"before")?,
+                    &done,
+                    &mut bytes,
+                    |_, _| Ok(()),
+                )?;
+                Ok::<_, anyhow::Error>(bytes)
+            });
+            send1[0].send(part1)?;
             let deadline = Instant::now() + Duration::from_secs(3);
             while done.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
                 thread::park_timeout(Duration::from_millis(1));
             }
             assert_eq!(done.load(Ordering::Relaxed), 1);
-            send2.send(part2)?;
-            assert_eq!(task.join().unwrap()?.bytes(), c.bytes());
+            send2[0].send(part2)?;
+            assert_eq!(
+                zstd::decode_all(task.join().unwrap()?.as_slice())?,
+                c.bytes()
+            );
             Ok(())
         })?;
         // Losing a sender must not leave the verifier asleep on an empty channel.
@@ -379,11 +462,94 @@ mod tests {
                 &release,
                 &cancel,
                 &mut report,
+                io::sink(),
                 || state(b"before"),
                 |_, _, _| bail!("Lost connection")
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn writes_the_program_before_the_last_half_of_a_single_patch_arrives() -> Result<()> {
+        use crate::update::blocks::{Layout, PROGRAM_LEVEL};
+        // A tiny executable followed by incompressible libraries. Do not
+        // release the second half until we see the program on disk.
+        let prefix = b"runtime";
+        let program = vec![0x71; 4096];
+        let frame = zstd::bulk::compress(&program, PROGRAM_LEVEL)?;
+        let mut bytes = [prefix.as_slice(), &program].concat();
+        let mut seed = 827u32;
+        for _ in 0..(1 << 20) {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            bytes.push((seed >> 24) as u8);
+        }
+        let layout = Layout {
+            offset: prefix.len(),
+            packed: frame.len(),
+            plain: program.len(),
+            total: bytes.len(),
+        };
+        let before = State::new(layout, vec![0; layout.total], vec![]);
+        let after = State::new(layout, bytes, vec![]);
+        let (patch, file) = hop(&before, &after, 0)?;
+        let mut input = vec![0; patch.size as usize];
+        file.read_exact_at(&mut input, 0)?;
+        let prefixes = (1..patches::SEGMENTS)
+            .map(|i| {
+                encode(&Sha256::digest(
+                    &input[..sections::boundary(patch.size, i) as usize],
+                ))
+            })
+            .collect();
+        let release = Release {
+            format: Format::AppImage,
+            target: target().to_owned(),
+            revision: patch.to.clone(),
+            sha256: "a".repeat(64),
+            size: layout.total as u64,
+            bundle: Some(patches::Bundle {
+                size: patch.size,
+                prefixes,
+                sha256: patch.sha256.clone(),
+            }),
+            patches: vec![patch],
+        };
+        let dir = tempfile::tempdir()?;
+        let mut output = tempfile::tempfile()?;
+        let seen = output.try_clone()?;
+        let mut expected = [prefix.as_slice(), &frame].concat();
+        pipeline(
+            &release,
+            &dir.path().join("cancel"),
+            &mut |_, _, _| Ok(()),
+            &mut output,
+            || Ok(before),
+            |send, _, _| {
+                let (start, end) = send[0].split_at(patches::SEGMENTS / 2);
+                for section in start.iter().rev() {
+                    section.send(file.try_clone()?)?;
+                }
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while seen.metadata()?.len() < expected.len() as u64 && Instant::now() < deadline {
+                    thread::park_timeout(Duration::from_millis(1));
+                }
+                let mut got = vec![0; expected.len()];
+                seen.read_exact_at(&mut got, 0)?;
+                assert_eq!(got, expected);
+                for section in end.iter().rev() {
+                    section.send(file.try_clone()?)?;
+                }
+                Ok(())
+            },
+        )?;
+        expected.extend(&after.bytes()[prefix.len() + program.len()..]);
+        output.rewind()?;
+        let mut rebuilt = Vec::new();
+        output.read_to_end(&mut rebuilt)?;
+        assert_eq!(rebuilt.len(), expected.len());
+        assert!(rebuilt == expected);
         Ok(())
     }
 
@@ -408,6 +574,10 @@ mod tests {
                 work.sort_by_key(|(index, r)| (*index, r.start));
                 let mut seen = vec![0; sizes.len()];
                 for (index, part) in work {
+                    assert!(
+                        (0..=patches::SEGMENTS)
+                            .any(|j| sections::boundary(sizes[index], j) == part.start)
+                    );
                     assert_eq!(seen[index], part.start);
                     assert!(!part.is_empty() && part.end <= sizes[index]);
                     seen[index] = part.end;

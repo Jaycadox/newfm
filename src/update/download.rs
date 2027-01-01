@@ -2,6 +2,7 @@
 //! resumed only against the same release. The verified flag is a UI hint.
 //! The file is hashed again from an open descriptor before applying it.
 mod incremental;
+mod sections;
 use super::*;
 use crate::files::bytes;
 use sha2::{Digest, Sha256};
@@ -428,7 +429,8 @@ mod tests {
             return Ok(());
         }
         item.bundle = Some(patches::Bundle {
-            size: 30,
+            size: 90,
+            prefixes: "d".repeat((patches::SEGMENTS - 1) * 64),
             sha256: "c".repeat(64),
         });
         for i in 1..=10 {
@@ -438,10 +440,10 @@ mod tests {
                 format!("{i:040x}")
             };
             item.patches.push(patches::Patch {
-                offset: (i - 1) * 3,
+                offset: (i - 1) * 9,
                 from,
                 to: to.clone(),
-                size: 3,
+                size: 9,
                 sha256: "b".repeat(64),
             });
             from = to;
@@ -455,7 +457,7 @@ mod tests {
         assert!(!item.same_file(&plain));
         item.patches[2].offset = u64::MAX;
         assert!(!item.valid());
-        item.patches[2].offset = 6;
+        item.patches[2].offset = 18;
         item.patches[2].size = u64::MAX;
         assert!(!item.valid());
         Ok(())
