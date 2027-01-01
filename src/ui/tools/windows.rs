@@ -1,5 +1,6 @@
 use super::*;
 use crate::runner::{self, Engine, Gpu, Plan, Profile, Runtimes, Store, WineArch};
+use std::path::Path;
 #[derive(Default)]
 pub(super) struct Manager {
     target: Option<PathBuf>,
@@ -12,6 +13,8 @@ pub(super) struct Manager {
     advanced: bool,
     refresh: Arc<()>,
     forget: Option<PathBuf>,
+    prefix_details: Option<PathBuf>,
+    checked: Option<PathBuf>,
     pub(super) games_page: usize,
 }
 fn path_from(text: &str) -> Option<PathBuf> {
@@ -53,13 +56,6 @@ impl Browser {
         let steam = self.steam.clone();
         let request = cx.background_executor().spawn(async move {
             let profile = runner::load(&file)?;
-            let steam = if file.ancestors().any(|p| p.ends_with("steamapps/common"))
-                && steam.game(&file).is_none()
-            {
-                Arc::new(steam::discover(std::slice::from_ref(&file), false))
-            } else {
-                steam
-            };
             let plan = Runtimes::prepare(&steam, &file, &profile)?;
             Ok::<_, anyhow::Error>(plan)
         });
@@ -138,13 +134,22 @@ impl Browser {
                             ("Automatic prefix", &p.prefix),
                             ("Optional command-line arguments", &p.args),
                             ("Uncapped", &p.fps),
-                            ("umu-default", &p.game_id),
+                            ("Automatic", &p.game_id),
                             ("Program folder", &p.cwd),
                             ("1280x800", &p.resolution),
                         ],
                         w,
                         cx,
                     );
+                    cx.subscribe(&s.tools.pages[&Windows].fields[0], |s, field, ev, cx| {
+                        if matches!(ev, EditEvent::Change) {
+                            if !field.read(cx).value().is_empty() {
+                                s.tools.wine.profile.isolated = false;
+                            }
+                            cx.notify()
+                        }
+                    })
+                    .detach();
                     cx.notify()
                 });
             });
@@ -208,6 +213,87 @@ impl Browser {
             });
         })
         .detach()
+    }
+    fn assign_prefix(&mut self, prefix: &Path, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.tools.wine.target.clone() else {
+            return;
+        };
+        let Some(text) = prefix.to_str() else {
+            self.tools.wine.status = "Prefix path needs UTF-8".into();
+            cx.notify();
+            return;
+        };
+        let p = &mut self.tools.wine.profile;
+        p.isolated = false;
+        if matches!(p.engine, Engine::Desktop | Engine::Steam) {
+            p.engine = Engine::Auto;
+        }
+        self.tools.wine.status.clear();
+        self.set_tool_input(Windows, target.display().to_string(), w, cx);
+        let page = &self.tools.pages[&Windows];
+        page.fields[0].update(cx, |i, cx| i.set_value(text.to_owned(), w, cx));
+        page.body.set_offset(Default::default());
+        cx.notify();
+    }
+    fn check_steam_prefix(&mut self, prefix: PathBuf, cx: &mut Context<Self>) {
+        let state = &mut self.tools.wine;
+        let ticket = Arc::downgrade(&state.refresh);
+        let job = cx.background_executor().spawn(async move {
+            let ready = prefix.join("drive_c").is_dir();
+            (prefix, ready)
+        });
+        cx.spawn(async move |view, cx| {
+            let (prefix, ready) = job.await;
+            let _ = view.update(cx, |s, cx| {
+                if ticket.strong_count() == 0 {
+                    return;
+                }
+                let state = &mut s.tools.wine;
+                if ready {
+                    state.detected.steam_prefixes.entry(prefix).or_insert(None);
+                    state.checked = None;
+                } else {
+                    state.checked = Some(prefix);
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    fn prefix_tool(
+        &mut self,
+        prefix: PathBuf,
+        exe: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = w.window_handle();
+        let ticket = Arc::downgrade(&self.tools.wine.ticket);
+        let steam = self.steam.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { Runtimes::steam_helper(&steam, &prefix, exe) });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            let _ = handle.update(cx, |_, w, cx| {
+                let _ = view.update(cx, |s, cx| {
+                    if ticket.strong_count() == 0 {
+                        return;
+                    }
+                    match result {
+                        Ok(plan) => {
+                            s.launch_plan(plan, exe.into(), s.settings.program_terminal, w, cx)
+                        }
+                        Err(e) => {
+                            s.tools.wine.status = format!("{e:#}");
+                            s.tools.pages[&Windows].body.set_offset(Default::default());
+                            cx.notify();
+                        }
+                    }
+                });
+            });
+        })
+        .detach();
     }
     fn windows_submit(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.tools.wine.target.clone() else {
@@ -359,7 +445,7 @@ impl Browser {
             }
             engines.extend(runs.proton.iter().cloned().map(Engine::Local));
             engines.push(Engine::Desktop);
-            let auto = runs.auto(&self.steam, exe);
+            let auto = runs.auto(&self.steam, exe, p);
             let auto_name = if auto == Engine::Auto {
                 "No runner".into()
             } else {
@@ -390,7 +476,9 @@ impl Browser {
             } else {
                 &p.engine
             };
-            if matches!(effective, Engine::Ge | Engine::Umu) {
+            if matches!(effective, Engine::Ge | Engine::Umu)
+                || matches!(effective, Engine::Local(_)) && runs.umu.is_some()
+            {
                 body = body.child(small(
                     "UMU can download Proton and the Steam runtime on first use.",
                 ))
@@ -401,6 +489,18 @@ impl Browser {
                 ))
             } else if *effective != Engine::Desktop {
                 let prefix = runs.prefix(&self.steam, exe, p);
+                let resolved =
+                    (prefix != Path::new(&p.prefix)).then(|| prefix.display().to_string());
+                if let Some((_, id)) = self.steam.compat(&prefix) {
+                    let hint = if *effective == Engine::Wine {
+                        "System Wine may change this Proton prefix"
+                    } else if *effective == Engine::Auto {
+                        "Install UMU or select an installed Proton build"
+                    } else {
+                        "Uses this game’s Windows environment"
+                    };
+                    body = body.child(small(format!("Steam {id}  ·  {hint}")));
+                }
                 body = body
                     .child(section("Launch options"))
                     .child(
@@ -415,11 +515,9 @@ impl Browser {
                                     })),
                             ),
                     )
-                    .child(
-                        small(runs.prefix(&self.steam, exe, p).display().to_string())
-                            .ml(dp(92.))
-                            .text_ellipsis_start(),
-                    )
+                    .when_some(resolved, |d, path| {
+                        d.child(small(path).ml(dp(92.)).text_ellipsis_start())
+                    })
                     .child(
                         row()
                             .flex_shrink_0()
@@ -447,7 +545,7 @@ impl Browser {
                 .into_iter()
                 .enumerate()
                 {
-                    if i == 7 && *effective != Engine::Wine {
+                    if i == 7 && *effective != Engine::Wine || i == 0 && !p.prefix.is_empty() {
                         continue;
                     }
                     toggles = toggles.child(form_toggle(("win-option", i), label, on).on_click(
@@ -593,14 +691,12 @@ impl Browser {
                     .child(icon("folder", 16., 0xe4b65d))
                     .child(small(path.display().to_string()).flex_1());
                 if state.target.is_some() && !page.fields.is_empty() {
-                    let chosen = prefix.display().to_string();
-                    let selected = chosen == self.form_value(Windows, 0, cx);
+                    let chosen = prefix.clone();
+                    let selected = chosen == Path::new(&self.form_value(Windows, 0, cx));
                     d = d.child(
                         action(("use-prefix", i), "Use", selected).on_click(cx.listener(
                             move |s, _, w, cx| {
-                                s.tools.pages[&Windows].fields[0]
-                                    .update(cx, |field, cx| field.set_value(chosen.clone(), w, cx));
-                                cx.notify();
+                                s.assign_prefix(&chosen, w, cx);
                             },
                         )),
                     );
@@ -728,16 +824,33 @@ impl Browser {
             for (i, g) in games.into_iter().skip(index * PAGE).take(PAGE).enumerate() {
                 let path = g.directory.clone();
                 let prefix = self.steam.prefix(g);
+                let active = state.prefix_details.as_ref() == Some(&prefix);
+                let visible = runs.steam_prefixes.get(&prefix);
                 let mut d = row()
                     .h(dp(31.))
                     .flex_shrink_0()
                     .gap_2()
                     .child(self.steam.icon(g, 19.))
                     .child(div().flex_1().truncate().child(g.name.clone()))
-                    .child(small(g.id.to_string()))
-                    .child(action(("game-prefix", i), "Prefix", false).on_click(
-                        cx.listener(move |s, _, w, cx| s.reveal_path(prefix.clone(), true, w, cx)),
-                    ))
+                    .when(width > 480., |d| d.child(small(g.id.to_string())));
+                if visible.is_some() && state.target.is_some() && !page.fields.is_empty() {
+                    let chosen = prefix.clone();
+                    let selected = chosen == Path::new(&self.form_value(Windows, 0, cx));
+                    d =
+                        d.child(action(("game-use", i), "Use", selected).on_click(
+                            cx.listener(move |s, _, w, cx| s.assign_prefix(&chosen, w, cx)),
+                        ));
+                }
+                let detail = prefix.clone();
+                d = d
+                    .child(
+                        action(("game-prefix", i), "Prefix", active).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                s.tools.wine.prefix_details = (!active).then(|| detail.clone());
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(
                         glyph(("game-folder", i), "folder-open", "Browse files").on_click(
                             cx.listener(move |s, _, w, cx| {
@@ -761,7 +874,64 @@ impl Browser {
                         ),
                     );
                 }
-                body = body.child(d)
+                body = body.child(d);
+                if active {
+                    let mut actions = row().gap_2().flex_shrink_0().flex_wrap().pl(dp(27.));
+                    if let Some(runtime) = visible {
+                        if let Some(runtime) = runtime {
+                            actions = actions.child(small(label(runtime)));
+                        }
+                        for (title, exe) in [("Configure", "winecfg"), ("Programs", "uninstaller")]
+                        {
+                            let root = prefix.clone();
+                            actions = actions.child(
+                                action(
+                                    (
+                                        if exe == "winecfg" {
+                                            "game-config"
+                                        } else {
+                                            "game-programs"
+                                        },
+                                        i,
+                                    ),
+                                    title,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, w, cx| s.prefix_tool(root.clone(), exe, w, cx),
+                                )),
+                            );
+                        }
+                        let open = prefix.clone();
+                        actions = actions.child(
+                            glyph(("open-game-prefix", i), "folder-open", "Browse prefix")
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.reveal_path(open.clone(), true, w, cx)
+                                })),
+                        );
+                    } else {
+                        let check = prefix.clone();
+                        let hint = if state.checked.as_ref() == Some(&prefix) {
+                            "Prefix unavailable · Start the game with Proton first"
+                        } else {
+                            "No local prefix detected"
+                        };
+                        actions = actions.child(small(hint)).child(
+                            action(("check-game-prefix", i), "Check folder", false).on_click(
+                                cx.listener(move |s, _, _, cx| {
+                                    s.check_steam_prefix(check.clone(), cx)
+                                }),
+                            ),
+                        );
+                    }
+                    body = body
+                        .child(
+                            small(prefix.display().to_string())
+                                .ml(dp(27.))
+                                .text_ellipsis_start(),
+                        )
+                        .child(actions);
+                }
             }
         }
         col()

@@ -1,0 +1,61 @@
+# Only stub executables run. Steam data and prefixes are temporary.
+(
+export HOME="$tmp/steam-home" XDG_DATA_HOME="$tmp/steam-data" XDG_CONFIG_HOME="$tmp/steam-config"
+client="$HOME/.local/share/Steam"
+common="$client/steamapps/common"
+data="$client/steamapps/compatdata/42"
+mkdir -p "$tmp/steam-bin" "$HOME/Tools" "$common/Sample Game" "$data/pfx/drive_c" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true,"program_terminal":"Never"}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+printf '"AppState" { "appid" "42" "installdir" "Sample Game" "name" "Sample Game" }' > "$client/steamapps/appmanifest_42.acf"
+for v in 9 10; do
+  mkdir -p "$common/Proton $v"
+  printf '#!/bin/sh\ntouch "$HOME/unexpected"\n' > "$common/Proton $v/proton"
+  chmod 755 "$common/Proton $v/proton"
+  touch "$common/Proton $v/toolmanifest.vdf"
+done
+printf '9.0\nfonts\n%s/files/lib/\n' "$common/Proton 9" > "$data/config_info"
+python - "$HOME/Tools/Mod Installer.msi" <<'PY'
+import sys
+open(sys.argv[1],'wb').write(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'+bytes(100))
+PY
+cat > "$tmp/steam-bin/umu-run" <<'SCRIPT'
+#!/bin/sh
+printf '%s\n' "$GAMEID" "$PROTONPATH" "$STORE" "$WINEPREFIX" "$STEAM_COMPAT_INSTALL_PATH" "$@" > "$HOME/call"
+SCRIPT
+for runner in wine steam; do cp "$common/Proton 9/proton" "$tmp/steam-bin/$runner"; done
+chmod +x "$tmp/steam-bin/umu-run"
+PATH="$tmp/steam-bin:$PATH" "$app" "$HOME/Tools" >steam-prefix.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep .75
+wtype -k Shift_L -s 100 -M ctrl -k p -m ctrl -s 200 -d 15 'windows launch' -s 200 -k Return -s 600
+grim steam-prefix.png
+click_at 1254 526
+grim steam-details.png
+verify_prefix_call() {
+  for _ in {1..50}; do [[ -s $HOME/call ]] && break; sleep .04; done
+  printf '%s\n' 'umu-42' "$common/Proton 9" steam "$data" "$common/Sample Game" "$@" > "$HOME/expected"
+  diff -u "$HOME/expected" "$HOME/call"
+  [[ ! -e "$HOME/unexpected" ]]
+  rm "$HOME/call"
+}
+click_at 326 577
+verify_prefix_call winecfg
+click_at 408 577
+verify_prefix_call uninstaller
+click_at 1206 522
+sleep .2
+grim steam-target.png
+click_at 1331 52
+verify_prefix_call msiexec /i "$HOME/Tools/Mod Installer.msi"
+click_at 1283 52
+sleep .3
+grep -F "$data/pfx" "$XDG_CONFIG_HOME"/newfm/windows/*
+click_at 464 19
+sleep .35
+grim steam-closed.png
+double_click_entry
+grim steam-reopen.png
+verify_prefix_call msiexec /i "$HOME/Tools/Mod Installer.msi"
+cat steam-prefix.log
+)

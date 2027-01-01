@@ -32,6 +32,30 @@ impl Steam {
     pub fn game(&self, path: &Path) -> Option<&Game> {
         path.ancestors().find_map(|p| self.games.get(p))
     }
+    // Both Steam and Proton tools accept paths to the compatibility data
+    // directory. Wine needs the pfx/ child. Only normalize known libraries.
+    pub fn compat(&self, path: &Path) -> Option<(usize, u32)> {
+        let data = if path.ends_with("pfx") {
+            path.parent()?
+        } else {
+            path
+        };
+        let text = data.file_name()?.to_str()?;
+        let id: u32 = text.parse().ok()?;
+        if id == 0 || text.starts_with(['0', '+']) {
+            return None;
+        }
+        let compatdata = data.parent()?;
+        if !compatdata.ends_with("compatdata") {
+            return None;
+        }
+        let apps = compatdata.parent()?;
+        let lib = self
+            .libraries
+            .iter()
+            .position(|lib| lib.common.parent() == Some(apps))?;
+        Some((lib, id))
+    }
     pub fn prefix(&self, g: &Game) -> PathBuf {
         self.libraries[g.library]
             .common
@@ -236,33 +260,40 @@ fn manifests(state: &mut Steam, i: usize, policy: Option<&prefetch::Metadata>) {
         let Some(data) = file(&e.path(), 512 << 10, policy) else {
             continue;
         };
-        let map = pairs(&data);
-        let value = |key: &str| map.iter().find_map(|(k, v)| (k == key).then_some(v));
-        let Some(folder) = value("installdir") else {
-            continue;
-        };
-        if !matches!(
-            Path::new(folder)
-                .components()
-                .collect::<Vec<_>>()
-                .as_slice(),
-            [Component::Normal(_)]
-        ) || folder.contains('/')
-            || value("appid").and_then(|s| s.parse::<u32>().ok()) != Some(id)
-        {
-            continue;
+        if let Some(game) = parse_game(&data, id, i, lib) {
+            state.games.insert(game.directory.clone(), game);
         }
-        let directory = lib.common.join(folder);
-        let name = value("name").unwrap_or(folder).to_owned();
-        state.games.insert(
-            directory.clone(),
-            Game {
-                name,
-                id,
-                directory,
-                library: i,
-            },
-        );
+    }
+}
+fn parse_game(data: &[u8], id: u32, library: usize, lib: &Library) -> Option<Game> {
+    let map = pairs(data);
+    let value = |key: &str| map.iter().find_map(|(k, v)| (k == key).then_some(v));
+    let folder = value("installdir")?;
+    if !matches!(
+        Path::new(folder).components().next(),
+        Some(Component::Normal(_))
+    ) || folder.contains('/')
+        || folder.contains('\0')
+        || value("appid").and_then(|s| s.parse::<u32>().ok()) != Some(id)
+    {
+        return None;
+    }
+    Some(Game {
+        name: value("name").unwrap_or(folder).to_owned(),
+        id,
+        directory: lib.common.join(folder),
+        library,
+    })
+}
+
+impl Steam {
+    // A saved profile can reference a different game before the manager
+    // opens. Load only that title's manifest on the launch worker.
+    pub fn installed_game(&self, library: usize, id: u32) -> Option<Game> {
+        let lib = self.libraries.get(library)?;
+        let path = lib.common.parent()?.join(format!("appmanifest_{id}.acf"));
+        let data = file(&path, 512 << 10, Some(&prefetch::Metadata::snapshot()))?;
+        parse_game(&data, id, library, lib)
     }
 }
 pub fn discover(current: &[PathBuf], inventory: bool) -> Steam {
@@ -355,6 +386,8 @@ mod tests {
             .unwrap();
         assert_eq!(g.id, 123);
         assert_eq!(s.prefix(g), a.join("steamapps/compatdata/123/pfx"));
+        assert_eq!(s.installed_game(0, 123).unwrap().directory, g.directory);
+        assert!(s.installed_game(0, 456).is_none());
         Ok(())
     }
 }
