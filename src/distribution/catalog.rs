@@ -377,7 +377,12 @@ pub fn load(s: Source, page: Page, query: &str, online: bool) -> Result<Inventor
     } else {
         Default::default()
     };
-    Ok(Inventory { rows, note, cards })
+    Ok(Inventory {
+        rows,
+        note,
+        cards,
+        ..Default::default()
+    })
 }
 fn reconcile(rows: &mut [Package], local: &[Package], page: Page, source: Source) {
     let map: std::collections::HashMap<_, _> = local.iter().map(|p| (p.name.as_ref(), p)).collect();

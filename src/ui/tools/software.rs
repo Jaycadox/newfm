@@ -1,3 +1,4 @@
+mod updates;
 use super::*;
 use crate::distribution::{
     self as dist, Action, Inventory, Package, Page as Mode, Section, Source,
@@ -8,6 +9,8 @@ type Cached = (Source, Mode, String, Arc<Inventory>);
 pub(super) struct Store {
     applications: Arc<crate::apps::Database>,
     sources: Vec<Source>,
+    all_sources: bool,
+    checking: Option<usize>,
     source: Source,
     mode: Mode,
     section: Section,
@@ -45,7 +48,9 @@ impl Store {
         self.filtering = false;
         self.error.clear();
         self.loading = true;
-        if clear {
+        self.all_sources = false;
+        self.checking = None;
+        if clear || !self.list.groups.is_empty() {
             self.checked = false;
             self.visible.clear();
             self.list = Default::default();
@@ -192,6 +197,10 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let v = &mut self.tools.software;
+        if mode == Mode::Updates && v.mode == mode && !v.list.groups.is_empty() {
+            self.choose_updates(Some(source), w, cx);
+            return;
+        }
         v.source = source;
         v.mode = mode;
         v.section = Section::All;
@@ -211,6 +220,11 @@ impl Browser {
         v.filter = Arc::new(());
         let ticket = Arc::downgrade(&v.filter);
         let list = v.list.clone();
+        let restrict = if v.all_sources {
+            None
+        } else {
+            list.group(v.source).map(|g| g.rows.clone())
+        };
         let mode = v.mode;
         let section = v.section;
         let applications = v.applications.clone();
@@ -232,7 +246,22 @@ impl Browser {
             let indices = cx
                 .background_executor()
                 .spawn(async move {
-                    dist::filter_apps(&list, section, &text, mode == Mode::Discover, &applications)
+                    if text.trim().is_empty()
+                        && let Some(ids) = &restrict
+                    {
+                        return ids.clone().collect::<Vec<_>>();
+                    }
+                    let mut indices = dist::filter_apps(
+                        &list,
+                        section,
+                        &text,
+                        mode == Mode::Discover,
+                        &applications,
+                    );
+                    if let Some(ids) = restrict {
+                        indices.retain(|n| ids.contains(n));
+                    }
+                    indices
                 })
                 .await;
             if ticket.strong_count() == 0 {
@@ -267,7 +296,10 @@ impl Browser {
             .body
             .set_offset(Default::default());
         self.tools.pages.get_mut(&Software).unwrap().selected = index;
-        let source = v.source;
+        let source = v.package_source(row);
+        if v.all_sources {
+            v.source = source;
+        }
         let ticket = Arc::downgrade(&v.inspect);
         cx.spawn(async move |view, cx| {
             cx.background_executor()
@@ -299,8 +331,17 @@ impl Browser {
         if v.busy || v.loading {
             return;
         }
-        let source = v.source;
-        let pkg = if matches!(action, Action::Refresh | Action::All) {
+        let multiple = matches!(action, Action::Refresh | Action::All);
+        if multiple && v.all_sources {
+            return;
+        }
+        let source = if multiple {
+            v.source
+        } else {
+            let Some(i) = v.selected else { return };
+            v.package_source(i)
+        };
+        let pkg = if multiple {
             None
         } else {
             v.selected.and_then(|i| v.list.rows.get(i).cloned())
@@ -310,6 +351,9 @@ impl Browser {
             .map(|v| v.name.as_ref())
             .unwrap_or_else(|| source.name());
         let mut title = format!("{}  ·  {name}", action.label());
+        if !multiple {
+            title.push_str(&format!("  ·  {}", source.name()))
+        }
         if source == Source::Aur && action != Action::Remove {
             title.push_str("  ·  Community build scripts run as your user. Review the PKGBUILD.")
         }
@@ -348,7 +392,7 @@ impl Browser {
     pub(super) fn software_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let v = &mut self.tools.software;
         if v.review.take().is_some() {
-            if v.selected.is_none() && v.list.rows.is_empty() {
+            if v.selected.is_none() && v.list.rows.is_empty() && v.list.groups.is_empty() {
                 self.packages_load(false, false, cx)
             }
         } else if v.selected.is_some() {
@@ -370,7 +414,7 @@ impl Browser {
         let len = v.visible.len();
         match key {
             "escape" => self.layout_close(Item::Tool(Software), w, cx),
-            "f5" => self.packages_load(true, true, cx),
+            "f5" => self.refresh_packages(cx),
             "enter" if v.explicit() && v.query != page.text.trim() => {
                 self.packages_load(true, true, cx)
             }
@@ -423,17 +467,35 @@ impl Browser {
                 "refresh-cw",
                 "Refresh package list    F5",
             )
-            .on_click(cx.listener(|s, _, _, cx| s.packages_load(true, true, cx))),
+            .on_click(cx.listener(|s, _, _, cx| s.refresh_packages(cx))),
         );
         root = root.child(top);
         if !v.sources.is_empty() {
             let mut providers = bar().flex_wrap();
+            if !v.list.groups.is_empty() {
+                providers = providers.child(
+                    action("updates-all", "All sources", v.all_sources)
+                        .on_click(cx.listener(|s, _, w, cx| s.choose_updates(None, w, cx))),
+                );
+            }
             for &source in &v.sources {
                 providers = providers.child(
                     action(
                         ("packages-source", source as usize),
-                        source.name(),
-                        source == v.source,
+                        v.source_label(source),
+                        !v.all_sources && source == v.source,
+                    )
+                    .when(v.list.group(source).is_some_and(|g| g.failed), |d| {
+                        d.text_color(rgb(0xf17b6e))
+                    })
+                    .when_some(
+                        v.list.group(source).filter(|g| !g.note.is_empty()),
+                        |d, g| {
+                            let tip = g.note.clone();
+                            d.tooltip(move |w, cx| {
+                                gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                            })
+                        },
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.change_packages(source, s.tools.software.mode, w, cx)
@@ -471,30 +533,7 @@ impl Browser {
             root = root.child(filters)
         }
         if v.mode == Mode::Updates {
-            let mut actions = bar().flex_wrap().child(pill(
-                "query-upgrades",
-                if v.source.remote(v.mode) || v.source == Source::Pacman || v.source == Source::Dnf
-                {
-                    "Check online"
-                } else {
-                    "Check updates"
-                },
-                cx,
-                |s, _, cx| s.packages_load(true, true, cx),
-            ));
-            if v.source.offers_refresh() {
-                actions = actions.child(pill(
-                    "refresh-index",
-                    Action::Refresh.label(),
-                    cx,
-                    |s, _, cx| s.package_action(Action::Refresh, cx),
-                ))
-            }
-            actions = actions.child(div().flex_1()).child(
-                action("upgrade-all", "Update all", true)
-                    .on_click(cx.listener(|s, _, _, cx| s.package_action(Action::All, cx))),
-            );
-            root = root.child(actions);
+            root = root.child(self.update_actions(cx));
         }
         if v.explicit() && v.query.is_empty() && !v.loading && v.error.is_empty() {
             root = root.child(empty_note(format!(
@@ -511,9 +550,9 @@ impl Browser {
         {
             "Refresh to load apps from your configured Flatpak remotes."
         } else {
-            &v.list.note
+            v.update_note()
         };
-        if !notice.is_empty() {
+        if !notice.is_empty() && (!v.all_sources || !v.error.is_empty()) {
             root = root.child(
                 bar()
                     .child(
@@ -576,7 +615,13 @@ impl Browser {
                 Mode::Updates if !v.checked && v.source.remote(v.mode) => {
                     "Check online to see available updates."
                 }
-                Mode::Updates if v.list.rows.is_empty() => "No updates reported by this source.",
+                Mode::Updates
+                    if !v.all_sources
+                        && (v.list.rows.is_empty()
+                            || v.list.group(v.source).is_some_and(|g| g.rows.is_empty())) =>
+                {
+                    "No updates reported by this source."
+                }
                 _ => "No matching packages.",
             };
             list = list.child(empty_note(msg))
@@ -673,6 +718,13 @@ impl Browser {
                     .font_weight(FontWeight::MEDIUM)
                     .child(display_name.to_owned()),
             )
+            .when(v.all_sources, |d| {
+                d.child(
+                    small(v.package_source(idx).name())
+                        .truncate()
+                        .w(dp(if width < 480. { 72. } else { 126. })),
+                )
+            })
             .when(width >= 535., |d| {
                 d.child(small(summary).flex_1().min_w_0())
             })
@@ -727,7 +779,11 @@ impl Browser {
                 ),
         );
         let mut actions = bar().flex_wrap().child(small(p.version_label()).flex_1());
-        for a in p.actions(v.source, v.mode) {
+        let source = v.selected.map_or(v.source, |i| v.package_source(i));
+        if v.all_sources {
+            actions = actions.child(small(source.name()));
+        }
+        for a in p.actions(source, v.mode) {
             actions = actions.child(
                 action(
                     ("package-action", a as usize),

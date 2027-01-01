@@ -1,0 +1,66 @@
+# Isolated package clients. Even an accidental network query hits a fixture.
+(
+export HOME="$tmp/updates-home" XDG_CONFIG_HOME="$tmp/updates-config" XDG_CACHE_HOME="$tmp/updates-cache"
+bin="$tmp/updates-bin"
+mkdir -p "$HOME" "$bin" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+cat >"$bin/pacman" <<'FIXTURE'
+#!/bin/bash
+set -eu
+tool=$( /usr/bin/basename "$0" )
+echo "$tool $*" >> "$HOME/queries"
+case "$tool $1" in
+  'pacman -Qs') printf 'local/pencil 1.1\n    Pencil drawing tools\n';;
+  'pacman -Qu') printf 'pencil 1.1 -> 1.2\n';;
+  'checkupdates --nocolor') /usr/bin/sleep .35; printf 'pencil 1.1 -> 1.3\n';;
+  'paru -Qua') printf 'glyph-edit 2.7 -> 2.9\n';;
+  'flatpak list') printf 'org.example.Shared\tShared\t1.0\tstudio\tstable\tArt\n';;
+  'flatpak remote-ls')
+    version=2.0; [[ $2 == --user ]] && version=3.0
+    printf 'org.example.Shared\tShared\t%s\tstudio\tstable\tArt\n' "$version";;
+  'flatpak info') printf 'Fixture %s\n' "$2";;
+  'snap refresh') test "$2" = "--list"; echo "Fixture offline" >&2; exit 7;;
+  *) echo "UNEXPECTED $tool $*" >> "$HOME/queries"; exit 1;;
+esac
+FIXTURE
+chmod +x "$bin/pacman"
+for name in flatpak snap checkupdates paru; do ln -s pacman "$bin/$name"; done
+PATH="$bin" "$app" --packages >package-sources.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1.2
+pkg_key(){ wtype -k Shift_L -s 100 "$@" -s 380; }
+click_at 376 51
+sleep .2
+grim source-updates.png
+test "$(wc -l <"$HOME/queries")" -eq 2
+click_at 257 118
+sleep .8
+grim updates-all.png
+cat "$HOME/queries"
+test "$(wc -l <"$HOME/queries")" -eq 9
+pkg_key -d 10 shared -s 200 -k Return
+grep -q '^flatpak info --system org.example.Shared' "$HOME/queries"
+pkg_key -k Down
+grep -q '^flatpak info --user org.example.Shared' "$HOME/queries"
+grim updates-filtered.png
+click_at 1322 190
+grim scope-review.png
+wl-copy test
+click_at 1340 182
+test "$(wl-paste -n)" = "$bin/flatpak update --user org.example.Shared//stable"
+pkg_key -k Escape
+pkg_key -k Up
+grep -q '^flatpak info --system org.example.Shared' "$HOME/queries"
+click_at 1322 190
+wl-copy test
+click_at 1340 182
+test "$(wl-paste -n)" = "$bin/flatpak update --system org.example.Shared//stable"
+pkg_key -k Escape
+click_at 680 88
+grim updates-offline.png
+click_at 246 87
+pkg_key -k Return
+test "$(wc -l <"$HOME/queries")" -eq 13
+! grep -q UNEXPECTED "$HOME/queries"
+)

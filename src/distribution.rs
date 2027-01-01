@@ -10,6 +10,7 @@ mod appstream;
 mod catalog;
 mod parse;
 mod plans;
+mod updates;
 pub use catalog::{details, load};
 pub use plans::{action_plan, local_backend, local_plan};
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default, Hash)]
@@ -255,6 +256,7 @@ pub fn valid(source: Source, name: &str) -> bool {
 }
 #[derive(Default)]
 pub struct Inventory {
+    pub groups: Vec<updates::Group>,
     pub rows: Vec<Package>,
     pub cards: appstream::Matches,
     pub note: String,
