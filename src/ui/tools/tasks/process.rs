@@ -1,9 +1,9 @@
 use super::*;
-fn columns(width: f32) -> Vec<(Order, f32)> {
+fn columns(width: f32, graphics: bool) -> Vec<(Order, f32)> {
     use Order::*;
     let mut fields = vec![(Name, 0.)];
     let mut room = width - 118.;
-    let all = [
+    let mut all = vec![
         (Pid, 69., 2),
         (User, 99., 5),
         (Cpu, 73., 0),
@@ -14,6 +14,15 @@ fn columns(width: f32) -> Vec<(Order, f32)> {
         (Nice, 57., 8),
         (State, 94., 6),
     ];
+    if graphics {
+        for entry in &mut all {
+            if entry.2 >= 2 {
+                entry.2 += 2;
+            }
+        }
+        all.insert(4, (Gpu, 68., 2));
+        all.insert(5, (Vram, 87., 3));
+    }
     let mut left = room;
     let mut n = 0;
     for rank in 0..all.len() {
@@ -36,7 +45,7 @@ fn columns(width: f32) -> Vec<(Order, f32)> {
 fn speed(n: u64) -> String {
     if n == 0 { "·".into() } else { bytes(n) }
 }
-fn heat(width: f32, fraction: f32, color: u32, text: String) -> Div {
+pub(super) fn heat(width: f32, fraction: f32, color: u32, text: String) -> Div {
     let strength = fraction.clamp(0., 1.);
     row()
         .relative()
@@ -59,6 +68,19 @@ fn heat(width: f32, fraction: f32, color: u32, text: String) -> Div {
         .child(div().truncate().child(text))
 }
 impl Browser {
+    // A refresh can change the sort order between mouse-down and click.
+    // Select only the process (or group) that was actually drawn.
+    fn click_process(&mut self, id: Identity, grouped: bool, toggle: bool, cx: &mut Context<Self>) {
+        let v = &self.tools.tasks;
+        if v.sample.processes.get(&id.pid).is_some_and(|p| p.id == id)
+            && let Some(i) = v
+                .rows
+                .iter()
+                .position(|r| r.pid == id.pid && (r.count > 1) == grouped)
+        {
+            self.point_process(i, toggle, cx)
+        }
+    }
     pub(super) fn point_process(&mut self, i: usize, toggle: bool, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
         let Some(row) = v.rows.get(i) else { return };
@@ -95,6 +117,7 @@ impl Browser {
         }
         v.group_cursor = None;
         v.selected = Some(id);
+        v.activity.observe(&v.sample, v.selected);
         v.details_ticket = Default::default();
         v.review = None;
         let ticket = Arc::downgrade(&v.details_ticket);
@@ -149,8 +172,22 @@ impl Browser {
                 }),
             ));
         }
+        if width >= 405. {
+            modes = modes.child(action("process-gpu","GPU",v.graphics)
+                .tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Sample process GPU and VRAM counters on active cards. Availability depends on the driver.").build(w,cx))
+                .on_click(cx.listener(|s,_,_,cx|{
+                    let t=&mut s.tools.tasks;
+                    t.graphics=!t.graphics;
+                    if !t.graphics && matches!(t.sort,Order::Gpu|Order::Vram){
+                        t.sort=Order::Cpu;
+                        t.reverse=true;
+                    }
+                    t.request();
+                    cx.notify();
+                })));
+        }
         modes = modes.child(div().flex_1());
-        if width >= 417. {
+        if width >= 482. {
             modes = modes.child(small(format!(
                 "{} processes  ·  {} threads",
                 snap.processes.len(),
@@ -166,7 +203,8 @@ impl Browser {
                 |s, w, cx| s.task_page(View::Performance, w, cx),
             ));
         }
-        let cols = columns(width);
+        let cols = columns(width, v.graphics);
+        let gpu_memory = snap.gpus.iter().map(|g| g.vram).sum::<u64>() as f32;
         let mut head = row()
             .bg(rgb(palette().bar))
             .h(dp(27.))
@@ -222,7 +260,8 @@ impl Browser {
             let snap = &v.sample;
             let p = &snap.processes[&r.pid];
             let id = p.id;
-            let selected = if r.count > 1 {
+            let grouped = r.count > 1;
+            let selected = if grouped {
                 v.group_cursor == Some(id)
             } else {
                 v.selected == Some(id)
@@ -262,7 +301,7 @@ impl Browser {
                                     .hover(|d| d.bg(rgb(palette().line)))
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         cx.stop_propagation();
-                                        s.point_process(i, true, cx)
+                                        s.click_process(id, grouped, true, cx)
                                     }))
                                     .child(icon(
                                         if v.is_open(id) {
@@ -303,6 +342,24 @@ impl Browser {
                             .when(r.count > 1, |d| d.child(small(format!("({})", r.count))))
                     }
                     Cpu => heat(w, r.cpu / 100., 0x519ee4, format!("{:.1}%", r.cpu)),
+                    Gpu => heat(
+                        w,
+                        r.graphics.busy.unwrap_or_default() / 100.,
+                        0x61c5c6,
+                        r.graphics
+                            .busy
+                            .map_or_else(|| "—".into(), |n| format!("{n:.1}%")),
+                    ),
+                    Vram => heat(
+                        w,
+                        if gpu_memory > 0. {
+                            r.graphics.vram.unwrap_or(0) as f32 / gpu_memory * 4.
+                        } else {
+                            0.
+                        },
+                        0x74cdb4,
+                        r.graphics.vram.map_or_else(|| "—".into(), bytes),
+                    ),
                     Memory => heat(
                         w,
                         r.memory as f32 / snap.memory.total.max(1) as f32 * 8.,
@@ -342,8 +399,7 @@ impl Browser {
                     }
                 })
             }
-            let grouped = r.count > 1;
-            d.on_click(cx.listener(move |s, _, _, cx| s.point_process(i, grouped, cx)))
+            d.on_click(cx.listener(move |s, _, _, cx| s.click_process(id, grouped, grouped, cx)))
                 .into_any_element()
         }));
         if let Some(id) = v.selected
@@ -443,7 +499,26 @@ impl Browser {
                         bytes(d.swap),
                         d.fds.map(|v| v.to_string()).unwrap_or_else(|| "—".into())
                     )));
-                root = root.child(controls)
+                let controls = controls
+                    .child(div().flex_1())
+                    .when(width >= 330., |r| {
+                        r.child(
+                            action("process-activity", "Activity", v.show_activity).on_click(
+                                cx.listener(|s, _, _, cx| {
+                                    s.tools.tasks.show_activity = !s.tools.tasks.show_activity;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
+                    .child(
+                        action("process-threads", format!("Threads · {}", p.threads), false)
+                            .on_click(cx.listener(move |s, _, w, cx| s.task_threads(id, w, cx))),
+                    );
+                root = root.child(controls);
+                if v.show_activity && width >= 330. {
+                    root = root.child(v.activity.graphs(width, 53., id).pb_2());
+                }
             }
         }
         root

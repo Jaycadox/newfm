@@ -90,6 +90,10 @@ Open an EXE or MSI normally, or choose **Windows launch options** to pick a runn
 
 **Ctrl+Shift+Escape** opens Task manager. Click a column to sort or switch to grouped apps or the process tree. Left and Right collapse and expand branches. Use `pid:123` or `parent:123` for exact matches. Click a resource graph to open the corresponding metrics, or toggle **Graphs** for a denser list. CPU per process uses 100% per logical CPU. Grouped memory is the sum of resident sizes, which can include shared pages more than once. Select a process for details, its folder, its executable, connections and a link to its systemd service when identifiable. Process controls ask for confirmation, work only on your own processes and use Linux pidfds.
 
+Select a process and choose **Activity** for its CPU, resident memory and I/O history. **Threads** opens a sortable list of up to 4,096 threads with per-thread CPU use, runtime, scheduling priority, state and last CPU core. Click a thread to copy its ID. Escape restores the previous process filter.
+
+**GPU** adds optional sortable GPU and VRAM columns. Driver coverage varies. NVIDIA readings use NVML on active adapters. For other active cards, NewFM checks your own processes for DRM clients and samples the busiest reported engine per client. A dash means no counter was available. Group totals can exceed 100% across multiple clients and can count shared allocations more than once.
+
 Performance tracks up to 90 samples of CPU, kernel time, RAM and GPU activity. Hardware readings depend on the kernel and driver. Suspended GPUs are skipped. Disks shows I/O and links to disk usage. Network shows interface rates and the local kernel’s socket table. Process attribution is limited to accessible file descriptors. The network page does no DNS lookups. Background sampling stops when the tab is hidden.
 
 Startup controls XDG desktop entries for your account. Disabling a system entry writes a private mask. Enabling it again removes the unchanged mask. Desktop-specific restrictions can still affect whether an entry starts. System shows specifications and lets you copy values.

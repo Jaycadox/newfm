@@ -1,6 +1,8 @@
 use super::*;
+mod threads;
 use rustix::process::{self, Pid, PidfdFlags, Signal};
 use std::{cmp::Ordering, collections::HashSet, os::unix::fs::MetadataExt};
+pub use threads::Threads;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Identity {
     pub pid: u32,
@@ -17,6 +19,7 @@ pub struct Process {
     pub threads: u64,
     pub nice: i32,
     pub cpu: f32,
+    pub graphics: GpuUse,
     pub mem: u64,
     pub io: Option<Traffic>,
     ticks: u64,
@@ -165,6 +168,8 @@ pub enum ProcessOrder {
     #[default]
     Cpu,
     Memory,
+    Gpu,
+    Vram,
     Read,
     Write,
     Threads,
@@ -180,6 +185,8 @@ impl ProcessOrder {
             User => "User",
             Cpu => "CPU",
             Memory => "Memory",
+            Gpu => "GPU",
+            Vram => "VRAM",
             Read => "Read/s",
             Write => "Write/s",
             Threads => "Threads",
@@ -195,6 +202,7 @@ pub struct Row {
     pub count: usize,
     pub branch: bool,
     pub cpu: f32,
+    pub graphics: GpuUse,
     pub memory: u64,
     pub read: u64,
     pub write: u64,
@@ -209,6 +217,7 @@ impl Row {
             count: 1,
             branch: false,
             cpu: p.cpu,
+            graphics: p.graphics,
             memory: p.mem,
             read: io.rx,
             write: io.tx,
@@ -283,6 +292,12 @@ pub fn arrange(
             Pid => a.pid.cmp(&b.pid),
             Cpu => a.cpu.total_cmp(&b.cpu),
             Memory => a.memory.cmp(&b.memory),
+            Gpu => a
+                .graphics
+                .busy
+                .partial_cmp(&b.graphics.busy)
+                .unwrap_or(Ordering::Equal),
+            Vram => a.graphics.vram.cmp(&b.graphics.vram),
             Read => a.read.cmp(&b.read),
             Write => a.write.cmp(&b.write),
             Threads => a.threads.cmp(&b.threads),
@@ -312,6 +327,7 @@ pub fn arrange(
                 for child in &children[1..] {
                     total.count += 1;
                     total.cpu += child.cpu;
+                    total.graphics.merge(child.graphics);
                     total.read += child.read;
                     total.write += child.write;
                     total.memory += child.memory;

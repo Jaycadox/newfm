@@ -351,7 +351,7 @@ impl Browser {
             "escape" if matches!(k, Search | Usage) && self.close_index_filters(k, cx) => {}
             "escape" if k == Software && self.software_escape(cx) => {}
             "escape" if k == Services && self.clear_unit_review(w, cx) => {}
-            "escape" if k == Tasks && self.clear_task_review(cx) => {}
+            "escape" if k == Tasks && self.clear_task_review(w, cx) => {}
             "escape" if !self.tools.pages[&k].text.is_empty() => {
                 self.set_tool_input(k, String::new(), w, cx);
                 match k {

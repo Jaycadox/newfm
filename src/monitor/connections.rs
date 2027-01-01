@@ -75,34 +75,29 @@ pub fn read(processes: &HashMap<u32, Process>) -> Vec<Socket> {
             )
         }
     }
-    let mut owners = HashMap::new();
-    let mut budget = 65536usize;
-    for p in processes
-        .values()
-        .filter(|p| p.uid == rustix::process::geteuid().as_raw())
-    {
-        if budget == 0 {
-            break;
-        }
-        let Ok(fds) = fs::read_dir(format!("/proc/{}/fd", p.id.pid)) else {
-            continue;
-        };
-        for fd in fds.flatten().take(budget.min(8192)) {
-            budget -= 1;
-            if let Ok(target) = fs::read_link(fd.path())
-                && let Some(ino) = target.to_str().and_then(|s| {
-                    s.strip_prefix("socket:[")?
-                        .strip_suffix(']')?
-                        .parse::<u64>()
-                        .ok()
-                })
+    let mut owners: HashMap<u64, Option<u32>> = rows
+        .iter()
+        .filter(|r| r.inode != 0)
+        .map(|r| (r.inode, None))
+        .collect();
+    let mut missing = owners.len();
+    if missing != 0 {
+        super::fds::visit(processes, |id, _, target| {
+            if let Some(ino) = target
+                .strip_prefix("socket:[")
+                .and_then(|v| v.strip_suffix(']'))
+                .and_then(|v| v.parse::<u64>().ok())
+                && let Some(owner) = owners.get_mut(&ino)
+                && owner.is_none()
             {
-                owners.insert(ino, p.id.pid);
+                *owner = Some(id.pid);
+                missing -= 1;
             }
-        }
+            missing != 0
+        });
     }
     for row in &mut rows {
-        row.pid = owners.get(&row.inode).copied()
+        row.pid = owners.get(&row.inode).copied().flatten()
     }
     rows.sort_unstable_by_key(|r| (r.pid.is_none(), r.pid, r.local, r.peer));
     rows

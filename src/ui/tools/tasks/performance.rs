@@ -55,13 +55,34 @@ impl History {
         auto: bool,
         values: impl Fn(&Tick) -> (f32, f32),
     ) -> Div {
-        let mut points = self.0.iter().map(values).collect::<Vec<_>>();
+        let points = self.0.iter().map(values).collect::<Vec<_>>();
+        Self::series(
+            caption,
+            detail,
+            color,
+            height,
+            if auto { 1024. } else { 0. },
+            points,
+        )
+    }
+    fn series(
+        caption: String,
+        detail: String,
+        color: u32,
+        height: f32,
+        minimum: f32,
+        mut points: Vec<(f32, f32)>,
+    ) -> Div {
         // Show the first measurement without fabricating past samples.
         if points.len() == 1 {
             points.push(points[0]);
         }
-        let peak = if auto {
-            points.iter().map(|(a, b)| a.max(*b)).fold(1024., f32::max) * 1.1
+        let peak = if minimum > 0. {
+            points
+                .iter()
+                .map(|(a, b)| a.max(*b))
+                .fold(minimum, f32::max)
+                * 1.1
         } else {
             100.
         };
@@ -410,5 +431,85 @@ impl Browser {
                 .child(grid(sensors, ((width / 262.) as usize).clamp(1, 5)))
         }
         root.child(self.tool_scroll(Tasks, body, cx))
+    }
+}
+
+struct ProcessPoint {
+    cpu: f32,
+    rss: u64,
+    io: Option<Traffic>,
+}
+#[derive(Default)]
+pub(super) struct Activity {
+    id: Option<Identity>,
+    at: Option<Instant>,
+    points: VecDeque<ProcessPoint>,
+}
+impl Activity {
+    pub(super) fn observe(&mut self, s: &Snapshot, id: Option<Identity>) {
+        let Some(p) = id.and_then(|id| s.processes.get(&id.pid).filter(|p| p.id == id)) else {
+            *self = Self::default();
+            return;
+        };
+        if self.id != id {
+            self.id = id;
+            self.at = None;
+            self.points.clear();
+        }
+        if self.at == s.at {
+            return;
+        }
+        self.at = s.at;
+        if self.points.len() == MAX {
+            self.points.pop_front();
+        }
+        self.points.push_back(ProcessPoint {
+            cpu: p.cpu,
+            rss: p.mem,
+            io: p.io,
+        });
+    }
+    pub(super) fn graphs(&self, width: f32, height: f32, id: Identity) -> Div {
+        let Some(last) = self.points.back().filter(|_| self.id == Some(id)) else {
+            return div();
+        };
+        let mut row = row().px_2().gap_3().flex_shrink_0();
+        row = row.child(History::series(
+            "CPU".into(),
+            format!("{:.1}%", last.cpu),
+            CPU,
+            height,
+            100.,
+            self.points.iter().map(|v| (v.cpu, 0.)).collect(),
+        ));
+        row = row.child(History::series(
+            "Resident".into(),
+            bytes(last.rss),
+            MEM,
+            height,
+            1024.,
+            self.points.iter().map(|v| (v.rss as f32, 0.)).collect(),
+        ));
+        if let Some(io) = last.io
+            && width >= 610.
+        {
+            let detail = if width > 790. {
+                format!("↓ {}  ↑ {}/s", bytes(io.rx), bytes(io.tx))
+            } else {
+                format!("{}/s", bytes(io.rx.saturating_add(io.tx)))
+            };
+            row = row.child(History::series(
+                "Disk".into(),
+                detail,
+                IO,
+                height,
+                1024.,
+                self.points
+                    .iter()
+                    .map(|v| v.io.map(|t| (t.rx as f32, t.tx as f32)).unwrap_or_default())
+                    .collect(),
+            ));
+        }
+        row
     }
 }

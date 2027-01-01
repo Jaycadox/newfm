@@ -5,6 +5,7 @@ use crate::monitor::{
 mod lists;
 mod performance;
 mod process;
+mod threads;
 use performance::History;
 enum Review {
     Signal(Identity, String, Control),
@@ -15,6 +16,10 @@ pub(super) struct Monitor {
     sample: Arc<Snapshot>,
     rows: Vec<monitor::Row>,
     history: History,
+    activity: performance::Activity,
+    show_activity: bool,
+    graphics: bool,
+    drill: Option<threads::ThreadView>,
     sort: Order,
     reverse: bool,
     group: Grouping,
@@ -42,6 +47,10 @@ impl Default for Monitor {
             sample: Default::default(),
             rows: vec![],
             history: Default::default(),
+            activity: Default::default(),
+            show_activity: false,
+            graphics: false,
+            drill: None,
             sort: Order::Cpu,
             reverse: true,
             group: Grouping::Flat,
@@ -125,14 +134,20 @@ impl Browser {
         let last = v.sample.clone();
         let ticket = Arc::downgrade(&v.timer.ticket);
         let (page, selected, manual) = (v.page, v.selected, v.manual);
+        let graphics = v.graphics && page == View::Processes && v.drill.is_none();
+        let threads = v.drill.as_ref().map(|d| (d.owner, d.sample.clone()));
         v.manual = false;
         let result = cx.background_executor().spawn(async move {
             let mut sample = Snapshot::read(Some(&last), page, selected, manual);
+            if graphics {
+                sample.gpu_processes(Some(&last));
+            }
             let detail = sample.detail.take();
-            (Arc::new(sample), detail)
+            let threads = threads.map(|(id, old)| monitor::Threads::read(id, old.as_deref()));
+            (Arc::new(sample), detail, threads)
         });
         cx.spawn(async move |view, cx| {
-            let (sample, detail) = result.await;
+            let (sample, detail, threads) = result.await;
             if ticket.strong_count() == 0 {
                 return;
             }
@@ -176,6 +191,14 @@ impl Browser {
                     v.folded.retain(live);
                     v.expanded.retain(live);
                 }
+                v.activity.observe(&v.sample, v.selected);
+                if let Some(drill) = &mut v.drill {
+                    if let Some(next) = threads {
+                        drill.update(next, &page.text);
+                    }
+                    cx.notify();
+                    return;
+                }
                 v.filter(&page.text);
                 if let Some(i) = v.cursor() {
                     page.selected = i;
@@ -202,6 +225,8 @@ impl Browser {
         v.review = None;
         v.message.clear();
         v.page = page;
+        v.drill = None;
+        v.activity = Default::default();
         v.fresh = true;
         v.request();
         self.tools.pages[&Tasks].input.update(cx, |i, cx| {
@@ -233,6 +258,12 @@ impl Browser {
     }
     pub(super) fn task_filter(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
+        if let Some(view) = &mut v.drill {
+            view.filter(&self.tools.pages[&Tasks].text);
+            self.reset_tool_position(Tasks);
+            cx.notify();
+            return;
+        }
         v.filter(&self.tools.pages[&Tasks].text);
         v.selected = None;
         v.group_cursor = None;
@@ -242,7 +273,11 @@ impl Browser {
         self.reset_tool_position(Tasks);
         cx.notify()
     }
-    pub(super) fn clear_task_review(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn clear_task_review(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tools.tasks.drill.is_some() {
+            self.leave_threads(w, cx);
+            return true;
+        }
         let v = &mut self.tools.tasks;
         if v.review.take().is_some() {
             cx.notify();
@@ -260,6 +295,7 @@ impl Browser {
         let len = v.rows.len();
         match key {
             "f5" => v.request(),
+            _ if v.drill.is_some() => return self.thread_key(key, cx),
             "escape" => self.layout_close(Item::Tool(Tasks), w, cx),
             "up" | "down" | "pageup" | "pagedown" | "enter" | "left" | "right"
                 if v.page == View::Processes && !v.fresh && len > 0 && v.review.is_none() =>
@@ -425,8 +461,8 @@ impl Browser {
                 bar()
                     .bg(rgb(0xd6a353).opacity(0.12))
                     .child(div().flex_1().child(text))
-                    .child(pill("task-back", "Cancel", cx, |s, _, cx| {
-                        s.clear_task_review(cx);
+                    .child(pill("task-back", "Cancel", cx, |s, w, cx| {
+                        s.clear_task_review(w, cx);
                     }))
                     .child(
                         pill("task-apply", "Confirm", cx, |s, _, cx| s.task_confirm(cx))
@@ -447,6 +483,7 @@ impl Browser {
         }
         let q = p.text.to_lowercase();
         let content = match v.page {
+            View::Processes if v.drill.is_some() => self.thread_table(width, cx),
             View::Processes => self.task_processes(width, cx),
             View::Performance => self.task_performance(width, &q, cx),
             View::Storage => self.task_disks(width, &q, cx),

@@ -10,13 +10,17 @@ use std::{
 };
 mod processes;
 pub use processes::{
-    Control, Detail, Grouping, Identity, Process, ProcessOrder, Row, arrange, control, detail,
+    Control, Detail, Grouping, Identity, Process, ProcessOrder, Row, Threads, arrange, control,
+    detail,
 };
+mod gpu;
 mod hardware;
+pub use gpu::GpuUse;
 pub use hardware::{Info, hardware};
 mod startup;
 pub use startup::{Startup, autostart, change_startup};
 mod connections;
+mod fds;
 pub use connections::Socket;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +251,7 @@ pub struct Snapshot {
     pub disks: BTreeMap<String, Traffic>,
     pub net: BTreeMap<String, Traffic>,
     pub gpus: Vec<Gpu>,
+    graphics: Option<gpu::Report>,
     pub sensors: Vec<(String, String)>,
     sensors_at: Option<Instant>,
     pub speeds: Vec<u64>,

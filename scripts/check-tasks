@@ -50,6 +50,23 @@ rgb=(204, 54, 247)
 assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,85,229,245)).getdata()) > 120, 'Missing installed app artwork'
 PY
 test ! -e ./launcher-must-not-run
+click_at 416 88
+sleep 1.3
+grim task-gpu.png
+click_at 416 88
+click_at 1238 830
+sleep 1.3
+grim task-activity.png
+click_at 1314 749
+sleep 1.3
+grim task-threads.png
+task_keys -k Down -s 140 -k Return
+test "$(wl-paste -n)" = "$worker"
+task_keys -k Escape
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = newfm-worker
+grim task-threads-back.png
+click_at 1238 749
 # Follow one process to its sockets. The filter must be a PID, not a
 # substring that happens to match ports or numeric addresses.
 click_at 1074 799

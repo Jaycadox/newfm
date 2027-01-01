@@ -186,13 +186,13 @@ pub fn hardware() -> Info {
     }
     info
 }
-fn sleeping(path: &Path) -> bool {
+pub(super) fn sleeping(path: &Path) -> bool {
     matches!(
         value(path.join("power/runtime_status")).as_str(),
         "suspended" | "suspending"
     )
 }
-fn devices() -> Vec<Gpu> {
+pub(super) fn devices(mut tasks: Option<&mut super::gpu::Report>) -> Vec<Gpu> {
     let drm = Path::new("/sys/class/drm");
     let mut devices: Vec<_> = names(drm)
         .filter(|n| {
@@ -226,8 +226,11 @@ fn devices() -> Vec<Gpu> {
             && let Ok(p) = path.canonicalize()
             && let Some(id) = p.file_name().and_then(|i| i.to_str())
         {
-            nvidia::fill(id, &mut gpu);
+            nvidia::fill(id, &mut gpu, tasks.as_deref_mut());
         } else {
+            if let Some(report) = tasks.as_deref_mut() {
+                report.register(&path);
+            }
             gpu.percent = n("gpu_busy_percent").map(|n| n.min(100) as f32);
             gpu.vram = n("mem_info_vram_total").unwrap_or(0);
             gpu.used = n("mem_info_vram_used").unwrap_or(0);
@@ -242,7 +245,7 @@ fn devices() -> Vec<Gpu> {
     gpus
 }
 pub fn sensors(s: &mut Snapshot, last: Option<&Snapshot>, refresh: bool) {
-    s.gpus = devices();
+    s.gpus = devices(None);
     s.speeds = (0..s.cpus.len().saturating_sub(1).min(512))
         .map(|id| {
             number(format!(
@@ -320,7 +323,7 @@ mod nvidia {
         used: u64,
     }
     static NVML: OnceLock<Option<Library>> = OnceLock::new();
-    pub fn fill(id: &str, gpu: &mut Gpu) {
+    pub fn fill(id: &str, gpu: &mut Gpu, tasks: Option<&mut crate::monitor::gpu::Report>) {
         let Ok(pci) = CString::new(id) else { return };
         // All symbols are called while their Library lives, and no device
         // handle escapes this call. Every driver response is optional.
@@ -329,14 +332,15 @@ mod nvidia {
                 return;
             };
             let (Ok(init), Ok(shutdown)) = (
-                lib.get::<unsafe extern "C" fn(u32) -> i32>(b"nvmlInitWithFlags\0"),
+                lib.get::<unsafe extern "C" fn() -> i32>(b"nvmlInit_v2\0"),
                 lib.get::<unsafe extern "C" fn() -> i32>(b"nvmlShutdown\0"),
             ) else {
                 return;
             };
-            // NO_ATTACH suppresses PCI lookups on current drivers. Card power
-            // state was checked before entry. Release it on every return.
-            if init(1) != 0 {
+            // v2 initializes devices lazily, on handle lookup. NO_ATTACH
+            // hides even an awake card from PCI lookup on current drivers.
+            // The caller checks runtime power before looking up this card.
+            if init() != 0 {
                 return;
             }
             struct Shutdown(unsafe extern "C" fn() -> i32);
@@ -356,6 +360,9 @@ mod nvidia {
             let mut dev = std::ptr::null_mut();
             if get(pci.as_ptr(), &mut dev) != 0 || dev.is_null() {
                 return;
+            }
+            if let Some(report) = tasks {
+                clients(lib, dev, report);
             }
             if let Ok(f) = lib.get::<unsafe extern "C" fn(Device, *mut c_char, u32) -> i32>(
                 b"nvmlDeviceGetName\0",
@@ -396,6 +403,101 @@ mod nvidia {
             {
                 gpu.power = Some(n as f32 / 1000.)
             }
+        }
+    }
+
+    // NVML's _v3 process entry points use nvmlProcessInfo_v2_t on Linux.
+    // Do not use the unversioned entry points with their smaller stride.
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct Client {
+        pid: u32,
+        memory: u64,
+        instance: u32,
+        compute_instance: u32,
+    }
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct Sample {
+        pid: u32,
+        at: u64,
+        sm: u32,
+        memory: u32,
+        encode: u32,
+        decode: u32,
+    }
+    unsafe fn clients(lib: &Library, dev: Device, report: &mut crate::monitor::gpu::Report) {
+        use std::{
+            collections::HashMap,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        type List = unsafe extern "C" fn(Device, *mut u32, *mut Client) -> i32;
+        type Read = unsafe extern "C" fn(Device, *mut Sample, *mut u32, u64) -> i32;
+        let mut owners = HashMap::new();
+        // A process using both graphics and compute is reported twice.
+        for name in [
+            c"nvmlDeviceGetGraphicsRunningProcesses_v3",
+            c"nvmlDeviceGetComputeRunningProcesses_v3",
+        ] {
+            let Ok(list) = (unsafe { lib.get::<List>(name.to_bytes_with_nul()) }) else {
+                continue;
+            };
+            let mut entries = vec![Client::default(); 64];
+            for _ in 0..2 {
+                let mut count = entries.len() as u32;
+                let ret = unsafe { list(dev, &mut count, entries.as_mut_ptr()) };
+                if ret == 7 && count <= 4096 && count as usize > entries.len() {
+                    entries.resize(count as usize, Client::default());
+                    continue;
+                }
+                if ret == 0 {
+                    for p in entries.iter().take(count as usize) {
+                        if p.pid != 0 {
+                            let memory = (p.memory != u64::MAX).then_some(p.memory);
+                            let current = owners.entry(p.pid).or_insert(None);
+                            *current = (*current).max(memory);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        if owners.is_empty() {
+            return;
+        }
+        let mut busy = HashMap::new();
+        if let Ok(samples) = unsafe { lib.get::<Read>(b"nvmlDeviceGetProcessUtilization\0") } {
+            let since = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros()
+                .saturating_sub(1_500_000) as u64;
+            let mut data = vec![Sample::default(); (owners.len() * 8).clamp(64, 8192)];
+            for _ in 0..2 {
+                let mut count = data.len() as u32;
+                let ret = unsafe { samples(dev, data.as_mut_ptr(), &mut count, since) };
+                if ret == 7 && count <= 8192 && count as usize > data.len() {
+                    data.resize(count as usize, Sample::default());
+                    continue;
+                }
+                if ret == 0 {
+                    for s in data.iter().take(count as usize) {
+                        let Some(usage) = [s.sm, s.encode, s.decode]
+                            .into_iter()
+                            .filter(|&v| v <= 100)
+                            .max()
+                        else {
+                            continue;
+                        };
+                        let latest = busy.entry(s.pid).or_insert((0u64, 0u32));
+                        *latest = (*latest).max((s.at, usage));
+                    }
+                }
+                break;
+            }
+        }
+        for (pid, mem) in owners {
+            report.add(pid, mem, busy.get(&pid).map(|&(_, n)| n as f32));
         }
     }
 }
