@@ -27,6 +27,22 @@ use std::{
 pub const REVISION: &str = env!("NEWFM_REVISION");
 pub const MAX_ASSET: u64 = 512 << 20;
 
+// A concurrent fork can inherit a locked open file description until exec,
+// even with CLOEXEC. Unlock at the transaction boundary so an immediate
+// retry or Apply click never sees the preceding action as still active.
+struct Exclusive(fs::File);
+impl Exclusive {
+    fn acquire(file: fs::File) -> Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Keep updates local to the executable the user actually checked. AppImage
 /// mount names are ephemeral, so use the outer file. Rebuilding a checkout
 /// or replacing a file invalidates any old windows' cached offers.
@@ -238,6 +254,18 @@ fn fixture() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_job_releases_lock_even_with_an_inherited_descriptor() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("job.lock");
+        let job = Exclusive::acquire(fs::File::create(&path)?)?;
+        let inherited = job.0.try_clone()?;
+        assert!(Exclusive::acquire(fs::File::open(&path)?).is_err());
+        drop(job);
+        let _next = Exclusive::acquire(fs::File::open(&path)?)?;
+        drop(inherited);
+        Ok(())
+    }
     fn release() -> serde_json::Value {
         serde_json::json!({"tag_name":"preview","draft":false,"body":format!("Built from {}. [Source]","a".repeat(40)),
           "assets":[{"name":"NewFM-x86_64.tar.zst","state":"uploaded","size":632,"digest":format!("sha256:{}","b".repeat(64))},

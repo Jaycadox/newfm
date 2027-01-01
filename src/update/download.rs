@@ -140,7 +140,7 @@ pub struct Verified {
     pub file: File,
     verified_stamp: (u64, i64, i64),
     slot: Slot,
-    _lock: File,
+    _lock: Exclusive,
 }
 impl Verified {
     pub fn check_unchanged(&self) -> Result<()> {
@@ -160,8 +160,7 @@ pub fn verified(item: &Release) -> Result<Verified> {
         "This update belongs to another copy of NewFM"
     );
     let slot = Slot::open(item.format, false).context("Download the update again")?;
-    let lock = slot.file("lock", true)?;
-    lock.try_lock().context("An update is in progress")?;
+    let lock = Exclusive::acquire(slot.file("lock", true)?).context("An update is in progress")?;
     ensure!(
         slot.state().is_some_and(|v| v.ready && &v.release == item),
         "The download changed. Check for updates again."
@@ -257,9 +256,8 @@ fn run(
     open: impl FnOnce(&Release, u64) -> Result<(Box<dyn Read>, u64)>,
 ) -> Result<bool> {
     ensure!(item.valid(), "Invalid release");
-    let lock = slot.file("lock", true)?;
-    lock.try_lock()
-        .context("Another NewFM download is active")?;
+    let _lock =
+        Exclusive::acquire(slot.file("lock", true)?).context("Another NewFM download is active")?;
     if !slot.state().is_some_and(|v| &v.release == item) {
         slot.clear()
     }

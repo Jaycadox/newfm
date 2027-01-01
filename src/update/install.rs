@@ -294,7 +294,7 @@ pub struct Pending {
     pub revision: String,
     pub format: Format,
     integration: Option<Profile>,
-    _lock: File,
+    _lock: Exclusive,
     download: Option<download::Verified>,
 }
 impl Pending {
@@ -336,7 +336,7 @@ impl Pending {
     }
 }
 
-fn lock() -> Result<File> {
+fn lock() -> Result<Exclusive> {
     ensure!(
         !rustix::process::geteuid().is_root(),
         "Install NewFM as your regular user"
@@ -350,9 +350,7 @@ fn lock() -> Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join("newfm-install.lock"))?;
-    file.try_lock()
-        .context("Another window is installing NewFM")?;
-    Ok(file)
+    Exclusive::acquire(file).context("Another window is installing NewFM")
 }
 pub fn stage(action: &Action, ticket: Option<&Ticket>) -> Result<Pending> {
     let guard = lock()?;
