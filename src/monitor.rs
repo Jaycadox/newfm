@@ -11,7 +11,7 @@ use std::{
 mod processes;
 pub use processes::{
     Control, Detail, Grouping, Identity, Process, ProcessOrder, Row, Threads, arrange, control,
-    detail,
+    detail, service_process,
 };
 mod gpu;
 mod hardware;

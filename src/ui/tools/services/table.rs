@@ -92,7 +92,12 @@ fn fields(m: Manager, width: f32) -> Vec<(Field, f32)> {
         (Field::Restarts, 77., 1120.),
         (Field::Uptime, 105., 980.),
     ] {
-        if width >= min && (systemd || !field.number() || field == Field::Pid) {
+        let w = if !systemd && field == Field::Tasks {
+            77.
+        } else {
+            w
+        };
+        if width >= min && (systemd || field != Field::Restarts) {
             cols.push((field, w));
             left -= w + 4.;
         }
@@ -138,9 +143,13 @@ impl Browser {
                         ))
                     })
                     .child(
-                        small(key.title())
-                            .truncate()
-                            .when(active, |d| d.text_color(rgb(palette().text))),
+                        small(match (v.manager, key) {
+                            (Manager::Runit | Manager::OpenRc, Field::Memory) => "RSS",
+                            (Manager::Runit | Manager::OpenRc, Field::Tasks) => "Threads",
+                            _ => key.title(),
+                        })
+                        .truncate()
+                        .when(active, |d| d.text_color(rgb(palette().text))),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         let v = &mut s.tools.services;

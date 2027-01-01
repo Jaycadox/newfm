@@ -15,6 +15,7 @@ pub(super) struct ServicesView {
     managers: Vec<Manager>,
     manager: Manager,
     entries: Vec<Unit>,
+    levels: Vec<String>,
     visible: Vec<usize>,
     filter: Filter,
     sort: Field,
@@ -101,7 +102,8 @@ impl Browser {
                 v.timer.due = Some(Instant::now() + Duration::from_secs(5));
                 let mut active = Vec::new();
                 match result {
-                    Ok(mut entries) => {
+                    Ok((mut entries, levels)) => {
+                        v.levels = levels;
                         if matches!(m, Manager::System | Manager::User) {
                             for unit in &mut entries {
                                 if unit.active() || unit.failed() {
@@ -279,7 +281,7 @@ impl Browser {
         .detach();
         cx.notify()
     }
-    fn unit_action(&mut self, a: Action, cx: &mut Context<Self>) {
+    fn unit_action(&mut self, a: Action, level: Option<String>, cx: &mut Context<Self>) {
         let v = &mut self.tools.services;
         let Some(u) = v.selected_unit().cloned() else {
             return;
@@ -289,7 +291,7 @@ impl Browser {
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { units::plan(m, &u, a) })
+                .spawn(async move { units::plan(m, &u, a, level.as_deref()) })
                 .await;
             if ticket.strong_count() == 0 {
                 return;
@@ -365,6 +367,9 @@ impl Browser {
                         s.close_unit();
                         let v = &mut s.tools.services;
                         v.manager = m;
+                        v.sort = Field::Name;
+                        v.reverse = false;
+                        v.levels.clear();
                         v.entries.clear();
                         v.visible.clear();
                         s.reset_tool_position(Services);
@@ -511,30 +516,78 @@ impl Browser {
                 ),
         );
         let mut body = col().px_2().py_1().gap_1();
-        if !unit.description.is_empty() {
+        if !unit.description.is_empty() && v.manager != Manager::OpenRc {
             body = body.child(small(unit.description.clone()))
         }
+        let status = if unit.stats.active_for.is_some()
+            && matches!(v.manager, Manager::OpenRc | Manager::Runit)
+        {
+            unit.state.clone()
+        } else {
+            format!("{}  {}", unit.state, unit.sub)
+        };
         body = body
-            .child(info_pair("Status", format!("{}  {}", unit.state, unit.sub)))
+            .child(info_pair("Status", status))
             .child(info_pair("Startup", unit.startup.clone()));
         let mut actions = row().flex_wrap().gap_1().flex_shrink_0();
         for a in units::actions(v.manager, unit) {
-            let name =
-                if v.manager == Manager::OpenRc && matches!(a, Action::Enable | Action::Disable) {
-                    format!("{} · default", a.name())
-                } else {
-                    a.name().to_owned()
-                };
             actions = actions.child(
-                pill(("service-action", a as usize), name, cx, move |s, _, cx| {
-                    s.unit_action(a, cx)
-                })
+                pill(
+                    ("service-action", a as usize),
+                    a.name(),
+                    cx,
+                    move |s, _, cx| s.unit_action(a, None, cx),
+                )
                 .when(matches!(a, Action::Stop | Action::Mask), |d| {
                     d.text_color(rgb(0xef7b79))
                 }),
             )
         }
         body = body.child(actions);
+        if v.manager == Manager::OpenRc {
+            let mut levels = row()
+                .gap_1()
+                .flex_wrap()
+                .flex_shrink_0()
+                .child(small("Runlevels"));
+            for (i, name) in v.levels.iter().enumerate() {
+                let enabled = unit.runlevels.contains(name);
+                let op = if enabled {
+                    Action::Disable
+                } else {
+                    Action::Enable
+                };
+                let level = name.clone();
+                levels = levels.child(
+                    action(("unit-level", i), name.clone(), enabled)
+                        .max_w_full()
+                        .truncate()
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.unit_action(op, Some(level.clone()), cx)
+                        })),
+                );
+            }
+            body = body.child(levels);
+        }
+        if matches!(v.manager, Manager::OpenRc | Manager::Runit) {
+            if let Some(secs) = unit.stats.active_for {
+                body = body.child(info_pair("Uptime", crate::monitor::elapsed(secs)));
+            }
+            if v.manager == Manager::OpenRc
+                && let Some(count) = unit
+                    .sub
+                    .rsplit_once(" (")
+                    .and_then(|(_, n)| n.strip_suffix(')')?.parse::<u64>().ok())
+            {
+                body = body.child(info_pair("Starts", count.to_string()));
+            }
+            if let Some(rss) = unit.stats.memory {
+                body = body.child(info_pair("Process RSS", bytes(rss)));
+            }
+            if let Some(n) = unit.stats.tasks {
+                body = body.child(info_pair("Threads", n.to_string()));
+            }
+        }
         let Some(details) = &v.detail else {
             return view.child(self.tool_scroll(Services, body, cx));
         };

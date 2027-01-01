@@ -63,6 +63,7 @@ pub struct Unit {
     pub stats: Counters,
     path: Option<PathBuf>,
     supervised_link: bool,
+    pub runlevels: Vec<String>,
 }
 impl Unit {
     pub fn active(&self) -> bool {
@@ -72,10 +73,13 @@ impl Unit {
         )
     }
     pub fn failed(&self) -> bool {
-        matches!(self.state.as_str(), "failed" | "crashed" | "error" | "fail")
+        matches!(
+            self.state.as_str(),
+            "failed" | "crashed" | "unsupervised" | "error" | "fail"
+        )
     }
     pub fn enabled(&self) -> bool {
-        self.startup.starts_with("enabled") || self.startup == "default"
+        self.startup.starts_with("enabled")
     }
     pub fn matches(&self, q: &str) -> bool {
         if q.is_empty() {
@@ -305,10 +309,20 @@ fn runit_status(entries: &mut BTreeMap<String, Unit>, data: &str) {
         };
         if let Some(u) = entries.get_mut(name) {
             u.state = state.trim().into();
-            u.sub = text.split(';').next().unwrap_or("").trim().to_owned();
-            u.stats.pid = text
-                .split_once("(pid ")
-                .and_then(|(_, tail)| tail.split(')').next()?.parse().ok())
+            // sv can append an independently running logger after a semicolon.
+            // It must never be identified as the supervised program.
+            let status = text.split(';').next().unwrap_or("").trim();
+            u.sub = status.to_owned();
+            u.stats = Counters::default();
+            if u.active() {
+                u.stats.pid = status
+                    .split_once("(pid ")
+                    .and_then(|(_, tail)| tail.split(')').next()?.parse().ok())
+                    .filter(|&pid| pid > 1);
+                u.stats.active_for = status
+                    .split_ascii_whitespace()
+                    .find_map(|word| word.trim_end_matches(',').strip_suffix('s')?.parse().ok());
+            }
         }
     }
 }
@@ -400,39 +414,100 @@ fn openrc_data(names: &str, status: &str, levels: &str) -> Vec<Unit> {
             let mut parts = status.split_whitespace();
             u.state = parts.next().unwrap_or("").to_lowercase();
             u.sub = parts.collect::<Vec<_>>().join(" ");
+            u.stats.active_for = u.active().then(|| openrc_elapsed(&u.sub)).flatten();
         }
     }
     for line in levels.lines() {
         if let Some((n, levels)) = line.split_once('|')
             && let Some(u) = map.get_mut(n.trim())
         {
-            let levels: Vec<_> = levels.split_whitespace().collect();
-            if levels.contains(&"default") {
-                u.startup = "default".into()
-            }
-            if !levels.is_empty() {
-                u.description = format!("Runlevels · {}", levels.join(", "))
+            u.runlevels = levels
+                .split_ascii_whitespace()
+                .filter(|s| valid_level(s))
+                .map(str::to_owned)
+                .collect();
+            u.runlevels.sort_unstable();
+            u.runlevels.dedup();
+            if !u.runlevels.is_empty() {
+                u.startup = "enabled".into();
+                u.description = format!("Runlevels · {}", u.runlevels.join(", "))
             }
         }
     }
     map.into_values().collect()
 }
-pub fn list(m: Manager) -> Result<Vec<Unit>> {
-    match m {
-        Manager::System | Manager::User => systemd(m),
-        Manager::Runit => runit(),
+fn openrc_elapsed(data: &str) -> Option<u64> {
+    // rc-status includes a parenthesized start count and may prefix days.
+    let data = data.split_once(" (").map_or(data, |(time, _)| time);
+    let (days, time) = if let Some((days, time)) = data
+        .split_once(" day(s) ")
+        .or_else(|| data.split_once("d "))
+    {
+        (days.parse::<u64>().ok()?, time)
+    } else {
+        (0, data)
+    };
+    let mut pieces = time.split(':').map(str::parse::<u64>);
+    let h = pieces.next()?.ok()?;
+    let m = pieces.next()?.ok()?;
+    let s = pieces.next()?.ok()?;
+    if pieces.next().is_some() || m > 59 || s > 59 {
+        return None;
+    }
+    days.checked_mul(24)?
+        .checked_add(h)?
+        .checked_mul(3600)?
+        .checked_add(m * 60 + s)
+}
+
+fn valid_level(level: &str) -> bool {
+    level.len() <= 128 && system::safe_name(level) && !matches!(level, "all" | "none")
+}
+
+fn level_names(data: &str, entries: &[Unit]) -> Vec<String> {
+    let mut names: Vec<_> = data
+        .lines()
+        .map(str::trim)
+        .filter(|line| valid_level(line))
+        .map(str::to_owned)
+        .chain(entries.iter().flat_map(|u| u.runlevels.iter().cloned()))
+        .collect();
+    if names.is_empty() {
+        names.push("default".into());
+    }
+    names.sort_unstable_by(|a, b| (a != "default", a).cmp(&(b != "default", b)));
+    names.dedup();
+    names.truncate(128);
+    names
+}
+
+pub fn list(m: Manager) -> Result<(Vec<Unit>, Vec<String>)> {
+    let mut levels = vec![];
+    let mut entries = match m {
+        Manager::System | Manager::User => return Ok((systemd(m)?, levels)),
+        Manager::Runit => runit()?,
         Manager::OpenRc => {
             let mut units = openrc_data(
                 &system::read("rc-service", &["--list"])?,
                 &system::read("rc-status", &["--all", "--nocolor"])?,
                 &system::read("rc-update", &["show"])?,
             );
+            let names = system::query("rc-status", &["--list", "--nocolor"], 3, 65536, &[0])
+                .unwrap_or_default();
+            levels = level_names(&names, &units);
             for u in units.iter_mut().filter(|u| u.active()) {
                 u.stats.pid = openrc_pid(&u.name);
             }
-            Ok(units)
+            units
+        }
+    };
+    for unit in &mut entries {
+        if let Some(p) = unit.stats.pid.and_then(crate::monitor::service_process) {
+            unit.stats.memory = Some(p.mem);
+            unit.stats.tasks = Some(p.threads);
         }
     }
+    Ok((entries, levels))
 }
 pub fn detail(m: Manager, u: &Unit, logs: bool) -> Result<Detail> {
     ensure!(valid(&u.name), "Unsupported service name");
@@ -554,6 +629,9 @@ pub fn actions(m: Manager, u: &Unit) -> Vec<Action> {
             v.push(Start)
         }
     }
+    if m == Manager::OpenRc {
+        return v;
+    }
     if u.enabled() {
         if m != Manager::Runit || u.supervised_link {
             v.push(Disable)
@@ -569,8 +647,29 @@ pub fn actions(m: Manager, u: &Unit) -> Vec<Action> {
     }
     v
 }
-pub fn plan(m: Manager, u: &Unit, a: Action) -> Result<Plan> {
+fn level_args<'a>(u: &'a Unit, a: Action, level: &'a str) -> Result<[&'a str; 3]> {
+    ensure!(
+        system::safe_name(&u.name) && valid_level(level),
+        "Invalid OpenRC service or runlevel"
+    );
+    let enabled = u.runlevels.iter().any(|s| s == level);
+    let verb = match (a, enabled) {
+        (Action::Enable, false) => "add",
+        (Action::Disable, true) => "del",
+        _ => bail!("Runlevel membership changed. Refresh services."),
+    };
+    Ok([verb, &u.name, level])
+}
+
+pub fn plan(m: Manager, u: &Unit, a: Action, level: Option<&str>) -> Result<Plan> {
     use Action::*;
+    if let Some(level) = level {
+        ensure!(m == Manager::OpenRc, "Select an OpenRC service");
+        let args = level_args(u, a, level)?;
+        let mut p = system::plan("rc-update", true)?;
+        p.args(args);
+        return Ok(p);
+    }
     ensure!(
         valid(&u.name) && actions(m, u).contains(&a),
         "This action is not available"
@@ -616,10 +715,7 @@ pub fn plan(m: Manager, u: &Unit, a: Action) -> Result<Plan> {
             }
         }
         Manager::OpenRc => {
-            if matches!(a, Enable | Disable) {
-                p = system::plan("rc-update", true)?;
-                p.args([if a == Enable { "add" } else { "del" }, &u.name, "default"]);
-            } else if matches!(a, Start | Stop | Restart | Reload) {
+            if matches!(a, Start | Stop | Restart | Reload) {
                 p = system::plan("rc-service", true)?;
                 p.args([u.name.as_str(), a.verb()]);
             } else {
@@ -663,6 +759,13 @@ mod tests {
             "run: /var/service/sshd: (pid 112) 230s; run: log: (pid 23) 1s",
         );
         assert_eq!(units["sshd"].stats.pid, Some(112));
+        assert_eq!(units["sshd"].stats.active_for, Some(230));
+        runit_status(
+            &mut units,
+            "down: /var/service/sshd: 3s; run: log: (pid 23) 1s",
+        );
+        assert_eq!(units["sshd"].stats.pid, None);
+        assert_eq!(units["sshd"].stats.active_for, None);
         let units = openrc_data(
             "cron\nsshd\n",
             "Runlevel: default\n cron  [ started 00:09:02 ]\n sshd [ stopped ]",
@@ -670,5 +773,37 @@ mod tests {
         );
         assert!(units[0].active() && units[0].enabled());
         assert!(!units[1].active());
+        assert_eq!(units[0].stats.active_for, Some(542));
+    }
+    #[test]
+    fn runlevels_include_non_default_memberships_and_review_one_change() {
+        let entries = openrc_data(
+            "alpha\nbeta",
+            "alpha [ started 2 day(s) 02:02:03 (5) ]",
+            "alpha | boot office\nbeta | --all ../bad",
+        );
+        let first = &entries[0];
+        assert!(first.enabled());
+        assert_eq!(first.stats.active_for, Some(180123));
+        assert!(!entries[1].enabled());
+        assert_eq!(
+            level_names("work\ndefault\nboot\n--all\n../../etc\nall\n", &entries),
+            ["default", "boot", "office", "work"]
+        );
+        assert_eq!(
+            level_args(first, Action::Disable, "boot").unwrap(),
+            ["del", "alpha", "boot"]
+        );
+        assert_eq!(
+            level_args(first, Action::Enable, "default").unwrap(),
+            ["add", "alpha", "default"]
+        );
+        assert!(level_args(first, Action::Enable, "office").is_err());
+        assert!(level_args(first, Action::Disable, "work").is_err());
+        assert!(level_args(first, Action::Enable, "--all").is_err());
+        assert!(level_args(first, Action::Start, "boot").is_err());
+        assert_eq!(openrc_elapsed("12:34:56 (1)"), Some(45296));
+        assert_eq!(openrc_elapsed("23:90:50"), None);
+        assert_eq!(openrc_elapsed("18446744073709551615d 01:00:00"), None);
     }
 }

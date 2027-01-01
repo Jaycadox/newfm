@@ -94,6 +94,13 @@ fn read(pid: u32, page: u64) -> Option<Process> {
     p.uid = uid;
     Some(p)
 }
+/// Main-process sample for supervisors that do not expose cgroup totals.
+pub fn service_process(pid: u32) -> Option<Process> {
+    if pid <= 1 {
+        return None;
+    }
+    read(pid, sysconf(libc::_SC_PAGESIZE, 4096))
+}
 fn stat_line(text: &[u8], page: u64) -> Option<Process> {
     stat(&String::from_utf8_lossy(text), page)
 }
