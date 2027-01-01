@@ -1,0 +1,32 @@
+# A repository HEAD touching another file must never masquerade as the
+# selected file's last change. Follow its rename and copy the full object ID.
+(
+set -euo pipefail
+export XDG_CONFIG_HOME="$tmp/git-history-config"
+repo="$HOME/History project"
+mkdir -p "$repo"
+git -C "$repo" init -q -b example
+record() {
+    git -C "$repo" add .
+    git -C "$repo" -c user.name=Example -c user.email=fixture@example.invalid \
+        -c commit.gpgsign=false commit -qm "$1"
+    git -C "$repo" rev-parse HEAD
+}
+echo content > "$repo/old.txt"
+old=$(record "Before rename")
+mv "$repo/old.txt" "$repo/note [1].txt"
+renamed=$(record "Rename the document")
+echo unrelated > "$repo/latest"
+record "Unrelated to note" >/dev/null
+touch -d '2012-02-01' "$repo/note [1].txt"
+"$app" "$repo" >"$tmp/history.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep .95
+wtype -k Shift_L -s 100 -k End -s 120 -M ctrl -M shift -k g -m shift -m ctrl -s 520
+grim selected-history.png
+click_at 515 265
+test "$(wl-paste -n)" = "$renamed"
+click_at 515 297
+test "$(wl-paste -n)" = "$old"
+)

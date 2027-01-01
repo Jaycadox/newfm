@@ -1,5 +1,5 @@
 //! Local, read-only Git integration. Keep paths as bytes until display.
-use super::{Arc, Browser, Cmd, Context};
+use super::{Arc, Browser, Context};
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -45,6 +45,21 @@ impl State {
         }
     }
 }
+pub struct Commit {
+    pub id: String,
+    pub short: String,
+    pub when: String,
+    pub author: String,
+    pub title: String,
+}
+
+enum Query {
+    Background,
+    Changes,
+    History(Option<PathBuf>),
+    Worktrees,
+}
+
 #[derive(Default)]
 pub struct Repo {
     pub root: PathBuf,
@@ -56,7 +71,8 @@ pub struct Repo {
     pub changes: Vec<(PathBuf, State)>,
     pub worktrees: Vec<(PathBuf, String)>,
     pub last: String,
-    pub history: Vec<(String, String, String, String)>,
+    pub history: Vec<Commit>,
+    pub history_failed: bool,
     pub scope: Option<PathBuf>,
 }
 fn git(dir: &Path, args: &[&str], path: Option<&Path>) -> Option<Vec<u8>> {
@@ -150,7 +166,11 @@ fn latest(dir: &Path, root: &Path, oid: &str, manual: bool) -> String {
     {
         return text.clone();
     }
-    let Some(data) = git(dir, &["log", "-1", "--format=%h  %ar  %s"], None) else {
+    let Some(data) = git(
+        dir,
+        &["log", "-1", "--no-show-signature", "--format=%h  %ar  %s"],
+        None,
+    ) else {
         return String::new();
     };
     let text = val(&data).trim().to_owned();
@@ -235,7 +255,50 @@ impl Repo {
         }
         oid
     }
-    fn read(dir: &Path, manual: bool, scope: Option<PathBuf>) -> Option<Self> {
+    pub fn summary(&self) -> String {
+        if self.scope.is_none() {
+            return self.last.clone();
+        }
+        self.history.first().map_or_else(String::new, |last| {
+            format!(
+                "Last change  ·  {}  {}  {}",
+                last.short, last.when, last.title
+            )
+        })
+    }
+
+    fn load_history(dir: &Path, scope: Option<&Path>) -> Option<Vec<Commit>> {
+        let mut args = vec![
+            "log",
+            "-120",
+            "-z",
+            "--no-show-signature",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=%H%x00%h%x00%ar%x00%an%x00%s",
+        ];
+        // --follow only works with one file. A directory's history must
+        // include all changes under it, including paths which no longer exist.
+        if scope.is_some_and(|p| p.symlink_metadata().is_ok_and(|m| !m.is_dir())) {
+            args.push("--follow");
+        }
+        let log = git(dir, &args, scope)?;
+        let mut fields = log.split(|&b| b == 0);
+        let mut entries = Vec::new();
+        while let Some(id) = fields.next().filter(|s| !s.is_empty()) {
+            entries.push(Commit {
+                id: val(id),
+                short: val(fields.next()?),
+                when: val(fields.next()?),
+                author: val(fields.next()?),
+                title: val(fields.next()?),
+            });
+        }
+        Some(entries)
+    }
+
+    fn read(dir: &Path, query: Query) -> Option<Self> {
+        let manual = !matches!(query, Query::Background);
         if !manual && !super::prefetch::local(dir) {
             return None;
         }
@@ -248,7 +311,6 @@ impl Repo {
         let mut repo = Self {
             root: path(paths.next()?),
             git_dir: path(paths.next()?),
-            scope,
             ..Default::default()
         };
         if !manual
@@ -271,7 +333,7 @@ impl Repo {
         )?;
         let oid = repo.parse(dir, &raw);
         repo.last = latest(dir, &repo.root, &oid, manual);
-        if manual {
+        if matches!(query, Query::Worktrees) {
             let data =
                 git(dir, &["worktree", "list", "--porcelain", "-z"], None).unwrap_or_default();
             for field in data.split(|&b| b == 0) {
@@ -284,28 +346,33 @@ impl Repo {
                     item.1 = val(branch)
                 }
             }
-            let log = git(
-                dir,
-                &["log", "-120", "-z", "--format=%h%x00%ar%x00%an%x00%s"],
-                repo.scope.as_deref(),
-            )
-            .unwrap_or_default();
-            let fields = log.split(|&b| b == 0).collect::<Vec<_>>();
-            repo.history = fields
-                .chunks_exact(4)
-                .map(|r| (val(r[0]), val(r[1]), val(r[2]), val(r[3])))
-                .collect();
+        }
+        if let Query::History(scope) = query {
+            repo.scope = scope;
+            if oid != "(initial)" {
+                match Self::load_history(dir, repo.scope.as_deref()) {
+                    Some(history) => repo.history = history,
+                    None => repo.history_failed = true,
+                }
+            }
         }
         Some(repo)
     }
 }
 impl Browser {
     pub fn refresh_git(&mut self, i: usize, manual: bool, cx: &mut Context<Self>) {
-        let scope = if manual && self.git_page == 1 {
-            self.view_tab(i).inspected().map(|e| e.path.clone())
-        } else {
-            None
+        let query = match self.git_page {
+            _ if !manual => Query::Background,
+            1 => Query::History(self.view_tab(i).inspected().map(|e| e.path.clone())),
+            2 => Query::History(None),
+            3 => Query::Worktrees,
+            _ => Query::Changes,
         };
+        if let Query::History(Some(path)) = &query
+            && self.view_tab(i).git.as_ref().and_then(|g| g.scope.as_ref()) != Some(path)
+        {
+            self.scrolls.git[1].set_offset(Default::default());
+        }
         let t = if i == super::PREVIEW {
             let Some(t) = self.folder_preview.as_mut() else {
                 return;
@@ -327,9 +394,9 @@ impl Browser {
             }
             if manual {
                 invalidate(&dir);
-                Repo::read(&dir, true, scope).map(Arc::new)
+                Repo::read(&dir, query).map(Arc::new)
             } else {
-                cached(&dir, || Repo::read(&dir, false, None))
+                cached(&dir, || Repo::read(&dir, Query::Background))
             }
         });
         cx.spawn(async move |view, cx| {
@@ -346,7 +413,7 @@ impl Browser {
                     .find(|t| check.ptr_eq(&Arc::downgrade(&t.git_ticket)))
                 {
                     t.git = repo;
-                    if manual || s.dialog == Some(Cmd::Git) {
+                    if manual {
                         s.git_wait = false
                     }
                     s.watch_visible();
@@ -377,6 +444,47 @@ mod tests {
         invalidate(dir);
     }
     #[test]
+    fn history_tracks_renames_and_copy_uses_the_full_id() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let run = |args: &[&str]| git(dir, args, None).unwrap();
+        let commit = |subject: &str| {
+            run(&["add", "."]);
+            run(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                subject,
+            ]);
+            val(&run(&["rev-parse", "HEAD"])).trim().to_owned()
+        };
+        run(&["init", "-b", "main"]);
+        let name = dir.join("renamed [one].txt");
+        std::fs::write(dir.join("one"), "some text").unwrap();
+        let first = commit("Original");
+        std::fs::rename(dir.join("one"), &name).unwrap();
+        let last = commit("Renamed");
+        std::fs::write(dir.join("another"), "different").unwrap();
+        commit("Unrelated");
+        let repo = Repo::read(dir, Query::History(Some(name))).unwrap();
+        assert!(repo.last.contains("Unrelated"));
+        assert!(repo.summary().contains("Renamed"));
+        assert_eq!(repo.history.len(), 2);
+        assert_eq!(repo.history[0].id, last);
+        assert_eq!(repo.history[1].id, first);
+        let changes = Repo::read(dir, Query::Changes).unwrap();
+        assert!(changes.history.is_empty() && changes.worktrees.is_empty());
+        let untracked = dir.join("new");
+        std::fs::write(&untracked, "draft").unwrap();
+        let repo = Repo::read(dir, Query::History(Some(untracked))).unwrap();
+        assert!(repo.summary().is_empty() && !repo.history_failed);
+    }
+    #[test]
     fn local_status_and_history() {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path();
@@ -401,12 +509,15 @@ mod tests {
         std::fs::write(dir.join("one file"), "v2").unwrap();
         run(&["add", "."]);
         std::fs::write(dir.join("one file"), "v3").unwrap();
-        let repo = Repo::read(dir, true, Some(dir.join("one file"))).unwrap();
+        let repo = Repo::read(dir, Query::History(Some(dir.join("one file")))).unwrap();
         let state = repo.files[&dir.join("one file")];
         assert!(state.staged && state.modified);
         assert!(repo.files[&dir.join("dist")].ignored);
         assert_eq!(repo.branch, "topic");
-        assert_eq!(repo.history[0].3, "First");
+        assert_eq!(repo.history[0].title, "First");
+        assert!(repo.worktrees.is_empty());
+        let repo = Repo::read(dir, Query::Worktrees).unwrap();
+        assert!(repo.history.is_empty());
         assert_eq!(repo.worktrees.len(), 1);
     }
 }

@@ -631,6 +631,7 @@ source scripts/check-terminals
 source scripts/check-clicks
 source scripts/check-single-entry
 source scripts/check-hover-preview
+source scripts/check-git-history
 source scripts/check-pins
 source scripts/check-layout-options
 source scripts/check-scrollbars

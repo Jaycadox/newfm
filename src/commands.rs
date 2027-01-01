@@ -101,6 +101,7 @@ commands! {
  Materials,"Transparency and blur","layers","";
  Doctor,"Doctor","pulse","";
  Git,"Git changes and history","source-branch","ctrl-g";
+ GitHistory,"Git file history","history","ctrl-shift-g";
  EditFile,"Edit file","pencil","ctrl-e";
  Palette,"Command palette","command","ctrl-p";
 
@@ -453,6 +454,7 @@ impl Browser {
                 WithoutTerminal,
                 Other,
                 Info,
+                GitHistory,
                 ExtractFolderHere,
                 ExtractHere,
                 ExtractFolderTo,
@@ -1442,8 +1444,13 @@ impl Browser {
                 self.popup(Storage, String::new(), w, cx);
                 let _ = self.storage_refresh.send(storage::Request::Refresh);
             }
-            Git => {
-                self.git_page = 0;
+            Git | GitHistory => {
+                if a == GitHistory && self.tab().inspected().is_none() {
+                    self.message = "Select a file or folder to see its history".into();
+                    cx.notify();
+                    return;
+                }
+                self.git_page = usize::from(a == GitHistory);
                 self.dialog = Some(Git);
                 self.refresh_git(idx, true, cx)
             }
@@ -2415,6 +2422,10 @@ impl Cmd {
             SortBy => ("View", "Order by name, type, modification time or size."),
             Storage => ("Places", "Drives, USB devices, mounts and network shares."),
             Git => ("Tools", "Branch, staged changes, history and worktrees."),
+            GitHistory => (
+                "File",
+                "See the last change and earlier commits for the selected path.",
+            ),
             Info => ("File", "Show the preview, location and metadata."),
             Select => ("Edit", "Select every visible entry."),
             Other => ("Folder", "Open the selected folder in the opposite pane."),
@@ -2552,6 +2563,12 @@ impl Browser {
             File | Folder | Trash | Rename | Cut | Properties | ShellHere if inside => false,
             OpenTab | OpenPane | OpenWindow if archive => true,
             EditFile => self.editable_file().is_some(),
+            GitHistory => {
+                n == 1
+                    && !inside
+                    && t.inspected().is_some()
+                    && (self.context_menu.is_none() || t.git.is_some())
+            }
             OpenTab | OpenPane | OpenWindow | ShellHere => self.action_folder().is_some(),
             Open | Other | CopyPath | Properties
                 if self

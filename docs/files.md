@@ -110,7 +110,7 @@ When closing a program tab, **Detach** keeps it running and discards later outpu
 
 ### Git
 
-Ignored paths fade and changed paths carry status markers. **Ctrl+G** shows the branch, staged and unstaged changes, conflicts, untracked files, history and linked worktrees. Select a file before opening History to narrow the log. Open a worktree in a new tab. Git inspection is read-only. Automatic checks run on recognised local SSDs. Use Ctrl+G elsewhere.
+Ignored paths fade and changed paths carry status markers. **Ctrl+G** shows the branch, staged and unstaged changes, conflicts, untracked files, history and linked worktrees. Select a file or folder and press **Ctrl+Shift+G** to see its last change. File history follows renames. Click a commit to copy its full ID. Open a worktree in a new tab. Git inspection is read-only. Automatic checks run on recognised local SSDs. Use Ctrl+G elsewhere.
 
 ## Appearance
 

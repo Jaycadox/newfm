@@ -6080,27 +6080,36 @@ impl Browser {
                     if let Some(p) = &g.scope {
                         body = body.child(small(p.display().to_string()).p_2())
                     }
-                    if g.history.is_empty() {
-                        body = body.child(small("No commits yet").p_2())
+                    if g.history_failed {
+                        body = body.child(small("Could not read history. Refresh to retry.").p_2())
+                    } else if g.history.is_empty() {
+                        body = body.child(
+                            small(if g.scope.is_some() {
+                                "No commits for this path"
+                            } else {
+                                "No commits yet"
+                            })
+                            .p_2(),
+                        )
                     }
-                    for (j, (hash, when, author, title)) in g.history.iter().enumerate() {
-                        let id = hash.clone();
+                    for (j, commit) in g.history.iter().enumerate() {
+                        let id = commit.id.clone();
                         body = body.child(
                             line(j)
                                 .cursor_pointer()
                                 .tooltip(|w, cx| {
-                                    gpui::component::tooltip::Tooltip::new("Copy commit ID")
+                                    gpui::component::tooltip::Tooltip::new("Copy full commit ID")
                                         .build(w, cx)
                                 })
                                 .child(
-                                    small(hash.clone())
+                                    small(commit.short.clone())
                                         .font(self.fonts().mono_font(w))
                                         .text_color(rgb(0x87c5ef))
                                         .w(dp(82.)),
                                 )
-                                .child(div().truncate().flex_1().child(title.clone()))
-                                .child(small(author.clone()).w(dp(124.)))
-                                .child(small(when.clone()).w(dp(110.)))
+                                .child(div().truncate().flex_1().child(commit.title.clone()))
+                                .child(small(commit.author.clone()).w(dp(124.)))
+                                .child(small(commit.when.clone()).w(dp(110.)))
                                 .on_activate(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
                                 }),
@@ -6132,14 +6141,17 @@ impl Browser {
                     body,
                     cx,
                 ))
-                .child(footer().px_3().child(small(g.last.clone()).flex_1()).child(
-                    folder_actions(
-                        small(g.root.display().to_string()).max_w(dp(270.)),
-                        cx.weak_entity(),
-                        g.root.clone(),
-                        None,
-                    ),
-                ));
+                .child(
+                    footer()
+                        .px_3()
+                        .child(small(g.summary()).truncate().flex_1())
+                        .child(folder_actions(
+                            small(g.root.display().to_string()).max_w(dp(270.)),
+                            cx.weak_entity(),
+                            g.root.clone(),
+                            None,
+                        )),
+                );
             return div()
                 .absolute()
                 .inset_0()
