@@ -1,4 +1,6 @@
 use super::*;
+mod install;
+pub(crate) use install::Remedies;
 
 impl Browser {
     // Replacing the task cancels the previous polling loop. Only the open
@@ -17,13 +19,14 @@ impl Browser {
                     .await;
             }
             loop {
-                let checks = cx
+                let (checks, source) = cx
                     .background_executor()
-                    .spawn(async { doctor::scan() })
+                    .spawn(async move { (doctor::scan(), report.then(doctor::native).flatten()) })
                     .await;
                 if this
                     .update(cx, |s, cx| {
-                        if s.doctor != checks {
+                        if s.doctor != checks || s.remedies.source != source {
+                            s.remedies.source = source;
                             s.doctor = checks;
                             cx.notify();
                         }
@@ -221,6 +224,9 @@ impl Browser {
 
     pub(super) fn doctor_panel(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
         let p = palette();
+        if self.remedies.reviewing() {
+            return self.remedy_panel(w, cx);
+        }
         let query = self.query.trim().to_lowercase();
         let mut body = col()
             .id("doctor-results")
@@ -255,25 +261,28 @@ impl Browser {
                 0xe9ae6d
             };
             body = body.child(
-                small(format!("{label} · {}", matches.len()))
+                small(format!("{label}  {}", matches.len()))
                     .text_color(rgb(color))
                     .px_2()
                     .py_1()
                     .flex_shrink_0(),
             );
-            for r in matches {
+            for (index, r) in matches.into_iter().enumerate() {
+                let feature = r.feature;
+                let install = self.remedies.source.is_some_and(|source| r.fixable(source))
+                    && !self.doctor_running();
                 let copy = r.missing.clone();
                 let hint = if found {
                     r.detail.clone()
                 } else {
-                    format!("{} · Click to copy missing requirements", r.detail)
+                    format!("{}. Click to copy missing requirements", r.detail)
                 };
                 let label = if found {
                     r.provider.clone()
                 } else {
                     copy.clone()
                 };
-                let label = label.replace("/usr/bin/", "");
+                let label = label.replace("/usr/bin/", "").replace("host ", "");
                 body = body.child(
                     row()
                         .id(r.feature)
@@ -307,10 +316,32 @@ impl Browser {
                         )))
                         .child(
                             small(label)
-                                .max_w(dp(245.))
+                                .max_w(dp(if install { 168. } else { 245. }))
                                 .truncate()
                                 .text_color(rgb(if found { p.soft } else { p.text })),
-                        ),
+                        )
+                        .when(install, |d| {
+                            d.child(
+                                tools::action(
+                                    (
+                                        if state == Limited {
+                                            "fix-limited"
+                                        } else {
+                                            "fix-missing"
+                                        },
+                                        index,
+                                    ),
+                                    "Set up",
+                                    true,
+                                )
+                                .on_activate(cx.listener(
+                                    move |s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        s.review_remedy(Some(feature), w, cx)
+                                    },
+                                )),
+                            )
+                        }),
                 );
             }
         }

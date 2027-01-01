@@ -241,6 +241,50 @@ pub fn action_plan(s: Source, a: Action, pkg: Option<&Package>) -> Result<Plan> 
     }
     Ok(p)
 }
+// One reviewed transaction, one dependency solver and one authentication
+// prompt. Keep each package as a literal argument using the same syntax
+// and name validation as the package manager.
+fn install_args(s: Source, names: &[String]) -> Result<(&'static str, bool, Vec<String>)> {
+    ensure!(
+        !matches!(s, Flatpak | FlatpakUser | Snap | Aur) && (1..=80).contains(&names.len()),
+        "Choose native packages"
+    );
+    let mut command: Option<(&'static str, bool, Vec<String>)> = None;
+    for name in names {
+        let pkg = Package::new(name, "", "", "", false);
+        let (bin, root, mut args) = operations(s, Install, Some(&pkg))?;
+        let Some((_, _, all)) = &mut command else {
+            command = Some((bin, root, args));
+            continue;
+        };
+        all.push(args.pop().context("Missing package name")?);
+    }
+    command.context("No packages selected")
+}
+pub fn install_packages(s: Source, names: &[String]) -> Result<Plan> {
+    let (program, root, args) = install_args(s, names)?;
+    let mut plan = system::plan(program, root)?;
+    plan.args(args);
+    Ok(plan)
+}
+#[test]
+fn one_native_transaction_keeps_every_argument_literal() {
+    for (s, expected) in [
+        (Pacman, vec!["-S", "--needed", "--", "ffmpeg", "git"]),
+        (Apt, vec!["install", "--", "ffmpeg", "git"]),
+        (
+            Nix,
+            vec!["profile", "install", "nixpkgs#ffmpeg", "nixpkgs#git"],
+        ),
+        (Xbps, vec!["ffmpeg", "git"]),
+    ] {
+        assert_eq!(
+            install_args(s, &["ffmpeg".into(), "git".into()]).unwrap().2,
+            expected
+        );
+        assert!(install_args(s, &["git".into(), "--remove".into()]).is_err());
+    }
+}
 pub fn local_backend(path: &Path) -> Option<Source> {
     let file = path.file_name()?.to_str()?.to_ascii_lowercase();
     match file.rsplit_once('.')?.1 {

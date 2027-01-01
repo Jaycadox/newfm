@@ -12,6 +12,7 @@ chmod 600 "$status"
 exec 9<>"$status"
 flock -x 9
 python -c 'import struct,sys;sys.stdout.buffer.write(struct.pack("<QQQQ",80000,200000,20000,0))' >"$status"
+move_cursor 1102 202
 "$app" "$HOME" 9>&- >"$fixture/log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true; rm -rf -- "$fixture"' EXIT

@@ -789,6 +789,9 @@ impl Browser {
         })
     }
     pub fn picker_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog == Some(Doctor) && self.cancel_remedy(w, cx) {
+            return;
+        }
         let mut stack = std::mem::take(&mut self.picker_history);
         let page = stack.pop();
         self.dismiss(w, cx);
@@ -809,6 +812,7 @@ impl Browser {
         let doctor = self.dialog == Some(Doctor);
         self.dialog = None;
         if doctor {
+            self.remedies = Default::default();
             self.refresh_doctor(cx);
         }
         self.archives.panel = None;
@@ -925,7 +929,7 @@ impl Browser {
                         Storage => "Search drives, mounts and shares…",
                         Settings => "Search settings…",
                         Materials => "Transparency and blur…",
-                        Doctor => "Doctor · Search features…",
+                        Doctor => "Search features…",
                         InterfaceFont => "Interface font…",
                         MonoFont => "Monospace font…",
                         SyntaxTheme => "Search syntax themes…",

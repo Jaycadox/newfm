@@ -16,7 +16,7 @@ mod parse;
 mod plans;
 mod updates;
 pub use catalog::{details, load};
-pub use plans::{action_plan, local_backend, local_plan, review_plan};
+pub use plans::{action_plan, install_packages, local_backend, local_plan, review_plan};
 #[derive(
     Debug, PartialEq, Eq, Clone, Copy, Default, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -128,7 +128,7 @@ impl Source {
             Guix => "guix",
         }
     }
-    fn available(self) -> bool {
+    pub(crate) fn available(self) -> bool {
         if runner::executable(self.command_name()).is_none() {
             return false;
         }

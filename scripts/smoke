@@ -655,6 +655,7 @@ source scripts/check-workspace
 kill "$pid"; wait "$pid" || true
 pid=
 source scripts/check-setup
+source scripts/check-doctor-install
 source scripts/check-fonts
 source scripts/check-presets
 export XDG_DATA_HOME="$tmp/share"

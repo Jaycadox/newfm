@@ -160,7 +160,7 @@ impl Action {
             DaemonReload => "Reload units",
         }
     }
-    fn verb(self) -> &'static str {
+    pub(crate) fn verb(self) -> &'static str {
         use Action::*;
         match self {
             Start => "start",

@@ -122,6 +122,39 @@ impl Browser {
             cx.notify()
         }
     }
+    pub(in crate::ui) fn doctor_running(&self) -> bool {
+        self.tools
+            .downloads
+            .jobs
+            .iter()
+            .any(|j| j.active() && j.origin == Software && j.title == "Doctor setup")
+    }
+    pub(in crate::ui) fn install_remedy(
+        &mut self,
+        review: doctor::Review,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.doctor_running() {
+            return;
+        }
+        self.open_downloads(w, cx);
+        self.start_reviewed(
+            Software,
+            move || {
+                let plan = review.plan()?;
+                transfers::submit_with_services(
+                    Software,
+                    "Doctor setup".into(),
+                    plan,
+                    None,
+                    review.services,
+                )
+                .map(|(id, _)| id)
+            },
+            cx,
+        );
+    }
     pub(super) fn run_reviewed(
         &mut self,
         origin: Kind,
@@ -129,9 +162,19 @@ impl Browser {
         plan: runner::Plan,
         cx: &mut Context<Self>,
     ) {
-        let task = cx
-            .background_executor()
-            .spawn(async move { transfers::submit(origin, title, plan, None).map(|(id, _)| id) });
+        self.start_reviewed(
+            origin,
+            move || transfers::submit(origin, title, plan, None).map(|(id, _)| id),
+            cx,
+        );
+    }
+    fn start_reviewed(
+        &mut self,
+        origin: Kind,
+        submit: impl FnOnce() -> anyhow::Result<String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.background_executor().spawn(async move { submit() });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |s, cx| {
@@ -140,7 +183,10 @@ impl Browser {
                         s.tools.downloads.submitted.insert(id);
                         s.tools.downloads.wake();
                     }
-                    Err(e) => s.tool_complete(origin, format!("Couldn’t start · {e:#}"), cx),
+                    Err(e) => {
+                        s.tools.downloads.error = format!("{e:#}");
+                        s.tool_complete(origin, format!("Couldn’t start. {e:#}"), cx)
+                    }
                 }
                 cx.notify()
             });

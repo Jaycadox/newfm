@@ -1,4 +1,9 @@
-//! Presence checks only. Never run a helper, mount anything or activate a service.
+//! Scans only inspect presence. Installation and service activation require
+//! a separate, explicit review.
+mod install;
+mod services;
+pub use install::{Review, native};
+pub use services::Service;
 use std::{
     collections::HashSet,
     env,
@@ -17,7 +22,7 @@ pub const TERMINALS: &[&str] = &[
     "xterm",
 ];
 
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq, Debug, Clone)]
 pub struct Check {
     pub feature: &'static str,
     pub status: Status,
@@ -77,7 +82,7 @@ impl Check {
             self.provider.push_str(label);
         } else {
             self.detail
-                .push_str(&format!(" · Optional {label} fallback unavailable"));
+                .push_str(&format!(". Optional fallback {label} is unavailable"));
         }
         self
     }
@@ -348,17 +353,15 @@ fn tool_features(has: &impl Fn(&str) -> bool, rows: &mut Vec<Check>) {
     );
     if !providers.is_empty() {
         packages.provider = providers.join(" + ");
-        packages.detail = format!("Available package sources · {}", packages.provider);
+        packages.detail = packages.provider.clone();
         if has("host/pacman") {
             if let Some(aur) = ["paru", "yay"]
                 .into_iter()
                 .find(|bin| has(&format!("host/{bin}")))
             {
-                packages.detail.push_str(&format!(" · AUR via {aur}"))
+                packages.detail.push_str(&format!(". AUR uses {aur}"))
             } else {
-                packages
-                    .detail
-                    .push_str(" · Optional AUR builds need paru or yay")
+                packages.detail.push_str(". AUR builds need paru or yay")
             }
         }
     }

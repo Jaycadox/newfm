@@ -58,6 +58,8 @@ struct Request {
     title: String,
     plan: Plan,
     runtime: Option<Console>,
+    #[serde(default)]
+    services: Vec<crate::doctor::Service>,
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Console {
@@ -103,11 +105,21 @@ pub(crate) fn submit(
     plan: Plan,
     runtime: Option<Console>,
 ) -> Result<(String, Link)> {
+    submit_with_services(origin, title, plan, runtime, vec![])
+}
+pub(crate) fn submit_with_services(
+    origin: Tool,
+    title: String,
+    plan: Plan,
+    runtime: Option<Console>,
+    services: Vec<crate::doctor::Service>,
+) -> Result<(String, Link)> {
     let data = serde_json::to_vec(&Request {
         origin,
         title,
         plan,
         runtime,
+        services,
     })?;
     send_request("--newfm-transfer", &data)
 }
@@ -157,7 +169,7 @@ fn update_job(id: &str, release: &crate::update::Release, started: impl FnOnce()
         journal.publish()
     });
     match &result {
-        Ok(true) => journal.finish(State::Completed, "Verified · Apply in Settings"),
+        Ok(true) => journal.finish(State::Completed, "Ready to apply in Settings"),
         Ok(false) => journal.finish(State::Cancelled, "Download cancelled"),
         Err(e) => journal.finish(State::Failed, &clean(&format!("{e:#}"), 260)),
     }
@@ -189,6 +201,12 @@ pub(crate) fn supervise(id: &str, updating: bool) -> Result<i32> {
         request.origin,
         Tool::Software | Tool::Services | Tool::Windows
     ));
+    ensure!(
+        request.services.is_empty()
+            || (request.origin == Tool::Software
+                && request.services.len() <= 3
+                && request.services.windows(2).all(|p| p[0] < p[1]))
+    );
     ensure!(request.plan.program.is_absolute() && request.plan.cwd.is_absolute());
     ensure!(request.runtime.is_none() || request.origin == Tool::Windows);
     socket.set_read_timeout(None)?;

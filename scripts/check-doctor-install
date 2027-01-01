@@ -1,0 +1,52 @@
+# A profile package manager in an isolated PATH exercises the whole worker
+# path without requesting administration or contacting a repository.
+(
+root=$(mktemp -d "$tmp/doctor.XXXXXXXX")
+export HOME=$root/home XDG_CONFIG_HOME=$root/config XDG_CACHE_HOME=$root/cache XDG_DATA_HOME=$root/data
+mkdir -p "$HOME" "$root/bin" "$XDG_CONFIG_HOME"
+for helper in sh git gio; do ln -s "$(command -v "$helper")" "$root/bin/$helper"; done
+cat >"$root/bin/nix" <<'NIX'
+#!/bin/sh
+set -eu
+[ "$*" = "profile install nixpkgs#ffmpeg" ] || exit 65
+echo "$*" >>"$HOME/received"
+/usr/bin/ln -s /usr/bin/true "$PATH/ffmpeg"
+/usr/bin/ln -s /usr/bin/true "$PATH/ffprobe"
+NIX
+chmod +x "$root/bin/nix"
+PATH="$root/bin" "$app" "$HOME" >"$root/log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+sleep 1.1
+click_at 90 774
+sleep .3
+grim doctor-available.png
+click_at 869 181
+sleep .35
+grim doctor-all.png
+wtype -k Shift_L -s 100 -k Escape -s 300 -d 10 'ffmpeg' -s 400
+grim doctor-wanted.png
+click_at 907 425
+sleep .3
+grim doctor-approval.png
+test ! -e "$HOME/received"
+wtype -k Shift_L -s 120 -k Escape -s 300
+test ! -e "$HOME/received"
+click_at 907 415
+sleep .35
+click_at 923 506
+sleep .8
+grim doctor-job.png
+test "$(cat "$HOME/received")" = "profile install nixpkgs#ffmpeg"
+test -x "$root/bin/ffmpeg" && test -x "$root/bin/ffprobe"
+wtype -k Shift_L -s 100 -k Escape -s 300
+click_at 90 774
+sleep .45
+wtype -k Shift_L -s 100 -d 10 'ffmpeg' -s 400
+grim doctor-resolved.png
+python - <<'PY'
+from PIL import Image,ImageChops
+before,after=[Image.open("doctor-"+p+".png").convert("RGB") for p in ('wanted','resolved')]
+assert ImageChops.difference(before,after).crop((420,400,938,455)).getbbox()
+PY
+)

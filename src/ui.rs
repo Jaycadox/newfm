@@ -17,6 +17,7 @@ pub(crate) mod drag;
 mod mount_index;
 pub(crate) mod property_panel;
 mod setup;
+pub(crate) use setup::Remedies;
 mod specimen;
 pub(crate) mod tools;
 pub(crate) mod updates;
@@ -4059,7 +4060,8 @@ impl Browser {
             .border_b_1()
             .border_color(rgb(palette().line))
             .bg(effects::menu_header(palette().side));
-        top = if !self.picker_history.is_empty() {
+        let review = a == Doctor && self.remedies.reviewing();
+        top = if review || !self.picker_history.is_empty() {
             top.child(
                 button("picker-back")
                     .child(icon("arrow-left", 16., palette().soft))
@@ -4078,12 +4080,21 @@ impl Browser {
         } else {
             top.child(icon("search", 16., palette().soft))
         };
-        top = top.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(&self.input).appearance(false)),
-        );
+        top = if review {
+            top.child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Review setup"),
+            )
+        } else {
+            top.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.input).appearance(false)),
+            )
+        };
         if location {
             top = top.child(
                 button("parent")
@@ -4096,8 +4107,8 @@ impl Browser {
                     })),
             );
         }
-        if a == Doctor {
-            top = top.child(small(self.score()));
+        if a == Doctor && !review {
+            top = self.setup_controls(top, cx);
         }
         top = top
             .child(div().w(px(1.)).h(dp(17.)).bg(rgb(palette().line)))

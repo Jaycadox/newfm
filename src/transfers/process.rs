@@ -223,7 +223,11 @@ fn screen_text(p: &vt100::Parser) -> String {
     s.contents_between(0, 0, s.cursor_position().0, s.size().1.get())
 }
 
-pub(super) fn run(request: Request, record: &mut Journal, socket: &mut UnixStream) -> Result<u32> {
+pub(super) fn run(
+    mut request: Request,
+    record: &mut Journal,
+    socket: &mut UnixStream,
+) -> Result<u32> {
     let runtime = request.runtime.is_some();
     let connected = request.runtime.as_ref().is_some_and(|c| c.connected);
     let _package = if !runtime && request.origin != Tool::Services {
@@ -244,6 +248,7 @@ pub(super) fn run(request: Request, record: &mut Journal, socket: &mut UnixStrea
     let mut child = pair.slave.spawn_command(command(&request))?;
     drop(pair.slave);
     let mut kill = child.clone_killer();
+    let services = std::mem::take(&mut request.services);
     drop(request);
     let (events, rx) = mpsc::sync_channel(16);
     let tx = events.clone();
@@ -338,6 +343,26 @@ pub(super) fn run(request: Request, record: &mut Journal, socket: &mut UnixStrea
     if output.cancelled {
         record.finish(State::Cancelled, "Declined");
     } else if code == 0 {
+        for service in services {
+            record.job.stage = format!("Starting {}", service.label());
+            record.job.percent = None;
+            record.job.rate = None;
+            record.job.question = None;
+            let _ = record.publish();
+            if let Err(e) = service.enable() {
+                record.finish(
+                    State::Failed,
+                    &clean(
+                        &format!(
+                            "Packages installed. {} needs attention. {e}",
+                            service.label()
+                        ),
+                        260,
+                    ),
+                );
+                return Ok(1);
+            }
+        }
         record.finish(
             State::Completed,
             if runtime {
