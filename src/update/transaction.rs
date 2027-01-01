@@ -4,7 +4,7 @@ use super::*;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     fs::{File, OpenOptions},
-    io,
+    io::{self, Seek},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
 };
 
@@ -126,13 +126,44 @@ pub(super) struct Transaction {
     changes: Vec<Change>,
 }
 impl Transaction {
+    // Keep the raw File type here so std::io::copy can use Linux's
+    // in-kernel copy path. A reflink also avoids rewriting the entire
+    // AppImage on filesystems that support copy-on-write.
+    pub fn whole_file(
+        &mut self,
+        target: &Path,
+        expected: Option<Stamp>,
+        input: &mut File,
+        bytes: u64,
+        mode: u32,
+    ) -> Result<PathBuf> {
+        self.stage(target, expected, bytes, mode, |out| {
+            if rustix::fs::ioctl_ficlone(&*out, &*input).is_ok() {
+                return Ok(out.metadata()?.len());
+            }
+            input.rewind()?;
+            io::copy(&mut input.take(bytes + 1), out)
+        })
+    }
     pub fn copy(
         &mut self,
         target: &Path,
         expected: Option<Stamp>,
-        mut data: impl Read,
+        data: impl Read,
         bytes: u64,
         mode: u32,
+    ) -> Result<PathBuf> {
+        self.stage(target, expected, bytes, mode, |out| {
+            io::copy(&mut data.take(bytes + 1), out)
+        })
+    }
+    fn stage(
+        &mut self,
+        target: &Path,
+        expected: Option<Stamp>,
+        bytes: u64,
+        mode: u32,
+        write: impl FnOnce(&mut File) -> io::Result<u64>,
     ) -> Result<PathBuf> {
         ensure!(bytes > 0 && bytes <= MAX_ASSET, "Invalid component size");
         let mut change = Change::create(target, expected)?;
@@ -142,9 +173,9 @@ impl Transaction {
             .write(true)
             .mode(0o600)
             .open(&temp)?;
-        let copied = io::copy(&mut data.by_ref().take(bytes + 1), &mut out)?;
+        let copied = write(&mut out)?;
         ensure!(
-            copied == bytes,
+            copied == bytes && out.metadata()?.len() == bytes,
             "Incomplete component · {}",
             target.display()
         );
@@ -206,6 +237,29 @@ impl Drop for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn whole_file_stage_is_independent_and_rejects_length_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("download");
+        let dest = dir.path().join("installed");
+        fs::write(&source, b"release")?;
+        let mut tx = Transaction::default();
+        let mut file = File::open(&source)?;
+        for n in [6, 8] {
+            assert!(tx.whole_file(&dest, None, &mut file, n, 0o700).is_err());
+        }
+        let staged = tx.whole_file(&dest, None, &mut file, 7, 0o700)?;
+        assert!(!dest.exists());
+        assert_ne!(fs::metadata(&staged)?.ino(), file.metadata()?.ino());
+        fs::write(&source, b"changed")?;
+        tx.activate()?;
+        assert_eq!(fs::read(&dest)?, b"release");
+        assert_eq!(fs::metadata(&dest)?.mode() & 0o777, 0o700);
+        tx.rollback()?;
+        assert!(!dest.exists());
+        Ok(())
+    }
+
     #[test]
     fn handoff_failure_restores_files_and_links_and_keeps_running_inode() -> Result<()> {
         let dir = tempfile::tempdir()?;

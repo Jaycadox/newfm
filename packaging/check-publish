@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import runpy
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -65,9 +66,11 @@ def check_replacement(folder, failure):
     rows = {i: {"name": name, "id": i, "state": "uploaded",
                 "digest": digest(folder / name) if name.endswith(".tar") else "old"}
             for i, name in enumerate(sorted(stable))}
-    rows[100] = {"name": edge(0, 1), "id": 100, "state": "uploaded", "digest": "old"}
+    for i in range(30):
+        rows[100+i] = {"name": edge(i, i+1), "id": 100+i, "state": "uploaded", "digest": "old"}
     before = copy.deepcopy(rows)
     uploaded = {}
+    deletions = []
 
     def api(path, *args):
         if path == "releases/tags/preview":
@@ -78,7 +81,12 @@ def check_replacement(folder, failure):
         key = int(path.split("/")[-1])
         if args[1] == "DELETE":
             assert body.startswith(f"Built from {rev(2)}.")
+            deletions.append(key)
+            if failure == "interrupted-delete" and len(deletions) == 6:
+                raise subprocess.CalledProcessError(1, "remove")
             del rows[key]
+            if failure == "lost-delete" and len(deletions) == 6:
+                raise subprocess.TimeoutExpired("remove", 45)
             return
         name = args[-1].removeprefix("name=")
         if failure == "rename" and name == image and key not in before:
@@ -110,6 +118,7 @@ def check_replacement(folder, failure):
 
     rollback = failure in ("notes", "upload", "rename", "digest")
     with (patch.dict(publish.__globals__, api=api, run=run),
+          patch("time.sleep") as wait,
           patch.dict(os.environ, GITHUB_SHA=rev(2), GH_REPO="test/newfm")):
         try:
             publish(folder)
@@ -117,6 +126,7 @@ def check_replacement(folder, failure):
             assert rollback, exc
         else:
             assert not rollback
+        assert wait.call_count == int(failure in ("lost-delete", "interrupted-delete"))
     if rollback:
         assert all(rows[i] == asset for i, asset in before.items())
         assert body.startswith(f"Built from {rev(1)}.")
@@ -131,7 +141,7 @@ def check_replacement(folder, failure):
 
 with tempfile.TemporaryDirectory() as directory:
     check_bundle(Path(directory))
-for failure in ("upload", "rename", "notes", "digest", "lost-reply", None):
+for failure in ("upload", "rename", "notes", "digest", "lost-reply", "interrupted-delete", "lost-delete", None):
     with tempfile.TemporaryDirectory() as directory:
         check_replacement(Path(directory), failure)
 print("Release staging, rollback, digest, lost response and ten-version retention passed")

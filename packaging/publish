@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 NATIVE = "NewFM-x86_64.tar.zst"
@@ -82,6 +83,35 @@ def expired(available, files):
         temp = TEMP.fullmatch(name)
         if (temp and temp[2] in STABLE) or EDGE.fullmatch(name) or (name == BUNDLE and name not in files):
             yield asset
+
+
+def cleanup(files, notes):
+    # These mutations all target one release. Avoid bursts of simultaneous
+    # DELETEs. After a timeout the server may already have removed the id, so
+    # always re-read the committed generation before trying again.
+    for delay in (0, 2, 10, 65, 90, 120):
+        if delay:
+            time.sleep(delay)
+        try:
+            state = preview()
+            if not committed(state, notes):
+                raise ValueError("Release notes changed during publication")
+            live = assets(state)
+            if not all(matches(live.get(name), digest) for name, digest in files.items()):
+                raise ValueError("Published files changed before cleanup")
+            stale = list(expired(state["assets"], files))
+            if not stale:
+                return
+            print(f"Retiring {len(stale)} old release assets", flush=True)
+            for asset in stale:
+                api(f"releases/assets/{asset['id']}", "-X", "DELETE")
+            state = preview()
+            if committed(state, notes) and not any(expired(state["assets"], files)):
+                return
+        except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as err:
+            print(f"::warning::Rechecking the release after interrupted cleanup ({err})",
+                  flush=True)
+    raise RuntimeError("Could not confirm removal of old release assets")
 
 
 def rename(asset, name):
@@ -199,14 +229,7 @@ def upload(folder, current, index):
     if status not in ("ahead", "identical"):
         return
     replace(release, folder, files, current, notes)
-    state = preview()
-    if not committed(state, notes):
-        raise ValueError("Release notes changed during publication")
-
-    def remove(asset):
-        api(f"releases/assets/{asset['id']}", "-X", "DELETE")
-
-    parallel(remove, expired(state["assets"], files))
+    cleanup(files, notes)
 
 
 if __name__ == "__main__":

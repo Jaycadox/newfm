@@ -421,7 +421,11 @@ pub fn stage(action: &Action, ticket: Option<&Ticket>) -> Result<Pending> {
         files: BTreeMap::new(),
     };
     let mut tx = Transaction::default();
-    let mut copy = |name: &str, n: u64, f: &mut dyn Read| -> Result<()> {
+    enum Input<'a> {
+        File(&'a mut File),
+        Member(&'a mut dyn Read),
+    }
+    let mut copy = |name: &str, n: u64, input: Input<'_>| -> Result<()> {
         let (path, stamp) = if name == LAUNCHER {
             if !wants_launcher {
                 return Ok(());
@@ -435,7 +439,10 @@ pub fn stage(action: &Action, ticket: Option<&Ticket>) -> Result<Pending> {
         } else {
             fs::metadata(path)?.mode() & 0o755 | 0o700
         };
-        let stage = tx.copy(path, stamp, f, n, mode)?;
+        let stage = match input {
+            Input::File(f) => tx.whole_file(path, stamp, f, n, mode)?,
+            Input::Member(f) => tx.copy(path, stamp, f, n, mode)?,
+        };
         let mut header = [0; 12];
         File::open(&stage)?.read_exact(&mut header)?;
         ensure!(&header[..4] == b"\x7fELF", "Invalid NewFM executable");
@@ -452,18 +459,20 @@ pub fn stage(action: &Action, ticket: Option<&Ticket>) -> Result<Pending> {
     };
     if let Some(verified) = download.as_mut() {
         if format == Format::Native {
-            native(&mut verified.file, copy)?;
+            native(&mut verified.file, |name, n, f| {
+                copy(name, n, Input::Member(f))
+            })?;
         } else {
             let len = verified.file.metadata()?.len();
-            copy(IMAGE, len, &mut verified.file)?;
+            copy(IMAGE, len, Input::File(&mut verified.file))?;
         }
         verified.check_unchanged()?;
     } else {
         let mut file = regular(&source.path, MAX_ASSET)?;
-        copy(APP, file.metadata()?.len(), &mut file)?;
+        copy(APP, file.metadata()?.len(), Input::File(&mut file))?;
         if let Some(path) = &source.companion {
             let mut f = regular(path, 8 << 20)?;
-            copy(LAUNCHER, f.metadata()?.len(), &mut f)?;
+            copy(LAUNCHER, f.metadata()?.len(), Input::File(&mut f))?;
         }
     }
     let executable = if wants_launcher { small } else { main };

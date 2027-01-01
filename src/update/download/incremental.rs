@@ -282,6 +282,111 @@ pub(super) fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::blocks::MAGIC;
+
+    fn state(text: &[u8]) -> Result<State> {
+        State::native(text, text.len() as u64, &b"launcher"[..], 8)
+    }
+
+    fn hop(from: &State, to: &State, index: u8) -> Result<(patches::Patch, File)> {
+        let header = serde_json::to_vec(&Header {
+            old: from.layout,
+            new: to.layout,
+            before: from.digest(),
+            after: to.digest(),
+            reuse: vec![],
+        })?;
+        let mut out = zstd::Encoder::new(Vec::new(), 1)?;
+        out.write_all(MAGIC)?;
+        out.write_all(&(header.len() as u32).to_le_bytes())?;
+        out.write_all(&header)?;
+        out.write_all(&(to.bytes().len() as u32).to_le_bytes())?;
+        out.write_all(&u32::MAX.to_le_bytes())?;
+        out.write_all(to.bytes())?;
+        let bytes = out.finish()?;
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&bytes)?;
+        Ok((
+            patches::Patch {
+                from: format!("{index:040x}"),
+                to: format!("{:040x}", index + 1),
+                offset: 0,
+                size: bytes.len() as u64,
+                sha256: encode(&Sha256::digest(&bytes)),
+            },
+            file,
+        ))
+    }
+
+    #[test]
+    fn pipeline_prepares_before_delivery_and_applies_hops_as_they_arrive() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cancel = dir.path().join("cancel");
+        let (a, b, c) = (state(b"before")?, state(b"during")?, state(b"after")?);
+        let (first, part1) = hop(&a, &b, 0)?;
+        let (mut second, part2) = hop(&b, &c, 1)?;
+        second.offset = first.size;
+        let release = Release {
+            format: Format::Native,
+            target: target().to_owned(),
+            revision: second.to.clone(),
+            sha256: "a".repeat(64),
+            size: 10000,
+            bundle: Some(patches::Bundle {
+                size: first.size + second.size,
+                sha256: "b".repeat(64),
+            }),
+            patches: vec![first, second],
+        };
+        let mut report = |_: String, _: Option<u8>, _: Option<String>| Ok(());
+        let (prepared, started) = mpsc::channel();
+        let rebuilt = pipeline(
+            &release,
+            &cancel,
+            &mut report,
+            || {
+                prepared.send(())?;
+                Ok(a)
+            },
+            |send, _, _| {
+                started.recv_timeout(Duration::from_secs(3))?;
+                // Finish out of order, preserving application order.
+                send[1].send(part2.try_clone()?)?;
+                send[0].send(part1.try_clone()?)?;
+                Ok(())
+            },
+        )?;
+        assert_eq!(rebuilt.bytes(), c.bytes());
+        let done = AtomicUsize::new(0);
+        thread::scope(|scope| -> Result<()> {
+            let (send1, rx1) = mpsc::channel();
+            let (send2, rx2) = mpsc::channel();
+            let task =
+                scope.spawn(|| replay(&release, vec![rx1, rx2], &cancel, state(b"before")?, &done));
+            send1.send(part1)?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while done.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+                thread::park_timeout(Duration::from_millis(1));
+            }
+            assert_eq!(done.load(Ordering::Relaxed), 1);
+            send2.send(part2)?;
+            assert_eq!(task.join().unwrap()?.bytes(), c.bytes());
+            Ok(())
+        })?;
+        // Losing a sender must not leave the verifier asleep on an empty channel.
+        assert!(
+            pipeline(
+                &release,
+                &cancel,
+                &mut report,
+                || state(b"before"),
+                |_, _, _| bail!("Lost connection")
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn ranges_cover_each_asset_once_and_only_split_large_transfers() {
         for sizes in [
