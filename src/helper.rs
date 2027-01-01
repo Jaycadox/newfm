@@ -5,7 +5,7 @@ use rustix::{
     process::{self, Pid, PidfdFlags, Resource, Rlimit, Signal},
 };
 use std::{
-    io::{self, Read},
+    io,
     os::{fd::AsFd, unix::process::CommandExt},
     process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
@@ -43,10 +43,10 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
         .checked_duration_since(Instant::now())
         .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
-pub(crate) fn ready(fd: &impl AsFd, deadline: Instant) -> io::Result<()> {
+fn wait_for_input(pipes: &mut [PollFd<'_>], deadline: Instant) -> io::Result<()> {
     loop {
         let wait = Timespec::try_from(remaining(deadline)?).unwrap();
-        match poll(&mut [PollFd::new(fd, PollFlags::IN)], Some(&wait)) {
+        match poll(pipes, Some(&wait)) {
             Err(rustix::io::Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
             Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
@@ -54,24 +54,55 @@ pub(crate) fn ready(fd: &impl AsFd, deadline: Instant) -> io::Result<()> {
         }
     }
 }
-fn drain(mut pipe: impl Read + AsFd, limit: usize, deadline: Instant) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
+
+pub(crate) fn ready(fd: &impl AsFd, deadline: Instant) -> io::Result<()> {
+    wait_for_input(&mut [PollFd::new(fd, PollFlags::IN)], deadline)
+}
+
+// Poll both pipes on the same worker. Either limit can then abort the whole
+// group immediately, even if a descendant holds the other pipe open.
+fn drain(child: &Child, limit: usize, deadline: Instant) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let out = child.stdout.as_ref().map(AsFd::as_fd);
+    let err = child.stderr.as_ref().map(AsFd::as_fd);
+    let Some(primary) = out.or(err) else {
+        return Ok(Default::default());
+    };
+    // Diagnostics-only callers receive stderr in the first buffer.
+    let mut pipes =
+        [primary, err.unwrap_or(primary)].map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN));
+    let mut active = if out.is_some() && err.is_some() {
+        0..2
+    } else {
+        0..1
+    };
+    let mut data = [Vec::new(), Vec::new()];
+    let limits = [limit, 256 << 10];
     let mut buf = [0; 16384];
-    loop {
-        ready(&pipe, deadline)?;
-        match pipe.read(&mut buf) {
-            Ok(0) => return Ok(out),
-            Ok(n) if n > limit - out.len() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Helper output exceeded limit",
-                ));
+    while !active.is_empty() {
+        wait_for_input(&mut pipes[active.clone()], deadline)?;
+        for i in active.clone() {
+            if pipes[i].revents().is_empty() {
+                continue;
             }
-            Ok(n) => out.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+            // POLLHUP can arrive alongside the final bytes. Only EOF retires
+            // the descriptor from the left or right end of the polling slice.
+            match rustix::io::read(&pipes[i], &mut buf[..]) {
+                Ok(0) if i == 0 => active.start = 1,
+                Ok(0) => active.end = 1,
+                Ok(n) if n > limits[i] - data[i].len() => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Helper output exceeded limit",
+                    ));
+                }
+                Ok(n) => data[i].extend_from_slice(&buf[..n]),
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(e) => return Err(e.into()),
+            }
         }
     }
+    let [stdout, stderr] = data;
+    Ok((stdout, stderr))
 }
 
 fn finish(child: &mut Child, pid: Pid, deadline: Instant) -> io::Result<ExitStatus> {
@@ -100,21 +131,7 @@ pub(crate) fn capture(
     let mut child = cmd.process_group(0).spawn()?;
     let pid = Pid::from_raw(child.id() as i32).unwrap();
     let result = (|| {
-        let (data, errors) = match (child.stdout.take(), child.stderr.take()) {
-            (Some(out), Some(err)) => std::thread::scope(|scope| -> io::Result<_> {
-                let errors = scope.spawn(move || drain(err, 256 << 10, deadline));
-                let data = drain(out, limit, deadline)?;
-                Ok((
-                    data,
-                    errors
-                        .join()
-                        .map_err(|_| io::Error::other("failed to read diagnostics"))??,
-                ))
-            })?,
-            (Some(pipe), None) => (drain(pipe, limit, deadline)?, vec![]),
-            (None, Some(pipe)) => (drain(pipe, limit, deadline)?, vec![]),
-            _ => Default::default(),
-        };
+        let (data, errors) = drain(&child, limit, deadline)?;
         Ok((finish(&mut child, pid, deadline)?, data, errors))
     })();
     if result.is_err() {
@@ -165,6 +182,50 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(2));
         }
     }
+    #[test]
+    fn either_output_limit_stops_a_worker_with_a_silent_sibling_pipe() {
+        for script in [
+            "printf abcd; sleep 6",
+            "head -c 262145 /dev/zero >&2; sleep 6",
+        ] {
+            let start = Instant::now();
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            assert_eq!(
+                capture(&mut cmd, Duration::from_secs(4), 3)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert!(start.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn captures_full_pipes_through_hangup_and_handles_either_eof_first() {
+        for script in [
+            "head -c 262144 /dev/zero >&2 & head -c 524288 /dev/zero; wait",
+            "head -c 262144 /dev/zero >&2; exec 2>&-; head -c 524288 /dev/zero",
+            "head -c 524288 /dev/zero; exec 1>&-; head -c 262144 /dev/zero >&2",
+        ] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let (status, out, err) = capture(&mut cmd, Duration::from_secs(4), 524288).unwrap();
+            assert!(status.success());
+            assert_eq!((out.len(), err.len()), (524288, 262144));
+            assert!(out.iter().chain(&err).all(|&v| v == 0));
+        }
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo warning >&2; exit 7"]);
+        let (status, err) = diagnostics(&mut cmd, 2).unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert_eq!(err, b"warning\n");
+    }
+
     #[test]
     fn bounds_output_and_applies_limits_to_child_only() {
         assert!(output(Command::new("printf").arg("abcd"), 1, 3).is_none());
