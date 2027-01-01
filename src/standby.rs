@@ -78,6 +78,32 @@ pub fn prepare() {
     }
 }
 
+// Warm only the sizes used by the sidebar, file rows and window chrome.
+// Each size is a separate rasterization and GPU upload.
+const PLACES: &[&str] = &[
+    "house",
+    "download",
+    "file-text",
+    "image",
+    "music",
+    "film",
+    "monitor",
+    "folder-code",
+];
+#[rustfmt::skip]
+const WARM_ICONS: &[(f32, &[&str])] = &[
+    (10., &["house"]),
+    (11., PLACES),
+    (12., PLACES),
+    (12., &["hard-drive", "bookmark", "chevron-right"]),
+    (13., &["x", "pin", "file", "folder", "chevron-right", "window-minimize", "window-maximize", "window-restore"]),
+    (14., &["x", "plus", "folder", "chevron-right", "chevron-left", "arrow-down", "arrow-up", "panels-top-left", "window-close", "check"]),
+    (15., &["x", "tools", "bookmark", "eject", "drag", "hard-drive", "monitor"]),
+    (16., &["panels-top-left", "layers", "command", "folder-plus"]),
+    (18., &["chevron-left", "folder", "file", "file-document", "hard-drive", "folder-network"]),
+    (19., &["trash-2", "hard-drive", "folder-network"]),
+];
+
 pub struct Slot(Option<Entity<Browser>>, gpui::Font);
 impl Render for Slot {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -144,41 +170,19 @@ impl Render for Slot {
                 ),
             )
             .child(
-                div().flex().flex_wrap().children(
-                    [
-                        "panels-top-left",
-                        "chevron-left",
-                        "layers",
-                        "eject",
-                        "command",
-                        "arrow-down",
-                        "folder-plus",
-                        "file-document",
-                        "house",
-                        "download",
-                        "file-text",
-                        "image",
-                        "music",
-                        "film",
-                        "monitor",
-                        "folder-code",
-                        "hard-drive",
-                        "folder-network",
-                        "chevron-right",
-                        "folder",
-                        "file",
-                        "pin",
-                        "x",
-                        "drag",
-                        "bookmark",
-                        "plus",
-                    ]
-                    .into_iter()
-                    .flat_map(|name| {
-                        [11., 12., 13., 14., 15., 16., 18., 19.]
-                            .map(|n| ui::icon(name, n, 0xffffff))
-                    }),
-                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .children(
+                        activation::Tool::ALL
+                            .iter()
+                            .map(|k| ui::icon(k.icon(), 17., 0xffffff)),
+                    )
+                    .children(WARM_ICONS.iter().flat_map(|&(size, names)| {
+                        names
+                            .iter()
+                            .map(move |&name| ui::icon(name, size, 0xffffff))
+                    })),
             )
             .into_any_element()
     }

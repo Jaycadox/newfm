@@ -1177,6 +1177,13 @@ impl WgpuRenderer {
         if let Err(error) = core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT, None) {
             log::warn!("Offscreen warmup failed: {error:#}");
         }
+        // Retire the temporary render target and the many glyph staging
+        // buffers while idle. Otherwise the next visible submission frees
+        // the whole warm-up batch on the UI thread.
+        drop(view);
+        drop(target);
+        #[cfg(not(target_family = "wasm"))]
+        core.atlas.schedule_reclaim_poll();
     }
 
     pub fn draw(&mut self, scene: &Scene) -> bool {
