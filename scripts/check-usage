@@ -37,6 +37,19 @@ grim usage-drill.png
 usage_copy "Videos/Edits"
 usage_keys -k BackSpace
 usage_copy "Videos"
+# Ctrl-click the map, even after an expansion has displaced the lower
+# sibling in the list. Selection and copy must use displayed row order.
+wtype -M ctrl -s 1100 -m ctrl &
+modpid=$!
+sleep .15
+click_at 350 698
+click_at 890 695
+wait "$modpid"
+move_cursor 525 460
+grim usage-map-selection.png
+usage_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$(printf '%s\n' "$HOME/Videos" "$HOME/Projects")"
+usage_keys -k Escape
 click_at 275 121
 grim usage-no-map.png
 python - <<'PY'

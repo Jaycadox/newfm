@@ -171,10 +171,16 @@ impl Catalog {
     /// snapshot cannot turn a preview into a traversal through a new symlink,
     /// nested mount, or special device.
     pub fn resolve(root: &Path, path: PathBuf) -> Result<crate::Entry> {
+        Self::resolve_in(root, &Self::open_root(root)?, path)
+    }
+    fn resolve_in(
+        root: &Path,
+        dir: &impl std::os::fd::AsFd,
+        path: PathBuf,
+    ) -> Result<crate::Entry> {
         let relative = path.strip_prefix(root)?;
-        let dir = Self::open_root(root)?;
         let fd = rfs::openat2(
-            &dir,
+            dir,
             relative,
             OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
@@ -182,6 +188,29 @@ impl Catalog {
         )?;
         let meta = fs::File::from(fd).metadata()?;
         Ok(crate::Entry::from_metadata(path, Some(meta), false))
+    }
+    /// A batch must resolve under one pinned directory. Fail without
+    /// replacing the clipboard if even one selected path is stale.
+    pub fn resolve_many(&self, ids: &[u32], live: impl Fn() -> bool) -> Result<Vec<PathBuf>> {
+        let dir = Self::open_root(&self.root)?;
+        ids.iter()
+            .map(|&id| {
+                ensure!(live(), "Cancelled");
+                let path = self.path(id as usize);
+                let entry = Self::resolve_in(&self.root, &dir, path).with_context(|| {
+                    format!(
+                        "Could not resolve {}",
+                        self.name(id as usize).to_string_lossy()
+                    )
+                })?;
+                ensure!(
+                    entry.dir == self.rows[id as usize].dir(),
+                    "Item changed · {}",
+                    entry.name
+                );
+                Ok(entry.path)
+            })
+            .collect()
     }
     pub fn scan(root: &Path, progress: &AtomicUsize, live: impl Fn() -> bool) -> Result<Self> {
         let dir = Self::open_root(root)?;

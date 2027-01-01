@@ -57,6 +57,8 @@ You can bind these commands to global shortcuts in your desktop settings. Direct
 
 **System search** (Ctrl+Shift+F) searches Home, the current folder or the root filesystem. Combine fuzzy words with filters like `type:folder`, `ext:pdf,epub`, `path:projects`, `size:>1m` and `size:<4g`. Enter reveals a file or enters a folder. Double-click or press Shift+Enter to open a file. Right-click for actions, Alt+Enter for properties, or middle-click to reveal the item in a new tab. Ctrl+Space previews the current result. Once you select a row, Space also works, the preview follows the arrow keys and Ctrl+C copies the item for pasting in NewFM. Shift+Space pins it. Ctrl+Shift+C copies the path. Search ranks up to 10,000 fuzzy matches and shows the full match count. F5 rescans.
 
+Use Ctrl-click to toggle individual rows, Shift-click or Shift+Arrow to extend a range, and Escape to clear a group. After selecting a result, Ctrl+A selects the displayed results up to 10,000. Ctrl+F selects the query for editing. Right-click a group to copy files, copy paths, edit properties or convert compatible files together. These controls also work in Disk usage. Copying a directory includes selected descendants once.
+
 **Filters** adds a file kind or size to your query. Click the same choice again to remove it. Terms separated by spaces all have to match. Use double quotes for a phrase, a star for any number of characters, a question mark for one character, and an exclamation mark to exclude matches. Sizes use powers of 1024.
 
 | Search | Finds |
@@ -68,7 +70,7 @@ You can bind these commands to global shortcuts in your desktop settings. Direct
 
 **Disk usage** also opens from a folder’s context menu. Use Left and Right to expand or collapse the tree, select a folder or a block on the space map to drill down, and press Backspace to go up. **Largest files** ranks files recursively. **Map** toggles the treemap on larger panes. **On disk** counts allocated blocks and charges hard links once. Turn it off for logical sizes. Reflinks, snapshots and filesystem compression can affect the amount of space actually freed.
 
-Click the path or press **Ctrl+L** in either tool to switch folders or choose a mount. Type an absolute path, a path relative to the current scope, or a Home path such as `~/Projects`. The query stays in place. Hover over a map block or row to highlight its counterpart.
+Click the path or press **Ctrl+L** in either tool to switch folders or choose a mount. Type an absolute path, a path relative to the current scope, or a Home path such as `~/Projects`. The query stays in place. Hover over a map block or row to highlight its counterpart. Ctrl-click or Shift-click map blocks to select them in the list without opening them.
 
 Both tools share one scan per root, including scans still in progress. Switching to an indexed subfolder reuses the existing snapshot. Scans skip nested mounts, avoid following symlinks and require confirmation on slow, remote, removable or unrecognized storage. For LUKS, LVM, supported software RAID and Btrfs layouts, automatic scans require every backing device to be identifiable as a local SSD. The footer reports skipped items and memory limits.
 

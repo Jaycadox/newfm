@@ -149,6 +149,55 @@ impl Catalog {
     pub(super) fn after(&self, id: usize) -> usize {
         self.rows[id].end().max(id + 1)
     }
+    /// Match selected paths across live snapshots. Only walk sibling lists
+    /// on the selected branches. Calling locate once per result is quadratic
+    /// in a large, flat directory.
+    pub fn relocate(&self, old: &Self, ids: &[u32]) -> HashMap<u32, u32> {
+        let mut found = HashMap::with_capacity(ids.len());
+        if self.root != old.root || self.rows.is_empty() {
+            return found;
+        }
+        if std::ptr::eq(self, old) {
+            found.extend(ids.iter().map(|&id| (id, id)));
+            return found;
+        }
+        let mut needed: HashMap<u32, HashMap<&OsStr, u32>> = HashMap::new();
+        for &id in ids {
+            let mut child = id;
+            while child != 0 {
+                let parent = old.rows[child as usize].parent_id();
+                if needed
+                    .entry(parent)
+                    .or_default()
+                    .insert(old.name(child as usize), child)
+                    .is_some()
+                {
+                    break;
+                }
+                child = parent;
+            }
+        }
+        let mut stack = vec![(0, 0)];
+        while let Some((before, now)) = stack.pop() {
+            let Some(mut names) = needed.remove(&before) else {
+                continue;
+            };
+            let mut next = now + 1;
+            while next < self.rows[now].end() && !names.is_empty() {
+                if let Some(prev) = names.remove(self.name(next))
+                    && self.rows[next].dir() == old.rows[prev as usize].dir()
+                {
+                    found.insert(prev, next as u32);
+                    if needed.contains_key(&prev) {
+                        stack.push((prev, next))
+                    }
+                }
+                next = self.after(next);
+            }
+        }
+        found
+    }
+
     pub fn locate(&self, path: &Path) -> Option<usize> {
         let mut parent = 0;
         for component in path.strip_prefix(&self.root).ok()?.iter() {
@@ -274,6 +323,35 @@ mod tests {
         assert_eq!(reader.take(before.name(61), false), Some(61));
         assert_eq!(reader.take(before.name(61), false), None);
         assert!(!reader.lost_links());
+    }
+    #[test]
+    fn result_groups_preserve_full_paths_drop_removed_entries_and_refuse_stale_copies() -> Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        for folder in ["a", "b", "c"] {
+            fs::create_dir(root.join(folder))?;
+            fs::write(root.join(folder).join("notes"), folder)?;
+        }
+        let before = scan(root)?;
+        let paths = ["b/notes", "c/notes", "a", "a/notes"].map(|p| root.join(p));
+        let ids = paths.each_ref().map(|p| before.locate(p).unwrap() as u32);
+        assert_eq!(before.resolve_many(&ids, || true)?, paths);
+        assert!(before.resolve_many(&ids, || false).is_err());
+        fs::remove_file(&paths[1])?;
+        fs::create_dir(&paths[1])?;
+        fs::write(root.join("a/extra"), "insert")?;
+        fs::remove_file(&paths[0])?;
+        assert!(before.resolve_many(&ids[1..], || true).is_err());
+        assert!(before.resolve_many(&ids, || true).is_err());
+        let after = scan(root)?;
+        let changed = after.relocate(&before, &ids);
+        assert!(!changed.contains_key(&ids[0]));
+        assert!(!changed.contains_key(&ids[1]));
+        for i in [2, 3] {
+            assert_eq!(after.path(changed[&ids[i]] as usize), paths[i]);
+        }
+        Ok(())
     }
     #[test]
     fn refresh_rebases_insertions_removals_and_preserves_other_branches() -> Result<()> {

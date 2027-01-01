@@ -5,6 +5,8 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Area {
     pub id: Option<u32>,
+    // Display row of a selectable block, including expanded siblings.
+    pub row: u32,
     pub bytes: u64,
 }
 const AREAS: usize = 24;
@@ -14,11 +16,12 @@ impl Catalog {
         if let Some(mut rest) = data.sorted_bytes {
             let mut areas = Vec::with_capacity(AREAS + 1);
             for i in 0..AREAS.min(ids.len()) {
-                let id = ids[if q.sort == Sort::Largest {
+                let row = if q.sort == Sort::Largest {
                     i
                 } else {
                     ids.len() - 1 - i
-                }];
+                };
+                let id = ids[row];
                 let bytes = self.bytes(id as usize, q.disk);
                 if bytes == 0 {
                     break;
@@ -26,12 +29,14 @@ impl Catalog {
                 rest -= bytes;
                 areas.push(Area {
                     id: Some(id),
+                    row: row as u32,
                     bytes,
                 });
             }
             if rest > 0 {
                 areas.push(Area {
                     id: None,
+                    row: 0,
                     bytes: rest,
                 })
             }
@@ -39,12 +44,12 @@ impl Catalog {
         }
         let mut top = std::collections::BinaryHeap::new();
         let mut other = 0u64;
-        for &id in ids {
+        for (row, &id) in ids.iter().enumerate() {
             let bytes = self.bytes(id as usize, q.disk);
             if bytes == 0 {
                 continue;
             }
-            let key = (bytes, id);
+            let key = (bytes, id, row as u32);
             if top.len() < AREAS {
                 top.push(std::cmp::Reverse(key));
             } else if top.peek().is_some_and(|item| key > item.0) {
@@ -58,7 +63,8 @@ impl Catalog {
         let mut areas: Vec<_> = top
             .into_sorted_vec()
             .into_iter()
-            .map(|std::cmp::Reverse((bytes, id))| Area {
+            .map(|std::cmp::Reverse((bytes, id, row))| Area {
+                row,
                 id: Some(id),
                 bytes,
             })
@@ -66,6 +72,7 @@ impl Catalog {
         if other != 0 {
             areas.push(Area {
                 id: None,
+                row: 0,
                 bytes: other,
             })
         }
@@ -81,18 +88,28 @@ impl Catalog {
         if !live() {
             return (Results::default(), vec![]);
         }
-        let areas = self.areas(q, &data);
+        let mut areas = self.areas(q, &data);
         if q.files_only || expanded.is_empty() || !q.text.trim().is_empty() {
             return (data, areas);
         }
         let open: HashSet<_> = expanded.iter().filter_map(|p| self.locate(p)).collect();
         let mut output = Vec::with_capacity(data.ids.len());
+        // Only the top 24 entries need a row number. Track those while
+        // expanding the tree, without a second pass over all the results.
+        let mut mapped = areas
+            .iter_mut()
+            .filter(|a| a.id.is_some())
+            .collect::<Vec<_>>();
+        mapped.sort_unstable_by_key(|a| std::cmp::Reverse(a.row));
         let mut stack = vec![data.ids.into_iter()];
         while let Some(level) = stack.last_mut() {
             let Some(id) = level.next() else {
                 stack.pop();
                 continue;
             };
+            if mapped.last().is_some_and(|a| a.id == Some(id)) {
+                mapped.pop().unwrap().row = output.len() as u32;
+            }
             output.push(id);
             if self.rows[id as usize].dir() && open.contains(&(id as usize)) {
                 if !live() {
@@ -161,5 +178,8 @@ mod tests {
         assert_eq!(areas.iter().map(|a| a.bytes).sum::<u64>(), 475);
         assert_eq!(areas[0].id, Some(1));
         assert_eq!(areas.last().unwrap().id, None);
+        for area in areas.iter().filter(|a| a.id.is_some()) {
+            assert_eq!(Some(tree.ids[area.row as usize]), area.id);
+        }
     }
 }

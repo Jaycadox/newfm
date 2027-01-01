@@ -2,6 +2,9 @@ use super::*;
 mod actions;
 mod filters;
 mod scope;
+mod selection;
+pub(crate) use selection::Batch;
+use selection::Selection;
 mod space_map;
 use crate::catalog::{self, Catalog, Query, Results, Sort as Order};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,6 +35,8 @@ pub(super) struct Report {
     ticket: Arc<()>,
     action: Arc<()>,
     engaged: bool,
+    selection: Selection,
+    notice: String,
     query: Arc<()>,
     progress: Option<Arc<AtomicUsize>>,
     warning: bool,
@@ -319,6 +324,8 @@ impl Browser {
             || r.next.is_some() && r.index.is_some() && r.q.text == p.text;
         let expanded = r.expanded.clone();
         if !preserve {
+            r.selection.clear();
+            r.notice.clear();
             r.engaged = false;
             r.action = Default::default();
         }
@@ -337,7 +344,9 @@ impl Browser {
         } else {
             None
         };
-        let selected = if preserve {
+        let choice = Arc::downgrade(&r.action);
+        let held = r.selection.remember(&r.index, &r.data, p.selected);
+        let selected = if preserve && held.is_none() {
             r.data
                 .ids
                 .get(p.selected)
@@ -357,7 +366,7 @@ impl Browser {
                 return;
             }
             let live = ticket.clone();
-            let (data, areas, index, parent, selection, time, missing) = cx
+            let (data, areas, index, parent, selection, marks, time, missing) = cx
                 .background_executor()
                 .spawn(async move {
                     if let Some(path) = requested {
@@ -368,6 +377,7 @@ impl Browser {
                                 index,
                                 0,
                                 None,
+                                Selection::default(),
                                 Duration::ZERO,
                                 Some(path),
                             );
@@ -386,15 +396,21 @@ impl Browser {
                     } else {
                         (index.query(&q, active), vec![])
                     };
-                    let selected = selected
-                        .and_then(|path| index.locate(&path))
-                        .and_then(|id| data.ids.iter().position(|&i| i as usize == id));
+                    let (selected, marks) = if let Some(held) = held {
+                        held.restore(&index, &data)
+                    } else {
+                        let selected = selected
+                            .and_then(|path| index.locate(&path))
+                            .and_then(|id| data.ids.iter().position(|&i| i as usize == id));
+                        (selected, Selection::default())
+                    };
                     (
                         data,
                         areas,
                         index,
                         q.parent,
                         selected,
+                        marks,
                         start.elapsed(),
                         None,
                     )
@@ -412,11 +428,19 @@ impl Browser {
                 }
                 let p = s.tools.pages.get_mut(&k).unwrap();
                 let r = &mut p.report;
+                // A click or a new range can race the old snapshot's remap.
+                // Rebase that newer choice before replacing the visible rows.
+                if preserve && choice.strong_count() == 0 {
+                    r.keep_selection = true;
+                    s.query_index(k, cx);
+                    return;
+                }
                 r.requested = None;
                 r.index = Some(index);
                 r.next = None;
                 r.q.parent = parent;
                 r.data = data;
+                r.selection = marks;
                 r.areas = areas;
                 r.hot_area = None;
                 r.pending = false;
@@ -479,6 +503,22 @@ impl Browser {
         r.keep_selection = true;
         self.query_index(Usage, cx);
     }
+    pub(super) fn edit_result_query(&mut self, k: Kind, cx: &mut Context<Self>) {
+        self.clear_results(k, cx);
+        self.tools.pages.get_mut(&k).unwrap().report.engaged = false;
+    }
+    pub(super) fn clear_results(&mut self, k: Kind, cx: &mut Context<Self>) -> bool {
+        let r = &mut self.tools.pages.get_mut(&k).unwrap().report;
+        if r.selection.count() == 0 {
+            return false;
+        }
+        r.selection.clear();
+        r.notice.clear();
+        r.action = Default::default();
+        cx.notify();
+        true
+    }
+
     pub(super) fn index_key(
         &mut self,
         k: Kind,
@@ -490,6 +530,7 @@ impl Browser {
         let p = self.tools.pages.get_mut(&k).unwrap();
         let r = &mut p.report;
         let n = r.data.ids.len();
+        p.selected = p.selected.min(n.saturating_sub(1));
         match key {
             "f11"
                 if self
@@ -500,19 +541,33 @@ impl Browser {
             {
                 self.toggle_full(w, cx)
             }
+            "a" if m.control && n > 0 && (r.engaged || p.text.is_empty()) && !r.pending => {
+                p.select_results();
+                cx.notify();
+            }
             "a" if m.control => {
                 r.engaged = false;
                 return false;
             }
+            "c" if m.control && r.selection.count() > 1 => {
+                if let Some(batch) = r.batch(k, false) {
+                    self.apply_result_batch(batch, if m.shift { CopyPath } else { Copy }, w, cx)
+                }
+            }
+            "enter" if m.alt && r.selection.count() > 1 => {
+                if let Some(batch) = r.batch(k, false) {
+                    self.apply_result_batch(batch, Properties, w, cx)
+                }
+            }
             "up" | "down" | "pageup" | "pagedown" if n > 0 => {
-                r.engaged = true;
-                r.action = Default::default();
-                p.selected = match key {
+                let next = match key {
                     "up" => p.selected.saturating_sub(1),
                     "pageup" => p.selected.saturating_sub(15),
                     "pagedown" => (p.selected + 15).min(n - 1),
                     _ => (p.selected + 1).min(n - 1),
                 };
+                p.pick_result(next, m.shift && m.control, m.shift);
+                let r = &mut p.report;
                 p.scroll.scroll_to_item(p.selected, ScrollStrategy::Nearest);
                 if let Some((from, e)) = self.tools.inspect.as_ref()
                     && *from == k
@@ -530,6 +585,11 @@ impl Browser {
             {
                 let index = r.index.as_ref().unwrap();
                 let id = r.data.ids[p.selected.min(n - 1)] as usize;
+                r.selection.clear();
+                r.engaged = true;
+                r.action = Default::default();
+                r.notice.clear();
+                cx.notify();
                 let path = index.path(id);
                 let right = key == "right";
                 if index.rows[id].dir()
@@ -635,7 +695,10 @@ impl Browser {
         let palette = palette();
         let scope = r.scope();
         let progress = r.progress.is_some();
-        let mut header = bar().child(panel_input(&page.input));
+        let mut header = bar()
+            .child(panel_input(&page.input).capture_any_mouse_down(
+                cx.listener(move |s, _, _, cx| s.edit_result_query(k, cx)),
+            ));
         if k == Search || width > 500. {
             header = header.child(
                 action(("result-filters", k as usize), "Filters", r.filters).on_click(cx.listener(
@@ -804,7 +867,9 @@ impl Browser {
             let mut titles = bar().child(action("names", "Name", sort == Order::Name).on_click(
                 cx.listener(move |s, _, w, cx| {
                     s.tools.focus(k, w, cx);
-                    s.tools.pages.get_mut(&k).unwrap().report.q.sort = Order::Name;
+                    let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
+                    r.q.sort = Order::Name;
+                    r.keep_selection = r.engaged;
                     s.query_index(k, cx)
                 }),
             ));
@@ -828,7 +893,9 @@ impl Browser {
                     action("rank", "Best match", sort == Order::Relevance).on_click(cx.listener(
                         move |s, _, w, cx| {
                             s.tools.focus(k, w, cx);
-                            s.tools.pages.get_mut(&k).unwrap().report.q.sort = Order::Relevance;
+                            let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
+                            r.q.sort = Order::Relevance;
+                            r.keep_selection = r.engaged;
                             s.query_index(k, cx)
                         },
                     )),
@@ -853,8 +920,9 @@ impl Browser {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.tools.focus(k, w, cx);
-                        s.tools.pages.get_mut(&k).unwrap().report.q.sort = if sort == Order::Largest
-                        {
+                        let r = &mut s.tools.pages.get_mut(&k).unwrap().report;
+                        r.keep_selection = r.engaged;
+                        r.q.sort = if sort == Order::Largest {
                             Order::Smallest
                         } else {
                             Order::Largest
@@ -898,7 +966,7 @@ impl Browser {
                 let fraction = (size as f64 / total.max(1) as f64) as f32;
                 let copy = path.clone();
                 let tree = k == Usage && !p.report.q.files_only && p.text.is_empty();
-                let name = c.name(id).to_string_lossy();
+                let name = detail::single_line(c.name(id).to_string_lossy().into_owned());
                 let entry = Entry::draft(path.parent().unwrap_or(&path), &name, dir);
                 let mut d =
                     row()
@@ -909,7 +977,9 @@ impl Browser {
                         .pr_3()
                         .gap_2()
                         .cursor_pointer()
-                        .when(i == p.selected, |d| d.bg(s.tint()))
+                        .when(i == p.selected || p.report.selection.includes(i), |d| {
+                            d.bg(s.tint())
+                        })
                         .when(
                             k == Usage && !p.report.hide_map && !p.report.areas.is_empty(),
                             |d| {
@@ -948,7 +1018,11 @@ impl Browser {
                                             MouseButton::Left,
                                             cx.listener(move |s, _, w, cx| {
                                                 cx.stop_propagation();
-                                                s.tools.pages.get_mut(&Usage).unwrap().selected = i;
+                                                s.tools
+                                                    .pages
+                                                    .get_mut(&Usage)
+                                                    .unwrap()
+                                                    .pick_result(i, false, false);
                                                 s.tools.focus(Usage, w, cx);
                                                 s.toggle_branch(target.clone(), cx)
                                             }),
@@ -965,8 +1039,19 @@ impl Browser {
                                 MouseButton::Right,
                                 cx.listener(move |s, _, w, cx| {
                                     let p = s.tools.pages.get_mut(&k).unwrap();
-                                    p.selected = i;
-                                    p.report.engaged = true;
+                                    if p.report.data.ids.get(i) != Some(&(id as u32)) {
+                                        return;
+                                    }
+                                    if p.report.selection.includes(i) {
+                                        p.selected = i;
+                                        if let Some(batch) = p.report.batch(k, true) {
+                                            s.tools.focus(k, w, cx);
+                                            s.batch_context(batch, w, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                    }
+                                    p.pick_result(i, false, false);
                                     s.tools.focus(k, w, cx);
                                     s.index_action(k, target.clone(), Palette, w, cx)
                                 }),
@@ -979,7 +1064,7 @@ impl Browser {
                             )
                         })
                         .child(s.file_icon(&entry, 16.))
-                        .child(div().truncate().flex_1().child(name.into_owned()));
+                        .child(div().truncate().flex_1().child(name));
                 if width > 515. {
                     if k == Usage && !p.report.q.files_only {
                         d = d.child(
@@ -1020,8 +1105,7 @@ impl Browser {
                                 cx.listener(move |s, _, w, cx| {
                                     cx.stop_propagation();
                                     let p = s.tools.pages.get_mut(&k).unwrap();
-                                    p.selected = i;
-                                    p.report.engaged = true;
+                                    p.pick_result(i, false, false);
                                     s.index_action(k, preview.clone(), Info, w, cx)
                                 }),
                             ),
@@ -1064,10 +1148,13 @@ impl Browser {
                             {
                                 return;
                             }
-                            p.selected = i;
-                            p.report.engaged = true;
-                            p.report.action = Default::default();
+                            let m = ev.modifiers;
+                            p.pick_result(i, m.control, m.shift);
                             s.tools.focus(k, w, cx);
+                            if m.control || m.shift {
+                                cx.notify();
+                                return;
+                            }
                             if ev.click_count == 2 && !dir {
                                 s.index_action(k, target.clone(), Open, w, cx)
                             } else if dir && (k == Usage || ev.click_count == 2) {
@@ -1092,16 +1179,55 @@ impl Browser {
         } else {
             main = main.child(div().flex_1())
         }
-        main.child(bar().child(small(status).truncate().flex_1()).when_some(
-            r.index.as_ref(),
-            |d, c| {
-                d.child(small(format!(
-                    "{} indexed · {} · {:.1} ms",
-                    c.rows.len() - 1,
-                    bytes(c.memory() as u64),
-                    r.elapsed.as_secs_f64() * 1000.
-                )))
-            },
-        ))
+        if !r.notice.is_empty() {
+            status = r.notice.clone();
+        }
+        let mut bottom = bar();
+        if r.selection.count() > 1 {
+            bottom = bottom.child(
+                small(format!("{} selected", r.selection.count())).text_color(rgb(palette.text)),
+            );
+            for (cmd, title) in [
+                (Copy, "Copy"),
+                (CopyPath, "Copy paths"),
+                (Properties, "Properties"),
+            ] {
+                if cmd != Copy && width < 510. {
+                    continue;
+                }
+                bottom = bottom.child(pill(
+                    ("chosen", cmd as usize),
+                    title,
+                    cx,
+                    move |s, w, cx| {
+                        if let Some(batch) = s.tools.pages[&k].report.batch(k, false) {
+                            s.apply_result_batch(batch, cmd, w, cx)
+                        }
+                    },
+                ))
+            }
+            bottom = bottom.child(
+                glyph("clear-results", "x", "Clear selection    Escape").on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.clear_results(k, cx);
+                    },
+                )),
+            );
+        }
+        main.child(
+            bottom.child(small(status).truncate().flex_1()).when_some(
+                r.index
+                    .as_ref()
+                    .filter(|_| r.selection.count() == 0 || width > 900.),
+                |d, c| {
+                    d.child(small(format!(
+                        "{} indexed · {} · {:.1} ms",
+                        c.rows.len() - 1,
+                        bytes(c.memory() as u64),
+                        r.elapsed.as_secs_f64() * 1000.
+                    )))
+                },
+            ),
+        )
     }
 }

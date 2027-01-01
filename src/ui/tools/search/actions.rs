@@ -36,6 +36,11 @@ impl Browser {
         if item.path == e.path {
             return;
         }
+        self.tools
+            .pages
+            .get_mut(&k)
+            .unwrap()
+            .pick_result(j, false, false);
         self.scroll_tool_to(k, j);
         self.index_action(k, item.path, Info, w, cx)
     }

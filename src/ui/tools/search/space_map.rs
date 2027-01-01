@@ -148,34 +148,70 @@ impl Browser {
                 });
             if let Some(id) = id {
                 let rendered = Arc::downgrade(r.index.as_ref().unwrap());
+                let position = area.row as usize;
+                let valid = move |p: &Page| {
+                    p.report
+                        .index
+                        .as_ref()
+                        .is_some_and(|index| rendered.ptr_eq(&Arc::downgrade(index)))
+                        && p.report.data.ids.get(position).copied() == Some(id as u32)
+                };
+                let hovered = r.hot_area.map(|h| h.0) == Some(id);
+                let chosen = r.selection.includes(position)
+                    || r.engaged && self.tools.pages[&Usage].selected == position;
+                let clicked = valid.clone();
+                let path = index.path(id);
                 cell = cell
                     .cursor_pointer()
                     .on_hover(hover(cx.weak_entity(), id, None))
-                    .when(r.hot_area.map(|h| h.0) == Some(id), |d| {
-                        d.bg(tone.opacity(0.45)).border_color(tone)
+                    .when(hovered, |d| d.bg(tone.opacity(0.45)).border_color(tone))
+                    .when(chosen, |d| d.border_color(rgb(p.text)))
+                    .hover(move |d| {
+                        d.bg(tone.opacity(0.45)).border_color(if chosen {
+                            rgb(p.text)
+                        } else {
+                            tone
+                        })
                     })
-                    .hover(move |d| d.bg(tone.opacity(0.45)).border_color(tone))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
+                        cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
                             cx.stop_propagation();
-                            if s.tools
-                                .pages
-                                .get(&Usage)
-                                .and_then(|p| p.report.index.as_ref())
-                                .is_some_and(|index| rendered.ptr_eq(&Arc::downgrade(index)))
-                            {
+                            let Some(page) = s.tools.pages.get_mut(&Usage).filter(|p| clicked(p))
+                            else {
+                                return;
+                            };
+                            let m = ev.modifiers;
+                            if m.control || m.shift {
+                                page.pick_result(position, m.control, m.shift);
+                                page.scroll
+                                    .scroll_to_item(page.selected, ScrollStrategy::Nearest);
+                                s.tools.focus(Usage, w, cx);
+                                cx.notify();
+                            } else {
                                 s.open_result(Usage, id, false, w, cx)
                             }
                         }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, _, w, cx| {
+                            let Some(page) = s.tools.pages.get_mut(&Usage).filter(|p| valid(p))
+                            else {
+                                return;
+                            };
+                            if page.report.selection.includes(position)
+                                && let Some(batch) = page.report.batch(Usage, true)
+                            {
+                                s.tools.focus(Usage, w, cx);
+                                s.batch_context(batch, w, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                            page.pick_result(position, false, false);
+                            s.index_action(Usage, path.clone(), Palette, w, cx)
+                        }),
                     );
-                let path = index.path(id);
-                cell = cell.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |s, _, w, cx| {
-                        s.index_action(Usage, path.clone(), Palette, w, cx)
-                    }),
-                );
             }
             if rect.w >= 45. && rect.h >= 20. {
                 cell = cell.px_2().py_1().child(
@@ -215,7 +251,11 @@ mod tests {
     #[::core::prelude::v1::test]
     fn treemap_preserves_area_without_overlap() {
         let mut out = vec![];
-        let parts = [90, 34, 30, 20, 11, 3, 2, 1].map(|bytes| catalog::Area { id: None, bytes });
+        let parts = [90, 34, 30, 20, 11, 3, 2, 1].map(|bytes| catalog::Area {
+            id: None,
+            bytes,
+            row: 0,
+        });
         tile(
             &parts,
             Rect {

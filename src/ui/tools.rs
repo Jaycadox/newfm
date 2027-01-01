@@ -5,6 +5,7 @@ use std::collections::HashMap;
 mod boot;
 mod export;
 mod search;
+pub(crate) use search::Batch;
 mod services;
 mod software;
 mod tasks;
@@ -330,9 +331,14 @@ impl Browser {
             "p" if m.control => self.run(Palette, w, cx),
             "," if m.control => self.run(Settings, w, cx),
             "f" if m.control && m.shift => self.run(SystemSearch, w, cx),
-            "f" if m.control => self.tools.pages[&k]
-                .input
-                .update(cx, |i, cx| i.select_all(w, cx)),
+            "f" if m.control => {
+                if matches!(k, Search | Usage) {
+                    self.edit_result_query(k, cx);
+                }
+                self.tools.pages[&k]
+                    .input
+                    .update(cx, |i, cx| i.select_all(w, cx));
+            }
             "escape"
                 if self
                     .tools
@@ -342,6 +348,7 @@ impl Browser {
             {
                 self.close_preview(w, cx)
             }
+            "escape" if matches!(k, Search | Usage) && self.clear_results(k, cx) => {}
             "escape" if matches!(k, Search | Usage) && self.close_index_filters(k, cx) => {}
             "escape" if k == Software && self.software_escape(cx) => {}
             "escape" if k == Services && self.clear_unit_review(w, cx) => {}
@@ -424,7 +431,7 @@ impl Browser {
             .on_any_mouse_down(cx.listener(move |s, _, w, cx| {
                 // Allow child inputs to take focus first. A plain button should
                 // keep tool shortcuts active instead of focusing the file list.
-                if !w.default_prevented() {
+                if s.dialog.is_none() && !w.default_prevented() {
                     s.tools.focus(k, w, cx);
                     w.prevent_default();
                 }

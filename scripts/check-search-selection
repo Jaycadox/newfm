@@ -1,0 +1,57 @@
+# File names from different directories must stay selected over a live reorder.
+(
+base=$(mktemp -d "$PWD/results-test.XXXXXXXX")
+export HOME="$base/home" XDG_CONFIG_HOME="$base/config" XDG_CACHE_HOME="$base/cache"
+trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$base"' EXIT
+mkdir -p "$HOME"/{SourceA,SourceB,Out} "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+printf 'one\n' >"$HOME/SourceA/apple.txt"
+printf 'two\n' >"$HOME/SourceB/berry.txt"
+printf 'three\n' >"$HOME/SourceA/cherry.txt"
+"$app" "$HOME/Out" >selection.log 2>&1 &
+pid=$!
+sleep 1
+mark_keys(){ wtype -k Shift_L -s 80 "$@" -s 320; }
+mark_paths(){ mark_keys -M ctrl -M shift -k c -m shift -m ctrl; wl-paste -n; }
+mark_keys -M ctrl -M shift -k f -m shift -m ctrl
+sleep .6
+mark_keys -d 10 'ext:txt'
+click_at 231 122
+mark_keys -k Down -s 100 -M shift -k Down -m shift
+grim selected-hits.png
+expected=$(printf '%s\n' "$HOME/SourceB/berry.txt" "$HOME/SourceA/cherry.txt")
+test "$(mark_paths)" = "$expected"
+printf 'new\n' >"$HOME/SourceB/anchor.txt"
+sleep .8
+grim selected-reordered.png
+test "$(mark_paths)" = "$expected"
+mark_keys -M ctrl -k a -m ctrl
+test "$(mark_paths | awk 'END {print NR}')" = 4
+# Clicking back into the input restores text shortcuts.
+click_at 295 50
+mark_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "ext:txt"
+mark_keys -k Down -s 100 -M shift -k Up -m shift
+mark_keys -k Escape
+click_at 486 211
+wtype -M ctrl -s 700 -m ctrl &
+modifier=$!
+sleep .15
+click_at 486 240
+wait "$modifier"
+test "$(mark_paths)" = "$expected"
+move_cursor 486 211
+echo '486 211 5' >&3; sleep .1; echo '486 211 4' >&3; sleep .3
+grim multi-result-menu.png
+wl-copy "expecting paths"
+mark_keys -d 10 'copy paths' -s 200 -k Return
+test "$(wl-paste -n)" = "$expected"
+mark_keys -M ctrl -k c -m ctrl
+grim selected-ready.png
+mark_keys -M ctrl -k w -m ctrl
+mark_keys -M ctrl -k v -m ctrl
+sleep .5
+cmp "$HOME/SourceB/berry.txt" "$HOME/Out/berry.txt"
+cmp "$HOME/SourceA/cherry.txt" "$HOME/Out/cherry.txt"
+test ! -e "$HOME/Out/anchor.txt"
+)

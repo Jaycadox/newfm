@@ -120,6 +120,7 @@ struct VolumeActions {
     ticket: Arc<()>,
 }
 pub struct ActionMenu {
+    batch: Option<ui::tools::Batch>,
     result: Option<(ui::tools::Kind, Box<Entry>)>,
     volume: Option<Box<VolumeActions>>,
     pub position: Point<Pixels>,
@@ -154,6 +155,14 @@ impl Browser {
         }
     }
     pub fn action_name(&self, cmd: Cmd) -> &'static str {
+        if cmd == CopyPath
+            && self
+                .context_menu
+                .as_ref()
+                .is_some_and(|m| m.batch.is_some())
+        {
+            return "Copy paths";
+        }
         if self
             .context_menu
             .as_ref()
@@ -197,6 +206,7 @@ impl Browser {
         let mut buf = vec![];
         let candidates: &[Cmd] = match &self.context_menu {
             None => ALL,
+            Some(menu) if menu.batch.is_some() => &[Copy, CopyPath, Properties, ConvertFiles],
             Some(menu) if menu.result.is_some() => &[
                 Open,
                 Info,
@@ -353,6 +363,7 @@ impl Browser {
         let ticket = Arc::new(());
         let token = Arc::downgrade(&ticket);
         self.context_menu = Some(ActionMenu {
+            batch: None,
             result: None,
             position,
             folder: volume.path.clone(),
@@ -385,6 +396,22 @@ impl Browser {
             .detach();
         }
     }
+    pub fn batch_context(
+        &mut self,
+        batch: ui::tools::Batch,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = Some(ActionMenu {
+            batch: Some(batch),
+            result: None,
+            volume: None,
+            folder: None,
+            position: w.mouse_position(),
+            terminal: self.settings.program_terminal,
+        });
+        self.popup(Palette, String::new(), w, cx)
+    }
     pub fn result_context(
         &mut self,
         position: Point<Pixels>,
@@ -399,6 +426,7 @@ impl Browser {
         }
         self.context_menu = Some(ActionMenu {
             position,
+            batch: None,
             result: Some((k, Box::new(entry))),
             folder: None,
             volume: None,
@@ -416,6 +444,7 @@ impl Browser {
         let executable = (folder.is_none() && self.available(WithTerminal))
             .then(|| self.tab().inspected().unwrap().path.clone());
         self.context_menu = Some(ActionMenu {
+            batch: None,
             result: None,
             position,
             volume: None,
@@ -857,6 +886,11 @@ impl Browser {
         if self.code.is_some() && matches!(a, Info | PinPreview | EditImage) {
             self.workspace.select(Item::Preview);
             cx.notify();
+            return;
+        }
+        if let Some(batch) = self.context_menu.as_mut().and_then(|m| m.batch.take()) {
+            self.dismiss(w, cx);
+            self.apply_result_batch(batch, a, w, cx);
             return;
         }
         if let Some((k, e)) = self.context_menu.as_mut().and_then(|m| m.result.take()) {
@@ -2031,6 +2065,10 @@ impl Browser {
             .map(|e| e.path.clone())
     }
     pub fn available(&self, a: Cmd) -> bool {
+        if let Some(batch) = self.context_menu.as_ref().and_then(|m| m.batch.as_ref()) {
+            return matches!(a, Copy | CopyPath | Properties)
+                || a == ConvertFiles && batch.convertible;
+        }
         if let Some((_, e)) = self.context_menu.as_ref().and_then(|m| m.result.as_ref()) {
             return match a {
                 ConvertFiles => convert::supported(e),
