@@ -9,7 +9,7 @@ fn report(progress: &Progress, label: &str, start: Instant, n: u64, len: u64, fr
     let seconds = ((len - n) as f64 / rate.max(1.)).ceil() as u64;
     progress.set(
         format!(
-            "{label} · {} / {}  ·  {}/s  ·  {}:{:02}",
+            "{label}   {} / {}    {}/s    {}:{:02}",
             bytes(n),
             bytes(len),
             bytes(rate as u64),
@@ -129,7 +129,7 @@ pub(super) fn copy(
         }
         Ok(hash.finalize())
     })();
-    progress.set("Flushing pending writes · keep connected", 0.72);
+    progress.set("Finishing writes. Keep the drive connected.", 0.72);
     // Cancellation and partial failures must wait for the kernel too.
     output
         .sync_all()
@@ -172,7 +172,7 @@ pub(super) fn burn(
     progress.check()?;
     // libburn checks available capacity and closes the session. Interrupting
     // it can leave a write-once disc unusable. Never pass blank/format options.
-    progress.set("Burning and finalizing disc · keep connected", 0.32);
+    progress.set("Finalizing the disc. Keep the drive connected.", 0.32);
     process(
         &mut cmd,
         &Progress::default(),
@@ -186,7 +186,7 @@ pub(super) fn burn(
     device.check_disc(&disc)?;
     ensure!(
         stamp(file)? == *ready,
-        "Source changed during recording · check the disc before use"
+        "Source changed during recording. Check the disc before use."
     );
     ensure!(
         digest(&mut disc, len, 2048, progress, true)? == expected,

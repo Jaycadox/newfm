@@ -550,8 +550,7 @@ impl Browser {
                         }
                     } else {
                         body = body.child(
-                            small("Read only · Select files or folders you own, excluding links.")
-                                .p_2(),
+                            small("Only files and folders you own can be edited here.").p_2(),
                         );
                     }
                 }
@@ -642,7 +641,7 @@ impl Browser {
                         .child(small("Terminal").mx_2().mt_2())
                         .child(choices)
                         .child(
-                            small("NewFM only · Quote arguments with spaces. No shell expansion.")
+                            small("Quote arguments with spaces. Only NewFM uses these settings.")
                                 .p_2(),
                         );
                     if all & 0o111 == 0 {

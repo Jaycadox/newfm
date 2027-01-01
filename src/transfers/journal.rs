@@ -217,9 +217,9 @@ fn read_job(path: &Path, id: &str, now: u64) -> Option<Job> {
             if job.state == State::Active {
                 job.state = State::Interrupted;
                 job.stage = if job.update.is_some() {
-                    "Download interrupted · Retry in Settings"
+                    "Download interrupted. Retry in Settings."
                 } else {
-                    "Worker stopped · Check the installed state before retrying"
+                    "Installation stopped. Check installed packages before retrying."
                 }
                 .into();
                 job.question = None;

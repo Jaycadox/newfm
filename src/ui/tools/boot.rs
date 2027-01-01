@@ -486,7 +486,7 @@ impl Browser {
                             .on_activate(cx.listener(|s, _, w, cx| s.choose_input(Media, w, cx)))
                     })
                     .when_some(st.source.as_ref(), |d, im| {
-                        d.child(small(format!("{}  ·  {}", im.info, bytes(im.size()))).truncate())
+                        d.child(small(format!("{} ({})", im.info, bytes(im.size()))).truncate())
                     })
                     .when(st.reading, |d| d.child(small("Inspecting…"))),
             )
@@ -501,7 +501,7 @@ impl Browser {
         let p = palette();
         if st.review || st.running.is_some() {
             let mut labels = vec![if opt.windows {
-                "Windows installer · UEFI / FAT32"
+                "Windows installer"
             } else {
                 "Exact copy"
             }];
@@ -514,7 +514,7 @@ impl Browser {
             return row()
                 .h(dp(27.))
                 .flex_shrink_0()
-                .child(small(labels.join("  ·  ")));
+                .child(small(labels.join(", ")));
         }
         let mut tabs = row().gap_1().flex_shrink_0();
         for (installer, title, glyph, tip) in [
@@ -564,9 +564,8 @@ impl Browser {
                 .child(form_toggle("media-tpm","Skip TPM check",opt.legacy_tpm)
                     .tooltip(|w,cx|gpui::component::tooltip::Tooltip::new("Skip the TPM eligibility check during setup. Unsupported PCs may miss Windows updates.").build(w,cx))
                     .on_activate(cx.listener(|s,_,_,cx|{let st=&mut s.tools.media;st.reset_review();st.options.legacy_tpm=!st.options.legacy_tpm;cx.notify();})))
-                .child(div().flex_1())
-                .child(small(if opt.legacy_tpm {"Updates may be limited"} else {"Bootable USB · UEFI"}).truncate()
-                    .when(opt.legacy_tpm,|d|d.text_color(rgb(0xd99d53)))));
+                .when(opt.legacy_tpm,|d|d.child(div().flex_1()).child(
+                    small("Updates may be limited").text_color(rgb(0xd99d53)).truncate())));
         } else {
             view = view.child(
                 row()
@@ -635,14 +634,14 @@ impl Browser {
                             .child(
                                 div()
                                     .truncate()
-                                    .child(format!("{}  ·  {}", d.model, d.path())),
+                                    .child(format!("{} ({})", d.model, d.path())),
                             )
                             .child(small(description.clone()).truncate().text_color(rgb(color))),
                     )
                     .child(small(if d.optical {
                         d.kind.into()
                     } else {
-                        format!("{}  ·  {}", d.kind, bytes(d.size))
+                        format!("{} ({})", d.kind, bytes(d.size))
                     }))
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(description.clone()).build(w, cx)
@@ -667,7 +666,7 @@ impl Browser {
                         .min_w_0()
                         .truncate()
                         .id("media-saved")
-                        .child(full.split("  ·  BLAKE3").next().unwrap_or(&full).to_owned())
+                        .child(full.lines().next().unwrap_or(&full).to_owned())
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
                         }),
@@ -707,11 +706,12 @@ impl Browser {
                         17.,
                         p.soft,
                     ))
-                    .child(div().min_w_0().truncate().child(format!(
-                        "{}  ·  {}",
-                        d.model,
-                        d.path()
-                    )))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{} ({})", d.model, d.path())),
+                    )
                     .when(!d.optical, |d0| d0.child(small(bytes(d.size))))
                     .child(icon("chevron-down", 14., p.soft))
                     .on_activate(cx.listener(|s, _, _, cx| {
@@ -822,7 +822,7 @@ impl Browser {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
-                                .child(format!("{}  ·  {}", d.model, d.path())),
+                                .child(format!("{} ({})", d.model, d.path())),
                         )
                         .when(!d.optical, |r| r.child(small(bytes(d.size)))),
                 );

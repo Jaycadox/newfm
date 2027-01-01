@@ -251,7 +251,7 @@ impl Repo {
             }
         }
         if self.branch == "(detached)" {
-            self.branch = format!("HEAD · {}", oid.chars().take(8).collect::<String>())
+            self.branch = format!("HEAD ({})", oid.chars().take(8).collect::<String>())
         }
         oid
     }
@@ -260,10 +260,7 @@ impl Repo {
             return self.last.clone();
         }
         self.history.first().map_or_else(String::new, |last| {
-            format!(
-                "Last change  ·  {}  {}  {}",
-                last.short, last.when, last.title
-            )
+            format!("{}  {}  {}", last.short, last.when, last.title)
         })
     }
 

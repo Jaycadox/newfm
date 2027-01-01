@@ -241,9 +241,9 @@ impl Progress {
     }
     pub fn message(&self) -> String {
         if self.unsupported.load(Relaxed) {
-            "Copied · Filesystem could not confirm all writes".into()
+            "Copied. The filesystem could not confirm all writes.".into()
         } else {
-            format!("Copied and synced · {}", bytes(self.written.load(Relaxed)))
+            format!("Copied and synced {}", bytes(self.written.load(Relaxed)))
         }
     }
 }
@@ -310,7 +310,7 @@ impl Transfer {
         if !p.ready.load(Relaxed) {
             return (
                 format!("{}…", self.action),
-                format!("{items} items · {}", bytes(total)),
+                format!("{items} items ({})", bytes(total)),
                 0.,
             );
         }
@@ -320,16 +320,16 @@ impl Transfer {
         let title = if p.cancel.load(Relaxed) {
             "Stopping…".into()
         } else if p.verifying.load(Relaxed) {
-            format!("Verifying  {}%  ·  {filename}", (ratio * 100.) as u32)
+            format!("Verifying {filename} ({}%)", (ratio * 100.) as u32)
         } else if p.syncing.load(Relaxed) || (total > 0 && written >= total) {
             "Syncing writes…".into()
         } else {
-            format!("{}  {}%  ·  {filename}", self.action, (ratio * 100.) as u32)
+            format!("{} {filename} ({}%)", self.action, (ratio * 100.) as u32)
         };
         (
             title,
             format!(
-                "{} / {}   ·   {done}/{items} items   ·   {}/s",
+                "{} / {}    {done}/{items} items    {}/s",
                 bytes(written),
                 bytes(total),
                 bytes(rate as u64)

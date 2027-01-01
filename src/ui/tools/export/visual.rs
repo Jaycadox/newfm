@@ -163,7 +163,7 @@ impl Browser {
                         if kind == Source::Pdf {
                             v.page = page;
                         } else {
-                            s.tools.export.metadata.push_str(&format!("  ·  {w} × {h}"));
+                            s.tools.export.metadata.push_str(&format!("    {w} × {h}"));
                         }
                     }
                 }
@@ -310,7 +310,7 @@ impl Browser {
             }
             visual = visual.child(picture);
             if let Some((page, _)) = v.page {
-                visual = visual.child(small(format!("Page {page}  ·  {sw} × {sh} px")))
+                visual = visual.child(small(format!("Page {page} ({sw} × {sh} px)")))
             }
         }
         if v.duration > 0. && !state.copy_streams() {
@@ -390,7 +390,7 @@ impl Browser {
                 );
         }
         if crop {
-            visual = visual.child(small("Drag to crop  ·  Double-click to reset"))
+            visual = visual.child(small("Drag to crop. Double-click to reset."))
         }
         Some(visual)
     }

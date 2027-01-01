@@ -447,7 +447,7 @@ fn read(
     let language = if office {
         "Document text".into()
     } else if archive {
-        format!("Archive  ·  {} entries", data.lines().count())
+        format!("Archive ({} entries)", data.lines().count())
     } else {
         syntax.name.clone()
     };

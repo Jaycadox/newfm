@@ -425,7 +425,7 @@ impl Browser {
             && !state.loading
             && width > 415.
         {
-            head = head.child(small(format!("{} · {}", file.architecture, file.kind)));
+            head = head.child(small(format!("{} {}", file.architecture, file.kind)));
         }
         head = head
             .child(
@@ -486,8 +486,8 @@ impl Browser {
                 let automatic = p.engine == Engine::Auto;
                 let engine_label = if automatic {
                     match needed {
-                        Some(missing) => format!("Automatic  ·  {}", missing.title()),
-                        None => format!("Automatic  ·  {}", effective.name()),
+                        Some(missing) => format!("Auto ({})", missing.title()),
+                        None => format!("Auto ({})", effective.name()),
                     }
                 } else {
                     p.engine.name()
@@ -530,7 +530,7 @@ impl Browser {
                     let shown = if let Some(name) = state.prefix_name.as_ref() {
                         name.clone()
                     } else if p.prefix.is_empty() {
-                        format!("Automatic  ·  {}", label(&prefix))
+                        format!("Auto ({})", label(&prefix))
                     } else {
                         prefix.display().to_string()
                     };
@@ -611,7 +611,7 @@ impl Browser {
                             small(if warning {
                                 format!("Wine may change Steam prefix {id}")
                             } else {
-                                format!("Steam · {id}")
+                                format!("Steam app {id}")
                             })
                             .when(warning, |d| d.text_color(rgb(0xe2ac65))),
                         );

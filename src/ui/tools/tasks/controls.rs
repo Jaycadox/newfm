@@ -49,9 +49,15 @@ impl Browser {
     pub(super) fn task_handle(&self, axis: Axis, room: f32, cx: &Context<Self>) -> Stateful<Div> {
         let graph = matches!(axis, Axis::Graph);
         let (id, hint) = if graph {
-            ("graph-width", "Resize charts · Double-click to reset")
+            (
+                "graph-width",
+                "Drag to resize charts. Double-click to reset.",
+            )
         } else {
-            ("task-width", "Resize details · Double-click to reset")
+            (
+                "task-width",
+                "Drag to resize details. Double-click to reset.",
+            )
         };
         div()
             .id(id)

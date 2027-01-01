@@ -20,7 +20,7 @@ pub(super) fn last_check(status: &automatic::Status) -> String {
         return if checked.date_naive() == today {
             checked.format("Checked at %H:%M").to_string()
         } else {
-            checked.format("Checked %e %b · %H:%M").to_string()
+            checked.format("Checked %e %b at %H:%M").to_string()
         };
     }
     "Scheduled".into()

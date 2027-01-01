@@ -246,13 +246,9 @@ impl Browser {
             if width >= 248.
                 && let Some(card) = v.sample.gpus.iter().find(|card| card.card == id)
             {
-                let vendor = card.name.split_once(" · ").map_or_else(
-                    || card.name.split_ascii_whitespace().next().unwrap_or(""),
-                    |(_, name)| name,
-                );
-                if matches!(vendor, "NVIDIA" | "AMD" | "Intel") {
-                    caption.push_str(" · ");
-                    caption.push_str(vendor);
+                if !card.vendor.is_empty() {
+                    caption.push_str("  ");
+                    caption.push_str(card.vendor);
                 }
             }
             let chart = if let Some(p) = g.busy {
@@ -260,7 +256,7 @@ impl Browser {
                 if width >= 250.
                     && let Some((used, _)) = g.used
                 {
-                    detail = format!("{}  ·  {detail}", bytes(used));
+                    detail = format!("{}   {detail}", bytes(used));
                 }
                 hist.power_chart(caption, detail, dashboard::GPU, h, Some(id))
             } else if let Some((used, total)) = g.used {

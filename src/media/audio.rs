@@ -40,7 +40,7 @@ pub(super) fn info(path: &Path) -> Option<(u32, String, f64)> {
             _ => format!("{count} ch"),
         });
     }
-    Some((0, parts.join("  ·  "), duration))
+    Some((0, parts.join("   "), duration))
 }
 
 pub(super) fn levels(path: &Path) -> Option<[f32; 240]> {

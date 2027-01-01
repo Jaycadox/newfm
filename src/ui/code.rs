@@ -377,7 +377,7 @@ impl Browser {
                         d.modified = d.dirty(cx);
                         d.notify(
                             if d.modified {
-                                "Saved earlier edits · New changes pending"
+                                "Newer edits are still unsaved"
                             } else {
                                 "Saved"
                             },
@@ -635,7 +635,7 @@ impl Browser {
         }
         bar = bar.child(
             small(format!(
-                "{}  ·  {}:{}",
+                "{}    {}:{}",
                 d.language,
                 pos.line + 1,
                 pos.character + 1

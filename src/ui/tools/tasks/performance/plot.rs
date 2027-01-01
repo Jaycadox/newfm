@@ -53,8 +53,8 @@ impl Metric {
     }
     fn label(self, (a, b): (f32, f32), compact: bool) -> String {
         match self {
-            Self::Cpu if !compact => format!("{a:.1}%  ·  Kernel {b:.1}%"),
-            Self::Pressure if b > 0. && !compact => format!("{a:.2}%  ·  Full {b:.2}%"),
+            Self::Cpu if !compact => format!("{a:.1}%   Kernel {b:.1}%"),
+            Self::Pressure if b > 0. && !compact => format!("{a:.2}%   Full {b:.2}%"),
             Self::Pressure => format!("{a:.2}%"),
             Self::Bytes | Self::Capacity(_) => bytes(a as u64),
             Self::Watts => format!("{a:.1} W"),
@@ -152,14 +152,14 @@ fn probe(
         } else {
             format!("−{elapsed:.1} s")
         };
-        let watt_label = watts.map_or_else(String::new, |v| format!("  ·  {v:.1} W"));
+        let watt_label = watts.map_or_else(String::new, |v| format!("   {v:.1} W"));
         let mut line = label(
-            format!("{offset}  ·  {}{watt_label}", metric.label(values, false)),
+            format!("{offset}   {}{watt_label}", metric.label(values, false)),
             w,
         );
         if line.width() + dp(14.) > b.size.width {
             line = label(
-                format!("{offset}  ·  {}{watt_label}", metric.label(values, true)),
+                format!("{offset}   {}{watt_label}", metric.label(values, true)),
                 w,
             );
         }
@@ -385,7 +385,7 @@ pub(super) fn series_power(
                     .id(("plot-power", color as usize))
                     .tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(format!(
-                            "Power · separate scale 0–{power_peak:.0} W"
+                            "Power scale 0–{power_peak:.0} W"
                         ))
                         .build(w, cx)
                     }),

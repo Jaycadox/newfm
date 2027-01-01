@@ -41,7 +41,7 @@ impl Browser {
             let count = names.entry(title.clone()).or_insert(0);
             *count += 1;
             if *count > 1 {
-                title.push_str(&format!(" · {count}"));
+                title.push_str(&format!(" ({count})"));
             }
             let active = id == dock.active;
             let hint = sh.program.as_ref().unwrap_or(&sh.dir).display().to_string();

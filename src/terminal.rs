@@ -92,9 +92,9 @@ impl Shell {
         let mut title = label(self.program.as_ref().unwrap_or(&self.dir));
         if let Some(status) = self.exit {
             if status == connection::FINISHED {
-                title.push_str(" · finished");
+                title.push_str(" (finished)");
             } else {
-                title.push_str(&format!(" · exit {status}"));
+                title.push_str(&format!(" (exit {status})"));
             }
         }
         title
@@ -645,7 +645,7 @@ impl Browser {
                     Ok(Some(job)) => s.dock.attach(job, false, cx),
                     Ok(None) => {}
                     Err(e) => {
-                        s.message = format!("Could not start program · {e:#}");
+                        s.message = format!("Could not start program. {e:#}");
                     }
                 }
                 cx.notify()

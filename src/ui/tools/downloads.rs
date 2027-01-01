@@ -334,6 +334,8 @@ impl Browser {
                 self.accent()
             };
             let id = j.id.clone();
+            let brief = j.state == State::Completed
+                && matches!(j.stage.as_str(), "Completed" | "Runtime ready");
             let mut job = col()
                 .gap_1()
                 .px_3()
@@ -369,7 +371,7 @@ impl Browser {
                             ))
                         }),
                 )
-                .when(j.question.is_none(), |d| {
+                .when(!brief && j.question.is_none(), |d| {
                     d.child(small(progress_text(j)).text_color(rgb(if j.failed() {
                         color
                     } else {
@@ -379,7 +381,13 @@ impl Browser {
                 .when_some(j.percent, |d, pct| {
                     d.child(meter(pct as f32 / 100., color, 4.))
                 });
-            height += if j.active() { 64. } else { 71. };
+            height += if j.active() {
+                64.
+            } else if brief {
+                44.
+            } else {
+                71.
+            };
             if let Some(q) = &j.question {
                 use transfers::Kind as Question;
                 let choose = |index: usize, label: String, answer, positive| {
@@ -471,7 +479,7 @@ fn symbol(j: &Job) -> &'static str {
 }
 fn progress_text(j: &Job) -> String {
     if let Some(rate) = &j.rate {
-        format!("{} · {rate}", j.stage)
+        format!("{}    {rate}", j.stage)
     } else {
         j.stage.clone()
     }

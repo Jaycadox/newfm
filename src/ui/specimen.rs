@@ -12,7 +12,7 @@ ABCDEFGHIJKLMNOPQRSTUVWXYZ   0123456789
 abcdefghijklmnopqrstuvwxyz   9876543210
 {} [] () <>  -> => != == <= >= && || :: ...  / \ ~ @ # $ %
 The quick brown fox jumps over the lazy dog.
-Café naïve · Straße · Αθήνα · Привет · こんにちは
+Café naïve    Straße    Αθήνα    Привет    こんにちは
 ┌──────────────────────┬───────────┬──────────┐
 │ Name                 │      Size │ Modified │
 ├──────────────────────┼───────────┼──────────┤

@@ -164,7 +164,7 @@ impl Browser {
                     .filter(|p| p.id == *id)
                     .map_or_else(
                         || format!("PID {}", id.pid),
-                        |p| format!("{}  ·  {}", p.name, id.pid),
+                        |p| format!("{} (PID {})", p.name, id.pid),
                     ),
                 false,
             ),
@@ -178,17 +178,17 @@ impl Browser {
             format!("{total}")
         };
         if files.data.truncated {
-            status.push_str(" · Limited")
+            status.push_str("+")
         }
         if files.data.skipped > 0 {
-            status.push_str(&format!(" · {} inaccessible", files.data.skipped))
+            status.push_str(&format!(" ({} inaccessible)", files.data.skipped))
         }
         let tip = "Your processes only. F5 refreshes the snapshot. Other users, aliases and mapped files can also keep a drive busy.";
         let summary = row()
             .id("files-snapshot")
             .px_1()
             .child(small(format!(
-                "{status} {} · Snapshot",
+                "{status} {}",
                 if total == 1 { "path" } else { "paths" }
             )))
             .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(tip).build(w, cx));
@@ -361,7 +361,7 @@ impl Browser {
                 )
                 .tooltip(move |w, cx| {
                     gpui::component::tooltip::Tooltip::new(format!(
-                        "{}    ·    {hint}",
+                        "{}\n{hint}",
                         if owners { "Show process" } else { "Copy path" }
                     ))
                     .build(w, cx)

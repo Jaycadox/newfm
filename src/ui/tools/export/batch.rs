@@ -26,7 +26,7 @@ impl Export {
         if plan.bytes > 0 {
             summary.push(bytes(plan.bytes));
         }
-        self.note = summary.join("  ·  ");
+        self.note = summary.join(", ");
         self.done = plan
             .rows
             .iter()
@@ -133,7 +133,7 @@ impl Browser {
         let mut summary = row()
             .gap_1()
             .h(dp(25.))
-            .child(small(info.join("  ·  ")).flex_1());
+            .child(small(info.join(", ")).flex_1());
         for (show, next, id, icon, tip) in [
             (
                 first > 0,

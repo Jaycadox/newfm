@@ -10,7 +10,7 @@ impl std::fmt::Display for Stage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.label)?;
         if let Some(pct) = self.percent {
-            write!(f, " · {pct}%")?;
+            write!(f, " {pct}%")?;
         }
         Ok(())
     }
@@ -144,7 +144,7 @@ mod tests {
         assert!(s.observe(" [sudo] password for sample: "));
         assert_eq!(s.stage.unwrap().to_string(), "Waiting for input");
         assert!(s.observe(":: Retrieving packages...\n wine  23 MiB 3 MiB/s [###] 54%"));
-        assert_eq!(s.stage.unwrap().to_string(), "Downloading · 54%");
+        assert_eq!(s.stage.unwrap().to_string(), "Downloading 54%");
         assert!(!s.observe("irrelevant"));
         assert!(s.observe("checking package integrity [###] 100%"));
         assert_eq!(s.stage.unwrap().label, "Verifying");

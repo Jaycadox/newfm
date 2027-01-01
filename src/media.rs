@@ -316,7 +316,7 @@ fn audio_info(path: &Path) -> Option<(u32, String, f64)> {
     }
     Some((
         0,
-        parts.join("  ·  "),
+        parts.join("   "),
         f["duration"]
             .as_str()
             .and_then(|s| s.parse().ok())

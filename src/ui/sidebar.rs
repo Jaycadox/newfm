@@ -404,7 +404,7 @@ impl Browser {
                                 })
                                 .tooltip(move |w, cx| {
                                     gpui::component::tooltip::Tooltip::new(format!(
-                                        "{}    {}   ·   Middle-click to split",
+                                        "{}    {}\nMiddle-click to split",
                                         kind.title(),
                                         key_label(cmd)
                                     ))

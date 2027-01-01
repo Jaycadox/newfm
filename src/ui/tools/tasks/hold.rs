@@ -84,7 +84,7 @@ impl Hold {
                     "Exited"
                 };
             self.missing
-                .insert(i, format!("{}  ·  {status}", old.label(p)));
+                .insert(i, format!("{} ({status})", old.label(p)));
             *old = monitor::Row {
                 indent: old.indent,
                 ..Default::default()

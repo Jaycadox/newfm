@@ -248,14 +248,14 @@ pub fn load(paths: Vec<PathBuf>) -> Result<Info> {
         }
         details.insert(0, ("Type", kind.into()));
         details.extend([
-            ("Size", format!("{}  ·  {} bytes", bytes(m.len()), m.len())),
+            ("Size", format!("{} ({} bytes)", bytes(m.len()), m.len())),
             ("On disk", bytes(m.blocks() * 512)),
             ("Modified", date(m.modified())),
             ("Created", date(m.created())),
             ("Accessed", date(m.accessed())),
-            ("Owner", format!("{}  ·  UID {}", owner, m.uid())),
-            ("Group", format!("{}  ·  GID {}", group, m.gid())),
-            ("Inode", format!("{}  ·  {} links", m.ino(), m.nlink())),
+            ("Owner", format!("{} (UID {})", owner, m.uid())),
+            ("Group", format!("{} (GID {})", group, m.gid())),
+            ("Inode", format!("{} ({} links)", m.ino(), m.nlink())),
         ]);
     } else {
         details.extend([

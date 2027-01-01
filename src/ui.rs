@@ -1086,10 +1086,8 @@ impl Browser {
                     button(("relock", i))
                         .child(icon("shield-lock", 16., 0xe8b16a))
                         .tooltip(|w, cx| {
-                            gpui::component::tooltip::Tooltip::new(
-                                "Administrator listing · Return to normal access",
-                            )
-                            .build(w, cx)
+                            gpui::component::tooltip::Tooltip::new("Return to normal access")
+                                .build(w, cx)
                         })
                         .on_activate(cx.listener(move |s, _, _, cx| {
                             cx.stop_propagation();
@@ -1384,7 +1382,7 @@ impl Browser {
         small(format!(
             "{}{}",
             if draft.name.starts_with('.') {
-                "Hidden · "
+                "Hidden "
             } else {
                 ""
             },
@@ -2071,9 +2069,9 @@ impl Browser {
                         })
                 })
                 .when_some(mount, |d, v| {
-                    let mut tip = format!("{} · {} · {}", v.kind(), v.fs, v.capacity());
+                    let mut tip = format!("{}  {}  {}", v.kind(), v.fs, v.capacity());
                     if let Some(g) = git {
-                        tip.push_str(&format!(" · {}", g.label()));
+                        tip.push_str(&format!("\n{}", g.label()));
                     }
                     d.tooltip(move |w, cx| {
                         gpui::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
@@ -2955,12 +2953,12 @@ impl Browser {
             (
                 Preset::Default,
                 "Default",
-                "Mouse up · Double-click folders · One list · Terminal on output",
+                "Click on release. Double-click folders. Use one list and show the terminal on output.",
             ),
             (
                 Preset::Advanced,
                 "Advanced",
-                "Mouse down · Single-click folders · Compact · Auto split · No automatic terminal",
+                "Click on press. Single-click folders. Use compact tabs and automatic splits. Keep the terminal closed.",
             ),
         ];
         let choices = choices.map(|(preset, label, hint)| {
@@ -3035,17 +3033,23 @@ impl Browser {
                 |s, _, cx| s.service_action(Action::Disable, cx),
             ))
             .child(toggle);
-        let mut body = col()
-            .flex_shrink_0()
-            .child(line)
-            .child(if let Some(path) = &p.other_copy {
-                let tip = format!("{} owns the login service. This copy warms separately for three minutes. Disabling the service applies to the whole account.", path.display());
-                div().id("prewarm-owner").pl(dp(32.)).pb_2()
-                    .tooltip(move |w,cx| gpui::component::tooltip::Tooltip::new(tip.clone()).build(w,cx))
-                    .child(small("Shared with the installed copy · Pauses after 7 days unused.")).into_any_element()
-            } else {
-                small("Pauses after 7 days unused.").pl(dp(32.)).pb_2().into_any_element()
-            });
+        let hint = if let Some(owner) = &p.other_copy {
+            format!(
+                "{} manages this service for your account. It pauses after a week without use.",
+                owner.display()
+            )
+        } else {
+            "Keep NewFM ready from login. The service pauses after a week without use.".to_string()
+        };
+        let mut body = col().flex_shrink_0().child(
+            line.id("prewarm-owner")
+                .when(p.other_copy.is_some(), |d| {
+                    d.child(icon("alert", 14., palette().soft))
+                })
+                .tooltip(move |w, cx| {
+                    gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                }),
+        );
         use service::meter::Status;
         if p.power != Status::Unavailable {
             let granted = p.power.granted();
@@ -3457,19 +3461,19 @@ impl Browser {
                 (
                     "linux",
                     "Group kernel threads",
-                    "Task Manager processes · Combine Linux kernel workers such as kworker",
+                    "Task Manager processes kworker Linux kernel threads",
                     s.group_kernel_threads,
                 ),
                 (
                     "layers",
                     "Group processes by service",
-                    "Task Manager processes · Group workers belonging to one service",
+                    "Task Manager workers processes service",
                     s.group_service_processes,
                 ),
                 (
                     "application",
                     "Group by application",
-                    "Task Manager processes · Combine web browsers, games and Wine prefixes",
+                    "Task Manager processes web browsers games Wine prefixes",
                     s.group_by_application,
                 ),
             ]
@@ -4168,7 +4172,7 @@ impl Browser {
                         .p_2()
                         .text_color(rgb(0xffda80))
                         .child(if self.storage_note.is_empty() {
-                            "File operation active · Wait before unmounting".to_string()
+                            "Wait for the file operation to finish before unmounting".to_string()
                         } else {
                             self.storage_note.clone()
                         }),
@@ -4305,7 +4309,7 @@ impl Browser {
                                 name.clone()
                             };
                             let title = if name.is_empty() {
-                                format!("Default · {sample}")
+                                format!("Default ({sample})")
                             } else {
                                 name.to_string()
                             };
@@ -4607,7 +4611,7 @@ impl Browser {
             format!(
                 "{}{}",
                 doc.language,
-                if doc.partial { " · partial" } else { "" }
+                if doc.partial { " (partial)" } else { "" }
             )
         } else {
             self.probes.kind(e)
@@ -4624,11 +4628,14 @@ impl Browser {
     }
     fn preview_meta(&self, e: &Entry, room: f32) -> Stateful<Div> {
         let mut fields = self.preview_fields(e);
-        let hint = fields.join("  ·  ");
+        let hint = fields.join("\n");
         if room < 235. {
             fields.truncate(if e.dir { 1 } else { 2 });
         }
-        small(fields.join("  ·  "))
+        row()
+            .gap_3()
+            .overflow_hidden()
+            .children(fields.into_iter().map(small))
             .id("preview-meta")
             .max_w(dp(room.max(0.)))
             .mr_1()
@@ -6688,7 +6695,7 @@ impl Browser {
         let menu = v.clone();
         let action = v.clone();
         let caption = if v.application.is_some() {
-            format!("{}  ·  {}  ·  {}", v.name, v.kind(), v.state())
+            format!("{}  {}  {}", v.name, v.kind(), v.state())
         } else {
             format!(
                 "{}   {}   {}   {}   {}",
@@ -6706,7 +6713,7 @@ impl Browser {
             .filter(|j| j.phase.running() || j.phase == catalog::manual::Phase::Paused);
         let caption = if let Some(job) = indexing {
             format!(
-                "{}\n{} · {} items",
+                "{}\n{}  {} items",
                 caption,
                 if job.phase == catalog::manual::Phase::Paused {
                     "Index paused"
@@ -7019,12 +7026,12 @@ impl Browser {
             format!("{} blocked", r.action)
         } else if clearing {
             format!(
-                "Clear Trash · {} {}",
+                "Permanently delete {} {} from Trash?",
                 r.count,
                 if r.count == 1 { "item" } else { "items" }
             )
         } else if r.count > 1 {
-            format!("{} · {} items", r.action, r.count)
+            format!("{} {} items?", r.action, r.count)
         } else {
             format!("{} “{}”?", r.action, label(&r.source))
         };

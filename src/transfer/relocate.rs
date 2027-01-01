@@ -142,7 +142,7 @@ impl Progress {
             })?;
         }
         Ok(format!(
-            "Moved and verified · {} · Originals in Trash",
+            "Moved and verified {}. Originals are in Trash.",
             bytes(self.written.load(Relaxed))
         ))
     }

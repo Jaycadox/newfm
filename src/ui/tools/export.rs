@@ -135,14 +135,14 @@ impl Browser {
                         dims = ((p.w, p.h), p.duration);
                         tracks = Some(p.tracks);
                         if p.w > 0 {
-                            result.push_str(&format!("  ·  {} × {}", p.w, p.h))
+                            result.push_str(&format!("    {} × {}", p.w, p.h))
                         }
-                        result.push_str(&format!("  ·  {:.2} s  ·  {}", p.duration, p.codec))
+                        result.push_str(&format!("    {:.2} s    {}", p.duration, p.codec))
                     }
                     let tables = (k == Source::Sqlite).then(|| database::names(&paths[0]));
                     let pages = if k == Source::Pdf && paths.len() == 1 {
                         media::pdf::info(&paths[0]).map(|(n, _)| {
-                            result.push_str(&format!("  ·  {n} pages"));
+                            result.push_str(&format!("    {n} pages"));
                             n
                         })
                     } else {
@@ -158,7 +158,7 @@ impl Browser {
                             1 => "plays once".into(),
                             n => format!("{n} plays"),
                         };
-                        result.push_str(&format!("  ·  {} frames  ·  {loops}", meta.count));
+                        result.push_str(&format!("    {} frames, {loops}", meta.count));
                         true
                     } else {
                         animation::candidate(&paths[0]) && n > 64 << 20
@@ -178,7 +178,7 @@ impl Browser {
                                     }
                                     Ok(names) => s.tools.export.tables = names,
                                     Err(e) => {
-                                        s.tools.export.note = format!("Cannot read tables · {e:#}")
+                                        s.tools.export.note = format!("Cannot read tables. {e:#}")
                                     }
                                 }
                             }
@@ -210,7 +210,7 @@ impl Browser {
         let save_path = path.display().to_string();
         let mut controls = vec![
             ("Destination", save_path.as_str()),
-            ("Optional · 8 MB", ""),
+            ("e.g. 8 MB", ""),
             (
                 if state.kind == Some(Source::Pdf) {
                     "2048 px"
@@ -414,7 +414,7 @@ impl Browser {
                 let state = &mut s.tools.export;
                 match job {
                     Ok(Completed::Single(path, n)) => {
-                        state.note = format!("Saved {}  ·  {}", label(&path), bytes(n));
+                        state.note = format!("Saved {} ({})", label(&path), bytes(n));
                         state.done = Some(path);
                     }
                     Ok(Completed::Batch(plan)) => state.finish_batch(plan, progress.cancelled()),
@@ -844,9 +844,9 @@ impl Browser {
                 )
                 .child(
                     small(if fmt.starts_with("json") {
-                        "All matching rows · BLOB values use $hex objects"
+                        "BLOBs export as $hex objects"
                     } else {
-                        "All matching rows · BLOB values use 0x hex · NULL is empty"
+                        "BLOBs use hexadecimal. NULL exports as an empty field."
                     })
                     .ml(dp(91.)),
                 );

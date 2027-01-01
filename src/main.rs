@@ -1411,7 +1411,7 @@ fn main() {
         if mode == "--check-for-updates" {
             match update::check(update::Format::current()) {
                 Ok(Some(item)) => println!(
-                    "NewFM {} · {} · {} · Download in Settings",
+                    "NewFM {} {} ({})",
                     item.short(),
                     item.format.name(),
                     files::bytes(item.download_size())

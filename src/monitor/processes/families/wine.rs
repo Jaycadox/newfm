@@ -368,7 +368,7 @@ fn describe(tasks: &HashMap<u32, Process>, ids: &[Identity], steam: &Steam) -> F
     let artwork = game.map(|(_, client, id)| (client.clone(), *id));
     let prefix = main.prefix.clone();
     let title = if !program {
-        format!("{title} · {}", leaf(&prefix))
+        format!("{title} ({})", leaf(&prefix))
     } else {
         title
     };
@@ -406,7 +406,7 @@ pub(super) fn assign(
         {
             let name = leaf(&info.prefix);
             if !f.title.ends_with(name) {
-                f.title = format!("{} · {name}", f.title).into();
+                f.title = format!("{} ({name})", f.title).into();
             }
         }
     }
@@ -416,7 +416,7 @@ pub(super) fn assign(
     }
     for (mut f, members) in groups {
         if count[&f.title] > 1 {
-            f.title = format!("{} · PID {}", f.title, f.anchor.pid).into();
+            f.title = format!("{} (PID {})", f.title, f.anchor.pid).into();
         }
         let shared = Arc::new(f);
         for id in members {
@@ -524,8 +524,8 @@ mod tests {
         let folded = list(&s, &b, "wine");
         assert_eq!(folded.len(), 2);
         assert_eq!((folded[0].pid, folded[1].pid), (11, 21));
-        assert_eq!(folded[1].label(&s.processes[&21]), "game.exe · Second");
-        assert_eq!(folded[0].label(&s.processes[&11]), "game.exe · First");
+        assert_eq!(folded[1].label(&s.processes[&21]), "game.exe (Second)");
+        assert_eq!(folded[0].label(&s.processes[&11]), "game.exe (First)");
         b.toggle(&folded[0], &s);
         assert_eq!(
             list(&s, &b, "first")
@@ -538,7 +538,7 @@ mod tests {
         s.processes.remove(&10);
         super::super::assign(&mut s.processes, &s.applications, &steam);
         let changed = list(&s, &b, "");
-        assert_eq!(changed[0].label(&s.processes[&11]), "Wine · First");
+        assert_eq!(changed[0].label(&s.processes[&11]), "Wine (First)");
         assert!(s.processes[&12].windows().unwrap().program.is_none());
         assert_eq!(changed[1].indent, 1);
     }

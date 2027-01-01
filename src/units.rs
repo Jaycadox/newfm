@@ -485,7 +485,7 @@ fn openrc_data(names: &str, status: &str, levels: &str) -> Vec<Unit> {
             u.runlevels.dedup();
             if !u.runlevels.is_empty() {
                 u.startup = "enabled".into();
-                u.description = format!("Runlevels · {}", u.runlevels.join(", "))
+                u.description = format!("Runlevels  {}", u.runlevels.join(", "))
             }
         }
     }

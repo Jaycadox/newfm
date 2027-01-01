@@ -128,11 +128,7 @@ pub fn execute(
             continue;
         }
         let index = plan.saved + plan.failed;
-        let label = format!(
-            "{} of {count}  ·  {}",
-            index + 1,
-            crate::files::label(input)
-        );
+        let label = format!("{} of {count}   {}", index + 1, crate::files::label(input));
         let step = progress.step(label, index, count);
         match run(input, &row.path, opts, &step) {
             Ok(n) => {

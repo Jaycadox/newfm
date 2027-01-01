@@ -22,7 +22,7 @@ impl Browser {
         };
         let own = p.ours();
         let accessible = own || id.pid == std::process::id();
-        let sub = format!("{}  ·  {}", snap.user(p.uid), p.state_name());
+        let sub = format!("{} ({})", snap.user(p.uid), p.state_name());
         let header = bar()
             .on_mouse_down(
                 MouseButton::Right,
@@ -82,11 +82,11 @@ impl Browser {
                     _ => None,
                 });
                 let warning = if destructive {
-                    " · Unsaved work can be lost"
+                    ". Unsaved work can be lost."
                 } else {
                     ""
                 };
-                let hint = format!("{} · {} ({}){}", a.title(), p.name, id.pid, warning);
+                let hint = format!("{} {} ({}){}", a.title(), p.name, id.pid, warning);
                 controls = controls.child(
                     confirm::button(
                         ("task-signal", a as usize),
@@ -177,7 +177,7 @@ impl Browser {
             link(
                 "process-threads",
                 "layers",
-                format!("Threads · {}", p.threads),
+                format!("{} threads", p.threads),
             )
             .on_activate(cx.listener(move |s, _, w, cx| s.task_threads(id, w, cx))),
         );
@@ -201,7 +201,7 @@ impl Browser {
         let e = p.energy;
         let hint = if e.watts.is_some() {
             format!(
-                "{} · Estimated from active time. Idle power is excluded. {:.2} mWh in {} of samples.",
+                "{} estimate from active time only. {:.2} mWh over {}.",
                 e.source(),
                 e.mwh,
                 monitor::elapsed(e.seconds as u64)
@@ -279,7 +279,7 @@ impl Browser {
                 let mut cells = row().h(dp(25.)).gap_2().flex_shrink_0();
                 for (key, field, value) in line {
                     let copy = value.clone();
-                    let hint = format!("{field} · {value} · Click to copy");
+                    let hint = format!("{field}  {value}\nClick to copy");
                     cells = cells.child(
                         row()
                             .id(*key)
@@ -317,7 +317,7 @@ impl Browser {
             .filter(|p| p.id.start <= id.start)
         {
             let owner = parent.id;
-            let label = format!("{}  ·  {}", parent.name, owner.pid);
+            let label = format!("{} (PID {})", parent.name, owner.pid);
             details = details.child(
                 row()
                     .h(dp(26.))

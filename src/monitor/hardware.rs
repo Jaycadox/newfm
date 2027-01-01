@@ -242,15 +242,16 @@ pub(super) fn devices(mut tasks: Option<&mut super::gpu::Report>) -> Vec<Gpu> {
             "0x1002" => "AMD",
             "0x10de" => "NVIDIA",
             "0x8086" => "Intel",
-            _ => "GPU",
+            _ => "",
         };
         let mut gpu = Gpu {
             card: card[4..].parse().unwrap_or_default(),
-            name: format!("{card} · {vendor}"),
+            vendor,
+            name: format!("GPU {}  {vendor}", &card[4..]).trim_end().into(),
             ..Default::default()
         };
         if sleeping(&path) {
-            gpu.name.push_str(" · suspended");
+            gpu.name.push_str(" (suspended)");
             gpus.push(gpu);
             continue;
         }
@@ -324,7 +325,7 @@ pub fn sensors(s: &mut Snapshot, last: Option<&Snapshot>, refresh: bool) {
             };
             let label = file.trim_end_matches("_input");
             let desc = value(p.join(format!("{label}_label")));
-            let name = format!("{name} · {}", if desc.is_empty() { label } else { &desc });
+            let name = format!("{name} {}", if desc.is_empty() { label } else { &desc });
             let val = if file.starts_with("fan") {
                 format!("{n} rpm")
             } else {

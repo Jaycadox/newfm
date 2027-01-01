@@ -101,7 +101,7 @@ impl Plan {
             } else if let Some(parent) = prefix.parent() {
                 ensure!(
                     parent.is_dir(),
-                    "Prefix parent folder is unavailable · {}",
+                    "Could not open the prefix folder {}",
                     parent.display()
                 );
             }

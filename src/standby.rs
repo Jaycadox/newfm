@@ -109,7 +109,7 @@ impl Render for Slot {
         }
         // Fill the real window's glyph atlas. This scene is replaced in the
         // activation callback, before GPUI presents anything.
-        let glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,:/-_ ·…→";
+        let glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,:/-_ ()…→";
         let scale = w.scale_factor();
         div()
             .bg(rgb(0x171717))

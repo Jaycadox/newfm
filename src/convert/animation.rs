@@ -412,7 +412,7 @@ pub(super) fn export(
                 let stage = if attempt == 0 {
                     "Frame"
                 } else {
-                    "Fitting size  ·  Frame"
+                    "Compressing frame"
                 };
                 progress.set(
                     format!("{stage} {count} of {}", info.count),

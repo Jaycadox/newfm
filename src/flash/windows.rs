@@ -15,10 +15,10 @@ pub(super) struct Installer {
 impl Installer {
     pub fn description(&self) -> String {
         format!(
-            "Windows · {} · UEFI{}",
+            "Windows {} (UEFI){}",
             self.arch,
             if self.split {
-                " · split WIM required"
+                ", WIM will be split"
             } else {
                 ""
             }
@@ -424,7 +424,7 @@ fn build(tree: &Path, entries: &[Entry], out: &mut File, progress: &Progress) ->
                 left -= n;
                 done += n;
                 progress.set(
-                    format!("Preparing FAT32 · {} / {}", bytes(done), bytes(total)),
+                    format!("Preparing FAT32   {} / {}", bytes(done), bytes(total)),
                     0.11 + 0.07 * (done as f32 / total.max(1) as f32),
                 );
             }

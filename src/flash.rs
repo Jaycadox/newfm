@@ -89,9 +89,8 @@ fn input(path: &Path) -> Result<File> {
 }
 impl Image {
     pub fn inspect(path: PathBuf) -> Result<Self> {
-        let (ext, compression) = kind(&path).context(
-            "Choose ISO, IMG, RAW or DD · optionally compressed as gz, xz, zst, bz2 or zip",
-        )?;
+        let (ext, compression) = kind(&path)
+            .context("Choose an ISO, IMG, RAW or DD image. Compressed images are supported.")?;
         let mut f = input(&path)?;
         let id = stamp(&f)?;
         let mut header = [0; 512];
@@ -102,11 +101,7 @@ impl Image {
         let mut caution = String::new();
         let mut installer = None;
         let info = if let Some(c) = compression {
-            format!(
-                "{} · {} compressed · expanded before writing",
-                ext.to_uppercase(),
-                c.to_uppercase()
-            )
+            format!("{} ({})", ext.to_uppercase(), c.to_uppercase())
         } else if ext == "iso" {
             match windows::inspect(&f) {
                 Ok(Some(iso)) => {
@@ -119,7 +114,7 @@ impl Image {
                         caution="No hybrid boot sector detected. A raw copy may boot only from optical media.".into();
                     }
                     if let Err(e) = result {
-                        caution.push_str(&format!(" Windows detection unavailable · {e}"));
+                        caution.push_str(&format!(" Could not identify a Windows installer. {e}"));
                     }
                     if header[510..] == [0x55, 0xaa] {
                         "Hybrid ISO".into()
@@ -129,7 +124,7 @@ impl Image {
                 }
             }
         } else {
-            format!("{} · sector image", ext.to_uppercase())
+            format!("{} image", ext.to_uppercase())
         };
         ensure!(id == stamp(&f)?, "Image changed while inspecting");
         Ok(Self {
@@ -191,7 +186,7 @@ impl Image {
             hash.update(&data[..want]);
             n += want as u64;
             progress.set(
-                format!("Checking SHA-256 · {} / {}", bytes(n), bytes(self.id.size)),
+                format!("Checking SHA-256   {} / {}", bytes(n), bytes(self.id.size)),
                 n as f32 / self.id.size as f32 * 0.18,
             );
         }
@@ -201,14 +196,14 @@ impl Image {
         );
         ensure!(
             hash.finalize()[..] == expected,
-            "SHA-256 mismatch · No changes made"
+            "SHA-256 mismatch. No changes made."
         );
         file.rewind()?;
         Ok(())
     }
     fn reopen(&self) -> Result<File> {
         let f = input(&self.path)?;
-        ensure!(stamp(&f)? == self.id, "Image changed · inspect it again");
+        ensure!(stamp(&f)? == self.id, "Image changed. Select it again.");
         Ok(f)
     }
 }
@@ -263,7 +258,7 @@ impl Request {
             );
             ensure!(
                 matches!(path.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound),
-                "Output exists or is inaccessible · choose another name"
+                "Choose another name. This path exists or is inaccessible."
             );
             Some(path.parent().context("Invalid destination")?)
         } else {
@@ -369,14 +364,14 @@ impl Request {
                     progress.check()?;
                     ensure!(stamp(&file)? == ready, "Image changed during authorization");
                     let hash = writer::copy(&mut file, &mut disk, len, d.sector, progress)
-                        .context("Write incomplete · do not use this drive until rewritten")?;
+                        .context("Write incomplete. Rewrite the drive before use.")?;
                     ensure!(
                         stamp(&file)? == ready,
-                        "Source changed · do not use this drive until rewritten"
+                        "Source changed. Rewrite the drive before use."
                     );
                     drop(disk);
                     if d.rescan().is_err() {
-                        suffix = " · Reconnect to refresh partitions".into()
+                        suffix = ". Reconnect the drive to refresh partitions.".into()
                     }
                     hash
                 }
@@ -388,10 +383,10 @@ impl Request {
 fn verified(len: u64, digest: blake3::Hash, suffix: &str, progress: &Progress) -> String {
     progress.set("Verified", 1.);
     format!(
-        "{} written and verified  ·  BLAKE3 {}…{}",
+        "{} written and verified{}\nBLAKE3 {}",
         bytes(len),
-        &digest.to_hex()[..16],
-        suffix
+        suffix,
+        digest.to_hex()
     )
 }
 fn trusted(bin: &str) -> Result<Command> {
@@ -422,7 +417,7 @@ fn process(cmd: &mut Command, progress: &Progress, timeout: Duration, label: &st
                 let mut buf = vec![];
                 log.take(4096).read_to_end(&mut buf)?;
                 bail!(
-                    "{label} · {exit}  {}",
+                    "{label} ({exit})  {}",
                     String::from_utf8_lossy(&buf)
                         .lines()
                         .last()

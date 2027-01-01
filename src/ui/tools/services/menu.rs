@@ -34,7 +34,7 @@ fn choices(unit: &Unit, levels: &[String], source: Kind) -> Vec<ContextChoice> {
         .map(|(a, level)| {
             let title = level
                 .as_ref()
-                .map_or_else(|| a.name().to_string(), |l| format!("{} · {l}", a.name()));
+                .map_or_else(|| a.name().to_string(), |l| format!("{} in {l}", a.name()));
             let u = target.clone();
             ContextChoice::new(symbol(a), title, move |s, _, cx| {
                 if source == Tasks {
@@ -60,7 +60,7 @@ impl Browser {
     fn select_menu_service(&mut self, key: Key, cx: &mut Context<Self>) -> bool {
         let v = &mut self.tools.services;
         let Some(i) = v.visible.iter().position(|&i| key.is(&v.entries[i])) else {
-            v.status = "Service changed · Refresh and try again".into();
+            v.status = "Service changed. Refresh and try again.".into();
             cx.notify();
             return false;
         };
@@ -110,7 +110,7 @@ impl Browser {
         items.push(copy_name(&key));
         self.tool_menu(
             at,
-            format!("{}  ·  {}", key.manager.name(), key.name),
+            format!("{}  {}", key.manager.name(), key.name),
             items,
             w,
             cx,
@@ -134,7 +134,7 @@ impl Browser {
             move |s, w, cx| s.open_service(service.manager, service.name.to_string(), w, cx),
         ));
         items.push(copy_name(&key));
-        let title = format!("{}  ·  {}", key.manager.name(), key.name);
+        let title = format!("{}  {}", key.manager.name(), key.name);
         let v = &self.tools.services;
         if let Some(unit) = v.find(key.manager, &key.name) {
             items.extend(choices(unit, &v.levels, Tasks));

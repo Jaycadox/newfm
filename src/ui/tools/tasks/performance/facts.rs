@@ -255,7 +255,7 @@ impl Browser {
             }
         }
         if selected(Focus::Pressure) && matches("resource pressure psi stalls") {
-            let mut pressure = block("Stalled time · last 10 s", "timer-sand");
+            let mut pressure = block("Stalled time (10 s)", "timer-sand");
             let mut n = 0;
             for (i, p) in s.pressure.iter().enumerate() {
                 if let Some(p) = p {
@@ -265,8 +265,7 @@ impl Browser {
                         format!(
                             "{:.2}%{}",
                             p.some,
-                            p.full
-                                .map_or(String::new(), |f| format!("  ·  Full {f:.2}%"))
+                            p.full.map_or(String::new(), |f| format!("   Full {f:.2}%"))
                         ),
                     ));
                 }

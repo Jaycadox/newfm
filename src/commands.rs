@@ -2311,7 +2311,7 @@ impl Cmd {
             ),
             PackageManager => (
                 "Tools",
-                "Package manager · Discover apps, install software and check for updates.",
+                "Find apps, install packages and check for updates.",
             ),
             InstallLocal => (
                 "Tools",

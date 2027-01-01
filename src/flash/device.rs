@@ -247,9 +247,9 @@ fn reason(size: u64, kind: &str, removable: bool, protected: bool) -> &'static s
     if protected {
         "Contains system, encrypted, swap or volume manager data"
     } else if size > 512_000_000_000 {
-        "Unusually large drive · over 512 GB"
+        "This drive is larger than 512 GB"
     } else if !removable || kind == "Fixed disk" {
-        "Fixed disk · may contain a system or personal data"
+        "Fixed disk. It may contain an operating system or personal files."
     } else {
         ""
     }
@@ -371,7 +371,7 @@ impl Device {
         } else if nodes.iter().any(|n| !n.known) {
             "Drive or partition information is incomplete"
         } else if kind == "USB" && guards::bridge(&data) {
-            "USB storage bridge · may be an external SSD or hard drive"
+            "This USB drive may be an external SSD or hard drive"
         } else {
             reason(size, kind, removable || sd, protected)
         };
@@ -517,7 +517,7 @@ impl Device {
             })
             .collect();
         parts.extend(self.mounts.iter().map(|(_, p)| p.display().to_string()));
-        parts.join("  ·  ")
+        parts.join(", ")
     }
     pub fn phrase(&self) -> String {
         if self.optical {
@@ -551,7 +551,7 @@ impl Device {
         let actual = Self::probe(sys, &Live::read()?).context("Rechecking drive")?;
         ensure!(
             &actual == self,
-            "Drive or partitions changed · review again"
+            "The drive or its partitions changed. Review them again."
         );
         Ok(())
     }
@@ -579,7 +579,7 @@ impl Device {
                 120_000,
                 gio::Cancellable::NONE,
             )
-            .context("Could not unmount · close open files and retry")?;
+            .context("Could not unmount the drive. Close open files and try again.")?;
             current.mounts.retain(|(n, _)| n != &name);
             current.recheck()?;
         }

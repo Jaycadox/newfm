@@ -37,7 +37,7 @@ pub fn query(
     let mut cmd = command(program)?;
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (status, data, errors) = helper::capture(&mut cmd, Duration::from_secs(seconds), limit)
-        .with_context(|| format!("{program} · query did not finish"))?;
+        .with_context(|| format!("{program} did not finish"))?;
     if !status.code().is_some_and(|n| ok.contains(&n)) {
         let message = String::from_utf8_lossy(if errors.is_empty() { &data } else { &errors });
         let detail = message
@@ -45,7 +45,7 @@ pub fn query(
             .find(|s| !s.trim().is_empty())
             .unwrap_or_default();
         bail!(
-            "{program} · {status}  {}",
+            "{program} ({status})  {}",
             detail.chars().take(260).collect::<String>()
         )
     }
@@ -83,7 +83,7 @@ pub fn plan(bin: &str, root: bool) -> Result<Plan> {
             runner::executable(bin).with_context(|| format!("Install {bin} first"))?,
         ));
     }
-    let path = trusted(bin).with_context(|| format!("Missing system executable · {bin}"))?;
+    let path = trusted(bin).with_context(|| format!("Could not find {bin}"))?;
     if rustix::process::geteuid().is_root() {
         return Ok(Plan::new(path));
     }

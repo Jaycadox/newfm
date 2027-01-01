@@ -539,7 +539,7 @@ impl Browser {
                 .child(small(field.title()).truncate())
                 .tooltip(|w, cx| {
                     gpui::component::tooltip::Tooltip::new(
-                        "Click to sort · Drag to move · Right-click for columns",
+                        "Click to sort, drag to move or right-click to choose columns",
                     )
                     .build(w, cx)
                 })
@@ -856,9 +856,9 @@ impl Browser {
                         info.push(r.status())
                     }
                     if width > 580. {
-                        head = head.child(small(info.join(" · ")))
+                        head = head.child(small(info.join("    ")))
                     } else {
-                        body = body.child(small(info.join(" · ")))
+                        body = body.child(small(info.join("    ")))
                     }
                 }
                 if available {

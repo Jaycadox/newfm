@@ -122,7 +122,7 @@ pub(super) fn images(
             } else if ids.len == 1 {
                 format!("Page {page}")
             } else {
-                format!("Page {page}  ·  {} of {}", i + 1, ids.len)
+                format!("Page {page} ({} of {})", i + 1, ids.len)
             },
             i,
             ids.len as usize,

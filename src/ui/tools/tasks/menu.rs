@@ -108,7 +108,7 @@ impl Browser {
         ] {
             let ids = targets.clone();
             let name = name.to_owned();
-            let title = format!("{} · {} processes", a.title(), ids.len());
+            let title = format!("{} {} processes", a.title(), ids.len());
             actions.push(
                 ContextChoice::new(control_icon(a), title, move |s, _, cx| {
                     let v = &mut s.tools.tasks;
@@ -118,7 +118,7 @@ impl Browser {
                             .get(&id.pid)
                             .is_none_or(|p| p.id != *id || !p.ours())
                     }) {
-                        v.message = "Process group changed · Reopen its menu".into();
+                        v.message = "Group changed. Reopen the menu.".into();
                     } else {
                         s.arm_task(Review::Signal(ids.clone(), name.clone(), a), cx);
                     }
@@ -146,7 +146,7 @@ impl Browser {
             let Some(r) = v.rows.iter().find(|r| r.group.as_ref() == Some(group)) else {
                 return;
             };
-            let heading = format!("{}  ·  {}", r.label(p), r.count);
+            let heading = format!("{} ({})", r.label(p), r.count);
             let expanded = v.branches.expanded.contains(group);
             let branch = group.clone();
             items.push(ContextChoice::new(
@@ -180,7 +180,7 @@ impl Browser {
             self.task_menu(at, heading, items, w, cx);
             return;
         }
-        let heading = format!("{}  ·  {}", p.name, id.pid);
+        let heading = format!("{} (PID {})", p.name, id.pid);
         let own = p.ours();
         items.push(ContextChoice::new(
             "panel-right",

@@ -118,11 +118,7 @@ fn pump(
         if last.is_none_or(|t: Instant| t.elapsed() > Duration::from_millis(100)) {
             let rate = written as f64 / start.elapsed().as_secs_f64().max(0.001);
             progress.set(
-                format!(
-                    "Expanding · {}  ·  {}/s",
-                    bytes(written),
-                    bytes(rate as u64)
-                ),
+                format!("Expanding {} at {}/s", bytes(written), bytes(rate as u64)),
                 end * fraction(written).min(1.),
             );
             last = Some(Instant::now())

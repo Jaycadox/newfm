@@ -20,7 +20,7 @@ impl Progress {
     pub fn step(&self, label: String, index: usize, count: usize) -> Self {
         let (label, start, length) = if let Some(parent) = &self.1 {
             (
-                format!("{}  ·  {label}", parent.label),
+                format!("{}    {label}", parent.label),
                 parent.start,
                 parent.length,
             )
@@ -42,7 +42,7 @@ impl Progress {
         let label = label.into();
         let value = if let Some(step) = &self.1 {
             (
-                format!("{}  ·  {label}", step.label),
+                format!("{}    {label}", step.label),
                 step.start + step.length * done,
             )
         } else {
@@ -75,7 +75,7 @@ mod tests {
         let page = file.step("Page 2".into(), 1, 5);
         page.set("Encoding", 0.5);
         let (label, fraction) = job.status();
-        assert_eq!(label, "File 3  ·  Page 2  ·  Encoding");
+        assert_eq!(label, "File 3    Page 2    Encoding");
         assert!((0.55..0.58).contains(&fraction));
         job.cancel();
         assert!(page.cancelled());

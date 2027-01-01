@@ -204,7 +204,7 @@ impl Browser {
                 match result {
                     Ok(()) => {
                         Arc::make_mut(&mut state.detected).saved.remove(&path);
-                        state.status = "Profile removed · Prefix kept".into();
+                        state.status = "Profile removed. The prefix is still on disk.".into();
                         s.update_windows_list(cx);
                     }
                     Err(e) => state.status = format!("{e:#}"),

@@ -70,7 +70,7 @@ pub fn export(
             progress.check()?;
             if tick.elapsed() > Duration::from_millis(125) {
                 tick = Instant::now();
-                progress.set(format!("Exporting · {n} rows"), 0.2)
+                progress.set(format!("Exporting {n} rows"), 0.2)
             }
         }
         Ok(())

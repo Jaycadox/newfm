@@ -30,7 +30,7 @@ pub(super) fn visit(
     let mut reader =
         ArchiveReader::new_with_memory_limit(File::open(path)?, Password::from(key), 128 * 1024)
             .context(if key.is_empty() {
-                "Cannot read 7z header · password may be required"
+                "Could not read the 7z header. This archive may require a password."
             } else {
                 "Check the archive password"
             })?;

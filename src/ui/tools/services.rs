@@ -218,7 +218,7 @@ impl Browser {
                     "No service managers detected".into()
                 } else if !failures.is_empty() {
                     format!(
-                        "Unavailable · {}",
+                        "Could not refresh {} services",
                         failures
                             .iter()
                             .map(|m| m.name())
@@ -404,12 +404,12 @@ impl Browser {
     ) {
         let key = Key::from(&u);
         let mut title = if a == Action::DaemonReload {
-            format!("{} · {}", a.name(), u.manager.name())
+            format!("{} ({})", a.name(), u.manager.name())
         } else {
-            format!("{} · {} · {}", a.name(), u.name, u.manager.name())
+            format!("{} {} ({})", a.name(), u.name, u.manager.name())
         };
         if let Some(level) = &level {
-            title.push_str(&format!(" · {level}"))
+            title.push_str(&format!(" in {level}"))
         }
         let selection = level.clone();
         let ticket = if source == Tasks {
@@ -701,7 +701,7 @@ impl Browser {
                 confirm::button(
                     ("service-action", a as usize),
                     a.name(),
-                    format!("{} · {} · {}", a.name(), unit.name, unit.manager.name()),
+                    format!("{} {} ({})", a.name(), unit.name, unit.manager.name()),
                     matches!(a, Action::Stop | Action::Mask | Action::Disable),
                     false,
                     stamp,
@@ -736,7 +736,7 @@ impl Browser {
                     confirm::button(
                         ("unit-level", i),
                         name.clone(),
-                        format!("{} {} · {level}", op.name(), unit.name),
+                        format!("{} {} in {level}", op.name(), unit.name),
                         enabled,
                         enabled,
                         pending(op, Some(name)),

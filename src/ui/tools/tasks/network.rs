@@ -29,11 +29,7 @@ fn rates(i: usize, t: Option<monitor::Traffic>, sampled: bool, compact: bool) ->
         .gap_1()
         .flex_shrink_0();
     let hint = if let Some(v) = t {
-        format!(
-            "Open TCP connections · {} received · {} sent",
-            bytes(v.input),
-            bytes(v.output)
-        )
+        format!("TCP    ↓ {}    ↑ {}", bytes(v.input), bytes(v.output))
     } else {
         "No TCP byte counter for this socket".into()
     };
@@ -121,7 +117,7 @@ impl Browser {
             let totals = selected.map_or_else(
                 || {
                     format!(
-                        "{} sockets · {} owners",
+                        "{} sockets, {} owners",
                         snap.connections.len(),
                         snap.owners.iter().filter(|o| o.id.is_some()).count()
                     )
@@ -153,7 +149,7 @@ impl Browser {
         };
         let manager = unit.manager;
         let name = unit.name.clone();
-        let hint = format!("{} · {} · Open service", manager.name(), name);
+        let hint = format!("Open {} service {}", manager.name(), name);
         row()
             .w(dp(width))
             .id(("connection-service", i))
@@ -182,7 +178,7 @@ impl Browser {
         };
         let id = p.id;
         let label = p.name.clone();
-        let hint = format!("{} · PID {} · Inspect process", label, id.pid);
+        let hint = format!("Inspect {} (PID {})", label, id.pid);
         row()
             .id(("connection-owner", i))
             .min_w_0()
@@ -335,7 +331,7 @@ impl Browser {
             };
             let p = c.pid.and_then(|pid| snap.processes.get(&pid));
             let hint = format!(
-                "{} · {} → {} · {} · {}",
+                "{}  {} → {}\n{} ({})",
                 c.protocol,
                 c.local,
                 c.peer,

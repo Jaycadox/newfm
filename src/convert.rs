@@ -103,8 +103,8 @@ impl Source {
     }
     pub fn hint(self, ext: &str) -> &'static str {
         match ext {
-            "jpg" if self == Video => "Still frame · JPEG",
-            "png" if self == Video => "Still frame · PNG",
+            "jpg" if self == Video => "JPEG still frame",
+            "png" if self == Video => "PNG still frame",
             "gif" | "webp" if self == Video => "Animation",
             _ if self == Video && media::audio(ext) => "Extract audio",
             "jpg" => "JPEG image",
@@ -130,7 +130,7 @@ impl Source {
             "csv" => "Comma-separated values",
             "tsv" => "Tab-separated values",
             "json" => "JSON data",
-            "jsonl" => "JSON Lines · NDJSON",
+            "jsonl" => "JSON Lines (NDJSON)",
             "toml" => "TOML configuration",
             "mkv" => "Matroska video",
             "mp4" => "MPEG-4 video",

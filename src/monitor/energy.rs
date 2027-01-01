@@ -35,7 +35,7 @@ impl Energy {
     }
     pub fn display(self) -> String {
         match self.watts {
-            Some(w) if w < 0.001 => "·".into(),
+            Some(w) if w < 0.001 => "<1 mW".into(),
             Some(w) if w < 1. => format!("{:.0} mW", w * 1000.),
             Some(w) => format!("{w:.1} W"),
             None => self.rating().into(),

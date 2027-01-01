@@ -44,7 +44,7 @@ fn chart_space(width: f32, height: f32, inspecting: bool) -> (f32, bool) {
     (room, room >= 470. && height >= 176.)
 }
 fn speed(n: u64) -> String {
-    if n == 0 { "·".into() } else { bytes(n) }
+    if n == 0 { String::new() } else { bytes(n) }
 }
 pub(super) fn heat(width: f32, fraction: f32, color: u32, text: String) -> Div {
     let strength = fraction.clamp(0., 1.);
@@ -247,7 +247,7 @@ impl Browser {
                             format!("{} of {}", v.matches, snap.processes.len())
                         } else if w > 247. {
                             format!(
-                                "{} processes · {} threads",
+                                "{} processes, {} threads",
                                 snap.processes.len(),
                                 snap.tasks
                             )
@@ -328,7 +328,7 @@ impl Browser {
                         let engine = if info.proton { "Proton" } else { "Wine" };
                         d = d.tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(format!(
-                                "{engine} · {}",
+                                "{engine}  {}",
                                 prefix.display()
                             ))
                             .build(w, cx)
@@ -540,7 +540,7 @@ impl Browser {
     ) -> Stateful<Div> {
         let unit = service.clone();
         let menu = unit.clone();
-        let hint = format!("{} · {} · Open in Services", unit.manager.name(), unit.name);
+        let hint = format!("Open {} service {}", unit.manager.name(), unit.name);
         let accent = self.accent();
         row()
             .h(dp(23.))

@@ -70,7 +70,7 @@ fn detect(bytes: &[u8]) -> Option<Detected> {
                 _ if bytes[4] == 2 => "64-bit",
                 _ => "32-bit",
             };
-            label = format!("{label} · {arch}");
+            label = format!("{label} {arch}");
         }
         return Some(Detected {
             label,
@@ -375,11 +375,11 @@ mod tests {
         elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
         elf[16] = 3;
         elf[18] = 62;
-        assert_eq!(detect(&elf).unwrap().label, "ELF · x86-64");
+        assert_eq!(detect(&elf).unwrap().label, "ELF x86-64");
         elf[5] = 2;
         elf[18] = 0;
         elf[19] = 183;
-        assert_eq!(detect(&elf).unwrap().label, "ELF · ARM64");
+        assert_eq!(detect(&elf).unwrap().label, "ELF ARM64");
     }
     #[test]
     fn only_probe_candidate_files() {

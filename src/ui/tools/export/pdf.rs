@@ -155,10 +155,10 @@ impl Browser {
                         let first = pages.first();
                         let last = pages.last();
                         if pages.len == 1 {
-                            format!("1 image  ·  {first:0width$}.{ext}")
+                            format!("{first:0width$}.{ext}")
                         } else {
                             format!(
-                                "{} images  ·  {first:0width$}.{ext} … {last:0width$}.{ext}",
+                                "{} images ({first:0width$}.{ext} … {last:0width$}.{ext})",
                                 pages.len
                             )
                         }

@@ -51,13 +51,13 @@ impl Browser {
                 })
                 .unwrap_or_default();
             if stats.skipped > 0 {
-                format!("{date} · {} skipped", stats.skipped)
+                format!("{date} ({} skipped)", stats.skipped)
             } else {
                 date
             }
         } else if phase == Phase::Reading && stats.rate > 0 {
             format!(
-                "{}/s  ·  {}/{} folders",
+                "{}/s    {}/{} folders",
                 stats.rate, stats.done, stats.folders
             )
         } else if phase == Phase::Stopped {

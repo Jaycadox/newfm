@@ -84,7 +84,7 @@ pub fn probe(path: &Path) -> Result<Probe> {
                 if let Some(hz) = st["sample_rate"].as_str() {
                     tags.push(format!("{hz} Hz"));
                 }
-                p.tracks.push(tags.join(" · "));
+                p.tracks.push(tags.join(", "));
             }
             _ => continue,
         }
@@ -295,7 +295,7 @@ pub(super) fn encode(input: &Path, out: &Path, opts: &Options, progress: &Progre
                 "Encoding"
             };
             let label = if attempt > 0 {
-                format!("{step} · refining size")
+                format!("{step} (adjusting size)")
             } else {
                 step.into()
             };

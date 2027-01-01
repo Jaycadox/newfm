@@ -65,10 +65,8 @@ pub(super) fn execute(
                             } else {
                                 0.
                             };
-                            progress.set(
-                                format!("{label} · {seconds:.1} s"),
-                                base + fraction * weight,
-                            )
+                            progress
+                                .set(format!("{label}  {seconds:.1} s"), base + fraction * weight)
                         }
                         line.clear();
                     } else if line.len() < 512 {
@@ -105,7 +103,7 @@ pub(super) fn execute(
         if reason.is_empty() {
             bail!("FFmpeg exited with {status}")
         }
-        bail!("FFmpeg · {reason}")
+        bail!("{reason}")
     }
     Ok(())
 }

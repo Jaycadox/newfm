@@ -334,7 +334,7 @@ impl Browser {
             for i in first..end {
                 let (title, kind) = &data.columns[i];
                 let sort = db.request.sort.filter(|(col, _)| *col == i);
-                let tip = format!("{title}  ·  {kind}");
+                let tip = format!("{title} ({kind})");
                 columns = columns.child(
                     row()
                         .id(("sql-column", i))
@@ -431,7 +431,7 @@ impl Browser {
                                 .child(text.replace(['\n', '\r'], " "))
                                 .tooltip(move |w, cx| {
                                     gpui::component::tooltip::Tooltip::new(format!(
-                                        "{tip}  ·  Click to copy"
+                                        "{tip}\nClick to copy"
                                     ))
                                     .build(w, cx)
                                 })
@@ -566,7 +566,7 @@ impl Browser {
             format!("{count} {}", if count == 1 { singular } else { plural })
         })
         .collect::<Vec<_>>()
-        .join("  ·  ");
+        .join(", ");
         let definition = data.clone();
         let panel = panel.child(
             row()
@@ -606,7 +606,7 @@ impl Browser {
                         (&schema.indexes[i - cols - keys], "layers", None)
                     };
                     let value = name.clone();
-                    let tooltip = format!("{name}  ·  {info}");
+                    let tooltip = format!("{name}\n{info}");
                     let view = view.clone();
                     row()
                         .id(("db-field", i))

@@ -148,14 +148,14 @@ fn schema(c: &Connection, table: &str, cols: &[Column]) -> Result<Schema> {
             col.kind.clone()
         };
         if col.pk > 0 {
-            label.push_str("  ·  Primary key");
+            label.push_str(", Primary key");
         }
         if col.required {
-            label.push_str("  ·  Required");
+            label.push_str(", Required");
         }
         if let Some(v) = &col.default {
             label.push_str(&format!(
-                "  ·  Default {}",
+                ", Default {}",
                 v.chars().take(256).collect::<String>()
             ));
         }
@@ -171,7 +171,7 @@ fn schema(c: &Connection, table: &str, cols: &[Column]) -> Result<Schema> {
         }
         .to_owned();
         if row.get::<_, bool>(4)? {
-            summary.push_str("  ·  Partial");
+            summary.push_str(", Partial");
         }
         s.indexes.push((row.get(1)?, summary));
         if s.indexes.len() >= 256 {
@@ -303,7 +303,7 @@ pub fn read(
             let value = match v {
                 ValueRef::Null => "NULL".into(),
                 ValueRef::Integer(size) if ty == "blob" => {
-                    format!("BLOB · {}", crate::files::bytes(size as u64))
+                    format!("BLOB ({})", crate::files::bytes(size as u64))
                 }
                 ValueRef::Integer(n) => n.to_string(),
                 ValueRef::Real(v) => v.to_string(),

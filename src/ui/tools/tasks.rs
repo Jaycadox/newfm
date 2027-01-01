@@ -636,7 +636,7 @@ impl Browser {
             let (title, danger) = match &review.value {
                 Review::Service(title, _) => (title.clone(), true),
                 Review::Signal(ids, name, a) if ids.len() > 1 => (
-                    format!("{} · {} · {} processes", a.title(), name, ids.len()),
+                    format!("{} {} ({} processes)", a.title(), name, ids.len()),
                     matches!(a, Control::End | Control::Kill),
                 ),
                 _ => return None,

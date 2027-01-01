@@ -196,7 +196,7 @@ fn libraries(home: &Path, policy: &prefetch::Metadata) -> Vec<Library> {
             }
             let label = if path == client {
                 if flatpak {
-                    "Steam · Flatpak".into()
+                    "Steam (Flatpak)".into()
                 } else {
                     "Steam".into()
                 }
@@ -206,7 +206,7 @@ fn libraries(home: &Path, policy: &prefetch::Metadata) -> Vec<Library> {
                 } else {
                     &path
                 };
-                format!("Steam · {}", label(leaf))
+                format!("Steam ({})", label(leaf))
             };
             list.push(Library {
                 common,

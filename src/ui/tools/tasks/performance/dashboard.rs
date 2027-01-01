@@ -25,7 +25,7 @@ impl Focus {
         match self {
             Self::Cpu => "Processor".into(),
             Self::Memory => "Memory".into(),
-            Self::Graphics(id) => format!("Graphics · card{id}"),
+            Self::Graphics(id) => format!("GPU {id}"),
             Self::Disk(Some(d)) | Self::Network(Some(d)) => d.clone(),
             Self::Disk(None) => "Disks".into(),
             Self::Network(None) => "Network".into(),
@@ -158,7 +158,7 @@ impl Tile<'_> {
             Self::Cpu => {
                 let cpu = s.cpus.first().copied().unwrap_or_default();
                 let detail = if w > 300. {
-                    format!("{:.1}%  ·  Kernel {:.1}%", cpu.busy, cpu.system)
+                    format!("{:.1}%   Kernel {:.1}%", cpu.busy, cpu.system)
                 } else {
                     format!("{:.1}%", cpu.busy)
                 };
@@ -167,7 +167,7 @@ impl Tile<'_> {
                         .iter()
                         .max()
                         .filter(|&&v| v > 0)
-                        .map(|n| format!("CPU  ·  {:.2} GHz", *n as f32 / 1000.))
+                        .map(|n| format!("CPU {:.2} GHz", *n as f32 / 1000.))
                         .unwrap_or("CPU".into())
                 } else {
                     "CPU".into()
@@ -179,7 +179,7 @@ impl Tile<'_> {
                 let n = format!("{:.1}%", m.percent());
                 let used = bytes(m.total.saturating_sub(m.available));
                 let detail = if w > 261. {
-                    format!("{used} / {}  ·  {n}", bytes(m.total))
+                    format!("{used} / {}  ({n})", bytes(m.total))
                 } else {
                     n
                 };
@@ -196,7 +196,7 @@ impl Tile<'_> {
                 let detail = if w >= 151.
                     && let Some(&mhz) = s.speeds.get(i - 1).filter(|&&v| v > 0)
                 {
-                    format!("{:.1} GHz  ·  {:.0}%", mhz as f32 / 1000., c.busy)
+                    format!("{:.1} GHz   {:.0}%", mhz as f32 / 1000., c.busy)
                 } else {
                     format!("{:.0}%", c.busy)
                 };
@@ -209,12 +209,8 @@ impl Tile<'_> {
             }
             Self::Graphics(g) => {
                 let id = g.card;
-                let name = if g.name.starts_with("card") {
-                    format!(
-                        "GPU {id}  ·  {}{}",
-                        g.name.split(" · ").nth(1).unwrap_or("Graphics"),
-                        if g.ppt && w >= 310. { "  ·  PPT" } else { "" }
-                    )
+                let name = if g.ppt && w >= 310. {
+                    format!("{} (PPT)", g.name)
                 } else {
                     g.name.clone()
                 };
@@ -223,7 +219,7 @@ impl Tile<'_> {
                     if w > 300.
                         && let Some(temp) = g.temp
                     {
-                        detail = format!("{temp:.0} °C  ·  {detail}")
+                        detail = format!("{temp:.0} °C   {detail}")
                     };
                     hist.power_chart(name, detail, GPU, h, Some(id))
                 } else {
@@ -241,16 +237,13 @@ impl Tile<'_> {
             Self::Vram(g) => {
                 let id = g.card;
                 let title = if s.gpus.len() > 1 {
-                    format!("VRAM  ·  GPU {id}")
+                    format!("GPU {id} VRAM")
                 } else {
                     "VRAM".into()
                 };
                 let mut detail = format!("{} / {}", bytes(g.used), bytes(g.vram));
                 if w > 318. {
-                    detail.push_str(&format!(
-                        "  ·  {:.1}%",
-                        g.used as f64 * 100. / g.vram as f64
-                    ))
+                    detail.push_str(&format!("  ({:.1}%)", g.used as f64 * 100. / g.vram as f64))
                 }
                 (
                     Focus::Graphics(id),
@@ -262,7 +255,7 @@ impl Tile<'_> {
             }
             Self::Disk(name, device) => {
                 let title = if w >= 335. {
-                    format!("{name}  ·  {:.0}% busy", device.busy)
+                    format!("{name} ({:.0}% busy)", device.busy)
                 } else {
                     name.to_string()
                 };
@@ -294,7 +287,7 @@ impl Tile<'_> {
                 let detail = if let Some(full) = p.full
                     && w > 295.
                 {
-                    format!("{:.2}%  ·  Full {full:.2}%", p.some)
+                    format!("{:.2}%   Full {full:.2}%", p.some)
                 } else {
                     format!("{:.2}%", p.some)
                 };
@@ -349,7 +342,7 @@ impl Browser {
                         v.power = Some(lease);
                         v.request()
                     }
-                    Err(e) => v.message = format!("CPU power · {e}"),
+                    Err(e) => v.message = format!("Could not read CPU power. {e}"),
                 }
                 cx.notify();
             });
@@ -378,11 +371,7 @@ impl Browser {
             }
         }
         let uptime = monitor::elapsed(s.uptime);
-        let tip = format!(
-            "{}  ·  Load {}  ·  Up {uptime}",
-            labels.join("  ·  "),
-            s.load
-        );
+        let tip = format!("{}\nLoad {}    Up {uptime}", labels.join("\n"), s.load);
         let waiting = v.power_request.is_some();
         let protected = s.power.restricted || waiting;
         let show_caption = width >= 710.;
@@ -415,7 +404,7 @@ impl Browser {
                 .hover(|d| d.bg(rgb(palette().hover)))
                 .child(icon("monitor", 16., palette().soft))
                 .when(budget >= 91., |d| {
-                    d.child(small(labels.join("  ·  ")).min_w_0().truncate())
+                    d.child(small(labels.join("   ")).min_w_0().truncate())
                 })
                 .when(work, |d| {
                     let load = if full {

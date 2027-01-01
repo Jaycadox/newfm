@@ -888,9 +888,9 @@ impl Browser {
                         .map(|e| {
                             if self.settings.combine_toolbar && meta_room == 0. {
                                 format!(
-                                    "{}  ·  {}",
+                                    "{}\n{}",
                                     e.path.display(),
-                                    self.preview_fields(e).join("  ·  ")
+                                    self.preview_fields(e).join("   ")
                                 )
                             } else {
                                 e.path.display().to_string()
@@ -898,11 +898,11 @@ impl Browser {
                         })
                         .unwrap_or(name);
                     if self.pinned.is_some() {
-                        format!("{path} · Pinned")
+                        format!("{path}\nPinned preview")
                     } else if let Some(i) = self.workspace.follow {
-                        format!("{path} · Following {}", self.panes[i].tab().path.display())
+                        format!("{path}\nFollowing {}", self.panes[i].tab().path.display())
                     } else {
-                        format!("{path} · Following active file tab")
+                        format!("{path}\nFollowing the active folder")
                     }
                 }
                 _ => name.clone(),
@@ -1327,8 +1327,7 @@ impl Browser {
         button(("panel-layout", k))
             .child(icon("layers", 16., palette().soft))
             .tooltip(|w, cx| {
-                gpui::component::tooltip::Tooltip::new("Panel layout · drag a tab to dock")
-                    .build(w, cx)
+                gpui::component::tooltip::Tooltip::new("Drag a tab to dock it").build(w, cx)
             })
             .on_activate(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();

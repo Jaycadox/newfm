@@ -234,11 +234,11 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                 if kind == Grub && s.starts_with("GRUB_CMDLINE_LINUX") {
                     let (_, v) = s
                         .split_once('=')
-                        .context(format!("Line {} · Expected an assignment", idx + 1))?;
+                        .context(format!("Expected an assignment (line {})", idx + 1))?;
                     let v = shell_words::split(v)?;
                     ensure!(
                         v.len() <= 1,
-                        "Line {} · Quote the kernel arguments",
+                        "Quote the kernel arguments (line {})",
                         idx + 1
                     );
                     if let Some(v) = v.first() {
@@ -252,7 +252,7 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                 {
                     ensure!(
                         s.split_once('=').unwrap().1.trim_start().starts_with('('),
-                        "Line {} · Expected a Bash array",
+                        "Expected a Bash array (line {})",
                         idx + 1
                     );
                 }
@@ -278,20 +278,20 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                     Fstab => {
                         ensure!(
                             (4..=6).contains(&words.len()),
-                            "Line {n} · Expected 4–6 fields. Escape spaces as \\040"
+                            "Expected 4–6 fields (line {n}). Escape spaces as \\040"
                         );
                         ensure!(
                             words[1].starts_with('/') || words[2] == "swap" || words[1] == "none",
-                            "Line {n} · Mount path must be absolute"
+                            "Mount path must be absolute (line {n})"
                         );
                         ensure!(
                             words[4..].iter().all(|v| v.parse::<u32>().is_ok()),
-                            "Line {n} · Dump and pass fields must be numbers"
+                            "Dump and pass fields must be numbers (line {n})"
                         );
                     }
                     Hosts => ensure!(
                         words.len() >= 2 && words[0].parse::<std::net::IpAddr>().is_ok(),
-                        "Line {n} · Expected an IP address and hostname"
+                        "Expected an IP address and hostname (line {n})"
                     ),
                     Ini | SystemUnit | UserUnit => {
                         let prev = continuation;
@@ -302,21 +302,21 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                         if s.starts_with('[') {
                             ensure!(
                                 s.ends_with(']') && s.len() > 2,
-                                "Line {n} · Invalid section heading"
+                                "Invalid section heading (line {n})"
                             );
                             section = s[1..s.len() - 1].to_owned();
                             continue;
                         }
                         let (key, value) = s
                             .split_once('=')
-                            .context(format!("Line {n} · Expected key=value"))?;
-                        ensure!(!key.trim().is_empty(), "Line {n} · Empty key");
+                            .context(format!("Expected key=value (line {n})"))?;
+                        ensure!(!key.trim().is_empty(), "Empty key (line {n})");
                         if kind != Ini {
-                            ensure!(!section.is_empty(), "Line {n} · Missing unit section");
+                            ensure!(!section.is_empty(), "Missing unit section (line {n})");
                             if key.trim() == "ExecStart" {
                                 ensure!(
                                     section == "Service",
-                                    "Line {n} · ExecStart belongs in [Service]"
+                                    "ExecStart belongs in [Service] (line {n})"
                                 );
                             }
                             if key.trim() == "Type" && section == "Service" {
@@ -332,18 +332,18 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                                             | "notify-reload"
                                             | "idle"
                                     ),
-                                    "Line {n} · Unknown service type"
+                                    "Unknown service type (line {n})"
                                 );
                             }
                         }
                     }
                     Refind | RefindLinux => {
                         let tokens = shell_words::split(s)
-                            .with_context(|| format!("Line {n} · Unmatched quote"))?;
+                            .with_context(|| format!("Unmatched quote (line {n})"))?;
                         if kind == RefindLinux {
                             ensure!(
                                 tokens.len() == 2,
-                                "Line {n} · Expected quoted label and kernel options"
+                                "Expected quoted label and kernel options (line {n})"
                             );
                             params(&tokens[1])?;
                         } else {
@@ -351,17 +351,17 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                                 match key.to_lowercase().as_str() {
                                     "timeout" | "screensaver" => ensure!(
                                         tokens.get(1).is_some_and(|v| v.parse::<i32>().is_ok()),
-                                        "Line {n} · Expected a number"
+                                        "Expected a number (line {n})"
                                     ),
                                     "menuentry" | "submenuentry" => ensure!(
                                         tokens.len() >= 3
                                             && tokens.last().is_some_and(|v| v == "{"),
-                                        "Line {n} · Expected a menu title and opening brace"
+                                        "Expected a menu title and opening brace (line {n})"
                                     ),
                                     "options" | "add_options" => params(&tokens[1..].join(" "))
                                         .with_context(|| format!("Line {n}"))?,
                                     "loader" | "initrd" | "include" => {
-                                        ensure!(tokens.len() >= 2, "Line {n} · Missing path")
+                                        ensure!(tokens.len() >= 2, "Missing path (line {n})")
                                     }
                                     _ => (),
                                 }
@@ -372,19 +372,19 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                                     "}" => braces -= 1,
                                     _ => (),
                                 };
-                                ensure!(braces >= 0, "Line {n} · Unexpected closing brace");
+                                ensure!(braces >= 0, "Unexpected closing brace (line {n})");
                             }
                         }
                     }
                     Loader | Entry => {
                         let (key, v) = s
                             .split_once(char::is_whitespace)
-                            .context(format!("Line {n} · Expected directive and value"))?;
+                            .context(format!("Expected directive and value (line {n})"))?;
                         let v = v.trim();
                         if kind == Entry && matches!(key, "linux" | "efi" | "initrd" | "uki") {
                             ensure!(
                                 v.starts_with('/'),
-                                "Line {n} · Expected an absolute boot path"
+                                "Expected an absolute boot path (line {n})"
                             );
                             boot |= key != "initrd";
                         }
@@ -395,7 +395,7 @@ pub fn run(kind: Check, text: &str) -> Result<&'static str> {
                             ensure!(
                                 matches!(v, "menu-force" | "menu-hidden" | "menu-disabled")
                                     || v.parse::<u64>().is_ok(),
-                                "Line {n} · Invalid timeout"
+                                "Invalid timeout (line {n})"
                             );
                         }
                     }

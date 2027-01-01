@@ -16,7 +16,7 @@ impl History {
         let prefix = if owner.is_some() {
             "TCP "
         } else if width > 526. {
-            "Interfaces · "
+            "All interfaces   "
         } else {
             ""
         };

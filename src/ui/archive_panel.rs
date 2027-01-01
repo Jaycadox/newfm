@@ -116,7 +116,7 @@ impl Browser {
             let mut f = InputState::new(w, cx).context_menu(false).masked(true);
             f.set_placeholder(
                 if action == Compress {
-                    "Password · optional, AES-256"
+                    "Password (optional)"
                 } else {
                     "Archive password"
                 },
@@ -499,7 +499,7 @@ impl Browser {
                         s.message = "Archive updated".into();
                     }
                     Done::Reveal(path) => {
-                        s.message = format!("Saved · {}", path.display());
+                        s.message = format!("Saved {}", path.display());
                         for pane in &mut s.panes {
                             if Some(pane.tab().path.as_path()) == path.parent() {
                                 pane.tab_mut().created = Some(path.clone());
@@ -537,7 +537,7 @@ impl Browser {
         let p = palette();
         let create = a.action == Compress;
         let title = if create {
-            format!("Create archive · {} selected", a.paths.len())
+            format!("Create archive ({} selected)", a.paths.len())
         } else {
             label(&a.paths[0])
         };
@@ -562,7 +562,7 @@ impl Browser {
                     .child(div().flex_1().truncate().child(title))
                     .when_some(a.index.as_ref(), |d, i| {
                         d.child(small(format!(
-                            "{} entries · {}",
+                            "{} entries ({})",
                             i.count(),
                             bytes(i.size())
                         )))
@@ -1038,17 +1038,11 @@ impl Browser {
             .border_color(rgb(p.line))
             .gap_2();
         if let Some(e) = &a.estimate {
-            let ratio = e.output as f64 / e.input.max(1) as f64;
-            let saved = if e.output < e.input {
-                format!("  ·  {:.0}% smaller", (1. - ratio) * 100.)
-            } else {
-                String::new()
-            };
             let hint = if e.sampled == 0 {
                 "Based on input size and format overhead".into()
             } else {
                 format!(
-                    "Estimate from {} of sample data · excludes encryption overhead",
+                    "Based on a {} sample. Encryption may increase the size.",
                     bytes(e.sampled)
                 )
             };
@@ -1067,14 +1061,14 @@ impl Browser {
                     p.soft,
                 ))
                 .child(
-                    small(format!("{} files · {} folders", e.files, e.folders))
+                    small(format!("{} files, {} folders", e.files, e.folders))
                         .flex_1()
                         .truncate(),
                 )
                 .child(div().truncate().child(if a.estimating {
                     "Estimating…".into()
                 } else {
-                    format!("{}  →  ≈ {}{}", bytes(e.input), bytes(e.output), saved)
+                    format!("{}  →  ≈ {}", bytes(e.input), bytes(e.output))
                 }))
                 .on_activate(cx.listener(|s, _, _, cx| {
                     if let Some(a) = &mut s.archives.panel {
