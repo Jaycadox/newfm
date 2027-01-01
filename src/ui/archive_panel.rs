@@ -2,15 +2,67 @@ use super::*;
 use crate::archives::{Format, Index};
 use std::path::Path;
 use zeroize::Zeroizing;
+struct Warm {
+    path: PathBuf,
+    stamp: i64,
+    missed: Arc<std::sync::atomic::AtomicBool>,
+    result: Task<Option<Index>>,
+}
+struct Preview {
+    path: PathBuf,
+    stamp: i64,
+    progress: Arc<transfer::Progress>,
+    file: Option<archives::Preview>,
+    error: Option<String>,
+}
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.progress.cancel();
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct State {
     pub panel: Option<Panel>,
     pub indexes: std::collections::HashMap<PathBuf, Arc<Index>>,
     opened: Vec<tempfile::TempDir>,
-    preview: Option<(PathBuf, i64, Option<(tempfile::TempDir, Entry)>)>,
+    warm: Option<Warm>,
+    preview: Option<Preview>,
 }
 impl State {
+    pub(crate) fn warm(
+        &mut self,
+        e: Entry,
+        still_here: std::sync::Weak<()>,
+        cx: &mut Context<Browser>,
+    ) {
+        if self.member(&e.path).is_some()
+            || self.warm.as_ref().is_some_and(|v| {
+                v.path == e.path
+                    && v.stamp == e.stamp
+                    && !v.missed.load(std::sync::atomic::Ordering::Acquire)
+            })
+        {
+            return;
+        }
+        let missed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.warm = Some(Warm {
+            missed: missed.clone(),
+            path: e.path.clone(),
+            stamp: e.stamp,
+            result: cx.background_executor().spawn(async move {
+                let index = Index::speculate(&e, || still_here.strong_count() != 0);
+                if index.is_none() {
+                    // A pointer that left before completion can come back later.
+                    missed.store(true, std::sync::atomic::Ordering::Release);
+                }
+                index
+            }),
+        });
+    }
+    pub(super) fn preview_error(&self) -> Option<&str> {
+        self.preview.as_ref()?.error.as_deref()
+    }
     pub fn find(&self, path: &Path) -> Option<&Arc<Index>> {
         if self.indexes.is_empty() {
             return None;
@@ -26,10 +78,10 @@ impl State {
         }
         self.preview
             .as_ref()
-            .filter(|(p, stamp, _)| p == &e.path && *stamp == e.stamp)?
-            .2
+            .filter(|v| v.path == e.path && v.stamp == e.stamp)?
+            .file
             .as_ref()
-            .map(|(_, e)| e)
+            .map(|file| &file.entry)
     }
 }
 struct Row {
@@ -54,6 +106,7 @@ pub(crate) struct Panel {
     plan_error: String,
     password: bool,
     waiting: bool,
+    defer: bool,
     error: String,
     rows: Arc<Vec<Row>>,
     generation: u64,
@@ -76,6 +129,48 @@ impl Panel {
     }
 }
 impl Browser {
+    pub(crate) fn trim_archives(&mut self, cx: &mut Context<Self>) {
+        if self.archives.indexes.is_empty() {
+            return;
+        }
+        let mut retired = vec![];
+        let mut readers = vec![];
+        let mut unused = vec![];
+        for (root, index) in &self.archives.indexes {
+            let mut tabs = self
+                .panes
+                .iter()
+                .flat_map(|pane| pane.tabs.iter())
+                .chain(self.folder_preview.iter());
+            if self
+                .pinned
+                .as_ref()
+                .is_some_and(|e| e.path.starts_with(root))
+                || tabs.clone().any(|tab| tab.path.starts_with(root))
+            {
+                continue;
+            }
+            readers.extend(index.release_readers());
+            if !tabs.any(|tab| {
+                tab.back
+                    .iter()
+                    .chain(&tab.forward)
+                    .any(|v| v.path.starts_with(root))
+            }) {
+                unused.push(root.clone());
+            }
+        }
+        for path in unused {
+            retired.extend(self.archives.indexes.remove(&path));
+        }
+        if !retired.is_empty() || !readers.is_empty() {
+            cx.background_executor()
+                .spawn(async move {
+                    drop((retired, readers));
+                })
+                .detach();
+        }
+    }
     pub fn archive_start(
         &mut self,
         action: Cmd,
@@ -141,6 +236,7 @@ impl Browser {
             plan_error: String::new(),
             password: false,
             waiting: false,
+            defer: action != Compress,
             error: String::new(),
             rows: Arc::default(),
             generation: 0,
@@ -160,11 +256,46 @@ impl Browser {
         panel.error.clear();
         let root = panel.paths[0].clone();
         let id = panel.name.entity_id();
+        let started = Instant::now();
         let pass = Zeroizing::new(panel.key.read(cx).value().to_string());
         let progress = panel.progress.clone();
         let window = w.window_handle();
+        if panel.defer {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let _ = view.update(cx, |s, cx| {
+                    if let Some(panel) = s
+                        .archives
+                        .panel
+                        .as_mut()
+                        .filter(|p| p.name.entity_id() == id && p.defer)
+                    {
+                        panel.defer = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let parent = self.archives.member(&root).cloned();
+        let warm = self
+            .archives
+            .warm
+            .take()
+            .filter(|v| v.path == root && pass.is_empty() && parent.is_none());
         let task = cx.background_executor().spawn(async move {
+            if let Some(job) = warm
+                && let Some(index) = job.result.await
+                && index.reusable()
+            {
+                if std::env::var_os("NEWFM_TIMING").is_some() {
+                    eprintln!("NewFM archive: reused hover index");
+                }
+                return Ok(Arc::new(index));
+            }
+            progress.check()?;
             match parent {
                 Some(parent) => parent.read_nested(root, pass, &progress),
                 None => Index::read(root, pass, &progress),
@@ -184,6 +315,7 @@ impl Browser {
                         return;
                     };
                     panel.waiting = false;
+                    panel.defer = false;
                     match result {
                         Err(e) => {
                             let error = format!("{e:#}");
@@ -203,6 +335,13 @@ impl Browser {
                             cx.notify()
                         }
                         Ok(index) => {
+                            if std::env::var_os("NEWFM_TIMING").is_some() {
+                                eprintln!(
+                                    "NewFM archive index ready in {:?} ({} items)",
+                                    started.elapsed(),
+                                    index.count()
+                                );
+                            }
                             panel.password = false;
                             panel.index = Some(index.clone());
                             let action = panel.action;
@@ -534,6 +673,12 @@ impl Browser {
         let Some(a) = self.archives.panel.as_ref() else {
             return div();
         };
+        if a.defer && a.waiting {
+            return div().absolute().inset_0().occlude();
+        }
+        if a.waiting && std::env::var_os("NEWFM_TIMING").is_some() {
+            eprintln!("NewFM archive loading panel shown");
+        }
         let p = palette();
         let create = a.action == Compress;
         let title = if create {
@@ -801,7 +946,7 @@ impl Browser {
             .inspector_dir
             .as_ref()
             .and_then(|_| self.preview_entry())
-            .filter(|e| e.regular && e.size <= 128 << 20)
+            .filter(|e| !e.dir)
         else {
             self.archives.preview = None;
             return;
@@ -814,39 +959,40 @@ impl Browser {
             .archives
             .preview
             .as_ref()
-            .is_some_and(|(p, t, _)| p == &e.path && *t == e.stamp)
+            .is_some_and(|v| v.path == e.path && v.stamp == e.stamp)
         {
             return;
         }
         let path = e.path.clone();
+        let size = e.size;
         let stamp = e.stamp;
-        self.archives.preview = Some((path.clone(), stamp, None));
-        let task = cx.background_executor().spawn(async move {
-            let temp = tempfile::tempdir()?;
-            index.extract(
-                temp.path(),
-                false,
-                std::slice::from_ref(&path),
-                &transfer::Progress::default(),
-            )?;
-            let mut entry = Entry::read(temp.path().join(path.file_name().unwrap()));
-            entry.mode = 0;
-            Ok::<_, anyhow::Error>((path, temp, entry))
+        let progress = Arc::<transfer::Progress>::default();
+        let ticket = Arc::downgrade(&progress);
+        self.archives.preview = Some(Preview {
+            path: path.clone(),
+            stamp,
+            progress: progress.clone(),
+            file: None,
+            error: None,
         });
+        let task = cx
+            .background_executor()
+            .spawn(async move { index.preview(&path, size, false, &progress) });
         cx.spawn(async move |view, cx| {
-            if let Ok((path, temp, entry)) = task.await {
-                let _ = view.update(cx, |s, cx| {
-                    if let Some((p, t, slot)) = &mut s.archives.preview
-                        && *p == path
-                        && *t == stamp
-                    {
-                        *slot = Some((temp, entry));
-                        cx.notify();
+            let result = task.await;
+            let _ = view.update(cx, |s, cx| {
+                if let Some(current) = &mut s.archives.preview
+                    && ticket.ptr_eq(&Arc::downgrade(&current.progress))
+                {
+                    match result {
+                        Ok(file) => current.file = Some(file),
+                        Err(err) => current.error = Some(format!("{err:#}")),
                     }
-                });
-            }
+                    cx.notify();
+                }
+            });
         })
-        .detach()
+        .detach();
     }
 }
 

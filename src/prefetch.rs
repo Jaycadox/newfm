@@ -242,6 +242,13 @@ impl Browser {
         } else {
             None
         };
+        if let Some(entry) = file.as_ref().filter(|e| archives::candidate(e)) {
+            self.archives.warm(entry.clone(), token, cx);
+            return;
+        }
+        if self.archives.member(&path).is_some() {
+            return;
+        }
         let folder_options = if file.is_none() {
             let s = &self.settings;
             let pins = Arc::new(DirectoryPins::for_view(&path, "", s, &self.mounts));

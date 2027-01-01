@@ -203,6 +203,7 @@ impl Inspector {
             return;
         };
         let ext = entry.unwrap().ext.clone();
+        let private = crate::archives::private_cache(&path);
         let token = Arc::downgrade(&self.token);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -220,7 +221,9 @@ impl Inspector {
                         1.414,
                     ))
                 } else {
-                    let pdf = document(&path, stamp, &ext)?;
+                    let root = private
+                        .unwrap_or_else(|| xdg("XDG_CACHE_HOME", ".cache").join("thumbs-v1"));
+                    let pdf = document(&path, stamp, &ext, &root)?;
                     if let Some((n, ratio)) = pdf::info(&pdf) {
                         return Some(((n, String::new(), 0.), ratio));
                     }
@@ -390,14 +393,13 @@ pub fn sandbox_with_limit(
         .args(["--chdir", "/tmp"]);
     cmd
 }
-pub fn document(path: &Path, stamp: i64, ext: &str) -> Option<PathBuf> {
+pub fn document(path: &Path, stamp: i64, ext: &str, root: &Path) -> Option<PathBuf> {
     if ext == "pdf" {
         return Some(path.to_owned());
     }
     if !office(ext) {
         return None;
     }
-    let root = xdg("XDG_CACHE_HOME", ".cache").join("thumbs-v1");
     let mut h = blake3::Hasher::new();
     h.update(path.as_os_str().as_encoded_bytes());
     h.update(&stamp.to_le_bytes());

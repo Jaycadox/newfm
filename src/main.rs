@@ -871,6 +871,9 @@ impl Browser {
         initial: Option<startup::Scan>,
         cx: &mut Context<Self>,
     ) {
+        if rescan {
+            self.trim_archives(cx);
+        }
         // A new filter or sort must not make the first 256 entries a complete snapshot.
         let rescan = rescan || self.view_tab(target.unwrap_or(PREVIEW)).scanning;
         self.watch_visible();
@@ -1041,6 +1044,14 @@ impl Browser {
             }
             cx.notify()
         };
+        // The validated archive already owns this folder. Avoid a frame of
+        // loading UI and a task dispatch for the common small-directory case.
+        if let Some(data) = archive.as_ref().filter(|v| v.len() <= 2048) {
+            let mut ids = project_view(pins.archives, data, hidden, &filter, sort, reverse);
+            pins.arrange(data, &mut ids);
+            finish(self, Ok((data.clone(), Arc::new(ids))), cx);
+            return;
+        }
         if let Some(job) = &initial
             && let Ok(result) = job.result.try_recv()
         {

@@ -1,0 +1,45 @@
+# Exercise actual hover and visible-grid decoding on a local SSD.
+(
+root=$(mktemp -d "$PWD/archive-preview.XXXXXXXX")
+export HOME="$root/home" XDG_CACHE_HOME="$root/cache" XDG_CONFIG_HOME="$root/config" NEWFM_TIMING=1
+mkdir -p "$HOME/Pack" "$XDG_CONFIG_HOME/newfm"
+printf '{"setup_dismissed":true,"single_click_folders":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+python - "$HOME/Pack/album.zip" <<'PY'
+import sys,io,zipfile
+from PIL import Image
+with zipfile.ZipFile(sys.argv[1],'w',compression=zipfile.ZIP_DEFLATED) as z:
+    for i,c in enumerate(['#e83e51','#36cd53','#334edd','#cf9a32']):
+        f=io.BytesIO()
+        Image.new('RGB',(371,234),c).save(f,'PNG')
+        z.writestr(f'{i+1}.png',f.getvalue())
+PY
+move_cursor 1054 403
+"$app" "$HOME/Pack" >"$root/log" 2>&1 &
+pid=$!
+trap 'grep -i archive "$root/log" || true; kill "$pid" 2>/dev/null || true; wait "$pid" || true; rm -rf -- "$root"' EXIT
+sleep 1.25
+move_cursor 264 78
+sleep .4
+click_at 264 78
+sleep .3
+grim archive-tile-list.png
+wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 900
+grim archive-tiles.png
+wtype -k Shift_L -s 100 -k Home -s 120 -k space -s 600
+grim archive-photo.png
+grep -q 'reused hover index' "$root/log"
+! grep -q 'loading panel shown' "$root/log" || exit 1
+python - <<'PY'
+from PIL import Image
+def check(name,area,min_pixels,all_colors):
+    im=Image.open('archive-'+name+'.png').convert('RGB').crop(area)
+    colors=dict((rgb,n) for n,rgb in im.getcolors(im.width*im.height))
+    hits=[sum(n for rgb,n in colors.items() if max(abs(a-b) for a,b in zip(rgb,want))<6)
+          for want in [(232,62,81),(54,205,83),(51,78,221),(207,154,50)]]
+    assert (min if all_colors else max)(hits)>min_pixels, (name,hits)
+check('tile-list',(196,64,272,264),90,True)
+check('tiles',(195,64,1135,305),5000,True)
+check('photo',(814,80,1355,810),80000,False)
+PY
+test ! -d "$HOME/Pack/album"
+)

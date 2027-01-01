@@ -23,6 +23,8 @@ type Cached = (Thumb, Option<model::Map>);
 pub type ResultItem = (Key, Option<Cached>);
 struct Job {
     key: Key,
+    private: Option<PathBuf>,
+    archive: Option<(std::sync::Weak<crate::archives::Index>, u64)>,
     path: PathBuf,
     format: &'static str,
     stamp: i64,
@@ -145,14 +147,8 @@ impl Thumbs {
                                 }
                                 continue;
                             }
-                            let result = if job.format == "model" {
-                                match normal_map(&root, &job) {
-                                    Some(map) => (Some(model::initial(&map)), Some(Arc::new(map))),
-                                    None => (None, None),
-                                }
-                            } else {
-                                (load(&root, &job, edge), None)
-                            };
+                            let mut job = job;
+                            let result = decode_job(&root, &mut job, edge).unwrap_or_default();
                             if done.send_blocking((job.key, Some(result))).is_err() {
                                 break;
                             }
@@ -175,13 +171,23 @@ impl Thumbs {
     pub fn get(&self, e: &Entry) -> Thumb {
         self.page(e, 1)
     }
+    pub fn tile(&self, e: &Entry, index: Option<&Arc<crate::archives::Index>>) -> Thumb {
+        let Some(index) = index else {
+            return self.get(e);
+        };
+        if !e.regular || e.size == 0 || e.size > 32 << 20 {
+            return None;
+        }
+        let format = format(&e.ext)?;
+        self.request(e, format, 1, self.cache_key(e, 1), Some(index))
+    }
     pub fn page(&self, e: &Entry, page: u32) -> Thumb {
         if !e.regular || e.size == 0 {
             return None;
         }
         let format = format(&e.ext)?;
         let key = self.cache_key(e, page);
-        self.request(e, format, page, key)
+        self.request(e, format, page, key, None)
     }
     pub fn failed(&self, e: &Entry, page: u32) -> bool {
         self.ready
@@ -217,7 +223,14 @@ impl Thumbs {
         h.update(&e.size.to_le_bytes());
         h.finalize()
     }
-    fn request(&self, e: &Entry, format: &'static str, page: u32, key: Key) -> Thumb {
+    fn request(
+        &self,
+        e: &Entry,
+        format: &'static str,
+        page: u32,
+        key: Key,
+        archive: Option<&Arc<crate::archives::Index>>,
+    ) -> Thumb {
         if let Some(t) = self.ready.borrow_mut().get(&key) {
             return t.0.clone();
         }
@@ -235,6 +248,10 @@ impl Thumbs {
         if queue
             .try_send(Job {
                 key,
+                // A queued preview may close before the worker runs. Capture
+                // its cache destination while the temporary directory is live.
+                private: crate::archives::private_cache(&e.path),
+                archive: archive.map(|a| (Arc::downgrade(a), e.size)),
                 seen: seen.clone(),
                 path: e.path.clone(),
                 format,
@@ -253,6 +270,30 @@ impl Thumbs {
         if let Some((_, (Some(old), _))) = self.ready.borrow_mut().push(key, result) {
             cx.drop_image(old, None)
         }
+    }
+}
+fn decode_job(root: &Path, job: &mut Job, edge: u32) -> Option<Cached> {
+    // Decode the materialized path with the existing bounded codecs, but
+    // publish under the original virtual path so normal maps and thumbnails
+    // can be reused. The directory outlives this worker's decoder.
+    let _private = if let Some((index, size)) = &job.archive {
+        let file = index
+            .upgrade()?
+            .preview(&job.path, *size, true, &Default::default())
+            .ok()?;
+        job.path = file.entry.path.clone();
+        job.stamp = file.entry.stamp;
+        job.private = Some(crate::archives::private_cache(&job.path)?);
+        Some(file)
+    } else {
+        None
+    };
+    let root = job.private.as_deref().unwrap_or(root);
+    if job.format == "model" {
+        let map = normal_map(root, job)?;
+        Some((Some(model::initial(&map)), Some(Arc::new(map))))
+    } else {
+        Some((load(root, job, edge), None))
     }
 }
 fn normal_map(root: &Path, j: &Job) -> Option<image::RgbaImage> {
@@ -446,7 +487,7 @@ fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
                 }
                 "svg" => return None,
                 "document" => {
-                    let pdf = media::document(&j.path, j.stamp, &ext)?;
+                    let pdf = media::document(&j.path, j.stamp, &ext, root)?;
                     return pdf_page(&pdf, j.page, edge, &dst);
                 }
                 fmt => {

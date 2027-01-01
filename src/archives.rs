@@ -1,6 +1,8 @@
 //! Archive paths stay virtual. Never hand untrusted archive paths to an unpacker.
 mod codec;
 mod planning;
+mod preview;
+pub use preview::{Preview, candidate, private_cache};
 mod seven;
 pub use planning::{Estimate, Options, estimate};
 fn visit(
@@ -168,6 +170,7 @@ pub struct Index {
     members: Vec<Member>,
     folders: HashMap<PathBuf, Snapshot>,
     key: Zeroizing<String>,
+    readers: std::sync::Mutex<Option<Arc<preview::Readers>>>,
 }
 impl Index {
     pub fn refresh(&self) -> Result<Self> {
@@ -200,6 +203,15 @@ impl Index {
         key: Zeroizing<String>,
         p: &Progress,
     ) -> Result<Self> {
+        Self::build(root, nested, key, p, None)
+    }
+    fn build(
+        root: PathBuf,
+        nested: Option<(tempfile::TempDir, PathBuf)>,
+        key: Zeroizing<String>,
+        p: &Progress,
+        speculative: Option<&dyn Fn() -> bool>,
+    ) -> Result<Self> {
         let source = nested.as_ref().map_or(&root, |(_, file)| file);
         let initial = version(source)?;
 
@@ -209,6 +221,12 @@ impl Index {
         let mut budget = 0usize;
         visit(source, Format::detect(&root), &key, true, |m, reader| {
             p.check()?;
+            if let Some(live) = speculative {
+                ensure!(
+                    live() && budget < 12 << 20 && tree.len() < preview::HOVER_ENTRIES,
+                    "Stopped prefetch"
+                );
+            }
             if m.encrypted && !checked {
                 ensure!(!key.is_empty(), "Password required");
                 if !m.dir {
@@ -252,6 +270,9 @@ impl Index {
         folders.insert(root.clone(), Arc::default());
         let info: HashMap<_, _> = members.iter().map(|m| (&m.path, m)).collect();
         for (rel, dir) in tree {
+            if let Some(live) = speculative {
+                ensure!(live(), "Stopped prefetch");
+            }
             let full = root.join(&rel);
             if dir {
                 folders.entry(full.clone()).or_default();
@@ -273,6 +294,7 @@ impl Index {
             members,
             folders,
             key,
+            readers: Default::default(),
         })
     }
     pub fn wrapper(&self, smart: bool) -> Option<String> {

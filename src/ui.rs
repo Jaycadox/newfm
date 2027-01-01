@@ -1646,7 +1646,7 @@ impl Browser {
         } else if active_scrub {
             self.scrub.frame.clone()
         } else if !self.settings.no_previews {
-            self.thumbs.get(e)
+            self.thumbs.tile(e, self.archives.member(&e.path))
         } else {
             None
         };
@@ -4678,6 +4678,16 @@ impl Browser {
             }
             panel = panel.child(bar);
         }
+        if entry.is_none()
+            && let Some(message) = self.archives.preview_error()
+        {
+            return panel.child(
+                div()
+                    .p_3()
+                    .text_color(rgb(palette().soft))
+                    .child(message.to_owned()),
+            );
+        }
         if self.database.active() {
             return self.database_panel(panel, w, cx);
         }
@@ -5915,7 +5925,7 @@ impl Browser {
                                         .unwrap_or_else(|| self.source_tab().entry(j));
                                     let visual = self
                                         .thumbs
-                                        .get(e)
+                                        .tile(e, self.archives.member(&e.path))
                                         .map(|im| {
                                             img(im)
                                                 .size_full()

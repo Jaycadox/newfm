@@ -373,6 +373,7 @@ impl Browser {
                 }
                 self.forget_tab(self.panes[i].tab().id);
                 self.panes.remove(i);
+                self.trim_archives(cx);
                 if let Some(Files(j)) = &mut next
                     && *j > i
                 {
