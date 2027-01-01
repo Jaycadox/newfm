@@ -223,6 +223,7 @@ fn initial_endpoint() -> Option<&'static SocketAddr> {
 pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     // Match the saved UI scale when warming the atlas. Re-read settings
     // on activation, since the user can still change them while we wait.
+    let mut table = Default::default();
     let font = if let Ok(bytes) = fs::read(config())
         && let Ok(mut settings) = serde_json::from_slice::<Settings>(&bytes)
     {
@@ -230,6 +231,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
         settings.fonts.clamp_sizes();
         w.set_background_appearance(settings.effects.window());
         ui::appearance::apply(&settings, cx);
+        table = settings.library;
         settings.fonts.ui_font()
     } else {
         typefaces::Fonts::default().ui_font()
@@ -245,7 +247,7 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     // The backend paints the first scene to a private texture. The async
     // continuation runs after that callback has returned to the event loop.
     w.on_next_frame(move |_, cx| {
-        ui::tools::warm::Warm::standby(cx);
+        ui::tools::warm::Warm::standby(table, cx);
         cx.spawn(async move |cx| {
             let request = cx
                 .background_executor()

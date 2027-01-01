@@ -168,10 +168,13 @@ impl Browser {
             if r.index.is_some() || r.next.is_some() || r.progress.is_some() {
                 r.q.parent = 0;
                 r.areas.clear();
-                if !r.initial_rows(k, None) {
-                    r.data = Default::default();
+                if r.initial_rows(k, None) && self.mount_jobs.is_empty() {
+                    if let Some(index) = r.next.take() {
+                        r.accelerate(k, &index, cx)
+                    }
+                } else {
+                    self.query_index(k, cx);
                 }
-                self.query_index(k, cx);
                 cx.notify();
                 return;
             }
@@ -304,6 +307,18 @@ impl Browser {
                             r.since = snapshot.watch_since;
                             r.generation = snapshot.generation;
                             r.watch = watch.clone();
+                            // Attaching the watcher doesn't change the cached tree.
+                            // Don't re-sort, reset a selection or invalidate an
+                            // in-flight keystroke on the next frame.
+                            if s.mount_jobs.is_empty()
+                                && r.index
+                                    .as_ref()
+                                    .is_some_and(|i| Arc::ptr_eq(i, &snapshot.index))
+                            {
+                                r.next = None;
+                                r.accelerate(key, &snapshot.index, cx);
+                                continue;
+                            }
                             r.next = Some(snapshot.index.clone());
                             if r.duplicates.is_none() && !r.content_snapshot() {
                                 s.query_index(key, cx);
@@ -423,6 +438,14 @@ impl Browser {
         }
         r.q.text = p.text.clone();
         r.query = Arc::new(());
+        if !preserve && r.next.is_none() && r.initial_rows(k, None) {
+            p.selected = 0;
+            p.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            r.hot_area = None;
+            r.elapsed = Duration::ZERO;
+            cx.notify();
+            return;
+        }
         let Some(index) = r.next.clone().or_else(|| r.index.clone()) else {
             return;
         };
@@ -538,18 +561,8 @@ impl Browser {
                     return;
                 }
                 r.requested = None;
-                if k == Search && r.next.is_some() && index.len() >= 100_000 {
-                    let prepare = Arc::downgrade(&index);
-                    let ticket = Arc::downgrade(&r.ticket);
-                    cx.background_executor()
-                        .spawn(async move {
-                            if ticket.strong_count() > 0
-                                && let Some(tree) = prepare.upgrade()
-                            {
-                                tree.prepare();
-                            }
-                        })
-                        .detach();
+                if r.next.is_some() {
+                    r.accelerate(k, &index, cx)
                 }
                 r.index = Some(index);
                 r.next = None;
@@ -1245,5 +1258,24 @@ impl Browser {
         r.expanded = saved.expanded;
         r.keep_selection = true;
         self.choose_scope(k, saved.scope, cx);
+    }
+}
+
+impl Report {
+    fn accelerate(&self, k: Kind, index: &Arc<Catalog>, cx: &App) {
+        if k != Search || index.len() < 100_000 {
+            return;
+        }
+        let prepare = Arc::downgrade(index);
+        let ticket = Arc::downgrade(&self.ticket);
+        cx.background_executor()
+            .spawn(async move {
+                if ticket.strong_count() > 0
+                    && let Some(tree) = prepare.upgrade()
+                {
+                    tree.prepare();
+                }
+            })
+            .detach();
     }
 }

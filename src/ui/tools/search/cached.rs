@@ -87,7 +87,6 @@ impl Report {
     }
     pub(super) fn initial_rows(&mut self, k: Kind, tree: Option<Tree>) -> bool {
         if self.requested.is_some()
-            || self.q.parent != 0
             || !self.q.text.is_empty()
             || self.q.files_only
             || self.content.is_some()
@@ -99,25 +98,29 @@ impl Report {
         let Some(index) = self.next.as_ref().or(self.index.as_ref()) else {
             return false;
         };
+        if self.q.parent >= index.len() {
+            return false;
+        }
         if k == Search && self.q.recursive && self.q.sort == Order::Relevance {
             self.data = index.display(&self.q, || true);
         } else if k == Usage && !self.q.recursive {
             if let Some((data, areas)) =
-                tree.filter(|_| self.q.disk && self.q.sort == Order::Largest)
+                tree.filter(|_| self.q.parent == 0 && self.q.disk && self.q.sort == Order::Largest)
             {
                 self.data = data;
                 self.areas = areas;
             } else {
                 // Bound work even with hundreds of thousands of loose files
-                // at the volume root. No visit to any grandchildren.
-                let mut id = 1;
+                // in one folder. No visit to any grandchildren.
+                let mut id = self.q.parent + 1;
+                let end = id + index.record(self.q.parent).count(self.q.parent);
                 for _ in 0..512 {
-                    if id >= index.len() {
+                    if id >= end {
                         break;
                     }
                     id += 1 + index.record(id).count(id);
                 }
-                if id < index.len() {
+                if id < end {
                     return false;
                 }
                 (self.data, self.areas) = index.usage(&self.q, &self.expanded, || true);

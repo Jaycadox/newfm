@@ -95,9 +95,9 @@ pub(crate) struct Warm {
 impl Global for Warm {}
 
 impl Warm {
-    pub(crate) fn standby(cx: &mut App) {
+    pub(crate) fn standby(table: crate::steam::table::Table, cx: &mut App) {
         let mut warm = Self::default();
-        warm.prime(true, &[], Default::default(), cx);
+        warm.prime(true, &[], table, cx);
         cx.set_global(warm)
     }
     fn prime(
@@ -109,20 +109,19 @@ impl Warm {
     ) {
         if !opened.contains(&Software) {
             self.packages
-                .start(if parked { 415 } else { 160 }, cx, software::Prepared::load);
+                .start(if parked { 415 } else { 95 }, cx, software::Prepared::load);
         }
         if !opened.contains(&Windows) {
-            self.wine
-                .start(if parked { 335 } else { 120 }, cx, move || {
-                    windows::Prepared::load(table)
-                })
+            self.wine.start(if parked { 335 } else { 65 }, cx, move || {
+                windows::Prepared::load(table)
+            })
         }
         if !parked && !opened.contains(&Tasks) {
             self.processes.start(35, cx, tasks::initial_sample)
         }
         if !opened.contains(&Services) {
             self.units
-                .start(if parked { 310 } else { 92 }, cx, services::Prepared::load);
+                .start(if parked { 310 } else { 48 }, cx, services::Prepared::load);
         }
         // Bind to the current service generation just after activation.
         // A parked renderer can outlive clearing the index or a drive change.
