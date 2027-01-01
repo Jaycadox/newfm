@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# mksquashfs on Noble normally compresses with the host's libzstd. Use
+# Cargo's locked codec for this one build command so the updater can
+# reproduce individual SquashFS blocks byte for byte on any distro.
+set -euo pipefail
+archive=${1:?pass the locked zstd-sys static library}
+dest=${2:?pass the output .so}
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+# The host's opaque context belongs to a different zstd version. Keep
+# each call independent and never pass that pointer to the bundled codec.
+objcopy --redefine-sym ZSTD_compressCCtx=newfm_compressCCtx "$archive" "$tmp/locked.a"
+cc -O2 -fPIC -shared -Wl,-z,defs -x c - -x none "$tmp/locked.a" -o "$dest" <<'C'
+#include <stddef.h>
+extern size_t ZSTD_compress(void *, size_t, const void *, size_t, int);
+size_t ZSTD_compressCCtx(void *unused, void *out, size_t cap, const void *in, size_t n, int level) {
+    return ZSTD_compress(out, cap, in, n, level);
+}
+C
+nm -D --defined-only "$dest" | grep -w ZSTD_compressCCtx

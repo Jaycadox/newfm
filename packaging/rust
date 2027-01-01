@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Build the native pair and the CI-only update packer in one Cargo graph.
+set -euo pipefail
+log=$(mktemp)
+trap 'rm -f -- "$log"' EXIT
+# Cargo disables even explicit incremental profile settings in CI. Limit
+# the override to this command so only NewFM opts in, via Cargo.toml.
+env -u CI -u CARGO_INCREMENTAL cargo build --locked --profile dist --bins \
+    --example update_delta --timings --message-format=json-render-diagnostics > "$log"
+# Use the exact zstd library selected this build, ignoring stale target
+# directories restored when building against an updated Cargo.lock.
+library=$(python3 - "$log" <<'PY'
+import json, sys
+for entry in map(json.loads, open(sys.argv[1])):
+    if entry["reason"] == "build-script-executed" and "#zstd-sys@" in entry["package_id"]:
+        print(entry["out_dir"] + "/libzstd.a")
+        break
+else:
+    sys.exit("Could not locate Cargo's zstd library")
+PY
+)
+packaging/compressor "$library" target/dist/update-codec.so

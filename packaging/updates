@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Prepare verified incremental update assets without any release write access."""
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+FORMATS = {"appimage": "NewFM-x86_64.AppImage", "native": "NewFM-x86_64.tar.zst"}
+TOOL = "target/dist/examples/update_delta"
+
+
+def fetch(previous):
+    # Release downloads always come from the same fixed repository. Don't run
+    # anything from the old release, including its AppImage runtime.
+    repo = os.environ["GITHUB_REPOSITORY"]
+    metadata = json.loads(subprocess.check_output(
+        ["gh", "api", f"repos/{repo}/releases/tags/preview"]))
+    match = re.match(r"^Built from ([0-9a-f]{40})\.", metadata["body"])
+    if not match or metadata["draft"] or match[1] == os.environ["GITHUB_SHA"]:
+        return
+    assets = {a["name"]: a for a in metadata["assets"] if a["state"] == "uploaded"}
+    previous.mkdir(exist_ok=True)
+
+    def download(name):
+        asset = assets[name]
+        if not 0 < asset["size"] <= 160 << 20:
+            raise ValueError("Unexpected previous release size")
+        path = previous / (name + ".part")
+        subprocess.run(["curl", "-qfsSL", "--retry", "2", "--max-time", "45",
+                        "--max-filesize", str(asset["size"]), "--proto", "=https",
+                        f"https://github.com/{repo}/releases/download/preview/{name}",
+                        "-o", path], check=True)
+        with path.open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        if path.stat().st_size != asset["size"] or "sha256:" + digest != asset["digest"]:
+            raise ValueError(f"Previous preview changed during download of {name}")
+        path.rename(previous / name)
+
+    (previous / "revision").write_text(match[1])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for task in [pool.submit(download, name) for name in FORMATS.values()]:
+            task.result()
+
+
+def build(previous):
+    revision = previous / "revision"
+    source = revision.read_text() if revision.exists() else ""
+    target = os.environ["GITHUB_SHA"]
+    if not re.fullmatch("[0-9a-f]{40}", source) or source == target:
+        print("No earlier release available to patch")
+        return
+
+    def diff(kind, name):
+        base = previous / name
+        if not base.is_file():
+            print(f"::warning::Previous {kind} file not available for an update")
+            return
+        asset = Path("dist") / name
+        dest = asset.parent / f"NewFM-update-v1-{kind}-{source}-{target}.zst"
+        # The builder only writes the patch after independently replaying
+        # it and comparing every byte against the final download.
+        subprocess.run([TOOL, "diff", base, asset, asset, dest], check=True,
+                       env=dict(os.environ, RAYON_NUM_THREADS="2"))
+        size = dest.stat().st_size
+        full = asset.stat().st_size
+        if size >= full or size > 48 << 20:
+            print(f"{kind} full download is preferable for this release")
+            dest.unlink()
+        else:
+            print(f"{kind} update saves {1 - size / full:.1%}")
+            if "GITHUB_STEP_SUMMARY" in os.environ:
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                    print(f"- {kind} from `{source[:8]}` saves {1 - size / full:.1%} "
+                          f"({size / 2**20:.2f} MiB download)", file=f)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for task in [pool.submit(diff, *item) for item in FORMATS.items()]:
+            task.result()
+
+
+if __name__ == "__main__":
+    command = sys.argv[1]
+    folder = Path(os.environ["RUNNER_TEMP"]) / "previous"
+    if command == "fetch":
+        try:
+            fetch(folder)
+        except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            print(f"::warning::Skipping unavailable update base ({exc})")
+    elif command == "build":
+        build(folder)
+    else:
+        sys.exit("Expected fetch or build")

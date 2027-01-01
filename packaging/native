@@ -9,7 +9,6 @@ for file in newfm newfm-launch; do
 done
 test "$("$src/newfm" --newfm-component)" = "NewFM application v1 $GITHUB_SHA"
 test "$("$src/newfm-launch" --newfm-component)" = "NewFM launcher v1 $GITHUB_SHA"
-tar --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$src" -cf - newfm newfm-launch |
-    zstd -q -T2 -15 -o "dist/$name.tmp" -f
+target/dist/examples/update_delta native "$src" "dist/$name.tmp"
 mv "dist/$name.tmp" "dist/$name"
 (cd dist && sha256sum "$name" > "$name.sha256" && sha256sum -c "$name.sha256")

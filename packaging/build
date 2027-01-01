@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run from the checkout root on Ubuntu 24.04 after cargo build --profile dist --locked.
+# Run from the checkout root on Ubuntu 24.04 after packaging/rust.
 set -euo pipefail
 media=$(realpath "${1:?pass the prefix built by packaging/media}")
 work=$(mktemp -d)
@@ -39,7 +39,10 @@ patchelf --remove-rpath "$lib/libpulse.so.0"
 
 # Static Type 2 runtime, followed by a single Zstandard-compressed SquashFS.
 packaging/runtime "$work/runtime"
-mksquashfs "$app" "$work/rootfs" -noappend -all-root -comp zstd -Xcompression-level 19 -b 1M -no-progress
+# Use the same codec and block size as the built-in update reader.
+test -s target/dist/update-codec.so
+LD_PRELOAD="$PWD/target/dist/update-codec.so" \
+    mksquashfs "$app" "$work/rootfs" -noappend -all-root -comp zstd -Xcompression-level 18 -b 1M -no-progress
 name=NewFM-x86_64.AppImage
 cat "$work/runtime" "$work/rootfs" > "dist/$name"
 chmod +x "dist/$name"
