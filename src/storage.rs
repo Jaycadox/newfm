@@ -446,13 +446,14 @@ pub struct Sidebar {
     pub refresh: mpsc::Sender<Request>,
 }
 impl Sidebar {
-    pub fn start() -> Self {
+    pub fn start(ready: mpsc::Sender<()>) -> Self {
         let (tx, events) = async_channel::unbounded();
         let (refresh, rx) = mpsc::channel();
         let places = tx.clone();
-        thread::spawn(move || load_places(places));
+        let places_ready = ready.clone();
+        thread::spawn(move || load_places(places, places_ready));
         let reply = refresh.clone();
-        thread::spawn(move || monitor(rx, reply, tx));
+        thread::spawn(move || monitor(rx, reply, tx, ready));
         Self { events, refresh }
     }
 
@@ -540,7 +541,7 @@ pub(crate) fn write_cache(path: &Path, value: &impl serde::Serialize) -> Result<
     Ok(())
 }
 
-fn load_places(tx: async_channel::Sender<Update>) {
+fn load_places(tx: async_channel::Sender<Update>, ready: mpsc::Sender<()>) {
     let home = home();
     let path = xdg("XDG_CACHE_HOME", ".cache").join("places-v1.json");
     let list = standard_places(&home);
@@ -558,12 +559,15 @@ fn load_places(tx: async_channel::Sender<Update>) {
     if let Some(hints) = crate::steam::cached_places() {
         let _ = tx.send_blocking(Update::Steam(hints));
     }
+    // A warm cache can paint while slow home-directory probes continue.
+    let ready = saved.is_none().then_some(ready);
     let present: Vec<_> = list
         .iter()
         .map(|(_, _, p)| p == &home || p.is_dir())
         .collect();
     if saved.as_ref() != Some(&present) {
         let _ = tx.send_blocking(Update::Places(select(&present)));
+        drop(ready);
         let _ = write_cache(&path, &present);
     }
 }
@@ -610,6 +614,7 @@ fn monitor(
     rx: mpsc::Receiver<Request>,
     reply: mpsc::Sender<Request>,
     tx: async_channel::Sender<Update>,
+    ready: mpsc::Sender<()>,
 ) {
     let path = xdg("XDG_CACHE_HOME", ".cache").join("volumes-v1.json");
     let mut saved = read_cache::<Hints>(&path).unwrap_or_default();
@@ -626,6 +631,7 @@ fn monitor(
     if tx.send_blocking(Update::Volumes(previous.clone())).is_err() {
         return;
     }
+    drop(ready);
     // The live mount table and cached capacities are already queued.
     // Let the first paint finish before launching lsblk and share probes.
     thread::sleep(Duration::from_millis(32));

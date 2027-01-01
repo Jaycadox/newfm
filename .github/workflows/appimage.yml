@@ -116,6 +116,10 @@ jobs:
           key: media-noble-${{ runner.arch }}-${{ hashFiles('packaging/media', 'packaging/ci-media') }}-${{ steps.sources.outputs.packages }}
       - name: Build changed playback stack
         if: steps.media.outputs.cache-hit != 'true'
+        # GCC embeds its clock in libmpv by default. A cache eviction alone
+        # should never change the display runtime for otherwise equal builds.
+        env:
+          SOURCE_DATE_EPOCH: '0'
         run: packaging/ci-media build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

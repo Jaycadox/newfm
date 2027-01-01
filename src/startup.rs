@@ -39,18 +39,18 @@ impl Launch {
                 Some((tool, request.paths.into_iter().next())),
             ),
         };
-        let sidebar = storage::Sidebar::start();
+        let (done, finished) = mpsc::channel();
+        let sidebar = storage::Sidebar::start(done.clone());
         let (watch, events) = watch_dirs();
         let _ = watch.send(paths.iter().cloned().collect());
         let (settings, preferences) = Preferences::read();
-        let (done, finished) = mpsc::channel();
         let scans = paths
             .iter()
             .map(|path| Scan::start(path.clone(), &settings, done.clone()))
             .collect();
-        // On a warm launch the renderer can beat even a local directory
-        // scan. Give both panes a single, shared budget on the IPC worker.
-        // When the last scan drops its sender, recv_timeout wakes immediately.
+        // The renderer can beat a local listing or the initial mount table.
+        // Share one deadline across both panes and the sidebar. The last
+        // worker drops its sender as soon as its first result is queued.
         drop(done);
         if warm {
             let _ =
