@@ -5,6 +5,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Default)]
 pub(in crate::ui::tools) struct Visual {
     pub(in crate::ui::tools) frame: Option<Arc<RenderImage>>,
+    page: Option<(u32, u32)>,
     size: (u32, u32),
     time: f64,
     duration: f64,
@@ -73,11 +74,16 @@ fn movie(path: &std::path::Path, sec: f64) -> Option<image::RgbaImage> {
 }
 impl Browser {
     pub(super) fn export_frame(&mut self, cx: &mut Context<Self>) {
+        let page = self.page_image(cx);
         let state = &mut self.tools.export;
-        if state.paths.len() != 1 || state.visual.decoding {
+        if state.paths.len() != 1 || state.visual.decoding || state.running.is_some() {
             return;
         }
-        let Some(kind @ (Source::Video | Source::Audio | Source::Image)) = state.kind else {
+        if state.kind == Some(Source::Pdf) && (page.is_none() || page == state.visual.page) {
+            return;
+        }
+        let Some(kind @ (Source::Video | Source::Audio | Source::Image | Source::Pdf)) = state.kind
+        else {
             return;
         };
         let path = state.paths[0].clone();
@@ -93,6 +99,23 @@ impl Browser {
             }
             let (im, size) = match kind {
                 Source::Video => (movie(&path, t)?, None),
+                Source::Pdf => {
+                    let (page, edge) = page?;
+                    let im = media::pdf::render(&path, page, edge)?;
+                    let size = im.dimensions();
+                    let im = if edge > 840 {
+                        thumbs::resize_to(
+                            image::DynamicImage::ImageRgba8(im),
+                            (size.0 * 840 / edge).max(1),
+                            (size.1 * 840 / edge).max(1),
+                            fast_image_resize::FilterType::Bilinear,
+                        )?
+                        .into_rgba8()
+                    } else {
+                        im
+                    };
+                    (im, Some(size))
+                }
                 Source::Image => {
                     let ext = convert::extension(&path);
                     let format = thumbs::format(&ext)?;
@@ -118,9 +141,11 @@ impl Browser {
                 return;
             }
             let _ = view.update(cx, |s, cx| {
+                let wanted = s.page_image(cx);
                 let v = &mut s.tools.export.visual;
                 v.decoding = false;
-                if t != v.time && kind == Source::Video {
+                if (t != v.time && kind == Source::Video) || (kind == Source::Pdf && wanted != page)
+                {
                     s.export_frame(cx);
                     return;
                 }
@@ -130,7 +155,11 @@ impl Browser {
                     }
                     if let Some((w, h)) = size {
                         v.size = (w, h);
-                        s.tools.export.metadata.push_str(&format!("  ·  {w} × {h}"));
+                        if kind == Source::Pdf {
+                            v.page = page;
+                        } else {
+                            s.tools.export.metadata.push_str(&format!("  ·  {w} × {h}"));
+                        }
                     }
                 }
                 cx.notify();
@@ -150,7 +179,10 @@ impl Browser {
     pub(super) fn export_visual(&self, room: f32, cx: &Context<Self>) -> Option<Div> {
         let state = &self.tools.export;
         let v = &state.visual;
-        if state.paths.len() != 1 || v.duration == 0. && v.frame.is_none() {
+        if state.paths.len() != 1
+            || v.duration == 0. && v.frame.is_none()
+            || state.kind == Some(Source::Pdf) && state.format == "txt"
+        {
             return None;
         }
         let mut visual = col().flex_shrink_0().w(dp(room)).gap_2().items_center();
@@ -262,6 +294,9 @@ impl Browser {
                 }
             }
             visual = visual.child(picture);
+            if let Some((page, _)) = v.page {
+                visual = visual.child(small(format!("Page {page}  ·  {sw} × {sh} px")))
+            }
         }
         if v.duration > 0. && !state.copy_streams() {
             let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));

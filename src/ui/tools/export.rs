@@ -1,5 +1,7 @@
 use super::*;
+mod pdf;
 mod sound;
+use pdf::Pages;
 mod visual;
 use crate::{
     convert::{self, Codec, Options, Quality, Source},
@@ -9,6 +11,8 @@ use anyhow::{Context as _, Result, ensure};
 #[derive(Default)]
 pub(super) struct Export {
     paths: Vec<PathBuf>,
+    pages: Pages,
+    page_count: Option<u32>,
     kind: Option<Source>,
     format: String,
     quality: Quality,
@@ -111,10 +115,18 @@ impl Browser {
                         result.push_str(&format!("  ·  {:.2} s  ·  {}", p.duration, p.codec))
                     }
                     let tables = (k == Source::Sqlite).then(|| database::names(&paths[0]));
-                    Some((ticket, result, dims, tables, tracks))
+                    let pages = if k == Source::Pdf && paths.len() == 1 {
+                        media::pdf::info(&paths[0]).map(|(n, _)| {
+                            result.push_str(&format!("  ·  {n} pages"));
+                            n
+                        })
+                    } else {
+                        None
+                    };
+                    Some((ticket, result, dims, tables, tracks, pages))
                 });
                 cx.spawn(async move |view, cx| {
-                    if let Some((ticket, result, dims, tables, tracks)) = info.await
+                    if let Some((ticket, result, dims, tables, tracks, pages)) = info.await
                         && ticket.strong_count() > 0
                     {
                         let _ = view.update(cx, |s, cx| {
@@ -129,6 +141,7 @@ impl Browser {
                                     }
                                 }
                             }
+                            s.tools.export.page_count = pages;
                             s.tools.export.tracks = tracks;
                             s.tools.export.metadata = result;
                             s.tools.export.visual.metadata(dims.0, dims.1);
@@ -153,17 +166,30 @@ impl Browser {
                 .unwrap_or_default()
         };
         self.set_tool_input(Convert, title, w, cx);
-        let path = target_for(&state.paths, &state.format);
+        let path = state.target();
+        let current = if state.kind == Some(Source::Pdf) && state.paths.len() == 1 {
+            self.media.page_at(&state.paths[0]).unwrap_or(1)
+        } else {
+            1
+        }
+        .to_string();
         let save_path = path.display().to_string();
         let mut controls = vec![
             ("Destination", save_path.as_str()),
             ("Optional · 8 MB", ""),
-            ("Original width", ""),
+            (
+                if state.kind == Some(Source::Pdf) {
+                    "2048 px"
+                } else {
+                    "Original width"
+                },
+                "",
+            ),
             ("x, y, width, height", ""),
             ("0:00", ""),
             ("End of file", ""),
             ("Original FPS", ""),
-            ("Page", "1"),
+            ("Page", current.as_str()),
         ];
         let (table, filter) = if state.kind == Some(Source::Sqlite) && state.paths.len() == 1 {
             self.database
@@ -178,14 +204,20 @@ impl Browser {
                 ("All rows", filter.as_str()),
             ]);
         }
+        if state.kind == Some(Source::Pdf) {
+            controls.push(("1, 3–5, 9", ""));
+        }
         self.form_fields(Convert, &controls, w, cx);
         if let Some(old) = self.tools.export.visual.frame.take() {
             cx.drop_image(old, None)
         }
         self.tools.export = state;
-        for f in self.tools.pages[&Convert].fields.iter().skip(3) {
-            cx.subscribe(f, |_, _, ev, cx| {
+        for (i, f) in self.tools.pages[&Convert].fields.iter().enumerate().skip(2) {
+            cx.subscribe(f, move |s, _, ev, cx| {
                 if matches!(ev, EditEvent::Change) {
+                    if matches!(i, 2 | 7 | 8) && s.tools.export.kind == Some(Source::Pdf) {
+                        s.export_frame(cx);
+                    }
                     cx.notify()
                 }
             })
@@ -199,15 +231,22 @@ impl Browser {
         if state.running.is_some() {
             return;
         }
-        let old = target_for(&state.paths, &state.format);
+        let old = state.target();
+        let was_folder = state.page_folder();
         state.format = fmt.into();
         if state.paths.len() == 1 {
-            let dest = target_for(&state.paths, fmt);
+            let dest = state.target();
             let input = &self.tools.pages[&Convert].fields[0];
             input.update(cx, |i, cx| {
                 let path = PathBuf::from(i.value().to_string());
                 let path = if path == old || path == state.paths[0] {
                     dest
+                } else if state.page_folder() {
+                    if was_folder {
+                        path
+                    } else {
+                        convert::pdf::folder(&path)
+                    }
                 } else {
                     path.with_extension(fmt)
                 };
@@ -215,6 +254,9 @@ impl Browser {
             });
         }
         state.note.clear();
+        if state.kind == Some(Source::Pdf) {
+            self.export_frame(cx)
+        }
         cx.notify()
     }
     fn export_settings(&self, cx: &App) -> Result<(Vec<(PathBuf, PathBuf)>, Options)> {
@@ -229,7 +271,7 @@ impl Browser {
             .iter()
             .map(|p| {
                 let dest = if batch {
-                    path.join(convert::destination(p, fmt).file_name().unwrap())
+                    path.join(state.output(p).file_name().unwrap())
                 } else {
                     path.clone()
                 };
@@ -242,7 +284,7 @@ impl Browser {
         );
         if !batch {
             ensure!(
-                &convert::extension(&path) == fmt,
+                state.page_folder() || &convert::extension(&path) == fmt,
                 "Use a .{fmt} extension for this format"
             );
             ensure!(
@@ -286,8 +328,17 @@ impl Browser {
                 opts.fps = Some(text(6).parse().context("Invalid FPS")?)
             }
             if k == Source::Pdf {
-                opts.page = text(7).parse().context("Choose a page starting at 1")?;
-                ensure!(opts.page > 0, "Pages start at 1");
+                opts.pages = self.page_text(cx);
+                opts.page_folder = state.page_folder();
+                if !opts.page_folder {
+                    ensure!(
+                        opts.pages.trim().parse::<u32>().is_ok_and(|n| n > 0),
+                        "Enter a page number starting at 1"
+                    );
+                }
+                if let Some(n) = state.page_count {
+                    convert::pdf::pages(&opts.pages, n)?;
+                }
             }
         }
         Ok((files, opts))
@@ -447,13 +498,18 @@ impl Browser {
         let mut view = col().child(top);
         if let Some(progress) = &state.running {
             let (status, f) = progress.status();
-            view = view
-                .child(bar().child(small(status).flex_1()).child(small(format!(
+            let percent = if state.paths.len() > 1 {
+                format!(
                     "{} / {}  ·  {:.0}%",
                     state.current + 1,
                     state.paths.len(),
                     100. * f
-                ))))
+                )
+            } else {
+                format!("{:.0}%", 100. * f)
+            };
+            view = view
+                .child(bar().child(small(status).flex_1()).child(small(percent)))
                 .child(meter(
                     (state.current as f32 + f) / state.paths.len().max(1) as f32,
                     self.accent(),
@@ -541,6 +597,8 @@ impl Browser {
             0,
             if state.paths.len() > 1 {
                 "Save folder"
+            } else if state.page_folder() {
+                "New folder"
             } else {
                 "Save as"
             },
@@ -590,6 +648,9 @@ impl Browser {
                     .ml(dp(91.)),
                 );
         }
+        if k == Source::Pdf && fmt != "txt" {
+            body = body.child(self.page_controls(cx));
+        }
         if k == Source::Video {
             body = self.export_codecs(body, cx);
         }
@@ -620,7 +681,7 @@ impl Browser {
                     )),
                 );
             }
-            if k != Source::Image || fmt == "jpg" {
+            if !matches!(k, Source::Image | Source::Pdf) || fmt == "jpg" {
                 d = d.child(presets);
                 body = body.child(d)
             }
@@ -628,7 +689,11 @@ impl Browser {
                 body = body.child(row().flex_shrink_0().child(self.form_field(
                     Convert,
                     1,
-                    "Target size",
+                    if state.page_folder() {
+                        "Per page"
+                    } else {
+                        "Target size"
+                    },
                 )));
             }
             if k == Source::Image {
@@ -641,12 +706,17 @@ impl Browser {
                     row()
                         .gap_2()
                         .flex_shrink_0()
-                        .child(self.form_field(Convert, 2, "Width"))
+                        .child(self.form_field(
+                            Convert,
+                            2,
+                            if k == Source::Pdf {
+                                "Long edge"
+                            } else {
+                                "Width"
+                            },
+                        ))
                         .when(k == Source::Video && width > 430., |d| {
                             d.child(self.form_field(Convert, 6, "FPS"))
-                        })
-                        .when(k == Source::Pdf, |d| {
-                            d.child(self.form_field(Convert, 7, "Page"))
                         }),
                 )
                 .child(
@@ -682,7 +752,7 @@ impl Browser {
                         .gap_2()
                         .child(small(label(path)))
                         .child(icon("arrow-right", 14., palette().soft))
-                        .child(small(label(&convert::destination(path, fmt)))),
+                        .child(small(label(&state.output(path)))),
                 )
             }
         }
@@ -710,6 +780,7 @@ fn visual(k: Source, fmt: &str) -> bool {
 }
 fn target_available(k: Source, fmt: &str) -> bool {
     k == Source::Image
+        || k == Source::Pdf && fmt != "txt"
         || matches!(k, Source::Video | Source::Audio)
             && !matches!(
                 fmt,

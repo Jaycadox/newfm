@@ -161,6 +161,12 @@ pub struct Inspector {
     token: Arc<()>,
 }
 impl Inspector {
+    pub fn page_at(&self, path: &Path) -> Option<u32> {
+        self.key
+            .as_ref()
+            .filter(|(p, _)| p == path)
+            .map(|_| self.page())
+    }
     pub fn page(&self) -> u32 {
         let state = self.scroll.0.borrow();
         let Some(size) = state.last_item_size else {

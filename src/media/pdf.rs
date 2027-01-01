@@ -95,6 +95,24 @@ impl Session {
         Some(im)
     }
 }
+// An export pins a single decoder across all its pages. Scrolling another
+// document in the inspector must not evict it or fill its request queue.
+pub(crate) struct Document(Session);
+impl Document {
+    pub(crate) fn open(path: &Path) -> Option<Self> {
+        let key = (path.to_owned(), crate::files::stamp(&path.metadata().ok()?));
+        Some(Self(Session::open(key)?))
+    }
+    pub(crate) fn pages(&self) -> u32 {
+        self.0.pages
+    }
+    pub(crate) fn render(&mut self, page: u32, edge: u32) -> Option<RgbaImage> {
+        if !(1..=self.0.pages).contains(&page) || !(1..=4096).contains(&edge) {
+            return None;
+        }
+        self.0.render(page, edge)
+    }
+}
 type ResultData = (u32, f32, Option<RgbaImage>);
 struct Request {
     key: (PathBuf, i64),
@@ -231,7 +249,7 @@ pub fn worker(path: &Path) -> Option<()> {
         while input.read_exact(&mut req).is_ok() {
             let page = i32::from_le_bytes(req[..4].try_into().ok()?);
             let edge = i32::from_le_bytes(req[4..].try_into().ok()?);
-            if !(1..=n).contains(&page) || !(1..=2048).contains(&edge) {
+            if !(1..=n).contains(&page) || !(1..=4096).contains(&edge) {
                 return None;
             }
             let (p, w, h) = dimensions(page - 1)?;
@@ -308,7 +326,7 @@ pub fn native(path: &Path) -> Option<()> {
     while input.read_exact(&mut request).is_ok() {
         let index = u32::from_le_bytes(request[..4].try_into().ok()?).checked_sub(1)?;
         let edge = u32::from_le_bytes(request[4..].try_into().ok()?);
-        if !(1..=2048).contains(&edge) {
+        if !(1..=4096).contains(&edge) {
             return None;
         }
         let page = pages.get(index as usize)?;

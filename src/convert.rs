@@ -14,6 +14,7 @@ use std::{
 };
 mod av;
 mod images;
+pub mod pdf;
 pub use av::{Codec, probe};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -126,7 +127,8 @@ pub struct Options {
     pub end: Option<f64>,
     pub mute: bool,
     pub mono: bool,
-    pub page: u32,
+    pub pages: String,
+    pub page_folder: bool,
     pub fps: Option<u32>,
     pub codec: Option<Codec>,
     pub track: usize,
@@ -207,8 +209,10 @@ pub fn run(input: &Path, output: &Path, opts: &Options, progress: &Progress) -> 
     progress.check()?;
     let ext = extension(input);
     let kind = source(&ext).context("Unsupported source type")?;
+    let page_folder = kind == Pdf && opts.format != "txt" && opts.page_folder;
     ensure!(
-        kind.formats().contains(&opts.format.as_str()) && extension(output) == opts.format,
+        kind.formats().contains(&opts.format.as_str())
+            && (page_folder || extension(output) == opts.format),
         "Choose a supported output format"
     );
     ensure!(
@@ -232,6 +236,7 @@ pub fn run(input: &Path, output: &Path, opts: &Options, progress: &Progress) -> 
         .prefix(".newfm-export-")
         .tempdir_in(dir)?;
     let temp = staging.path().join(format!("output.{}", opts.format));
+    let mut rendered = None;
     progress.set("Preparing", 0.01);
     match kind {
         Video | Audio => av::encode(input, &temp, opts, progress)?,
@@ -244,12 +249,7 @@ pub fn run(input: &Path, output: &Path, opts: &Options, progress: &Progress) -> 
                 "PDF text extraction failed. Install Poppler utilities for pdftotext."
             );
         }
-        Pdf => {
-            let page =
-                media::pdf::render(input, opts.page, opts.width.unwrap_or(2048).clamp(64, 4096))
-                    .context("Cannot render this PDF page")?;
-            images::export(input, &temp, opts, progress, Some(page))?
-        }
+        Pdf => rendered = Some(pdf::images(input, &temp, opts, progress)?),
         Office | Sheet | Slides => {
             let name = format!("/input.{ext}");
             let format = match opts.format.as_str() {
@@ -295,10 +295,11 @@ pub fn run(input: &Path, output: &Path, opts: &Options, progress: &Progress) -> 
     progress.check()?;
     let meta = fs::symlink_metadata(&temp)?;
     ensure!(
-        meta.is_file() && (meta.len() > 0 || kind == Sqlite && opts.format == "jsonl"),
+        (page_folder && meta.is_dir())
+            || (meta.is_file() && (meta.len() > 0 || kind == Sqlite && opts.format == "jsonl")),
         "The converter produced no output"
     );
-    if let Some(limit) = opts.limit {
+    if !page_folder && let Some(limit) = opts.limit {
         ensure!(
             meta.len() <= limit,
             "Could not fit into {}. Try a larger target or smaller dimensions.",
@@ -318,7 +319,7 @@ pub fn run(input: &Path, output: &Path, opts: &Options, progress: &Progress) -> 
     .context("Could not publish output without overwriting an existing file")?;
     let _ = fs::File::open(dir).and_then(|d| d.sync_all());
     progress.set("Complete", 1.);
-    Ok(meta.len())
+    Ok(rendered.unwrap_or_else(|| meta.len()))
 }
 
 fn data(path: &Path, out: &Path, src: &str, dst: &str) -> Result<()> {
