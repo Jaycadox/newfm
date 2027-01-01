@@ -53,6 +53,14 @@ impl Buffer {
 }
 
 impl Browser {
+    // A manual restart can carry the buffer across. Never discard the undo
+    // history of an unsaved document in an unattended restart.
+    pub(in crate::ui) fn editor_blocks_auto_update(&self, cx: &App) -> bool {
+        self.code.as_ref().is_some_and(|d| {
+            d.busy || d.prompt.is_some() || d.field.is_some() || d.close_after || d.dirty(cx)
+        })
+    }
+
     pub(crate) fn remember_code_focus(&mut self, w: &Window, cx: &App) {
         if let Some(d) = self.code.as_mut()
             && d.input.read(cx).focus_handle(cx).is_focused(w)

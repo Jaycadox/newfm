@@ -47,8 +47,16 @@ pub(super) fn fetch(url: &str) -> Result<Vec<u8>> {
     let direct = url == INDEX;
     let limit = if direct { MAX_INDEX } else { 1 << 20 };
     let request = client(if direct { 12 } else { 20 }).get(url);
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs();
     let request = if direct {
-        request.header("Cache-Control", "no-cache")
+        // GitHub can cache a redirect to the previous generation even
+        // after the new rolling asset is visible on the release page.
+        request
+            .query("check", now.to_string())
+            .header("Cache-Control", "no-cache")
     } else {
         request
             .header("Accept", "application/vnd.github+json")
@@ -60,10 +68,6 @@ pub(super) fn fetch(url: &str) -> Result<Vec<u8>> {
         .build()
         .call()
         .context("Could not check GitHub")?;
-    let now = std::time::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_secs();
     check_status(response.status(), response.headers(), now)?;
     let mut data = Vec::new();
     response

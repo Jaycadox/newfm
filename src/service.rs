@@ -580,6 +580,7 @@ fn supervise() -> Result<()> {
     let mut catalog = crate::catalog::Maintenance::default();
     let running = executable().ok().and_then(|exe| revision(&exe).ok());
     let mut attempted = None;
+    let mut next_update = 0;
     loop {
         if expire()? {
             break;
@@ -599,6 +600,12 @@ fn supervise() -> Result<()> {
             // If the new executable vanished, keep supervising and retry
             // when a different revision arrives.
             eprintln!("NewFM background service could not switch builds: {error}");
+        }
+        if now() >= next_update && current == running && current.as_ref() == Some(&plan.revision) {
+            next_update = now().saturating_add(60);
+            if let Err(e) = crate::update::automatic::wake(true) {
+                eprintln!("NewFM scheduled check: {e:#}");
+            }
         }
         if loaded != current {
             pipe = None;
@@ -677,6 +684,24 @@ pub fn dispatch(arg: &std::ffi::OsStr) -> Option<Result<()>> {
         }
         Ok(())
     })())
+}
+
+/// Refresh a subscribed portable build in place. Another installation
+/// (including a developer checkout) must never take over the subscription.
+pub(crate) fn updated_portable(executable: &Path) -> Result<()> {
+    if !state().exists() {
+        return Ok(());
+    }
+    let _lock = lock()?;
+    let Some(mut plan) = load()? else {
+        return Ok(());
+    };
+    if plan.mode == Mode::Enabled && same_build(executable, &plan.exe) {
+        plan.revision = revision(&plan.exe)?;
+        save(&plan)?;
+        signal(b"refresh");
+    }
+    Ok(())
 }
 
 /// Keep existing login files pointing at the committed installation even

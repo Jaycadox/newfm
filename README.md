@@ -12,15 +12,23 @@ bash -c 'set -euo pipefail; d=$(mktemp -d "$HOME/.newfm.XXXXXXXX"); clean(){ rm 
 
 Already running a portable build? Open **Settings** with **Ctrl+,**, search for **install** and choose **Install**. NewFM copies your AppImage or native binaries to `$XDG_DATA_HOME/newfm/application` (normally `~/.local/share/newfm/application`), adds `~/.local/bin/newfm`, an application menu entry and an icon, then reopens your workspace. Your portable copy stays where it was. Use `--install-only` for the same installation without opening a window.
 
-### Manual updates
+### Updates
 
-In **Settings → Updates**, choose **Check for updates**, **Download**, then **Apply & restart**. NewFM checks GitHub only on request. Download progress also appears in **Downloads & activity**. You can close the window during a download or cancel it. NewFM verifies GitHub’s SHA-256 on completion and again before installing. This checks file integrity and relies on GitHub for the published digest.
+In **Settings → Updates**, choose **Check for updates**, **Download**, then **Apply & restart**. The default for **Auto updates** is **Never**, so NewFM only checks when you ask. Manual checks and installation remain available in every mode.
+
+- **Download** checks on your schedule and keeps the verified update ready for you to apply.
+- **Download & apply** also installs after the last window of this copy closes. It can finish a download and install while closed. A failed launch check rolls back the replacement.
+- **Apply updates when inactive** is an additional opt-in for **Download & apply**. It allows an open window to restart after 24 hours without keyboard or pointer input. NewFM waits for other instances of this copy to close, unsaved edits to be saved and active file operations to finish.
+
+Choose checks every hour, day, three days, week or calendar month. While the app is open it handles its own schedule. The optional **Background service** can check for its subscribed copy while the app is closed. Without it, overdue checks run when you next open NewFM. Each installation or portable path has separate preferences, so enabling updates for an installed build leaves your checkout alone.
+
+Download progress also appears in **Downloads & activity**. You can close the window during a download or cancel it. NewFM verifies GitHub’s SHA-256 on completion and again before installing. This checks file integrity and relies on GitHub for the published digest.
 
 NewFM reads a small file directly from the release, so normal checks work even when your network has used up GitHub’s API quota. No sign-in or token is needed. If this file is missing or invalid, NewFM checks the release API. For builds outside the known history, it asks GitHub to confirm the release is newer before offering an update.
 
 For recent builds, Settings shows the smaller download and how much it saves. The preview offers direct updates from up to ten earlier releases of each format and keeps consecutive patches so you can skip versions. The built-in updater uses `NewFM-x86_64.updates` and `NewFM-x86_64.updates.json`. You can ignore both when installing by hand. Older versions that predate the bundle will download a full release once.
 
-NewFM chooses the smallest available path and requests only those byte ranges, up to four at once. It reads the installed copy during the transfer and reuses identical compressed blocks from your AppImage. SHA-256 checkpoints let it start rebuilding the new version while the rest of the patch downloads. NewFM writes the result in batches to a private cache and checks the complete release against GitHub’s SHA-256. If a range is unavailable or a check fails, NewFM automatically downloads the full release. Your running copy stays untouched until you choose **Apply & restart**.
+NewFM chooses the smallest available path and requests only those byte ranges, up to four at once. It reads the installed copy during the transfer and reuses identical compressed blocks from your AppImage. SHA-256 checkpoints let it start rebuilding the new version while the rest of the patch downloads. NewFM writes the result in batches to a private cache and checks the complete release against GitHub’s SHA-256. If a range is unavailable or a check fails, NewFM automatically downloads the full release.
 
 Updates keep the same format. Portable builds update in place, and the installed copy updates in its own directory. Use your package manager for a system-owned executable. Each copy has its own update queue. To update the installed copy while developing, open it from the application menu or run `~/.local/bin/newfm`. Launch your checkout with `./newfm`.
 

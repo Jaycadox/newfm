@@ -469,6 +469,7 @@ impl Browser {
         .detach();
         let keys = cx.weak_entity();
         cx.intercept_keystrokes(move |e, w, cx| {
+            ui::updates::touched();
             #[cfg(feature = "ui-test")]
             if e.keystroke.key == "f8" {
                 motion::simulate_pinch(w);
@@ -765,6 +766,7 @@ impl Browser {
             }
         }
         sidebar.attach(&mut b, cx);
+        b.schedule_updates(w, cx);
         b.watch_transfers(cx);
         b.refresh_steam(cx);
         if let Some(snapshot) = resume {
@@ -1333,6 +1335,14 @@ fn main() {
             println!("NewFM {} {}", env!("CARGO_PKG_VERSION"), update::REVISION);
             return;
         }
+        if mode == update::automatic::ARG {
+            let id = std::env::args().nth(2).unwrap_or_default();
+            if let Err(e) = update::automatic::worker(&id) {
+                eprintln!("NewFM automatic update: {e:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if mode == "--install" || mode == "--newfm-install-worker" {
             let result = if mode == "--install" {
                 update::handoff::run(&update::Action::Install, None, &[], &[])
@@ -1545,6 +1555,7 @@ fn main() {
                 let main = w.window_handle().window_id();
                 cx.on_window_closed(move |cx, id| {
                     if id == main {
+                        update::automatic::closed();
                         standby::prepare();
                         cx.quit()
                     }

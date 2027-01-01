@@ -137,6 +137,33 @@ fn send_request(mode: &str, data: &[u8]) -> Result<(String, Link)> {
     local.set_read_timeout(None)?;
     Ok((id, Link(local)))
 }
+pub(crate) fn automatic_update(release: &crate::update::Release) -> Result<bool> {
+    update_job(&journal::nonce()?, release, || {})
+}
+
+fn update_job(id: &str, release: &crate::update::Release, started: impl FnOnce()) -> Result<bool> {
+    let mut journal = journal::Journal::begin(
+        id,
+        Tool::Software,
+        "NewFM update",
+        false,
+        Some(release.clone()),
+    )?;
+    started();
+    let result = crate::update::download(release, id, |stage, percent, rate| {
+        journal.job.stage = stage;
+        journal.job.percent = percent;
+        journal.job.rate = rate;
+        journal.publish()
+    });
+    match &result {
+        Ok(true) => journal.finish(State::Completed, "Verified · Apply in Settings"),
+        Ok(false) => journal.finish(State::Cancelled, "Download cancelled"),
+        Err(e) => journal.finish(State::Failed, &clean(&format!("{e:#}"), 260)),
+    }
+    result
+}
+
 pub(crate) fn supervise(id: &str, updating: bool) -> Result<i32> {
     ensure!(journal::valid(id));
     let mut socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
@@ -147,35 +174,15 @@ pub(crate) fn supervise(id: &str, updating: bool) -> Result<i32> {
     if updating {
         let release: crate::update::Release = serde_json::from_slice(&data)?;
         ensure!(release.for_this_copy(), "Invalid release for this copy");
-        let mut journal = journal::Journal::begin(
-            id,
-            Tool::Software,
-            "NewFM update",
-            false,
-            Some(release.clone()),
-        )?;
-        let _ = socket.write_all(&[1]);
-        drop(socket);
-        let result = crate::update::download(&release, id, |stage, percent, rate| {
-            journal.job.stage = stage;
-            journal.job.percent = percent;
-            journal.job.rate = rate;
-            journal.publish()
+        let outcome = update_job(id, &release, || {
+            let _ = socket.write_all(&[1]);
+            drop(socket);
         });
-        return Ok(match result {
-            Ok(true) => {
-                journal.finish(State::Completed, "Verified · Apply in Settings");
-                0
-            }
-            Ok(false) => {
-                journal.finish(State::Cancelled, "Download cancelled");
-                0
-            }
-            Err(e) => {
-                journal.finish(State::Failed, &clean(&format!("{e:#}"), 260));
-                1
-            }
-        });
+        if matches!(outcome, Ok(true)) {
+            // A manual download may finish after the last window closed.
+            let _ = crate::update::automatic::wake(true);
+        }
+        return Ok(i32::from(outcome.is_err()));
     }
     let request: Request = serde_json::from_slice(&data)?;
     ensure!(matches!(

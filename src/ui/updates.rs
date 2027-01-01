@@ -1,16 +1,21 @@
-//! Manual actions only. Opening Settings inspects local installation and
-//! cached download state. Network work is always started by a click.
+//! Opening Settings inspects local installation and download state. Periodic
+//! checks require an explicit per-copy opt-in.
 use super::*;
 use crate::{
     transfers::{self, Job},
     update::{self, Action, Format, Release, Source},
 };
+mod automatic;
+pub(crate) use automatic::touched;
 mod session;
 pub(crate) use session::{Position, Session};
 pub(super) use session::{offset, scroll};
 
 #[derive(Default)]
 pub(crate) struct State {
+    policy: update::automatic::Policy,
+    status: update::automatic::Status,
+    generation: u64,
     source: Option<Source>,
     offer: Option<Release>,
     confirm_replace: bool,
@@ -42,10 +47,15 @@ impl Browser {
         }
         self.updates.inspecting = true;
         self.updates.confirm_replace = false;
+        let generation = self.updates.generation;
         let job = cx.background_executor().spawn(async {
             let source = Source::detect()?;
+            // Damaged or unreadable preferences must never opt the user in
+            // or prevent them from using the manual installer.
+            let policy = update::automatic::preferences().unwrap_or_default();
+            let status = update::automatic::status();
             let ready = update::cached(source.format);
-            Ok::<_, anyhow::Error>((source, ready))
+            Ok::<_, anyhow::Error>((source, ready, policy, status))
         });
         cx.spawn(async move |view, cx| {
             let result = job.await;
@@ -56,7 +66,11 @@ impl Browser {
                     return;
                 }
                 match result {
-                    Ok((source, ready)) => {
+                    Ok((source, ready, policy, status)) => {
+                        if u.generation == generation {
+                            u.policy = policy;
+                            u.status = status;
+                        }
                         u.source = Some(source);
                         if !u.busy && u.job.is_none() && (u.offer.is_none() || u.verified) {
                             u.verified = ready.is_some();
@@ -230,6 +244,11 @@ impl Browser {
 
     pub(super) fn install_overlay(&self, root: Div) -> Div {
         if !self.updates.switching {
+            if self.updates.policy.inactive
+                && self.updates.policy.mode == update::automatic::Mode::Apply
+            {
+                return automatic::observe(root);
+            }
             return root;
         }
         root.child(
@@ -371,7 +390,11 @@ impl Browser {
             let details = if !can {
                 "Install a user copy to update".into()
             } else if apply {
-                format!("{} · SHA-256 verified", r.short())
+                if u.policy.mode == update::automatic::Mode::Apply {
+                    format!("{} · Verified · Applies on close", r.short())
+                } else {
+                    format!("{} · SHA-256 verified", r.short())
+                }
             } else if !u.note.is_empty() && !u.error {
                 u.note.clone()
             } else if r.download_size() < r.size {
@@ -411,20 +434,17 @@ impl Browser {
                 );
             }
         } else {
+            let detail = if u.error {
+                String::new()
+            } else if !u.note.is_empty() {
+                u.note.clone()
+            } else if u.policy.mode == update::automatic::Mode::Never {
+                "Manual".into()
+            } else {
+                automatic::last_check(&u.status)
+            };
             line = line
-                .child(
-                    small(
-                        if u.error {
-                            ""
-                        } else if u.note.is_empty() {
-                            "Manual"
-                        } else {
-                            &u.note
-                        }
-                        .to_owned(),
-                    )
-                    .flex_1(),
-                )
+                .child(small(detail).flex_1().min_w_0().truncate())
                 .child(
                     action("check-newfm", "Check for updates")
                         .bg(self.tint())
@@ -449,17 +469,27 @@ impl Browser {
                     )
                 }),
             )
-            .when(u.error, |d| {
-                d.child(
-                    div()
-                        .pl(dp(32.))
-                        .pr_2()
-                        .pb_2()
-                        .text_size(text_dp(11.))
-                        .text_color(rgb(if palette().light { 0xb62020 } else { 0xff9585 }))
-                        .child(u.note.clone()),
-                )
-            })
+            .when(
+                u.error
+                    || (u.policy.mode != update::automatic::Mode::Never
+                        && u.note.is_empty()
+                        && !u.status.last_error.is_empty()),
+                |d| {
+                    d.child(
+                        div()
+                            .pl(dp(32.))
+                            .pr_2()
+                            .pb_2()
+                            .text_size(text_dp(11.))
+                            .text_color(rgb(if palette().light { 0xb62020 } else { 0xff9585 }))
+                            .child(if u.error {
+                                u.note.clone()
+                            } else {
+                                u.status.last_error.clone()
+                            }),
+                    )
+                },
+            )
     }
 }
 

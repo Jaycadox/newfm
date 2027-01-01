@@ -1,6 +1,7 @@
-//! Manual updates for the NewFM rolling release. GitHub publishes the
+//! Updates for the NewFM rolling release. GitHub publishes the
 //! commit and each asset's SHA-256. Never accept a path, program, command
 //! or download URL from a release, settings file or saved job.
+pub(crate) mod automatic;
 mod blocks;
 mod channel;
 mod download;
@@ -238,8 +239,8 @@ fn client(seconds: u64) -> ureq::Agent {
         .build()
         .into()
 }
-/// No background timer or launch hook calls this. A manual check is the
-/// only way to ask the network which release to offer.
+/// The same release selection and integrity checks apply to manual checks
+/// and to the optional per-copy schedule.
 pub fn check(format: Format) -> Result<Option<Release>> {
     ensure!(
         cfg!(all(target_arch = "x86_64", target_os = "linux")),

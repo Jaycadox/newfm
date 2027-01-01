@@ -3686,6 +3686,9 @@ impl Browser {
         if "install installation portable newfm native appimage user application desktop integration check for updates github version download apply update restart".contains(&query){
             support.add(self.update_controls(cx));
         }
+        if "automatic updates auto updates update frequency check every hour day 3 days week month download and apply when inactive after 24 hours".contains(&query) {
+            support.add(self.automatic_controls(groups, cx));
+        }
         if "quick setup checklist first launch getting started places onboarding".contains(&query) {
             support.add(self.setup_setting(cx));
         }

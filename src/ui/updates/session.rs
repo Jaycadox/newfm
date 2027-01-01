@@ -259,7 +259,7 @@ impl Session {
             windows.push(Surface {
                 bounds,
                 root: b.workspace.roots.get(&id).cloned(),
-                settings: id == current,
+                settings: id == current && b.dialog == Some(Cmd::Settings),
                 preview_full: (b.workspace.full_window == Some(id)).then_some(b.restore_full),
             });
         }

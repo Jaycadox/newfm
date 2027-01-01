@@ -640,6 +640,7 @@ if [[ -n ${2:-} ]]; then
     scripts/check-install-x11 "$production"
     source scripts/check-update
     source scripts/check-incremental
+    source scripts/check-automatic
 fi
 source scripts/check-volume-index
 source scripts/check-search-actions

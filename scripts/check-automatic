@@ -1,0 +1,178 @@
+# Real windows and workers. The synthetic old build can see only this local
+# release, and its update preference is scoped to one portable executable.
+(
+set -euo pipefail
+dir="$tmp/automatic"
+export HOME="$dir/Person" XDG_DATA_HOME="$dir/Data" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache"
+export XDG_RUNTIME_DIR="$dir/runtime" WAYLAND_DISPLAY="$tmp/wayland-1" NEWFM_INDEX_ROOT=@home
+export NEWFM_NO_STANDBY=1 NEWFM_TEST_RELEASE="$dir/release" NEWFM_TIMING=1
+unset APPDIR APPIMAGE NEWFM_LAUNCHER
+mkdir -m700 -p "$HOME/First" "$XDG_CONFIG_HOME/newfm" "$XDG_RUNTIME_DIR" "$NEWFM_TEST_RELEASE" "$dir/portable"
+echo '{"setup_dismissed":true,"system_index":false,"fast_reopen":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+touch "$HOME/First/file.txt"
+portable="$dir/portable/newfm"
+old_copy(){
+    cp --reflink=auto "$(dirname "$app")"/{newfm,newfm-launch} "$dir/portable/"
+}
+old_copy
+archive="$NEWFM_TEST_RELEASE/NewFM-x86_64.tar.zst"
+revision=$("$production" --version | awk '{print $3}')
+tar -C "$(dirname "$production")" --format=ustar -cf - newfm newfm-launch | zstd -q -1 -o "$archive"
+python - "$archive" "$revision" <<'PY'
+import hashlib,json,pathlib,sys
+f=pathlib.Path(sys.argv[1])
+asset=dict(name=f.name,digest="sha256:"+hashlib.sha256(f.read_bytes()).hexdigest(),state="uploaded",size=f.stat().st_size)
+(f.parent/"preview.json").write_text(json.dumps(dict(tag_name="preview",draft=False,body="Built from "+sys.argv[2]+". Test fixture",assets=[asset])))
+PY
+windows(){
+    swaymsg -t get_tree -r | python3 -c 'import json,sys
+def visit(v):
+    if v.get("pid") and v.get("app_id")=="newfm":print(v["pid"])
+    for c in v["nodes"]+v.get("floating_nodes",[]):visit(c)
+visit(json.load(sys.stdin))'
+}
+stop_auto(){
+    if [[ -n ${supervisor:-} && $(readlink "/proc/$supervisor/exe" || :) == "$dir/"* ]];then
+        kill "$supervisor" 2>/dev/null || :
+        wait "$supervisor" 2>/dev/null || :
+    fi
+    for p in $(windows); do
+        if [[ $(readlink "/proc/$p/exe" || :) == "$dir/"* ]];then kill "$p" 2>/dev/null || :; fi
+    done
+}
+trap stop_auto EXIT
+wait_auto(){
+    for _ in {1..200}; do if "$@" >/dev/null 2>&1; then return 0; fi; sleep .06; done
+    echo "Automatic update timed out waiting for $*" >&2
+    cat "$XDG_CONFIG_HOME"/newfm/updates/*.json "$XDG_CACHE_HOME"/newfm/updates/*.json auto.log >&2 || :
+    grim auto-failed.png
+    exit 1
+}
+ready(){ grep -qs '"ready":true' "$XDG_CACHE_HOME"/newfm/updates/*/*.json; }
+active(){ grep -qs '"state":"Active"' "$XDG_RUNTIME_DIR"/newfm-jobs-*/*.json; }
+latest(){ cmp "$production" "$portable" && cmp "$(dirname "$production")/newfm-launch" "$dir/portable/newfm-launch" && ! ready; }
+visible(){ windows | grep -qx "$1"; }
+open_auto(){
+    "$portable" "$HOME/First" >>auto.log 2>&1 &
+    pid=$!
+    wait_auto visible "$pid"
+    sleep .3
+}
+settings_auto(){
+    wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 280 -d 8 "auto updates" -s 350
+}
+close_auto(){
+    swaymsg "[pid=$1] kill" >/dev/null
+    wait "$1"
+}
+changed(){ grep -qs "$1" "$XDG_CONFIG_HOME"/newfm/updates/*.json; }
+open_auto
+settings_auto
+grim automatic-never.png
+click_at 908 446
+click_at 934 483
+test ! -e "$XDG_CONFIG_HOME/newfm/updates"
+test ! -e "$XDG_CACHE_HOME/newfm/updates"
+click_at 772 408
+wait_auto changed '"mode":"Download"'
+click_at 913 445
+wait_auto changed '"frequency":"Month"'
+click_at 935 482
+changed '"inactive":false'
+wait_auto ready
+grim automatic-download.png
+close_auto "$pid"
+sleep .45
+cmp "$app" "$portable"
+# Restore the same preference and keep the first window open while another
+# one exits. No premature replacement and no second download.
+open_auto
+settings_auto
+click_at 882 409
+wait_auto changed '"mode":"Apply"'
+click_at 935 482
+wait_auto changed '"inactive":true'
+grim automatic-apply.png
+primary=$pid
+open_auto
+close_auto "$pid"
+sleep .5
+cmp "$app" "$portable"
+test "$(grep -l '"state":"Completed"' "$XDG_RUNTIME_DIR"/newfm-jobs-*/*.json | wc -l)" = 1
+close_auto "$primary"
+wait_auto latest
+test -z "$(windows)"
+echo "Download-only, disabled controls, frequency, last-window automatic apply passed"
+# The worker outlives the window. Reset only the isolated test copy and clock.
+old_copy
+rm -f "$XDG_CACHE_HOME"/newfm/updates/*.json
+open_auto
+wait_auto active
+close_auto "$pid"
+wait_auto latest
+test -z "$(windows)"
+echo "Closing during automatic download passed"
+# Simulate elapsed time only in the UI test build. The active workspace
+# must return with no settings panel introduced by the idle restart.
+old_copy
+rm -f "$XDG_CACHE_HOME"/newfm/updates/*.json
+open_auto
+wait_auto ready
+cmp "$app" "$portable"
+touch "$NEWFM_TEST_RELEASE/idle-24h"
+wait_auto latest
+wait "$pid"
+test "$(windows | wc -l)" = 1
+next=$(windows)
+test "$next" != "$pid"
+sleep .4
+grim automatic-inactive.png
+wtype -k Shift_L -s 80 -M ctrl -M shift -k c -m shift -m ctrl -s 180
+test "$(wl-paste -n)" = "$HOME/First/file.txt"
+echo "24-hour idle handoff preserved folder and focus"
+swaymsg "[pid=$next] kill" >/dev/null
+hidden(){ test -z "$(windows)"; }
+wait_auto hidden
+rm -f "$NEWFM_TEST_RELEASE/idle-24h"
+# A correct SHA for a file with the wrong build ID must not be enough
+# for an unattended install. Both native executables must roll back.
+old_copy
+rm -f "$XDG_CACHE_HOME"/newfm/updates/*.json
+cp "$NEWFM_TEST_RELEASE/preview.json" "$dir/correct.json"
+sed -i "s/$revision/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/" "$NEWFM_TEST_RELEASE/preview.json"
+open_auto
+wait_auto ready
+close_auto "$pid"
+rolled_back(){ grep -qs 'release changed' "$XDG_CACHE_HOME"/newfm/updates/*.json; }
+wait_auto rolled_back
+cmp "$app" "$portable"
+cmp "$(dirname "$app")/newfm-launch" "$dir/portable/newfm-launch"
+! ready
+hidden
+echo "Wrong-revision unattended update rolled back without opening a window"
+# Exercise the real supervisor in a private profile. Simulate an already
+# subscribed desktop session, with no open browser and a due schedule.
+mv "$dir/correct.json" "$NEWFM_TEST_RELEASE/preview.json"
+rm -f "$XDG_CACHE_HOME"/newfm/updates/*.json
+plan="$XDG_CONFIG_HOME/newfm/prewarm.json"
+launch="$dir/portable/newfm-launch"
+service_revision(){
+    python3 - "$launch" "$portable" <<'PY'
+import os,sys
+for path in sys.argv[1:]:
+    s=os.stat(path)
+    seconds,nanos=divmod(s.st_ctime_ns, 10**9)
+    print(f"{s.st_dev}-{s.st_ino}-{seconds}-{nanos}",end="")
+PY
+}
+printf '{"manager":"Desktop","mode":"Enabled","exe":"%s","last_open":%d,"revision":"%s"}' \
+    "$launch" "$(date +%s)" "$(service_revision)" >"$plan"
+unset NEWFM_NO_STANDBY
+"$launch" --prewarm-service >>auto.log 2>&1 &
+supervisor=$!
+wait_auto latest
+refreshed(){ test /proc/"$supervisor"/exe -ef "$portable" && grep -qF "$(service_revision)" "$plan"; }
+wait_auto refreshed
+hidden
+echo "Background service updated its subscribed copy and reloaded in place with no visible windows"
+)
