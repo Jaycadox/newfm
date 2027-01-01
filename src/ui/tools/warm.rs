@@ -35,6 +35,9 @@ impl<T: Send + 'static> Slot<T> {
             })
             .detach()
     }
+    pub fn take(&mut self) -> Option<T> {
+        self.join()?.try_recv().ok()
+    }
     pub fn join(&mut self) -> Option<Receiver<T>> {
         self.0.take()
     }
@@ -51,6 +54,8 @@ impl<T: Send + 'static> Slot<T> {
 #[derive(Default)]
 pub(crate) struct Warm {
     pub(super) index: Slot<search::Cached>,
+    pub(super) processes: Slot<Arc<crate::monitor::Snapshot>>,
+    pub(super) units: Slot<services::Prepared>,
 }
 impl Global for Warm {}
 
@@ -61,6 +66,13 @@ impl Warm {
         cx.set_global(warm)
     }
     fn prime(&mut self, parked: bool, opened: &[Kind], cx: &App) {
+        if !parked && !opened.contains(&Tasks) {
+            self.processes.start(35, cx, tasks::initial_sample)
+        }
+        if !opened.contains(&Services) {
+            self.units
+                .start(if parked { 310 } else { 92 }, cx, services::Prepared::load);
+        }
         // Bind to the current service generation just after activation.
         // A parked renderer can outlive clearing the index or a drive change.
         if !parked && !opened.iter().any(|k| matches!(k, Search | Usage)) {
@@ -97,6 +109,8 @@ impl Browser {
         };
         let count = match k {
             Search | Usage => p.report.visible_rows(),
+            Tasks => self.tools.tasks.visible_rows(),
+            Services => self.tools.services.visible_rows(),
             _ => return,
         };
         eprintln!(
@@ -104,4 +118,31 @@ impl Browser {
             start.elapsed().as_micros()
         );
     }
+}
+
+/// Never execute a project's PATH override just because a folder opened.
+/// Explicit user requests continue to use their configured programs.
+pub(super) fn host_program(name: &str) -> bool {
+    #[cfg(feature = "ui-test")]
+    if std::env::var_os("NEWFM_TEST_WARM").is_some() {
+        return true;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let Some(path) = crate::runner::executable(name) else {
+        return false;
+    };
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    [
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+        "/run/current-system/sw/bin",
+    ]
+    .iter()
+    .any(|p| dir == std::path::Path::new(p))
+        && std::fs::metadata(path)
+            .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
 }

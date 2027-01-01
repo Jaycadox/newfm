@@ -216,6 +216,7 @@ impl Browser {
         let last = v.sample.clone();
         let ticket = Arc::downgrade(&v.timer.ticket);
         let (page, selected, manual) = (v.page, v.selected, v.manual);
+        let first = v.fresh;
         let scope = v.files.as_ref().map(|d| d.scope.clone());
         let graphics = page == View::Processes && v.drill.is_none() && scope.is_none();
         let energy = v.power.clone();
@@ -228,7 +229,7 @@ impl Browser {
                 Some(&last),
                 page,
                 selected,
-                manual && scope.is_none(),
+                manual && scope.is_none() && (!first || last.at.is_some()),
                 energy.as_ref(),
                 &steam,
             );
@@ -267,15 +268,7 @@ impl Browser {
                     return;
                 }
                 if graphics {
-                    let (util, mem) = sample.gpu_columns();
-                    let has_devices = sample
-                        .gpus
-                        .iter()
-                        .any(|g| g.percent.is_some() || g.vram > 0 || g.power.is_some());
-                    v.gpu_columns = (
-                        util || (has_devices && v.gpu_columns.0),
-                        mem || (has_devices && v.gpu_columns.1),
-                    );
+                    v.update_columns(&sample);
                     if (v.sort == Order::Gpu && !v.gpu_columns.0)
                         || (v.sort == Order::Vram && !v.gpu_columns.1)
                     {
@@ -331,7 +324,7 @@ impl Browser {
                     return;
                 }
                 let held =
-                    (v.hover.menu_open() || v.hover.inside && !v.fresh && !manual).then(|| {
+                    (v.hover.menu_open() || v.hover.inside && !first && !manual).then(|| {
                         let h = page.scroll.0.borrow().base_handle.clone();
                         let end = (f32::from(h.bounds().size.height - h.offset().y) / units(26.))
                             .ceil() as usize;
@@ -402,11 +395,17 @@ impl Browser {
         let v = &mut self.tools.tasks;
         v.group = Grouping::Flat;
         v.wanted = Some((pid, None));
-        self.set_tool_input(Tasks, pid.to_string(), w, cx)
+        let text = pid.to_string();
+        v.filter(&text, self.settings.task_groups());
+        v.selected = v.sample.processes.get(&pid).map(|p| p.id);
+        self.set_tool_input(Tasks, text, w, cx)
     }
     pub(super) fn link_service(&mut self, id: Identity, service: monitor::Service) {
         let v = &mut self.tools.tasks;
         v.wanted = Some((id.pid, Some(id.start)));
+        if v.selected != Some(id) {
+            v.selected = None;
+        }
         v.service = Some((id, service));
         // Cancel the first poll if it started while switching tabs.
         v.request();
@@ -745,5 +744,58 @@ impl Browser {
             self.task_threads(owner, w, cx);
         }
         self.set_tool_input(Tasks, text, w, cx);
+    }
+}
+
+/// One process snapshot on activation. Never sample a closed tab on a timer.
+pub(super) fn initial_sample() -> Option<Arc<Snapshot>> {
+    let mut sample = Snapshot::read(
+        None,
+        View::Processes,
+        None,
+        false,
+        None,
+        &Default::default(),
+    );
+    sample.gpu_processes(None);
+    (!sample.processes.is_empty()).then(|| Arc::new(sample))
+}
+impl Monitor {
+    pub(super) fn visible_rows(&self) -> usize {
+        if self.fresh { 0 } else { self.rows.len() }
+    }
+    pub(super) fn park(&self) -> Option<Arc<Snapshot>> {
+        (self.page == View::Processes
+            && !self.fresh
+            && !self.sample.processes.is_empty()
+            && self.service.is_none())
+        .then(|| self.sample.clone())
+    }
+    fn update_columns(&mut self, sample: &Snapshot) {
+        let (util, mem) = sample.gpu_columns();
+        let has_devices = sample
+            .gpus
+            .iter()
+            .any(|g| g.percent.is_some() || g.vram > 0 || g.power.is_some());
+        self.gpu_columns = (
+            util || (has_devices && self.gpu_columns.0),
+            mem || (has_devices && self.gpu_columns.1),
+        );
+    }
+}
+impl Browser {
+    pub(super) fn seed_processes(&mut self) {
+        let Some(sample) = self.tools.warm.processes.take() else {
+            return;
+        };
+        let v = &mut self.tools.tasks;
+        v.fresh = false;
+        v.manual = false;
+        v.update_columns(&sample);
+        v.history.push(&sample);
+        v.sample = sample;
+        v.filter("", self.settings.task_groups());
+        // The next visible draw schedules a current sample immediately.
+        // Its deltas use this snapshot rather than lifetime averages.
     }
 }

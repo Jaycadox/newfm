@@ -132,9 +132,15 @@ impl Tools {
             self.software = Default::default()
         }
         if k == Tasks {
+            if let Some(sample) = self.tasks.park() {
+                self.warm.processes.put(sample);
+            }
             self.tasks = Default::default()
         }
         if k == Services {
+            if let Some(data) = self.services.park() {
+                self.warm.units.put(data);
+            }
             self.services = Default::default()
         }
         if self.return_to == Some(k) {
@@ -310,6 +316,7 @@ impl Browser {
         }
         if new && k == Tasks {
             self.application_mode();
+            self.seed_processes();
         }
         if new {
             let input = cx.new(|cx| InputState::new(w, cx).placeholder(k.placeholder()));
@@ -360,6 +367,9 @@ impl Browser {
         if contextual {
             self.start_sheet(k, w, cx);
             return new;
+        }
+        if new && k == Services {
+            self.seed_services();
         }
         self.tools.pages[&k].first_draw.set(timing);
         if new {

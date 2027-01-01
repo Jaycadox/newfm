@@ -100,7 +100,7 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prepare_tool(
+        let new = self.prepare_tool(
             Services,
             Side::Tab,
             false,
@@ -125,7 +125,8 @@ impl Browser {
         self.units_project(true);
         if self.tools.services.selected_unit().is_some() {
             self.inspect_service(key, true, cx)
-        } else if !self.tools.services.working {
+        }
+        if new || (!self.tools.services.working && self.tools.services.selected_unit().is_none()) {
             self.units_refresh(cx)
         }
     }
@@ -194,8 +195,9 @@ impl Browser {
                 v.working = false;
                 v.timer.reset();
                 v.timer.due = Some(Instant::now() + Duration::from_secs(5));
-                v.entries
-                    .retain(|u| managers.contains(&u.manager) && !failures.contains(&u.manager));
+                // A transient bus error is not evidence that the services
+                // disappeared. Keep the last rows and mark that source unavailable.
+                v.entries.retain(|u| managers.contains(&u.manager));
                 v.error = if managers.is_empty() {
                     "No service managers detected".into()
                 } else if !failures.is_empty() {
@@ -401,7 +403,7 @@ impl Browser {
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { units::plan(&u, a, level.as_deref()) })
+                .spawn(async move { units::review_plan(&u, a, level.as_deref()) })
                 .await;
             if ticket.strong_count() == 0 {
                 return;
@@ -895,6 +897,57 @@ impl Browser {
         {
             self.inspect_service(key, false, cx)
         }
+        self.units_project(false);
+    }
+}
+
+pub(super) struct Prepared {
+    units: Vec<Unit>,
+    levels: Vec<String>,
+}
+impl Prepared {
+    pub(super) fn load() -> Option<Self> {
+        let mut units = Vec::new();
+        let mut levels = Vec::new();
+        for manager in Manager::detect() {
+            let names: &[&str] = match manager {
+                Manager::System | Manager::User => &["systemctl"],
+                Manager::Runit => &["sv"],
+                Manager::OpenRc => &["rc-service", "rc-update", "rc-status"],
+            };
+            if !names.iter().all(|n| warm::host_program(n)) {
+                continue;
+            }
+            if let Ok((entries, runlevels)) = units::list(manager) {
+                units.extend(entries);
+                if manager == Manager::OpenRc {
+                    levels = runlevels;
+                }
+            }
+        }
+        units.sort_unstable_by(|a, b| (a.manager, &a.name).cmp(&(b.manager, &b.name)));
+        (!units.is_empty()).then_some(Self { units, levels })
+    }
+}
+impl ServicesView {
+    pub(super) fn visible_rows(&self) -> usize {
+        self.visible.len()
+    }
+    pub(super) fn park(&mut self) -> Option<Prepared> {
+        (!self.entries.is_empty()).then(|| Prepared {
+            units: std::mem::take(&mut self.entries),
+            levels: std::mem::take(&mut self.levels),
+        })
+    }
+}
+impl Browser {
+    pub(super) fn seed_services(&mut self) {
+        let Some(prepared) = self.tools.warm.units.take() else {
+            return;
+        };
+        let v = &mut self.tools.services;
+        v.entries = prepared.units;
+        v.levels = prepared.levels;
         self.units_project(false);
     }
 }

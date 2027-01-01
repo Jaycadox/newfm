@@ -706,6 +706,26 @@ fn level_args<'a>(u: &'a Unit, a: Action, level: &'a str) -> Result<[&'a str; 3]
     Ok([verb, &u.name, level])
 }
 
+/// Inventory rows can have been prepared before the app opened. Resolve
+/// the exact scope and current state again before offering a mutation.
+pub fn review_plan(u: &Unit, a: Action, level: Option<&str>) -> Result<Plan> {
+    let (entries, levels) = list(u.manager)?;
+    let current = entries
+        .into_iter()
+        .find(|e| e.manager == u.manager && e.name == u.name)
+        .context("Service no longer present")?;
+    ensure!(
+        current.path == u.path && current.supervised_link == u.supervised_link,
+        "Service definition changed. Refresh services."
+    );
+    if let Some(name) = level {
+        ensure!(
+            levels.iter().any(|l| l == name),
+            "Runlevel no longer present"
+        );
+    }
+    plan(&current, a, level)
+}
 pub fn plan(u: &Unit, a: Action, level: Option<&str>) -> Result<Plan> {
     let m = u.manager;
     use Action::*;
