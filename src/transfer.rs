@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     fs::{self, File},
     io::{self, Read, Write},
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -12,6 +12,28 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+mod relocate;
+
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    a.dev() == b.dev()
+        && a.ino() == b.ino()
+        && a.len() == b.len()
+        && (a.ctime(), a.ctime_nsec()) == (b.ctime(), b.ctime_nsec())
+        && (a.mtime(), a.mtime_nsec()) == (b.mtime(), b.mtime_nsec())
+}
+
+fn open_regular(path: &Path, expected: &fs::Metadata) -> Result<File> {
+    let f = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(
+        expected.is_file() && same_file(expected, &f.metadata()?),
+        "Source changed before copying"
+    );
+    Ok(f)
+}
 
 // Only suppress our own live temporary files. Never hide unrelated dotfiles.
 static STAGING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -36,6 +58,8 @@ pub fn staging(p: &Path) -> bool {
 pub struct Progress {
     total: AtomicU64,
     written: AtomicU64,
+    verified: AtomicU64,
+    verifying: AtomicBool,
     scanned: AtomicU64,
     done: AtomicU64,
     ready: AtomicBool,
@@ -102,7 +126,7 @@ impl Progress {
     pub(crate) fn check(&self) -> Result<()> {
         ensure!(
             !self.cancel.load(Relaxed),
-            "Copy stopped. Completed items were kept."
+            "Transfer stopped. Completed items were kept."
         );
         Ok(())
     }
@@ -150,10 +174,13 @@ impl Progress {
                 self.copy(&item.path(), &dst.join(item.file_name()), buf)?
             }
             folder.set_permissions(fs::Permissions::from_mode(m.permissions().mode() & 0o777))?;
+            if let Ok(modified) = m.modified() {
+                let _ = folder.set_modified(modified);
+            }
             self.sync(&folder)?;
         } else {
             ensure!(m.is_file(), "Cannot copy special file");
-            let mut input = File::open(src)?;
+            let mut input = open_regular(src, &m)?;
             let mut temp = tempfile::Builder::new()
                 .prefix(".newfm-")
                 .tempfile_in(dst.parent().context("Missing destination")?)?;
@@ -173,12 +200,13 @@ impl Progress {
                 }
             }
             let after = input.metadata()?;
-            ensure!(
-                after.len() == m.len() && after.modified().ok() == m.modified().ok(),
-                "Source changed while copying"
-            );
+            ensure!(same_file(&m, &after), "Source changed while copying");
             temp.as_file()
                 .set_permissions(fs::Permissions::from_mode(m.permissions().mode() & 0o777))?;
+            if let Ok(modified) = m.modified() {
+                // Preserve the date used by the default folder sort whenever supported.
+                let _ = temp.as_file().set_modified(modified);
+            }
             self.sync(temp.as_file())?;
             self.check()?;
             temp.persist_noclobber(dst)?;
@@ -220,6 +248,7 @@ impl Progress {
     }
 }
 pub struct Transfer {
+    started: Instant,
     pub action: &'static str,
     progress: Arc<Progress>,
     pub destination: String,
@@ -230,8 +259,18 @@ pub struct Transfer {
     pub outcome: Option<(String, bool)>,
 }
 impl Transfer {
+    pub fn visible(&self) -> bool {
+        // An ordinary same-mount rename normally finishes before the first frame.
+        self.action != "Moving"
+            || self.outcome.is_some()
+            || self.started.elapsed() >= Duration::from_millis(100)
+    }
     pub fn sample(&mut self) {
-        let written = self.progress.written.load(Relaxed);
+        let written = self
+            .progress
+            .written
+            .load(Relaxed)
+            .saturating_add(self.progress.verified.load(Relaxed));
         let elapsed = self.last.elapsed().as_secs_f32();
         if elapsed < 0.1 {
             return;
@@ -255,6 +294,8 @@ impl Transfer {
         let done = p.done.load(Relaxed);
         let ratio = if total == 0 {
             done as f32 / items.max(1) as f32
+        } else if self.action == "Moving" {
+            (written as f32 + p.verified.load(Relaxed) as f32) / (total as f32 * 2.)
         } else {
             written as f32 / total as f32
         };
@@ -278,6 +319,8 @@ impl Transfer {
             self.rates.iter().rev().take(5).sum::<f32>() / self.rates.len().clamp(1, 5) as f32;
         let title = if p.cancel.load(Relaxed) {
             "Stopping…".into()
+        } else if p.verifying.load(Relaxed) {
+            format!("Verifying  {}%  ·  {filename}", (ratio * 100.) as u32)
         } else if p.syncing.load(Relaxed) || (total > 0 && written >= total) {
             "Syncing writes…".into()
         } else {
@@ -301,10 +344,10 @@ impl Browser {
         op: &Operation,
         cx: &mut Context<Self>,
     ) -> Option<Arc<Progress>> {
-        let Operation::Paste(_, dir, false) = op else {
+        let Operation::Paste(_, dir, cut) = op else {
             return None;
         };
-        Some(self.start_progress("Copying", dir, cx))
+        Some(self.start_progress(if *cut { "Moving" } else { "Copying" }, dir, cx))
     }
     pub fn start_progress(
         &mut self,
@@ -314,6 +357,7 @@ impl Browser {
     ) -> Arc<Progress> {
         let progress = Arc::new(Progress::default());
         self.transfer = Some(Transfer {
+            started: Instant::now(),
             action,
             progress: progress.clone(),
             destination: dir.display().to_string(),

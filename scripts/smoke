@@ -641,6 +641,7 @@ source scripts/check-folder-actions
 source scripts/check-sidebar-order
 source scripts/check-access
 source scripts/check-safety
+source scripts/check-relocate
 source scripts/check-media
 source scripts/check-click-timing
 source scripts/check-native-previews

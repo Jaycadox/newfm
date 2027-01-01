@@ -2845,6 +2845,7 @@ impl Render for Browser {
         }
         if self.workspace.main == w.window_handle().window_id()
             && let Some(t) = &self.transfer
+            && t.visible()
         {
             root = root.child(self.copy_panel(t, w, cx))
         }

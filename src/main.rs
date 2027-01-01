@@ -1226,10 +1226,15 @@ impl Browser {
             let result = if authorize {
                 admin::run(&op, copy.as_deref()).map(|_| {
                     copy.as_ref()
+                        .filter(|_| !matches!(op, Operation::Paste(_, _, true)))
                         .map_or_else(|| "Done".to_owned(), |p| p.message())
                 })
-            } else if let (Some(progress), Operation::Paste(paths, dir, false)) = (&copy, &op) {
-                progress.run(paths, dir).map(|_| progress.message())
+            } else if let (Some(progress), Operation::Paste(paths, dir, cut)) = (&copy, &op) {
+                if *cut {
+                    progress.relocate(paths, dir)
+                } else {
+                    progress.run(paths, dir).map(|_| progress.message())
+                }
             } else {
                 op.run().map(|_| "Done".to_string())
             };

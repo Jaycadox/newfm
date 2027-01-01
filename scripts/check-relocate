@@ -1,0 +1,32 @@
+# Cross a real mount boundary using only private files. The original should
+# still be recoverable in this isolated XDG Trash after the move.
+(
+set -euo pipefail
+export XDG_DATA_HOME="$tmp/relocate-data" XDG_CONFIG_HOME="$tmp/relocate-config"
+mkdir -p "$HOME/Move demo/package" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true,"common_sense":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+dst=$(mktemp -d "$PWD/move-dest.XXXXXXXX")
+if [[ $(stat -c %d "$HOME") == "$(stat -c %d "$dst")" ]]; then
+    rmdir "$dst"
+    dst=$(mktemp -d /dev/shm/newfm-move.XXXXXXXX)
+fi
+trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi; rm -rf -- "$dst"' EXIT
+test "$(stat -c %d "$HOME")" != "$(stat -c %d "$dst")"
+src="$HOME/Move demo/package"
+dd if=/dev/zero of="$src/file.bin" bs=1M count=8 status=none
+ln -s file.bin "$src/link"
+NEWFM_SLOW_COPY=1 "$app" "$HOME/Move demo" "$dst" >"$tmp/move.log" 2>&1 &
+pid=$!
+sleep .95
+wtype -k Shift_L -s 110 -k Home -s 120 -M ctrl -k x -m ctrl -s 120 -k Tab -s 120 -M ctrl -k v -m ctrl -s 220
+grim relocate.png
+for _ in {1..80}; do
+    [[ -d $src ]] || break
+    sleep .1
+done
+test ! -e "$src"
+test "$(readlink "$dst/package/link")" = file.bin
+cmp "$XDG_DATA_HOME/Trash/files/package/file.bin" "$dst/package/file.bin"
+test -f "$XDG_DATA_HOME/Trash/info/package.trashinfo"
+! compgen -G "$dst/.newfm-move-*" >/dev/null
+)

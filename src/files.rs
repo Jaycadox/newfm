@@ -714,20 +714,11 @@ impl Operation {
                 }
             }
             Self::Paste(paths, dir, cut) => {
-                let dir = dir.canonicalize()?;
-                if !*cut {
-                    return crate::transfer::Progress::default().run(paths, &dir);
-                }
-                for src in paths {
-                    let dst = dir.join(src.file_name().context("Missing name")?);
-                    if src.symlink_metadata()?.is_dir() {
-                        ensure!(
-                            !dir.starts_with(src.canonicalize()?),
-                            "Cannot put a folder inside itself"
-                        )
-                    }
-                    move_new(src, &dst)
-                        .with_context(|| format!("Cannot transfer {}", src.display()))?;
+                let transfer = crate::transfer::Progress::default();
+                if *cut {
+                    transfer.relocate(paths, dir)?;
+                } else {
+                    transfer.run(paths, dir)?;
                 }
             }
         }

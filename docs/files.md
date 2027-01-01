@@ -64,7 +64,7 @@ In Details, click the sort field or press **Ctrl+Shift+O**. Click a field again 
 
 **Select or drag.** Start on an icon, name or thumbnail to drag files. Start on blank space or metadata to draw a rectangle. Shift adds to the selection and Ctrl toggles items. Single-click opening is configured separately for files and folders. Under **Click on**, choose **Mouse up** (Default) or **Mouse down** (Advanced). On press, draggable names and icons select immediately and wait for release to open.
 
-**Copy.** Across filesystems, copy first, verify and then remove the originals. The progress graph measures writes accepted by the OS. NewFM requests file and directory sync before reporting success. Stopping keeps completed items and removes the current temporary file.
+**Copy and move.** Cut and paste renames items on the same mount. Across mounts it syncs and verifies each copy before sending the original to Trash. If Trash is unavailable, both copies stay in place. Empty Trash to reclaim space. The progress graph measures writes accepted by the OS. NewFM requests file and directory sync before reporting success. Stopping keeps completed items and removes the current temporary file.
 
 **Storage.** Press Ctrl+Shift+D to search devices, labels, mounts and filesystems. Enter opens the mount or requests mounting through UDisks2. Capacity bars change colour at 80%, 90% and 95% used. Active operations block unmounting. Wait for a successful unmount before disconnecting a drive. For a busy drive, try [What’s using this?](tools.md#task-manager).
 
