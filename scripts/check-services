@@ -1,0 +1,70 @@
+# Identically named services must never share a selection, stats or action.
+# The only available manager here is a read-only fixture.
+(
+export HOME="$tmp/scope-home" XDG_CONFIG_HOME="$tmp/scope-config" XDG_DATA_HOME="$tmp/scope-data"
+mkdir -p "$HOME" "$tmp/scope-bin" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+cat >"$tmp/scope-bin/systemctl" <<'MOCK'
+#!/bin/bash
+scope=$1
+printf '%s\n' "$*" >>"$HOME/queries"
+if [[ $scope == --user ]]; then pid=427; other=zzz; who=Personal; else pid=24; other=aaa; who=Daemon; fi
+case "$*" in
+    *list-units) echo "same.service loaded active running $who";;
+    *list-unit-files) printf 'same.service enabled\n%s.service disabled\n' "$other";;
+    *Id,MainPID*) printf 'Id=same.service\nMainPID=%s\nTasksCurrent=4\nMemoryCurrent=2048\n' "$pid";;
+    *'show '*)
+        printf 'MainPID=%s\nFragmentPath=/usr/lib/systemd/%s/same.service\nAfter=%s.service\n' "$pid" "$who" "$other"
+        printf '%s\n' "$scope" >>"$HOME/details";;
+    *) echo "$*" >"$HOME/unexpected"; exit 1;;
+esac
+MOCK
+chmod +x "$tmp/scope-bin/systemctl"
+PATH="$tmp/scope-bin" "$app" --services >"$HOME/log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 1
+grim service-scopes.png
+click_at 278 85
+grim service-scopes-desc.png
+click_at 774 53
+wtype -k Shift_L -s 120 -d 10 'same' -s 350
+grim service-filter.png
+click_at 280 112
+sleep .2
+grim service-user.png
+test "$(tail -1 "$HOME/details")" = --user
+click_at 280 140
+sleep .2
+grim service-system.png
+test "$(tail -1 "$HOME/details")" = --system
+click_at 1326 53
+sleep .45
+test "$(tail -1 "$HOME/details")" = --system
+click_at 280 112
+sleep .2
+click_at 898 189
+grim service-review.png
+# Cancel via Escape, verify that a service review did not execute a change.
+wtype -k Shift_L -s 125 -k Escape -s 400
+grim service-dismissed.png
+test ! -f "$HOME/unexpected"
+python - <<'CHECK'
+from PIL import Image
+def image(name):
+    return Image.open("service-"+name+".png").convert("RGB")
+def blue(im,y):
+    r,g,b=im.getpixel((394,y))
+    return b>r+12 and b>g+8
+for name in ("scopes","scopes-desc"):
+    im=image(name)
+    assert [blue(im,y) for y in [110,137,164,191]]==[True,True,False,False],name
+def ink(im,y):
+    return sum(n for n,(r,g,b) in im.crop((213,y-10,298,y+10)).getcolors(65536) if min(r,g,b)>160)
+im=image("scopes")
+assert ink(im,110)>ink(im,191)*1.05,(ink(im,110),ink(im,191))
+assert blue(image('review'),147)
+assert blue(image('dismissed'),110)
+CHECK
+cat "$HOME/log"
+)

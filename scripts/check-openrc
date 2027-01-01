@@ -5,28 +5,26 @@ mkdir -p "$HOME" "$tmp/rc-bin" "$XDG_CONFIG_HOME/newfm"
 echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
 cat >"$tmp/rc-bin/rc-service" <<'MOCK'
 #!/bin/sh
-printf '%s\n' "$(basename "$0") $*" >> "$HOME/queries"
-case "$(basename "$0") $*" in
+printf '%s\n' "$(/usr/bin/basename "$0") $*" >> "$HOME/queries"
+case "$(/usr/bin/basename "$0") $*" in
     'rc-service --list') printf 'alpha\nbeta\n' ;;
     'rc-status --all --nocolor') printf ' alpha [ started 2 day(s) 02:02:03 (5) ]\n beta [ stopped ]\n' ;;
     'rc-status --list --nocolor') printf 'default\nboot\nwork\n' ;;
     'rc-update show') printf ' alpha | boot work\n' ;;
-    *) touch "$HOME/unexpected" ; exit 1 ;;
+    *) /usr/bin/touch "$HOME/unexpected" ; exit 1 ;;
 esac
 MOCK
 chmod +x "$tmp/rc-bin/rc-service"
 ln -s rc-service "$tmp/rc-bin/rc-status"
 ln -s rc-service "$tmp/rc-bin/rc-update"
-PATH="$tmp/rc-bin:$PATH" "$app" --services >"$HOME/log" 2>&1 &
+PATH="$tmp/rc-bin" "$app" --services >"$HOME/log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep 1
 grim services-sources.png
-click_at 352 53
 sleep .5
 grep -Fx 'rc-status --list --nocolor' "$HOME/queries"
-click_at 378 86
-click_at 280 144
+click_at 280 112
 sleep .35
 grim service-openrc.png
 python - <<'PY'
@@ -37,9 +35,9 @@ def active(x,y):
     return b>r+25 and g>r+15
 # Only the non-default service is enabled. Both of its runlevels
 # must appear as active while default remains inactive.
-assert active(483,145) and not active(483,171)
-assert not active(946,232)
-assert active(995,232) and active(1041,232)
+assert active(483,111) and not active(483,139)
+assert not active(941,198)
+assert active(992,199) and active(1038,199)
 PY
 test ! -e "$HOME/unexpected"
 )

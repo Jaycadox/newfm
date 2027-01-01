@@ -10,18 +10,41 @@ enum Filter {
     Failed,
     Enabled,
 }
+// Scope is part of service identity. Names alone can refer to both a
+// per-user unit and a privileged system service on the same host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Key {
+    manager: Manager,
+    name: String,
+}
+impl From<&Unit> for Key {
+    fn from(unit: &Unit) -> Self {
+        Self {
+            manager: unit.manager,
+            name: unit.name.clone(),
+        }
+    }
+}
+impl Key {
+    fn is(&self, u: &Unit) -> bool {
+        self.manager == u.manager && self.name == u.name
+    }
+}
+struct Review {
+    key: Key,
+    title: String,
+    plan: runner::Plan,
+}
 #[derive(Default)]
 pub(super) struct ServicesView {
-    managers: Vec<Manager>,
-    manager: Manager,
     entries: Vec<Unit>,
     levels: Vec<String>,
     visible: Vec<usize>,
     filter: Filter,
     sort: Field,
     reverse: bool,
-    trail: Vec<(String, Filter, String)>,
-    selected: Option<String>,
+    trail: Vec<(Key, Filter, String)>,
+    selected: Option<Key>,
     detail: Option<units::Detail>,
     logs: bool,
     pub(super) status: String,
@@ -31,19 +54,42 @@ pub(super) struct ServicesView {
     pub(super) timer: Timer,
     query: Arc<()>,
     inspect: Arc<()>,
-    pending: Option<(Action, runner::Plan)>,
+    pending: Option<Review>,
 }
 impl ServicesView {
     fn selected_unit(&self) -> Option<&Unit> {
-        let name = self.selected.as_deref()?;
-        self.entries.iter().find(|u| u.name == name)
+        let key = self.selected.as_ref()?;
+        self.find(key.manager, &key.name)
+    }
+    fn find(&self, manager: Manager, name: &str) -> Option<&Unit> {
+        self.entries
+            .binary_search_by(|u| (u.manager, u.name.as_str()).cmp(&(manager, name)))
+            .ok()
+            .map(|i| &self.entries[i])
+    }
+    fn replace_manager(&mut self, m: Manager, mut entries: Vec<Unit>) -> Vec<String> {
+        let mut active = vec![];
+        if matches!(m, Manager::User | Manager::System) {
+            for unit in entries.iter_mut().filter(|u| u.active() || u.failed()) {
+                active.push(unit.name.clone());
+                if let Some(old) = self.find(m, &unit.name) {
+                    unit.stats = old.stats;
+                }
+            }
+        }
+        // Each backend returns a name-ordered map. Keep identity lookups
+        // independent of the user's chosen display order.
+        let start = self.entries.partition_point(|u| u.manager < m);
+        let end = self.entries.partition_point(|u| u.manager <= m);
+        self.entries.splice(start..end, entries);
+        active
     }
 }
 impl Browser {
     pub(super) fn poll_services(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.services;
         if v.live && !v.working && v.pending.is_none() && v.timer.ready(Services, cx) {
-            self.units_refresh(false, cx)
+            self.units_refresh(cx)
         }
     }
     pub(super) fn open_service(
@@ -54,92 +100,122 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.open_tool(Services, Side::Tab, None, w, cx);
-        let v = &mut self.tools.services;
-        v.manager = if user { Manager::User } else { Manager::System };
-        v.filter = Filter::All;
-        v.trail.clear();
-        v.inspect = Default::default();
-        v.pending = None;
-        v.detail = None;
-        v.selected = Some(name.clone());
-        v.entries.clear();
-        v.visible.clear();
-        v.status.clear();
-        self.set_tool_input(Services, name, w, cx);
-        self.units_refresh(false, cx)
+        self.close_unit();
+        let key = Key {
+            manager: if user { Manager::User } else { Manager::System },
+            name,
+        };
+        self.tools.services.filter = Filter::All;
+        self.tools.services.selected = Some(key.clone());
+        self.set_tool_input(
+            Services,
+            format!(
+                "scope:{} {}",
+                key.manager.name().to_ascii_lowercase(),
+                key.name
+            ),
+            w,
+            cx,
+        );
+        self.units_project(true);
+        if self.tools.services.selected_unit().is_some() {
+            self.inspect_service(key, true, cx)
+        } else if !self.tools.services.working {
+            self.units_refresh(cx)
+        }
     }
-    pub(super) fn units_refresh(&mut self, auto: bool, cx: &mut Context<Self>) {
+    pub(super) fn units_refresh(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.services;
         v.query = Arc::new(());
         v.working = true;
+        // Never keep an approval for an old unit through a manual refresh.
+        v.pending = None;
         let ticket = Arc::downgrade(&v.query);
-        let current = v.manager;
-        let result = cx.background_executor().spawn(async move {
-            let choices = Manager::detect();
-            let m = if auto {
-                choices.first().copied().unwrap_or_default()
-            } else {
-                current
-            };
-            let list = if choices.contains(&m) {
-                units::list(m)
-            } else {
-                Err(anyhow::anyhow!("No {} service manager available", m.name()))
-            };
-            (choices, m, list)
-        });
+        let managers = cx.background_executor().spawn(async { Manager::detect() });
         cx.spawn(async move |view, cx| {
-            let (choices, m, result) = result.await;
+            let managers = managers.await;
+            if ticket.strong_count() == 0 {
+                return;
+            }
+            let (tx, rx) = async_channel::bounded(managers.len().max(1));
+            for &manager in &managers {
+                let tx = tx.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let result = units::list(manager);
+                        let _ = tx.send((manager, result)).await;
+                    })
+                    .detach();
+            }
+            drop(tx);
+            let mut failures = vec![];
+            // A slow system bus must not block usable user services, and a
+            // partial refresh must never clear a different scope's rows.
+            while let Ok((m, result)) = rx.recv().await {
+                if ticket.strong_count() == 0 {
+                    return;
+                }
+                match result {
+                    Ok((entries, levels)) => {
+                        let _ = view.update(cx, |s, cx| {
+                            let v = &mut s.tools.services;
+                            if m == Manager::OpenRc {
+                                v.levels = levels;
+                            }
+                            let active = v.replace_manager(m, entries);
+                            let selected = v.selected.clone().filter(|key| key.manager == m);
+                            s.units_project(false);
+                            if !active.is_empty() {
+                                s.unit_counters(m, active, cx)
+                            }
+                            if let Some(key) = selected {
+                                if s.tools.services.selected_unit().is_some() {
+                                    s.inspect_service(key, false, cx)
+                                } else {
+                                    s.close_unit()
+                                }
+                            }
+                            cx.notify()
+                        });
+                    }
+                    Err(_) => failures.push(m),
+                }
+            }
             if ticket.strong_count() == 0 {
                 return;
             }
             let _ = view.update(cx, |s, cx| {
                 let v = &mut s.tools.services;
                 v.working = false;
-                v.managers = choices;
-                v.manager = m;
                 v.timer.reset();
                 v.timer.due = Some(Instant::now() + Duration::from_secs(5));
-                let mut active = Vec::new();
-                match result {
-                    Ok((mut entries, levels)) => {
-                        v.levels = levels;
-                        if matches!(m, Manager::System | Manager::User) {
-                            for unit in &mut entries {
-                                if unit.active() || unit.failed() {
-                                    active.push(unit.name.clone());
-                                    if let Ok(old) =
-                                        v.entries.binary_search_by(|e| e.name.cmp(&unit.name))
-                                    {
-                                        unit.stats = v.entries[old].stats;
-                                    }
-                                }
-                            }
-                        }
-                        v.entries = entries;
-                        v.error.clear();
-                    }
-                    Err(e) => v.error = format!("{e:#}"),
+                v.entries
+                    .retain(|u| managers.contains(&u.manager) && !failures.contains(&u.manager));
+                v.error = if managers.is_empty() {
+                    "No service managers detected".into()
+                } else if !failures.is_empty() {
+                    format!(
+                        "Unavailable · {}",
+                        failures
+                            .iter()
+                            .map(|m| m.name())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else {
+                    String::new()
+                };
+                if v.selected.is_some() && v.selected_unit().is_none() {
+                    s.close_unit()
                 }
-                let selected = v.selected.clone();
                 s.units_project(false);
-                if !active.is_empty() {
-                    s.unit_counters(m, active, cx);
-                }
-                if let Some(name) = selected {
-                    if s.tools.services.selected_unit().is_some() {
-                        s.inspect_service(name, false, cx)
-                    } else {
-                        s.tools.services.selected = None;
-                        s.tools.services.detail = None;
-                    }
-                }
                 cx.notify()
             });
         })
         .detach();
         cx.notify()
     }
+
     fn unit_counters(&mut self, m: Manager, names: Vec<String>, cx: &mut Context<Self>) {
         let ticket = Arc::downgrade(&self.tools.services.query);
         let check = ticket.clone();
@@ -154,7 +230,7 @@ impl Browser {
             let _ = view.update(cx, |s, cx| {
                 let v = &mut s.tools.services;
                 for u in &mut v.entries {
-                    if u.active() || u.failed() {
+                    if u.manager == m && (u.active() || u.failed()) {
                         u.stats = stats.remove(&u.name).unwrap_or_default();
                     }
                 }
@@ -187,7 +263,7 @@ impl Browser {
         let pos = v
             .selected
             .as_ref()
-            .and_then(|name| v.visible.iter().position(|&i| &v.entries[i].name == name));
+            .and_then(|name| v.visible.iter().position(|&i| name.is(&v.entries[i])));
         if reset {
             self.reset_tool_position(Services);
         }
@@ -218,13 +294,21 @@ impl Browser {
         let v = &mut self.tools.services;
         let previous = self.tools.pages[&Services].text.clone();
         let (name, filter, q) = if let Some(target) = name {
-            if let Some(here) = v.selected.clone() {
-                if v.trail.len() >= 32 {
-                    v.trail.remove(0);
-                }
-                v.trail.push((here, v.filter, previous))
+            let Some(here) = v.selected.clone() else {
+                return;
+            };
+            let key = Key {
+                manager: here.manager,
+                name: target,
+            };
+            if v.find(key.manager, &key.name).is_none() {
+                return;
             }
-            (target, Filter::All, String::new())
+            if v.trail.len() >= 32 {
+                v.trail.remove(0);
+            }
+            v.trail.push((here, v.filter, previous));
+            (key, Filter::All, String::new())
         } else if let Some(item) = v.trail.pop() {
             item
         } else {
@@ -236,7 +320,7 @@ impl Browser {
         self.units_project(true);
         self.inspect_service(name, true, cx);
     }
-    fn inspect_service(&mut self, name: String, reset: bool, cx: &mut Context<Self>) {
+    fn inspect_service(&mut self, name: Key, reset: bool, cx: &mut Context<Self>) {
         let v = &mut self.tools.services;
         if reset {
             v.pending = None;
@@ -251,7 +335,6 @@ impl Browser {
         let Some(unit) = v.selected_unit().cloned() else {
             return;
         };
-        let m = v.manager;
         let logs = v.logs;
         v.inspect = Arc::new(());
         let ticket = Arc::downgrade(&v.inspect);
@@ -264,7 +347,7 @@ impl Browser {
             }
             let outcome = cx
                 .background_executor()
-                .spawn(async move { units::detail(m, &unit, logs) })
+                .spawn(async move { units::detail(&unit, logs) })
                 .await;
             if ticket.strong_count() == 0 {
                 return;
@@ -286,12 +369,20 @@ impl Browser {
         let Some(u) = v.selected_unit().cloned() else {
             return;
         };
-        let m = v.manager;
+        let key = Key::from(&u);
+        let mut title = if a == Action::DaemonReload {
+            format!("{} · {}", a.name(), u.manager.name())
+        } else {
+            format!("{} · {} · {}", a.name(), u.name, u.manager.name())
+        };
+        if let Some(level) = &level {
+            title.push_str(&format!(" · {level}"))
+        }
         let ticket = Arc::downgrade(&v.inspect);
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { units::plan(m, &u, a, level.as_deref()) })
+                .spawn(async move { units::plan(&u, a, level.as_deref()) })
                 .await;
             if ticket.strong_count() == 0 {
                 return;
@@ -299,7 +390,7 @@ impl Browser {
             let _ = view.update(cx, |s, cx| {
                 let v = &mut s.tools.services;
                 match result {
-                    Ok(p) => v.pending = Some((a, p)),
+                    Ok(plan) => v.pending = Some(Review { key, title, plan }),
                     Err(e) => v.status = format!("{e:#}"),
                 }
                 cx.notify()
@@ -343,11 +434,11 @@ impl Browser {
                     _ => p.selected,
                 }
                 .min(len - 1);
-                let name = v.entries[v.visible[i]].name.clone();
+                let name = Key::from(&v.entries[v.visible[i]]);
                 self.scroll_tool_to(Services, i);
                 self.inspect_service(name, true, cx)
             }
-            "f5" => self.units_refresh(false, cx),
+            "f5" => self.units_refresh(cx),
             "escape" => self.layout_close(Item::Tool(Services), w, cx),
             _ => return false,
         }
@@ -356,34 +447,46 @@ impl Browser {
     pub(super) fn units_panel(&self, width: f32, cx: &Context<Self>) -> Div {
         let v = &self.tools.services;
         let page = &self.tools.pages[&Services];
-        let mut top = bar();
-        for &m in &v.managers {
-            top = top.child(
-                view_tab(
-                    ("service-source", m as usize),
-                    m.name(),
-                    "server",
-                    v.manager == m,
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    if m == s.tools.services.manager {
-                        return;
-                    }
-                    s.close_unit();
-                    let v = &mut s.tools.services;
-                    v.manager = m;
-                    v.sort = Field::Name;
-                    v.reverse = false;
-                    v.levels.clear();
-                    v.entries.clear();
-                    v.visible.clear();
-                    s.reset_tool_position(Services);
-                    s.units_refresh(false, cx)
-                })),
-            );
+        let mut top = bar().h(dp(36.)).py_0().gap_1();
+        let filters = || {
+            let mut filters = row().flex_shrink_0().gap_1().h_full().items_end();
+            for (f, name) in [
+                (Filter::All, "All"),
+                (Filter::Running, "Running"),
+                (Filter::Failed, "Failed"),
+                (Filter::Enabled, "Enabled"),
+            ] {
+                filters = filters.child(
+                    view_tab(("unit-filter", f as usize), name, "", v.filter == f).on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            s.tools.services.filter = f;
+                            s.units_filter(cx)
+                        }),
+                    ),
+                );
+            }
+            filters
+        };
+        if width >= 545. {
+            top = top.child(filters());
         }
         top = top
             .child(panel_input(&page.input))
+            .when(width >= 660., |d| {
+                d.child(small(if v.working && v.entries.is_empty() {
+                    "Reading…".to_owned()
+                } else {
+                    format!(
+                        "{} service{}",
+                        v.visible.len(),
+                        if v.visible.len() == 1 { "" } else { "s" }
+                    )
+                }))
+            })
+            .when(!v.error.is_empty() && !v.entries.is_empty(), |d| {
+                let hint = v.error.clone();
+                d.child(glyph("unit-unavailable", "alert", hint))
+            })
             .child(
                 action("watch-units", "Live", v.live).on_click(cx.listener(|s, _, _, cx| {
                     let v = &mut s.tools.services;
@@ -394,63 +497,34 @@ impl Browser {
             )
             .child(
                 glyph("unit-refresh", "refresh-cw", "Refresh services    F5")
-                    .on_click(cx.listener(|s, _, _, cx| s.units_refresh(false, cx))),
+                    .on_click(cx.listener(|s, _, _, cx| s.units_refresh(cx))),
             );
-        let mut filters = bar().flex_wrap();
-        for (f, name) in [
-            (Filter::All, "All"),
-            (Filter::Running, "Running"),
-            (Filter::Failed, "Failed"),
-            (Filter::Enabled, "Enabled"),
-        ] {
-            filters = filters.child(
-                action(("unit-filter", f as usize), name, v.filter == f).on_click(cx.listener(
-                    move |s, _, _, cx| {
-                        s.tools.services.filter = f;
-                        s.units_filter(cx)
-                    },
-                )),
-            );
+        let mut root = col().child(top);
+        if width < 545. {
+            root = root.child(bar().py_0().h(dp(30.)).child(filters()));
         }
-        let mut root = col()
-            .child(top)
-            .child(filters.child(div().flex_1()).child(small(if v.working {
-                "Reading…".into()
-            } else {
-                format!(
-                    "{} service{}",
-                    v.visible.len(),
-                    if v.visible.len() == 1 { "" } else { "s" }
-                )
-            })));
-        for message in [&v.status, &v.error] {
-            if !message.is_empty() {
-                root = root.child(empty_note(message.clone()))
-            }
+        if !v.status.is_empty() {
+            root = root.child(empty_note(v.status.clone()))
         }
         root = root.children(self.job_link(Services, cx));
-        if let Some((a, _)) = &v.pending {
-            let name = v.selected.as_deref().unwrap_or_default();
-            let target = if *a == Action::DaemonReload {
-                v.manager.name()
-            } else {
-                name
-            };
-            let title = format!("{} · {target} · {}", a.name(), v.manager.name());
+        if let Some(review) = &v.pending {
             root = root.child(command_review(
-                title.clone(),
+                review.title.clone(),
                 |s, cx| {
                     s.tools.services.pending = None;
                     cx.notify()
                 },
-                move |s, _, cx| {
-                    if let Some((_, plan)) = s.tools.services.pending.take() {
+                |s, _, cx| {
+                    if let Some(review) = s.tools.services.pending.take()
+                        && s.tools.services.selected.as_ref() == Some(&review.key)
+                        && s.tools.services.selected_unit().is_some()
+                    {
                         s.tools.services.status.clear();
-                        s.run_reviewed(Services, title.clone(), plan, cx)
+                        s.run_reviewed(Services, review.title, review.plan, cx);
                     }
                 },
                 cx,
-            ))
+            ));
         }
         let side = if v.selected.is_some() && width >= 770. {
             (width * 0.43).clamp(350., 580.)
@@ -460,14 +534,19 @@ impl Browser {
         let left = (width - side).max(1.);
         let mut list = col().flex_1().min_w_0().min_h_0();
         if v.visible.is_empty() && !v.working {
-            list = list.child(empty_note("No matching services"))
+            list = list.child(empty_note(if v.entries.is_empty() && !v.error.is_empty() {
+                v.error.clone()
+            } else {
+                "No matching services".into()
+            }))
         }
         list = list.child(self.unit_head(left, cx));
-        list = list.child(
-            self.tool_list(Services, v.visible.len(), cx, move |s, i, _, cx| {
-                s.unit_row(i, left, cx)
-            }),
-        );
+        list = list.child(self.tool_list(
+            Services,
+            v.visible.len(),
+            cx,
+            move |s, i, window, cx| s.unit_row(i, left, window, cx),
+        ));
         if let Some(unit) = v.selected_unit() {
             let detail = self.unit_details(unit, cx);
             if side > 0. {
@@ -511,6 +590,7 @@ impl Browser {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(unit.name.clone()),
                 )
+                .child(small(unit.manager.name()))
                 .child(
                     glyph("unit-close", "x", "Close details").on_click(cx.listener(
                         |s, _, _, cx| {
@@ -521,11 +601,11 @@ impl Browser {
                 ),
         );
         let mut body = col().px_2().py_1().gap_1();
-        if !unit.description.is_empty() && v.manager != Manager::OpenRc {
+        if !unit.description.is_empty() && unit.manager != Manager::OpenRc {
             body = body.child(small(unit.description.clone()))
         }
         let status = if unit.stats.active_for.is_some()
-            && matches!(v.manager, Manager::OpenRc | Manager::Runit)
+            && matches!(unit.manager, Manager::OpenRc | Manager::Runit)
         {
             unit.state.clone()
         } else {
@@ -535,7 +615,7 @@ impl Browser {
             .child(info_pair("Status", status))
             .child(info_pair("Startup", unit.startup.clone()));
         let mut actions = row().flex_wrap().gap_1().flex_shrink_0();
-        for a in units::actions(v.manager, unit) {
+        for a in units::actions(unit) {
             actions = actions.child(
                 pill(
                     ("service-action", a as usize),
@@ -549,7 +629,7 @@ impl Browser {
             )
         }
         body = body.child(actions);
-        if v.manager == Manager::OpenRc {
+        if unit.manager == Manager::OpenRc {
             let mut levels = row()
                 .gap_1()
                 .flex_wrap()
@@ -574,11 +654,11 @@ impl Browser {
             }
             body = body.child(levels);
         }
-        if matches!(v.manager, Manager::OpenRc | Manager::Runit) {
+        if matches!(unit.manager, Manager::OpenRc | Manager::Runit) {
             if let Some(secs) = unit.stats.active_for {
                 body = body.child(info_pair("Uptime", crate::monitor::elapsed(secs)));
             }
-            if v.manager == Manager::OpenRc
+            if unit.manager == Manager::OpenRc
                 && let Some(count) = unit
                     .sub
                     .rsplit_once(" (")
@@ -616,7 +696,7 @@ impl Browser {
                 s.reveal_path(path.clone(), false, w, cx)
             }));
         }
-        let name = unit.name.clone();
+        let name = Key::from(unit);
         links = links.child(action("unit-journal", "Logs", v.logs).on_click(cx.listener(
             move |s, _, _, cx| {
                 s.tools.services.logs = !s.tools.services.logs;
@@ -681,9 +761,7 @@ impl Browser {
                         total += 1;
                         if remaining_links == 0
                             || shown >= 8
-                            || v.entries
-                                .binary_search_by(|u| u.name.as_str().cmp(name))
-                                .is_err()
+                            || v.find(unit.manager, name).is_none()
                         {
                             continue;
                         }

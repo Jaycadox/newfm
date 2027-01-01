@@ -239,7 +239,7 @@ impl Browser {
         let new = self.prepare_tool(k, side, matches!(k, Media), w, cx);
         match k {
             Media => self.media_open(path, w, cx),
-            Services if new => self.units_refresh(true, cx),
+            Services if new => self.units_refresh(cx),
             Software if new || path.is_some() => {
                 self.leave_manifest(w, cx);
                 self.software_open(path, cx)
@@ -707,7 +707,7 @@ impl Browser {
             Windows => self.windows_refresh(Some(status), cx),
             Services => {
                 self.tools.services.status = status;
-                self.units_refresh(false, cx)
+                self.units_refresh(cx)
             }
             _ => {}
         }
@@ -790,6 +790,57 @@ fn copyable(
 }
 fn empty_note(text: impl Into<SharedString>) -> Div {
     row().px_3().py_2().gap_1().child(small(text))
+}
+impl Browser {
+    fn priority_name(
+        &self,
+        title: impl Into<SharedString>,
+        priority: bool,
+        window: &Window,
+    ) -> Div {
+        div()
+            .min_w_0()
+            .flex_1()
+            .truncate()
+            .when(priority, |d| {
+                d.when(self.fonts().interface.is_empty(), |d| {
+                    d.font_family(executable_font(window))
+                })
+                .font_weight(FontWeight::BOLD)
+            })
+            .child(title.into())
+    }
+}
+// Keep locally installed software and per-user services visually distinct
+// even when a custom accent is warm or the active color is monochrome.
+fn priority_row(line: Stateful<Div>, priority: bool, selected: bool) -> Stateful<Div> {
+    let p = palette();
+    let blue = rgb(if p.light { 0x1c64cb } else { 0x277af1 });
+    line.when(priority, |d| {
+        d.bg(blue.opacity(if selected {
+            0.32
+        } else if p.light {
+            0.09
+        } else {
+            0.135
+        }))
+        .when(!selected, |d| d.hover(move |d| d.bg(blue.opacity(0.23))))
+    })
+    .when(selected, |d| {
+        d.relative().child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(dp(2.))
+                .bg(rgb(p.accent)),
+        )
+    })
+    .when(!priority, |d| {
+        d.when(selected, |d| d.bg(rgb(p.accent).opacity(0.2)))
+            .when(!selected, |d| d.hover(|d| d.bg(rgb(p.hover))))
+    })
 }
 fn status_tone(on: bool, bad: bool) -> u32 {
     if bad {

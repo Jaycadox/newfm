@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum Manager {
     #[default]
     System,
@@ -55,6 +55,7 @@ impl Manager {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Unit {
+    pub manager: Manager,
     pub name: String,
     pub description: String,
     pub state: String,
@@ -86,12 +87,19 @@ impl Unit {
             return true;
         }
         let common = format!(
-            "{} {} {} {} {}",
-            self.name, self.description, self.state, self.sub, self.startup
+            "{} {} {} {} {} {}",
+            self.name,
+            self.description,
+            self.state,
+            self.sub,
+            self.startup,
+            self.manager.name()
         )
         .to_lowercase();
         q.split_ascii_whitespace().all(|word| {
-            if let Some(pid) = word.strip_prefix("pid:").and_then(|s| s.parse().ok()) {
+            if let Some(scope) = word.strip_prefix("scope:") {
+                self.manager.name().eq_ignore_ascii_case(scope)
+            } else if let Some(pid) = word.strip_prefix("pid:").and_then(|s| s.parse().ok()) {
                 self.stats.pid == Some(pid)
             } else {
                 common.contains(word) || self.stats.pid.is_some_and(|n| n.to_string() == word)
@@ -484,7 +492,7 @@ fn level_names(data: &str, entries: &[Unit]) -> Vec<String> {
 pub fn list(m: Manager) -> Result<(Vec<Unit>, Vec<String>)> {
     let mut levels = vec![];
     let mut entries = match m {
-        Manager::System | Manager::User => return Ok((systemd(m)?, levels)),
+        Manager::System | Manager::User => systemd(m)?,
         Manager::Runit => runit()?,
         Manager::OpenRc => {
             let mut units = openrc_data(
@@ -502,6 +510,7 @@ pub fn list(m: Manager) -> Result<(Vec<Unit>, Vec<String>)> {
         }
     };
     for unit in &mut entries {
+        unit.manager = m;
         if let Some(p) = unit.stats.pid.and_then(crate::monitor::service_process) {
             unit.stats.memory = Some(p.mem);
             unit.stats.tasks = Some(p.threads);
@@ -509,7 +518,8 @@ pub fn list(m: Manager) -> Result<(Vec<Unit>, Vec<String>)> {
     }
     Ok((entries, levels))
 }
-pub fn detail(m: Manager, u: &Unit, logs: bool) -> Result<Detail> {
+pub fn detail(u: &Unit, logs: bool) -> Result<Detail> {
+    let m = u.manager;
     ensure!(valid(&u.name), "Unsupported service name");
     let mut d = Detail {
         pid: u.stats.pid,
@@ -615,7 +625,8 @@ pub fn detail(m: Manager, u: &Unit, logs: bool) -> Result<Detail> {
     }
     Ok(d)
 }
-pub fn actions(m: Manager, u: &Unit) -> Vec<Action> {
+pub fn actions(u: &Unit) -> Vec<Action> {
+    let m = u.manager;
     use Action::*;
     let mut v = vec![];
     let systemd = matches!(m, Manager::System | Manager::User);
@@ -661,7 +672,8 @@ fn level_args<'a>(u: &'a Unit, a: Action, level: &'a str) -> Result<[&'a str; 3]
     Ok([verb, &u.name, level])
 }
 
-pub fn plan(m: Manager, u: &Unit, a: Action, level: Option<&str>) -> Result<Plan> {
+pub fn plan(u: &Unit, a: Action, level: Option<&str>) -> Result<Plan> {
+    let m = u.manager;
     use Action::*;
     if let Some(level) = level {
         ensure!(m == Manager::OpenRc, "Select an OpenRC service");
@@ -671,7 +683,7 @@ pub fn plan(m: Manager, u: &Unit, a: Action, level: Option<&str>) -> Result<Plan
         return Ok(p);
     }
     ensure!(
-        valid(&u.name) && actions(m, u).contains(&a),
+        valid(&u.name) && actions(u).contains(&a),
         "This action is not available"
     );
     let mut p;
@@ -739,7 +751,7 @@ mod tests {
             "test.service disabled enabled",
         )
         .unwrap();
-        assert!(plain[0].failed() && actions(Manager::System, &plain[0]).contains(&Action::Reset));
+        assert!(plain[0].failed() && actions(&plain[0]).contains(&Action::Reset));
         assert!(service_name(r"foo@dev\x2ddisk.service"));
         for bad in [
             "*.service",
