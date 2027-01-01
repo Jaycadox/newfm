@@ -32,7 +32,8 @@ rebound 440 18 6 tab-edge
 glide 440 18 7 tab-strip
 sleep .75
 wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 400
-rebound 560 340 3 prefs
+# Avoid stationary tooltips on font rows appearing between comparison frames.
+rebound 560 530 3 prefs
 wtype -k Shift_L -s 100 -k Escape -s 180 -M ctrl -k p -m ctrl -s 400
 glide 570 350 2 commands
 wtype -k Shift_L -s 100 -k Escape -s 180 -d 30 item -s 450

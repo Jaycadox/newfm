@@ -24,7 +24,7 @@ python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PYTHON'
 import json,sys
 from pathlib import Path
 s=json.load(open(sys.argv[1]))
-assert s['sidebar']['categories']==['Storage','Places','Bookmarks']
+assert s['sidebar']['categories']==['Storage','Places','Bookmarks','Tools']
 assert Path(s['sidebar']['places'][0]).name=='Documents'
 assert [Path(p).name for p in s['bookmarks']]==['Beta','Alpha']
 if s['sidebar'].get('drives'):

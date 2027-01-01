@@ -33,6 +33,9 @@ for color in orange slateblue steelblue tomato; do magick -size 400x300 "gradien
 touch "$HOME/Videos/Unavailable.mp4"
 ffmpeg -v error -f lavfi -i "color=c=0x22dd99:s=320x180:r=8:d=1" -an -threads 1 "$HOME/Videos/Video.mp4"
 cp "$HOME/Videos/Video.mp4" "$HOME/Video.mp4"
+# Keep failures diagnosable when a long headless run stops at a shell assertion.
+set -E
+trap 'echo "Failed in ${BASH_SOURCE[0]} at line $LINENO" >&2' ERR
 # Stable descending mtimes for the pixel and pointer fixtures.
 stamp=2100000000
 for file in .hidden Album.flac Archive.zip Cargo.toml map.json Notes.txt Report.pdf Sample.mp4 Video.mp4 Videos/{orange,slateblue,steelblue,tomato}.png Videos/{Unavailable,Video}.mp4; do
@@ -621,4 +624,16 @@ pid=
 source scripts/check-setup
 source scripts/check-fonts
 source scripts/check-presets
+export XDG_DATA_HOME="$tmp/share"
+source scripts/check-catalog
+source scripts/check-catalog-live
+source scripts/check-usage
+source scripts/check-sqlite
+source scripts/check-windows
+source scripts/check-runner-install
+source scripts/check-convert
+source scripts/check-tasks
+source scripts/check-packages
+source scripts/check-boot
+source scripts/check-glass
 source scripts/check-appearance
