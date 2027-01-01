@@ -214,15 +214,32 @@ impl Browser {
                                 13.,
                                 palette().soft,
                             ))
-                        } else {
-                            name = name.child(
-                                div()
-                                    .size(dp(6.))
-                                    .rounded_full()
-                                    .bg(rgb(status_tone(p.state == 'R', p.state == 'Z'))),
-                            );
+                        } else if v.group == Grouping::Apps {
+                            name = name.child(div().w(dp(13.)))
                         }
-                        name.child(div().min_w_0().truncate().child(p.name.clone()))
+                        let app = p.app.and_then(|i| snap.applications.get(i));
+                        let color = status_tone(p.state == 'R', p.state == 'Z');
+                        let label = if v.group == Grouping::Apps && r.indent == 0 {
+                            app.map_or_else(|| p.name.clone(), |a| a.name.to_string())
+                        } else {
+                            p.name.clone()
+                        };
+                        let symbol = if p.id.pid == std::process::id() {
+                            application_icon(
+                                Some(&crate::apps::Icon::NewFM),
+                                "application",
+                                s.accent(),
+                                16.,
+                            )
+                        } else if let Some(app) = app {
+                            application_icon(app.icon.as_ref(), "application", 0x87b9ec, 16.)
+                        } else if p.mem == 0 {
+                            icon("chip", 14., color).into_any_element()
+                        } else {
+                            icon("terminal", 14., color).into_any_element()
+                        };
+                        name.child(symbol)
+                            .child(div().min_w_0().truncate().child(label))
                             .when(r.count > 1, |d| d.child(small(format!("({})", r.count))))
                     }
                     Cpu => heat(w, r.cpu / 100., 0x519ee4, format!("{:.1}%", r.cpu)),

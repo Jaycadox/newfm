@@ -391,7 +391,34 @@ pub fn category(name: &str) -> Section {
         _ => All,
     }
 }
-pub fn filter(rows: &[Package], section: Section, text: &str, apps_first: bool) -> Vec<usize> {
+pub fn app_category(name: &str, app: Option<&crate::apps::Application>) -> Section {
+    let Some(app) = app else {
+        return category(name);
+    };
+    for tag in app.categories.split(';') {
+        match tag {
+            "Development" | "IDE" | "TerminalEmulator" => return Section::Development,
+            "Graphics" | "Photography" => return Section::Graphics,
+            "Audio" | "Video" | "AudioVideo" => return Section::Media,
+            "Office" => return Section::Office,
+            "Network" | "WebBrowser" => return Section::Internet,
+            "Game" => return Section::Games,
+            "Utility" | "System" | "Settings" => return Section::Utilities,
+            _ => {}
+        }
+    }
+    match category(name) {
+        Section::All => Section::Apps,
+        known => known,
+    }
+}
+pub fn filter_apps(
+    rows: &[Package],
+    section: Section,
+    text: &str,
+    apps_first: bool,
+    apps: &crate::apps::Database,
+) -> Vec<usize> {
     let q = text.trim().to_lowercase();
     if q.is_empty() && section == Section::All && !apps_first {
         return (0..rows.len()).collect();
@@ -406,8 +433,19 @@ pub fn filter(rows: &[Package], section: Section, text: &str, apps_first: bool) 
     );
     let mut buf = vec![];
     for (i, p) in rows.iter().enumerate() {
-        let name = p.name.to_ascii_lowercase();
-        let cat = category(&name);
+        let folded;
+        let name = if p.name.bytes().any(|c| c.is_ascii_uppercase()) {
+            folded = p.name.to_ascii_lowercase();
+            folded.as_str()
+        } else {
+            p.name.as_ref()
+        };
+        let app = apps.lookup(name);
+        let cat = if section != Section::All || q.is_empty() {
+            app_category(name, app)
+        } else {
+            Section::All
+        };
         if section != Section::All
             && (if section == Section::Apps {
                 cat == Section::All
@@ -425,12 +463,14 @@ pub fn filter(rows: &[Package], section: Section, text: &str, apps_first: bool) 
             }
         } else if name == q {
             100_000
+        } else if app.is_some_and(|a| a.name.to_lowercase().contains(&q)) {
+            85_000
         } else if name.starts_with(&q) {
             80_000 - name.len().min(1000) as u32
         } else if name.contains(&q) {
             60_000 - name.len().min(1000) as u32
         } else if let Some(score) =
-            pattern.score(nucleo_matcher::Utf32Str::new(&name, &mut buf), &mut matcher)
+            pattern.score(nucleo_matcher::Utf32Str::new(name, &mut buf), &mut matcher)
         {
             20_000 + score.min(35_000)
         } else if !p.summary.is_empty() && {
@@ -450,6 +490,7 @@ pub fn filter(rows: &[Package], section: Section, text: &str, apps_first: bool) 
 #[test]
 #[ignore = "read-only host package inventory"]
 fn native_package_cost() {
+    let apps = crate::apps::catalogue(false);
     for source in Source::detect() {
         for page in [Page::Installed, Page::Discover] {
             if page == Page::Discover && (source.explicit_search() || source.remote(page)) {
@@ -459,13 +500,19 @@ fn native_package_cost() {
             let inv = load(source, page, "", false)
                 .unwrap_or_else(|e| panic!("{source:?} {page:?} · {e:#}"));
             let read = now.elapsed();
-            let start = std::time::Instant::now();
-            let rows = filter(&inv.rows, Section::All, "frfx", false);
+            let mut samples = [std::time::Duration::ZERO; 11];
+            let mut hits = 0;
+            for t in &mut samples {
+                let start = std::time::Instant::now();
+                hits = filter_apps(&inv.rows, Section::All, "frfx", true, &apps).len();
+                *t = start.elapsed();
+            }
+            samples.sort();
             eprintln!(
                 "{source:?} {page:?} · {} packages in {read:?} · {} matches in {:?} · {}",
                 inv.rows.len(),
-                rows.len(),
-                start.elapsed(),
+                hits,
+                samples[5],
                 inv.note
             );
             if source == Source::Pacman {
@@ -477,7 +524,7 @@ fn native_package_cost() {
                 assert!(details(source, candidate).unwrap().contains("Name"));
                 if page == Page::Discover {
                     assert_eq!(
-                        inv.rows[filter(&inv.rows, Section::All, "firefox", true)[0]]
+                        inv.rows[filter_apps(&inv.rows, Section::All, "firefox", true, &apps)[0]]
                             .name
                             .as_ref(),
                         "firefox"

@@ -1,5 +1,6 @@
 mod activation;
 mod admin;
+mod apps;
 mod archives;
 mod catalog;
 mod checks;

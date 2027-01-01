@@ -167,7 +167,7 @@ fn libraries(home: &Path, policy: &prefetch::Metadata) -> Vec<Library> {
     }
     list
 }
-fn art(client: &Path, home: &Path, id: u32) -> Option<Arc<RenderImage>> {
+pub(crate) fn art(client: &Path, home: &Path, id: u32) -> Option<Arc<RenderImage>> {
     let policy = prefetch::Metadata::snapshot();
     let cache = client.join("appcache/librarycache");
     let mut choices = vec![
@@ -210,46 +210,9 @@ fn art(client: &Path, home: &Path, id: u32) -> Option<Arc<RenderImage>> {
         thumbs::render(im)
     })
 }
-/// GPUI requests a game icon only when a row is actually laid out. Concurrent
-/// views coalesce on the asset key, including the missing-artwork result.
-struct Artwork;
-type ArtKey = (PathBuf, u32);
-impl gpui::Asset for Artwork {
-    type Source = ArtKey;
-    type Output = Result<Arc<RenderImage>, gpui::ImageCacheError>;
-    fn load(
-        (client, id): ArtKey,
-        _: &mut gpui::App,
-    ) -> impl Future<Output = Self::Output> + Send + 'static {
-        async move {
-            art(&client, &home(), id)
-                .ok_or_else(|| gpui::ImageCacheError::Asset("No game icon".into()))
-        }
-    }
-}
-struct RecentlyUsed(lru::LruCache<ArtKey, ()>);
-impl gpui::Global for RecentlyUsed {}
-impl Default for RecentlyUsed {
-    fn default() -> Self {
-        Self(lru::LruCache::new(1024.try_into().unwrap()))
-    }
-}
 impl Steam {
     pub fn image(&self, game: &Game) -> gpui::Img {
-        let key = (self.libraries[game.library].client.clone(), game.id);
-        gpui::img(move |w: &mut gpui::Window, cx: &mut gpui::App| {
-            let cache = &mut cx.default_global::<RecentlyUsed>().0;
-            if cache.get(&key).is_none()
-                && let Some((old, _)) = cache.push(key.clone(), ())
-            {
-                let previous = cx.fetch_asset::<Artwork>(&old);
-                cx.remove_asset::<Artwork>(&old);
-                if let Some(Ok(image)) = previous {
-                    cx.defer(move |cx| cx.drop_image(image, None))
-                }
-            }
-            w.use_asset::<Artwork>(&key, cx)
-        })
+        crate::apps::Icon::Game(self.libraries[game.library].client.clone(), game.id).image()
     }
 }
 fn manifests(state: &mut Steam, i: usize, policy: Option<&prefetch::Metadata>) {

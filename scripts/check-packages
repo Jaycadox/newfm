@@ -2,6 +2,17 @@
 (
 export HOME="$tmp/package-home" XDG_CONFIG_HOME="$tmp/package-config"
 mkdir -p "$HOME" "$tmp/package-bin" "$XDG_CONFIG_HOME/newfm"
+export XDG_DATA_HOME="$HOME/share"
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/icons/hicolor/48x48/apps"
+cat >"$XDG_DATA_HOME/applications/pencil.desktop" <<'ENTRY'
+[Desktop Entry]
+Type=Application
+Name=Local pencil
+Icon=newfm-fixture-pencil
+Categories=Graphics;
+Exec=/bin/touch ./launcher-must-not-run
+ENTRY
+magick -size 48x48 xc:'#40f38a' "$XDG_DATA_HOME/icons/hicolor/48x48/apps/newfm-fixture-pencil.png"
 echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
 cat >"$tmp/package-bin/pacman" <<'MOCK'
 #!/bin/sh
@@ -22,6 +33,13 @@ sleep 1
 pkg_keys(){ wtype -k Shift_L -s 80 "$@" -s 460; }
 pkg_keys -M ctrl -k p -m ctrl -s 200 -d 10 "package manager" -s 200 -k Return
 grim packages.png
+python - <<'PY'
+from PIL import Image
+im=Image.open('packages.png').convert('RGB')
+rgb=(64, 243, 138)
+assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,85,229,245)).getdata()) > 120, 'Missing installed app artwork'
+PY
+test ! -e ./launcher-must-not-run
 click_at 301 50
 sleep .4
 grim packages-discover.png

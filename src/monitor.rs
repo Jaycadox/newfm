@@ -238,6 +238,7 @@ pub struct Gpu {
 }
 #[derive(Default)]
 pub struct Snapshot {
+    pub applications: std::sync::Arc<crate::apps::Database>,
     pub at: Option<Instant>,
     pub cpus: Vec<Cpu>,
     pub memory: Memory,
@@ -281,6 +282,13 @@ impl Snapshot {
             last.map(|s| s.cpus.as_slice()).unwrap_or_default(),
         );
         let mut snap = Self {
+            // Retain the shared launcher table across page changes. An open
+            // Tasks/Packages tab owns it, the global weak cache does not.
+            applications: if page == Page::Processes {
+                crate::apps::catalogue(refresh)
+            } else {
+                last.map(|s| s.applications.clone()).unwrap_or_default()
+            },
             at: Some(now),
             cpus,
             memory: Memory::read(&value("/proc/meminfo")),
@@ -314,7 +322,8 @@ impl Snapshot {
                     .filter(|p| !refresh && !p.users.is_empty())
                     .map(|s| s.users.clone())
                     .unwrap_or_else(processes::users);
-                snap.processes = processes::scan(last, seconds, page == Page::Processes);
+                snap.processes =
+                    processes::scan(last, seconds, page == Page::Processes, &snap.applications);
                 snap.tasks = snap.processes.values().map(|p| p.threads).sum();
                 if page == Page::Network {
                     snap.connections = connections::read(&snap.processes)

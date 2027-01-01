@@ -71,9 +71,9 @@ impl Metadata {
             )
             .is_ok()
     }
-    pub fn file(&self, path: &Path) -> Option<fs::File> {
+    fn open(&self, path: &Path) -> rustix::io::Result<fs::File> {
         if !self.local(path) {
-            return None;
+            return Err(rustix::io::Errno::XDEV);
         }
         let fd = rfs::openat2(
             rfs::CWD,
@@ -81,9 +81,36 @@ impl Metadata {
             OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
             Mode::empty(),
             ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-        )
-        .ok()?;
-        Some(fd.into())
+        )?;
+        Ok(fd.into())
+    }
+    pub fn file(&self, path: &Path) -> Option<fs::File> {
+        self.open(path).ok()
+    }
+    pub fn data_file(&self, path: &Path) -> Option<fs::File> {
+        match self.open(path) {
+            Ok(f) => Some(f),
+            Err(rustix::io::Errno::LOOP) => self.file(&self.link(path)?),
+            _ => None,
+        }
+    }
+    fn link(&self, path: &Path) -> Option<PathBuf> {
+        let parent = path.parent()?;
+        if !self.local(path) || !self.directory(parent) {
+            return None;
+        }
+        let next = fs::read_link(path).ok()?;
+        let mut resolved = PathBuf::new();
+        for part in parent.join(next).components() {
+            if part == Component::ParentDir {
+                if !resolved.pop() {
+                    return None;
+                }
+            } else {
+                resolved.push(part)
+            }
+        }
+        Some(resolved)
     }
     /// Resolve only the final link, checking the new volume *before* each hop.
     /// Never canonicalize an untrusted library path to find its mount.
@@ -95,22 +122,7 @@ impl Metadata {
             if self.directory(&path) {
                 return Some(path);
             }
-            let parent = path.parent()?;
-            if !self.directory(parent) {
-                return None;
-            }
-            let next = fs::read_link(&path).ok()?;
-            let mut resolved = PathBuf::new();
-            for part in parent.join(next).components() {
-                if part == Component::ParentDir {
-                    if !resolved.pop() {
-                        return None;
-                    }
-                } else {
-                    resolved.push(part)
-                }
-            }
-            path = resolved;
+            path = self.link(&path)?;
         }
         None
     }

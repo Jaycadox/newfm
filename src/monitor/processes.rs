@@ -10,6 +10,7 @@ pub struct Identity {
 pub struct Process {
     pub id: Identity,
     pub name: String,
+    pub app: Option<usize>,
     pub state: char,
     pub parent: u32,
     pub uid: u32,
@@ -105,7 +106,12 @@ fn io(pid: u32) -> Option<Traffic> {
     }
     Some(io)
 }
-pub fn scan(last: Option<&Snapshot>, seconds: f64, with_io: bool) -> HashMap<u32, Process> {
+pub fn scan(
+    last: Option<&Snapshot>,
+    seconds: f64,
+    with_io: bool,
+    apps: &std::sync::Arc<crate::apps::Database>,
+) -> HashMap<u32, Process> {
     let hz = sysconf(libc::_SC_CLK_TCK, 100) as f64;
     let page = sysconf(libc::_SC_PAGESIZE, 4096);
     let mut result = HashMap::with_capacity(last.map(|s| s.processes.len()).unwrap_or(512));
@@ -121,6 +127,22 @@ pub fn scan(last: Option<&Snapshot>, seconds: f64, with_io: bool) -> HashMap<u32
             .filter(|v| v.id == p.id);
         if let Some(old) = old {
             p.cpu = (100. * p.ticks.saturating_sub(old.ticks) as f64 / hz / seconds) as f32;
+        }
+        if with_io && p.mem > 0 {
+            p.app = if let Some(old) = old.filter(|o| {
+                o.name == p.name
+                    && last.is_some_and(|s| std::sync::Arc::ptr_eq(apps, &s.applications))
+            }) {
+                old.app
+            } else {
+                apps.id(&p.name).or_else(|| {
+                    if p.uid != process::geteuid().as_raw() {
+                        return None;
+                    }
+                    let bin = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+                    apps.id(bin.file_name()?.to_str()?)
+                })
+            };
         }
         if with_io
             && p.mem > 0
@@ -215,11 +237,14 @@ pub fn arrange(
         .filter(|p| {
             terms.is_empty() || {
                 let text = format!(
-                    "{} {} {} {}",
+                    "{} {} {} {} {}",
                     p.name,
                     p.id.pid,
                     s.user(p.uid),
-                    p.state_name()
+                    p.state_name(),
+                    p.app
+                        .and_then(|i| s.applications.get(i))
+                        .map_or("", |a| a.name.as_ref())
                 )
                 .to_lowercase();
                 terms.iter().all(|q| text.contains(q))
@@ -251,10 +276,13 @@ pub fn arrange(
             rows
         }
         Grouping::Apps => {
-            let mut groups = HashMap::<(u32, &str), Vec<Row>>::new();
+            let mut groups = HashMap::<(u32, Option<usize>, &str), Vec<Row>>::new();
             for row in rows {
                 let p = &s.processes[&row.pid];
-                groups.entry((p.uid, &p.name)).or_default().push(row)
+                groups
+                    .entry((p.uid, p.app, if p.app.is_none() { &p.name } else { "" }))
+                    .or_default()
+                    .push(row)
             }
             let mut combined = Vec::with_capacity(groups.len());
             for mut children in groups.into_values() {

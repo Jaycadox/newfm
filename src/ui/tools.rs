@@ -165,6 +165,24 @@ fn bar() -> Div {
         .border_b_1()
         .border_color(rgb(palette().line))
 }
+fn application_icon(
+    key: Option<&crate::apps::Icon>,
+    fallback: &'static str,
+    color: u32,
+    size: f32,
+) -> AnyElement {
+    use gpui::StyledImage;
+    if let Some(key) = key {
+        key.image()
+            .size(dp(size))
+            .flex_shrink_0()
+            .with_fallback(move || icon(fallback, size, color).into_any_element())
+            .with_loading(move || icon(fallback, size, color).into_any_element())
+            .into_any_element()
+    } else {
+        icon(fallback, size, color).into_any_element()
+    }
+}
 fn panel_input(input: &Entity<InputState>) -> Div {
     row()
         .flex_1()

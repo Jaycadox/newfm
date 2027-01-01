@@ -2,6 +2,17 @@
 (
 export HOME="$tmp/task-home" XDG_CONFIG_HOME="$tmp/task-config" XDG_CONFIG_DIRS="$tmp/task-system"
 mkdir -p "$HOME" "$tmp/task-bin" "$XDG_CONFIG_HOME/newfm" "$XDG_CONFIG_DIRS/autostart"
+export XDG_DATA_HOME="$HOME/share"
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/icons/hicolor/48x48/apps"
+cat >"$XDG_DATA_HOME/applications/newfm-worker.desktop" <<'ENTRY'
+[Desktop Entry]
+Type=Application
+Name=Local newfm-worker
+Icon=newfm-fixture-newfm-worker
+Categories=Graphics;
+Exec=/bin/touch ./launcher-must-not-run
+ENTRY
+magick -size 48x48 xc:'#cc36f7' "$XDG_DATA_HOME/icons/hicolor/48x48/apps/newfm-fixture-newfm-worker.png"
 echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
 printf '[Desktop Entry]\nType=Application\nName=NewFM fixture\nExec=/bin/true\n' > "$XDG_CONFIG_DIRS/autostart/fixture.desktop"
 cp /usr/bin/sleep "$tmp/task-bin/newfm-worker"
@@ -29,6 +40,13 @@ sleep 1.5
 grim task-processes.png
 task_keys -d 10 'newfm-worker' -s 250 -k Return
 grim task-detail.png
+python - <<'PY'
+from PIL import Image
+im=Image.open('task-detail.png').convert('RGB')
+rgb=(204, 54, 247)
+assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,85,229,245)).getdata()) > 120, 'Missing installed app artwork'
+PY
+test ! -e ./launcher-must-not-run
 click_at 326 52
 sleep 1.7
 grim task-graphs.png

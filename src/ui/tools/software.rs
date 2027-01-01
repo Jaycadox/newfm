@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 type Cached = (Source, Mode, String, Arc<Inventory>);
 #[derive(Default)]
 pub(super) struct Store {
+    applications: Arc<crate::apps::Database>,
     sources: Vec<Source>,
     source: Source,
     mode: Mode,
@@ -81,16 +82,17 @@ impl Browser {
             let install = local.map(|path| {
                 dist::local_plan(&path).map(|(source, plan)| (source, label(&path), plan))
             });
-            (sources, install)
+            (sources, install, crate::apps::catalogue(false))
         });
         cx.spawn(async move |view, cx| {
-            let (sources, install) = job.await;
+            let (sources, install, applications) = job.await;
             if ticket.strong_count() == 0 {
                 return;
             }
             let _ = view.update(cx, |s, cx| {
                 let v = &mut s.tools.software;
                 v.sources = sources;
+                v.applications = applications;
                 v.loading = false;
                 v.mode = Mode::Installed;
                 v.section = Section::All;
@@ -146,17 +148,19 @@ impl Browser {
             return;
         }
         let ticket = Arc::downgrade(&v.read);
-        let job = cx
-            .background_executor()
-            .spawn(async move { dist::load(source, mode, &query, online) });
+        let job = cx.background_executor().spawn(async move {
+            let result = dist::load(source, mode, &query, online);
+            (result, crate::apps::catalogue(force))
+        });
         cx.spawn(async move |view, cx| {
-            let result = job.await;
+            let (result, applications) = job.await;
             if ticket.strong_count() == 0 {
                 return;
             }
             let _ = view.update(cx, |s, cx| {
                 let v = &mut s.tools.software;
                 v.loading = false;
+                v.applications = applications;
                 match result {
                     Ok(list) => {
                         v.checked = true;
@@ -202,6 +206,7 @@ impl Browser {
         let list = v.list.clone();
         let mode = v.mode;
         let section = v.section;
+        let applications = v.applications.clone();
         let text = if v.explicit() && v.query == self.tools.pages[&Software].text.trim() {
             String::new()
         } else {
@@ -219,9 +224,15 @@ impl Browser {
             }
             let indices = cx
                 .background_executor()
-                .spawn(
-                    async move { dist::filter(&list.rows, section, &text, mode == Mode::Discover) },
-                )
+                .spawn(async move {
+                    dist::filter_apps(
+                        &list.rows,
+                        section,
+                        &text,
+                        mode == Mode::Discover,
+                        &applications,
+                    )
+                })
                 .await;
             if ticket.strong_count() == 0 {
                 return;
@@ -600,7 +611,8 @@ impl Browser {
             return div().into_any_element();
         };
         let selected = Some(idx) == v.selected;
-        let section = dist::category(&p.name.to_ascii_lowercase());
+        let app = v.applications.lookup(&p.name);
+        let section = dist::app_category(&p.name.to_ascii_lowercase(), app);
         let color = match section {
             Section::Media => 0xda8fa8,
             Section::Office => 0x6aafed,
@@ -621,7 +633,12 @@ impl Browser {
             .cursor_pointer()
             .when(selected, |d| d.bg(self.tint()))
             .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
-            .child(icon(section.icon(), 15., color))
+            .child(application_icon(
+                app.and_then(|a| a.icon.as_ref()),
+                section.icon(),
+                color,
+                17.,
+            ))
             .child(
                 div()
                     .w(dp((width * 0.31).max(115.).min(290.)))
@@ -691,6 +708,31 @@ impl Browser {
         let mut body = col().p_2().gap_1();
         if !p.summary.is_empty() {
             body = body.child(div().flex_shrink_0().child(p.summary.to_string()))
+        }
+        if let Some(app) = v.applications.lookup(&p.name) {
+            let file = app.desktop.clone();
+            body = body.child(
+                row()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(application_icon(
+                        app.icon.as_ref(),
+                        "application",
+                        self.accent(),
+                        25.,
+                    ))
+                    .child(div().flex_1().truncate().child(app.name.to_string()))
+                    .child(
+                        glyph("package-desktop", "folder-open", "Show desktop entry").on_click(
+                            cx.listener(move |s, _, w, cx| {
+                                s.reveal_path(file.clone(), false, w, cx)
+                            }),
+                        ),
+                    ),
+            );
+            if !app.comment.is_empty() && app.comment != p.summary {
+                body = body.child(small(app.comment.to_string()))
+            }
         }
         let mut labels = HashSet::new();
         for (j, line) in v.details.lines().enumerate() {
