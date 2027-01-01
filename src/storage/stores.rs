@@ -153,8 +153,34 @@ fn commit(path: &Path, previous: Option<&Store>, next: Option<&Store>) -> Result
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .mode(0o600)
         .open(path.with_extension("lock"))?;
-    lock.try_lock()
-        .context("Another window is saving connections. Try again.")?;
+    // A second window may be finishing an unrelated edit. Wait on this
+    // worker for its atomic publish, then validate against the latest list.
+    let started = std::time::Instant::now();
+    let mut delay = 1;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock)
+                if started.elapsed() < std::time::Duration::from_secs(2) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                delay = (delay * 2).min(20)
+            }
+            Err(e) => return Err(e).context("Another window is saving connections. Try again."),
+        }
+    }
+    let outcome = commit_locked(path, parent, previous, next);
+    // Unlock explicitly even after a validation error. A concurrent fork
+    // may still have the same file description until the following exec.
+    lock.unlock()?;
+    outcome
+}
+fn commit_locked(
+    path: &Path,
+    parent: &Path,
+    previous: Option<&Store>,
+    next: Option<&Store>,
+) -> Result<()> {
     let mut list = read(path)?;
     let index = if let Some(old) = previous {
         let i = list
@@ -181,7 +207,7 @@ fn commit(path: &Path, previous: Option<&Store>, next: Option<&Store>) -> Result
     temp.write_all(&bytes)?;
     temp.as_file().sync_all()?;
     temp.persist(path)?;
-    lock.unlock()?;
+    fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
 
@@ -269,6 +295,25 @@ mod tests {
             true,
         )
         .unwrap()
+    }
+    #[test]
+    fn concurrent_windows_keep_independent_connections() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let path = t.path().join("stores");
+        let barrier = std::sync::Barrier::new(12);
+        std::thread::scope(|scope| {
+            for index in 0..12 {
+                let (barrier, path) = (&barrier, &path);
+                scope.spawn(move || {
+                    let endpoint = Address::read(&format!("test-{index}"), Protocol::Ssh).unwrap();
+                    let entry = Store::new(&endpoint, "", false).unwrap();
+                    barrier.wait();
+                    commit(path, None, Some(&entry)).unwrap()
+                });
+            }
+        });
+        assert_eq!(read(&path)?.len(), 12);
+        Ok(())
     }
     #[test]
     fn private_atomic_profiles_preserve_unrelated_entries_and_edits() -> Result<()> {
