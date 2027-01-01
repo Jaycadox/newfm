@@ -9,11 +9,14 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep 1
 boot_keys(){ wtype -k Shift_L -s 100 "$@" -s 400; }
-boot_keys -M ctrl -k p -m ctrl -s 200 -d 10 'boot media' -s 200 -k Return
+move_cursor 75 205
+echo '75 205 5' >&3; sleep .1; echo '75 205 4' >&3; sleep .4
 grim flash-devices.png
-click_at 486 445
+boot_keys -d 10 'write disk' -s 160 -k Return
+grim flash-picker.png
+boot_keys -k Return
 grim flash-picked.png
-click_at 950 558
+click_at 953 475
 grim flash-review.png
 boot_keys -d 20 "ERASE wrong"
 grim flash-invalid.png
@@ -25,8 +28,8 @@ sleep 3.7
 grim flash-replaced.png
 # Re-select the replacement. Keep the same drive identity and size,
 # but change its partition offset as a partition editor could do.
-click_at 486 418
-click_at 950 558
+click_at 486 410
+click_at 953 475
 boot_keys -d 20 "ERASE test-usb"
 grim flash-confirm-again.png
 touch "$HOME/repartition"
@@ -40,12 +43,12 @@ from PIL import Image
 def reds(name,box):
     rgb=Image.open('flash-'+name+'.png').convert('RGB').crop(box)
     return sum(n for n,(r,g,b) in rgb.getcolors(1<<20) if r>150 and r>g+60 and r>b+60)
-button=(874,561,1006,604)
+button=(874,541,1006,586)
 for name in ['review','invalid','replaced','repartition']:
     assert reds(name,button)<6,name
 for name in ['valid','confirm-again']:
     assert reds(name,button)>25, name
 for name in ['replaced','repartition']:
-    assert reds(name,(355,486,392,556))>8, name
+    assert reds(name,(355,420,392,495))>8, name
 PY
 )

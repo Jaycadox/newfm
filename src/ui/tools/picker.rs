@@ -343,6 +343,7 @@ impl Browser {
         self.close_pick(w, cx);
         match purpose {
             Pick::Input(Media) => self.media_inspect(path, w, cx),
+            Pick::Save(Media, 0) => self.media_output(path, w, cx),
             Pick::Input(Convert) => self.export_load(vec![path], w, cx),
             Pick::Input(Windows) => self.open_tool(Windows, Side::Tab, Some(path), w, cx),
             Pick::Folder(k, n) | Pick::Save(k, n) => {

@@ -1,5 +1,6 @@
 //! Boot media. Preparation can always run into a new ordinary file. The only
 //! route to opening a device requires a live, typed and revalidated review.
+mod checksum;
 mod device;
 mod expand;
 mod windows;
@@ -45,6 +46,7 @@ pub struct Image {
     installer: Option<windows::Installer>,
     compression: Option<&'static str>,
     expected: Option<[u8; 32]>,
+    verified: Option<[u8; 32]>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -138,6 +140,7 @@ impl Image {
             installer,
             compression,
             expected: None,
+            verified: None,
         })
     }
     pub fn windows(&self) -> bool {
@@ -151,15 +154,17 @@ impl Image {
     }
     pub fn suggested(path: &Path) -> PathBuf {
         let mut name = path.file_stem().unwrap_or_default().to_owned();
-        name.push(" (boot).img");
+        if let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(" (boot)")) {
+            name = format!("{stem} (boot copy).img").into();
+        } else {
+            name.push(" (boot).img");
+        }
         path.with_file_name(name)
     }
     pub fn expect_sha256(&mut self, text: &str) -> Result<()> {
-        let hash = text.split_whitespace().next().unwrap_or_default();
-        ensure!(
-            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Paste the publisher’s 64-character SHA-256 checksum"
-        );
+        let name = self.path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let hash = checksum::parse(text, name, true)
+            .context("Paste the SHA-256 from the download page for this file")?;
         let mut bytes = [0u8; 32];
         for (i, b) in bytes.iter_mut().enumerate() {
             *b = u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16)?;
@@ -171,6 +176,10 @@ impl Image {
         let Some(expected) = self.expected else {
             return Ok(());
         };
+        // reopen() checks the same device, inode, size and nanosecond ctime.
+        if self.verified == Some(expected) {
+            return Ok(());
+        }
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         let mut data = vec![0u8; 2 << 20];

@@ -478,6 +478,12 @@ impl Device {
         Ok(devices)
     }
     pub fn for_node(path: &str) -> Option<Self> {
+        #[cfg(feature = "ui-test")]
+        if std::env::var_os("NEWFM_TEST_DRIVES").is_some() {
+            return (path == "/dev/test-usb1")
+                .then(|| Self::list().ok()?.pop())
+                .flatten();
+        }
         let name = path.strip_prefix("/dev/")?;
         if !name.bytes().all(|ch| ch.is_ascii_alphanumeric()) {
             return None;

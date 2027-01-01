@@ -363,6 +363,19 @@ fn discover() -> Vec<Volume> {
     )
 }
 fn from_mounts(mounts: &str, blocks: &Value) -> Vec<Volume> {
+    #[cfg(feature = "ui-test")]
+    if std::env::var_os("NEWFM_TEST_DRIVES").is_some() {
+        return vec![Volume {
+            name: "Photos".into(),
+            device: "/dev/test-usb1".into(),
+            fs: "vfat".into(),
+            id: "test-usb1".into(),
+            removable: true,
+            total: 32_000_000_000,
+            free: Some(25_000_000_000),
+            ..Default::default()
+        }];
+    }
     let mut list = volumes(mounts, blocks);
     if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR")
         && let Ok(entries) = fs::read_dir(PathBuf::from(run).join("gvfs"))

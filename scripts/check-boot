@@ -13,22 +13,35 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT
 sleep 1
 boot_keys(){ wtype -k Shift_L -s 100 "$@" -s 460; }
 boot_keys -M ctrl -k p -m ctrl -s 200 -d 10 'boot media' -s 200 -k Return
+move_cursor 250 321
+sleep .3
 grim boot.png
-click_at 380 339
-click_at 380 373
+# A drive poll must leave the empty selector in place. Sample through the
+# timer boundary, comparing only the sheet, without the pointer.
+for i in {1..14}; do sleep .25; grim -g "360,340 636x168" "boot-poll-$i.png"; done
+python - <<'PY'
+from PIL import Image, ImageChops
+base=Image.open('boot.png').convert('RGB').crop((360,340,996,508))
+for i in range(1,15):
+    assert not ImageChops.difference(base,Image.open(f"boot-poll-{i}.png").convert('RGB')).getbbox(),i
+PY
+click_at 391 435
+click_at 554 435
 grim boot-options.png
-click_at 452 465
+click_at 925 490
+grim boot-image-picker.png
+boot_keys -k Tab -s 150 -k Return
 grim boot-file.png
 file="$HOME/ISOs/Installer (boot).img"
-click_at 635 290
-boot_keys -d 3 "$(printf '%064d' 0)"
-click_at 950 622
+click_at 904 358
+boot_keys -d 3 "$(printf '%064d' 0)" -s 120 -k Return
 sleep .4
 grim boot-checksum-error.png
 test ! -e "$file"
-click_at 615 276
-boot_keys -M ctrl -k a -m ctrl -d 3 "$(sha256sum "$HOME/ISOs/Installer.iso" | cut -d" " -f1)"
-click_at 950 650
+click_at 918 342
+boot_keys -M ctrl -k a -m ctrl -d 3 "$(sha256sum "$HOME/ISOs/Installer.iso" | cut -d" " -f1)" -s 120 -k Return
+grim boot-matched.png
+click_at 945 490
 sleep .12
 grim boot-progress.png
 for _ in {1..90}; do [[ -f $file ]] && break; sleep .1; done
@@ -43,13 +56,9 @@ grep -q BypassTPMCheck "$tmp/answer"
 grep -q HideOnlineAccountScreens "$tmp/answer"
 7z x -so -tFAT "$tmp/volume.fat" EFI/Boot/bootx64.efi | grep -q 'fixture loader'
 before=$(stat -c '%i %s %Y' "$file")
-click_at 950 650
-sleep .5
-test "$(stat -c '%i %s %Y' "$file")" = "$before"
-click_at 922 199
+# Changing the source must discard stale comparison results.
+boot_keys -M ctrl -k o -m ctrl
 grim boot-browser.png
-# Select the first row (the saved image). A second open goes back to the
-# original ISO through the same picker, filtered by keyboard.
 boot_keys -k Return
 grim boot-raw.png
 boot_keys -M ctrl -k o -m ctrl -s 150 -d 10 iso -k Return
@@ -58,9 +67,42 @@ python - <<'PY'
 from PIL import Image
 def span(name):
     im=Image.open('boot-'+name+'.png').convert('RGB')
-    return sum(im.getpixel((388,y))[0]>25 for y in range(im.height))
+    # Measure within the unpainted left inset of the dialog. The file pane
+    # behind it can contain bright text and the selected tabs are darker.
+    return sum(im.getpixel((365,y))[0]>25 for y in range(168,682))
 assert span('browser')>440
-assert 160<span('raw')<350
-assert span('back-iso')>365
+assert 70<span('raw')<135
+assert 150<span('back-iso')<190
+assert span('checksum-error')>span('matched')+20
+PY
+# Trying to publish again must still leave the original file untouched.
+click_at 933 490
+sleep .55
+test "$(stat -c '%i %s %Y' "$file")" = "$before"
+)
+
+# Matching and conflicting sidecars on the builder's local SSD. Do not
+# access any attached drive or select a target.
+(
+root=$(mktemp -d "$PWD/checksum-test.XXXXXXXX")
+export HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+truncate -s 4096 "$HOME/Linux Live.img"
+(cd "$HOME" && sha256sum 'Linux Live.img' > SHA256SUMS)
+"$app" --boot-media "$HOME/Linux Live.img" >boot-compare.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$root"' EXIT
+sleep 1
+grim boot-auto-matched.png
+printf changed >> "$HOME/Linux Live.img"
+wtype -k Shift_L -s 100 -M ctrl -k o -m ctrl -s 400 -k Return -s 650
+grim boot-auto-mismatch.png
+python - <<'PY'
+from PIL import Image
+def colors(name):
+    return Image.open('boot-auto-'+name+'.png').convert('RGB').crop((821,326,974,422)).getcolors(1<<20)
+assert sum(n for n,(r,g,b) in colors("matched") if g>116 and g>r+36)>24
+assert sum(n for n,(r,g,b) in colors("mismatch") if r>147 and r>g+40)>24
 PY
 )
