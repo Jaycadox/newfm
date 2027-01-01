@@ -61,6 +61,14 @@ pub fn default_columns() -> [Column; 7] {
     .map(|(field, width, show)| Column { field, width, show })
 }
 impl Settings {
+    pub fn task_groups(&self) -> crate::monitor::Categories {
+        crate::monitor::Categories {
+            kernel: self.group_kernel_threads,
+            services: self.group_service_processes,
+            systemd: self.group_systemd_services,
+        }
+    }
+
     pub fn layout(&self, width: f32) -> [Column; 7] {
         let mut result = self.columns;
         let mut used = 215.;
@@ -182,6 +190,8 @@ pub struct Settings {
     pub task_graph_width: u16,
     pub task_graphs_hidden: bool,
     pub group_kernel_threads: bool,
+    pub group_service_processes: bool,
+    pub group_systemd_services: bool,
     pub task_inspector_width: u16,
     #[serde(alias = "side_by_side", deserialize_with = "read_layout")]
     pub folder_layout: FolderLayout,
@@ -814,6 +824,8 @@ impl Settings {
             task_graph_width: self.task_graph_width,
             task_graphs_hidden: self.task_graphs_hidden,
             group_kernel_threads: self.group_kernel_threads,
+            group_service_processes: self.group_service_processes,
+            group_systemd_services: self.group_systemd_services,
             task_inspector_width: self.task_inspector_width,
             sort: self.sort,
             reverse: self.reverse,
@@ -866,7 +878,13 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
             .unwrap()
             .group_kernel_threads
     );
+    for preset in [Preset::Default, Preset::Advanced] {
+        let groups = preset.settings().task_groups();
+        assert!(groups.kernel && groups.services && groups.systemd);
+    }
     s.group_kernel_threads = false;
+    s.group_service_processes = false;
+    s.group_systemd_services = false;
     s.task_graph_width = 318;
     s.sidebar = serde_json::from_str(r#"{"categories":["Storage","Places","Bookmarks"]}"#).unwrap();
     s.ui_theme = "OLED Black".into();
@@ -917,6 +935,8 @@ impl Default for Settings {
             task_graph_width: 276,
             task_graphs_hidden: false,
             group_kernel_threads: true,
+            group_service_processes: true,
+            group_systemd_services: true,
             task_inspector_width: 342,
             folder_layout: Default::default(),
             split_on_overflow: false,

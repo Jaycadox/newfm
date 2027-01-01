@@ -6,7 +6,7 @@ use super::*;
 use crate::units::Manager;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Service {
     pub manager: Manager,
     pub name: Arc<str>,
@@ -17,6 +17,9 @@ impl Service {
             manager,
             name: name.into(),
         }
+    }
+    pub fn systemd(&self) -> bool {
+        matches!(self.manager, Manager::System | Manager::User)
     }
     pub fn label(&self) -> &str {
         self.name.strip_suffix(".service").unwrap_or(&self.name)
@@ -57,6 +60,17 @@ fn cgroup(raw: &str, uid: u32) -> Option<Service> {
             })
         {
             continue;
+        }
+        // The per-user manager and sd-pam live in init.scope under
+        // a system-owned user@UID.service. Do not attribute ordinary
+        // app/session scopes to that umbrella.
+        if user
+            && let Some((outer, "init.scope")) = path.rsplit_once('/')
+            && let Some((_, unit)) = outer.rsplit_once('/')
+            && unit.starts_with("user@")
+            && crate::units::service_name(unit)
+        {
+            return Some(Service::new(Manager::System, unit));
         }
         if let Some(name) = path
             .rsplit('/')
@@ -108,6 +122,10 @@ fn unit_ownership_respects_scopes_controllers_and_escaped_names() {
     assert_eq!(
         current("0::/openrc.sshd/foo"),
         Some(Service::new(Manager::OpenRc, "sshd"))
+    );
+    assert_eq!(
+        current("0::/user.slice/user-123.slice/user@123.service/init.scope"),
+        Some(Service::new(Manager::System, "user@123.service"))
     );
     for path in [
         "0::/user.slice/user-123.slice/user@123.service/app.slice/app.scope",

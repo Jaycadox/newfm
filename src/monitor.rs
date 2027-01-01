@@ -12,8 +12,8 @@ mod activity;
 pub use activity::{Disk, Interface, Pressure, Traffic};
 mod processes;
 pub use processes::{
-    Control, Detail, Grouping, Identity, Process, ProcessOrder, Row, Service, Threads, arrange,
-    control, detail, service_process,
+    Branches, Categories, Control, Detail, Group, Grouping, Identity, Process, ProcessOrder, Row,
+    Service, Threads, arrange, control, detail, service_process,
 };
 mod gpu;
 mod hardware;
@@ -356,6 +356,7 @@ fn monitor_cost() {
     let mut previous = Snapshot::default();
     for page in [Page::Processes, Page::Performance, Page::Network] {
         let mut times = vec![];
+        let groups = crate::files::Settings::default().task_groups();
         for i in 0..17 {
             let start = Instant::now();
             let mut next = Snapshot::read(Some(&previous), page, None, i == 0, None);
@@ -370,8 +371,8 @@ fn monitor_cost() {
                     Grouping::Flat,
                     ProcessOrder::Cpu,
                     true,
-                    &Default::default(),
-                    Some(false),
+                    &Branches::default(),
+                    groups,
                 ));
             }
             if i > 0 {

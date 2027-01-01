@@ -70,43 +70,34 @@ pub(super) fn heat(width: f32, fraction: f32, color: u32, text: String) -> Div {
 impl Browser {
     // A refresh can change the sort order between mouse-down and click.
     // Select only the process (or group) that was actually drawn.
-    fn click_process(&mut self, id: Identity, grouped: bool, toggle: bool, cx: &mut Context<Self>) {
+    fn click_process(
+        &mut self,
+        id: Identity,
+        group: Option<&Group>,
+        toggle: bool,
+        cx: &mut Context<Self>,
+    ) {
         let v = &self.tools.tasks;
-        if let Some(i) = v
-            .rows
-            .iter()
-            .position(|r| r.grouped() == grouped && r.identity(&v.sample) == id)
-        {
+        if let Some(i) = v.rows.iter().position(|r| {
+            r.group.as_ref() == group
+                && (group.is_some() || (id.pid == r.pid && v.sample.processes[&r.pid].id == id))
+        }) {
             self.point_process(i, toggle, cx)
         }
     }
     pub(super) fn point_process(&mut self, i: usize, toggle: bool, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
         let Some(row) = v.rows.get(i) else { return };
-        let id = row.identity(&v.sample);
-        let group = row.grouped();
+        let id = v.sample.processes[&row.pid].id;
+        let group = row.group.clone();
         self.tools.pages.get_mut(&Tasks).unwrap().selected = i;
         if toggle && row.branch {
-            if row.kernel_group {
-                v.kernel_open = !v.kernel_open;
-            } else {
-                let set = if group {
-                    &mut v.expanded
-                } else {
-                    &mut v.folded
-                };
-                if !set.remove(&id) {
-                    set.insert(id);
-                }
-            }
-            v.filter(
-                &self.tools.pages[&Tasks].text,
-                self.settings.group_kernel_threads,
-            );
+            v.branches.toggle(row, &v.sample);
+            v.filter(&self.tools.pages[&Tasks].text, self.settings.task_groups());
         }
-        if group {
+        if group.is_some() {
             v.selected = None;
-            v.group_cursor = Some(id);
+            v.group_cursor = group;
             v.detail = None;
             v.review = None;
             v.message.clear();
@@ -271,7 +262,7 @@ impl Browser {
                             )
                         };
                         v.sort = key;
-                        v.filter(&s.tools.pages[&Tasks].text, s.settings.group_kernel_threads);
+                        v.filter(&s.tools.pages[&Tasks].text, s.settings.task_groups());
                         s.reset_tool_position(Tasks);
                         cx.notify()
                     })),
@@ -288,19 +279,24 @@ impl Browser {
             };
             let snap = &v.sample;
             let p = &snap.processes[&r.pid];
-            let id = r.identity(snap);
-            let grouped = r.grouped();
+            let id = p.id;
+            let group = r.group.clone();
+            let grouped = group.is_some();
+            let unit_group = matches!(group, Some(Group::Unit(_)));
+            let kernel_group = group == Some(Group::Kernel);
             let selected = if grouped {
-                v.group_cursor == Some(id)
+                v.group_cursor == group
             } else {
                 v.selected == Some(id)
             };
             let mut d = row()
                 .id((
-                    if grouped {
-                        "process-group"
-                    } else {
-                        "process-row"
+                    match group {
+                        Some(Group::Kernel) => "process-kernel",
+                        Some(Group::Systemd) => "process-systemd",
+                        Some(Group::Unit(_)) => "process-unit-group",
+                        Some(Group::App(_)) => "process-app",
+                        None => "process-row",
                     },
                     id.pid as usize,
                 ))
@@ -320,6 +316,7 @@ impl Browser {
                             .gap_1()
                             .flex_shrink_0();
                         if r.branch {
+                            let target = group.clone();
                             name = name.child(
                                 row()
                                     .id(("task-fold", id.pid as usize))
@@ -330,10 +327,10 @@ impl Browser {
                                     .hover(|d| d.bg(rgb(palette().line)))
                                     .on_activate(cx.listener(move |s, _, _, cx| {
                                         cx.stop_propagation();
-                                        s.click_process(id, grouped, true, cx)
+                                        s.click_process(id, target.as_ref(), true, cx)
                                     }))
                                     .child(icon(
-                                        if v.is_open(id) {
+                                        if v.branches.open(r, snap) {
                                             "arrow-down"
                                         } else {
                                             "chevron-right"
@@ -347,15 +344,20 @@ impl Browser {
                         }
                         let app = p.app.and_then(|i| snap.applications.get(i));
                         let color = status_tone(p.state == 'R', p.state == 'Z');
-                        let label = if r.kernel_group {
-                            "Kernel".into()
-                        } else if v.group == Grouping::Apps && r.indent == 0 {
+                        let label = if v.group == Grouping::Apps
+                            && r.indent == 0
+                            && matches!(group, None | Some(Group::App(_)))
+                        {
                             app.map_or_else(|| p.name.clone(), |a| a.name.to_string())
                         } else {
-                            p.name.clone()
+                            r.label(p).to_owned()
                         };
-                        let symbol = if r.kernel_group {
+                        let symbol = if kernel_group {
                             icon("linux", 17., palette().text).into_any_element()
+                        } else if group == Some(Group::Systemd) {
+                            icon("settings", 16., palette().text).into_any_element()
+                        } else if unit_group {
+                            icon("layers", 16., s.accent()).into_any_element()
                         } else if p.id.pid == std::process::id() {
                             application_icon(
                                 Some(&crate::apps::Icon::NewFM),
@@ -374,11 +376,12 @@ impl Browser {
                             .overflow_hidden()
                             .child(symbol)
                             .child(div().min_w_0().truncate().child(label))
-                            .when(!has_service && !grouped, |d| {
+                            .when(!has_service && (!grouped || unit_group), |d| {
                                 d.when_some(p.service.as_ref(), |d, service| {
                                     d.child(div().flex_1()).child(s.service_link(
                                         id,
                                         service,
+                                        unit_group,
                                         if w > 256. { 113. } else { 24. },
                                         cx,
                                     ))
@@ -391,9 +394,9 @@ impl Browser {
                         .h_full()
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .when(!grouped, |d| {
+                        .when(!grouped || unit_group, |d| {
                             d.when_some(p.service.as_ref(), |d, service| {
-                                d.child(s.service_link(id, service, w, cx))
+                                d.child(s.service_link(id, service, unit_group, w, cx))
                             })
                         }),
                     Cpu => heat(w, r.cpu / 100., 0x519ee4, format!("{:.1}%", r.cpu)),
@@ -432,7 +435,7 @@ impl Browser {
                             w,
                             if n > 0 { (n as f32).log2() / 30. } else { 0. },
                             0x4ccfa2,
-                            if p.io.is_some() || (grouped && !r.kernel_group) {
+                            if p.io.is_some() || (grouped && !kernel_group) {
                                 speed(n)
                             } else {
                                 "—".into()
@@ -443,6 +446,7 @@ impl Browser {
                         let text = match key {
                             Pid if grouped => "".into(),
                             Pid => r.pid.to_string(),
+                            User if group == Some(Group::Systemd) || unit_group => String::new(),
                             User => snap.user(p.uid),
                             State if grouped => String::new(),
                             State => p.state_name().into(),
@@ -459,8 +463,10 @@ impl Browser {
                     }
                 })
             }
-            d.on_activate(cx.listener(move |s, _, _, cx| s.click_process(id, grouped, grouped, cx)))
-                .into_any_element()
+            d.on_activate(
+                cx.listener(move |s, _, _, cx| s.click_process(id, group.as_ref(), grouped, cx)),
+            )
+            .into_any_element()
         }));
         root
     }
@@ -469,6 +475,7 @@ impl Browser {
         &self,
         id: Identity,
         service: &monitor::Service,
+        scope: bool,
         w: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -488,9 +495,16 @@ impl Browser {
             .child(icon("server", 14., accent))
             .when(w > 28., |d| {
                 d.child(
-                    small(service.label().to_string())
-                        .min_w_0()
-                        .text_color(rgb(accent)),
+                    small(
+                        if scope {
+                            service.manager.name()
+                        } else {
+                            service.label()
+                        }
+                        .to_string(),
+                    )
+                    .min_w_0()
+                    .text_color(rgb(accent)),
                 )
             })
             .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(hint.clone()).build(w, cx))

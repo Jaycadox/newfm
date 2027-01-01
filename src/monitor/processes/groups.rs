@@ -1,0 +1,416 @@
+//! Fold only real relationships. The representative PID is for ordering and
+//! metadata, never a signal target or the identity of a supervisor group.
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Group {
+    Kernel,
+    Systemd,
+    Unit(Service),
+    App(Identity),
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Categories {
+    pub kernel: bool,
+    pub services: bool,
+    pub systemd: bool,
+}
+
+#[derive(Default)]
+pub struct Branches {
+    pub expanded: HashSet<Group>,
+    pub folded: HashSet<Identity>,
+}
+impl Branches {
+    pub fn open(&self, r: &Row, s: &Snapshot) -> bool {
+        match &r.group {
+            Some(group) => self.expanded.contains(group),
+            None => r.branch && !self.folded.contains(&s.processes[&r.pid].id),
+        }
+    }
+    pub fn toggle(&mut self, r: &Row, s: &Snapshot) {
+        if let Some(group) = &r.group {
+            if !self.expanded.remove(group) {
+                self.expanded.insert(group.clone());
+            }
+        } else {
+            let id = s.processes[&r.pid].id;
+            if !self.folded.remove(&id) {
+                self.folded.insert(id);
+            }
+        }
+    }
+    pub fn retain(&mut self, s: &Snapshot) {
+        let live = |id: &Identity| s.processes.get(&id.pid).is_some_and(|p| p.id == *id);
+        self.folded.retain(live);
+        let mut units = None;
+        self.expanded.retain(|group| match group {
+            Group::App(id) => live(id),
+            Group::Unit(unit) => units
+                .get_or_insert_with(|| {
+                    s.processes
+                        .values()
+                        .filter_map(|p| p.service.as_ref())
+                        .collect::<HashSet<_>>()
+                })
+                .contains(unit),
+            Group::Kernel | Group::Systemd => true,
+        });
+    }
+    pub fn reveal(&mut self, p: &Process, prefs: Categories) {
+        if p.kernel && prefs.kernel {
+            self.expanded.insert(Group::Kernel);
+        }
+        if p.systemd() && prefs.systemd {
+            self.expanded.insert(Group::Systemd);
+        }
+        if prefs.services
+            && let Some(unit) = &p.service
+        {
+            self.expanded.insert(Group::Unit(unit.clone()));
+        }
+    }
+}
+
+impl Process {
+    pub(super) fn systemd(&self) -> bool {
+        self.service.as_ref().is_some_and(Service::systemd)
+            || (self.id.pid == 1 && self.name == "systemd")
+    }
+}
+
+impl Row {
+    pub fn label<'a>(&'a self, p: &'a Process) -> &'a str {
+        match &self.group {
+            Some(Group::Kernel) => "Kernel",
+            Some(Group::Systemd) => "systemd",
+            Some(Group::Unit(unit)) => unit.label(),
+            _ => &p.name,
+        }
+    }
+    fn accumulate(total: &mut Option<Self>, row: &Self, group: Group) {
+        if let Some(total) = total {
+            total.add(row);
+        } else {
+            *total = Some(Self {
+                group: Some(group),
+                branch: true,
+                ..row.clone()
+            });
+        }
+    }
+}
+
+// Only expanded branches own child rows. Hundreds of kernel workers or
+// service processes collapse to a running sum without sorting or allocating
+// a second list. Unit groups have a stable identity across PID churn.
+pub(super) fn display<'a>(
+    s: &'a Snapshot,
+    input: impl Iterator<Item = &'a Process>,
+    mode: Grouping,
+    prefs: Categories,
+    branches: &Branches,
+    compare: impl Fn(&Row, &Row) -> Ordering + Copy,
+) -> Vec<Row> {
+    let mut kernel = None;
+    let mut systemd = None;
+    let mut threads = Vec::new();
+    let mut supervised = Vec::new();
+    let mut units: HashMap<&Service, Vec<Row>> = HashMap::new();
+    let mut visible = Vec::new();
+    let mut roots = Vec::new();
+    let mut children = HashMap::<Group, Vec<Row>>::new();
+    let show_kernel = branches.expanded.contains(&Group::Kernel);
+    let show_systemd = branches.expanded.contains(&Group::Systemd);
+    for p in input {
+        let row = Row::from(p, 0);
+        if prefs.kernel && p.kernel {
+            Row::accumulate(&mut kernel, &row, Group::Kernel);
+            if show_kernel {
+                threads.push(row);
+            }
+            continue;
+        }
+        let nested = prefs.systemd && p.systemd();
+        if nested {
+            Row::accumulate(&mut systemd, &row, Group::Systemd);
+            if !show_systemd {
+                continue;
+            }
+        }
+        if prefs.services
+            && let Some(unit) = &p.service
+        {
+            units.entry(unit).or_default().push(row);
+        } else if nested {
+            supervised.push(row);
+        } else {
+            visible.push(row);
+        }
+    }
+
+    let mut combine = |mut members: Vec<Row>, unit: Option<&Service>| {
+        let mut total = members[0].clone();
+        for child in &members[1..] {
+            total.add(child);
+        }
+        if members.len() > 1 {
+            let group = match unit {
+                Some(unit) => Group::Unit(unit.clone()),
+                None => Group::App(s.processes[&total.pid].id),
+            };
+            if branches.expanded.contains(&group) {
+                members.sort_unstable_by(compare);
+                children.insert(group.clone(), members);
+            }
+            total.group = Some(group);
+        }
+        total
+    };
+    for (unit, members) in units {
+        let row = combine(members, Some(unit));
+        if prefs.systemd && unit.systemd() {
+            supervised.push(row);
+        } else if row.grouped() {
+            roots.push(row);
+        } else {
+            visible.push(row);
+        }
+    }
+    match mode {
+        Grouping::Flat => {
+            visible.append(&mut roots);
+            roots = std::mem::take(&mut visible);
+        }
+        Grouping::Apps => {
+            let mut apps = HashMap::<(u32, Option<usize>, &str, Option<&Service>), Vec<Row>>::new();
+            for row in visible.drain(..) {
+                let p = &s.processes[&row.pid];
+                let key = (
+                    p.uid,
+                    p.app,
+                    if p.app.is_none() { p.name.as_str() } else { "" },
+                    if prefs.services {
+                        p.service.as_ref()
+                    } else {
+                        None
+                    },
+                );
+                apps.entry(key).or_default().push(row);
+            }
+            roots.extend(apps.into_values().map(|v| combine(v, None)));
+        }
+        Grouping::Tree => {}
+    }
+    if let Some(row) = kernel {
+        roots.push(row);
+        if show_kernel {
+            threads.sort_unstable_by(compare);
+            children.insert(Group::Kernel, threads);
+        }
+    }
+    if let Some(row) = systemd {
+        roots.push(row);
+        if show_systemd {
+            supervised.sort_unstable_by(compare);
+            children.insert(Group::Systemd, supervised);
+        }
+    }
+    let mut descendants = HashMap::<u32, Vec<Row>>::new();
+    if mode == Grouping::Tree {
+        // A task outside a hidden parent's group must remain reachable.
+        let present: HashSet<_> = visible.iter().map(|r| r.pid).collect();
+        visible.sort_unstable_by(compare);
+        for row in visible {
+            let parent = s.processes[&row.pid].parent;
+            if present.contains(&parent) && row.pid != parent {
+                descendants.entry(parent).or_default().push(row);
+            } else {
+                roots.push(row);
+            }
+        }
+    }
+    roots.sort_unstable_by(compare);
+    if children.is_empty() && descendants.is_empty() {
+        return roots;
+    }
+    let mut out = Vec::with_capacity(roots.len() + children.values().map(Vec::len).sum::<usize>());
+    roots.reverse();
+    while let Some(mut row) = roots.pop() {
+        let branch = match &row.group {
+            Some(group) => children.remove(group),
+            None => descendants.remove(&row.pid),
+        };
+        if let Some(branch) = branch {
+            row.branch = true;
+            if branches.open(&row, s) {
+                roots.extend(branch.into_iter().rev().map(|mut child| {
+                    child.indent = row.indent + 1;
+                    child
+                }));
+            }
+        }
+        out.push(row);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::units::Manager::*;
+
+    fn fixture() -> Snapshot {
+        let mut s = Snapshot::default();
+        for (pid, parent, manager, name) in [
+            (1, 0, None, "systemd"),
+            (2, 1, Some(System), "example.service"),
+            (3, 2, Some(System), "example.service"),
+            (4, 1, Some(User), "example.service"),
+            (5, 4, Some(User), "example.service"),
+            (6, 3, None, "unmanaged"),
+            (7, 1, Some(OpenRc), "agent"),
+            (8, 7, Some(OpenRc), "agent"),
+        ] {
+            s.processes.insert(
+                pid,
+                Process {
+                    id: Identity {
+                        pid,
+                        start: pid as u64,
+                    },
+                    parent,
+                    name: name.into(),
+                    cpu: pid as f32,
+                    mem: pid as u64 * 100,
+                    service: manager.map(|manager| Service::new(manager, name)),
+                    threads: 1,
+                    graphics: GpuUse {
+                        busy: None,
+                        vram: Some(pid as u64),
+                    },
+                    ..Default::default()
+                },
+            );
+        }
+        s
+    }
+    #[test]
+    fn scoped_groups_are_independent_sorted_and_searchable() {
+        let s = fixture();
+        let user = Group::Unit(Service::new(User, "example.service"));
+        let system = Group::Unit(Service::new(System, "example.service"));
+        let openrc = Group::Unit(Service::new(OpenRc, "agent"));
+        for mode in [Grouping::Apps, Grouping::Tree, Grouping::Flat] {
+            let list = |q: &str, services, systemd, expanded: &[Group]| {
+                let b = Branches {
+                    expanded: expanded.iter().cloned().collect(),
+                    ..Default::default()
+                };
+                arrange(
+                    &s,
+                    q,
+                    mode,
+                    ProcessOrder::Cpu,
+                    true,
+                    &b,
+                    Categories {
+                        kernel: true,
+                        services,
+                        systemd,
+                    },
+                )
+            };
+            let folded = list("", true, true, &[]);
+            assert_eq!(folded.len(), 3);
+            let top = &folded[0];
+            assert_eq!(top.group, Some(Group::Systemd));
+            assert_eq!(
+                (
+                    top.count,
+                    top.cpu,
+                    top.memory,
+                    top.graphics.vram,
+                    top.threads
+                ),
+                (5, 15., 1500, Some(15), 5)
+            );
+            assert_eq!(folded[1].group.as_ref(), Some(&openrc));
+            assert_eq!(folded[2].pid, 6);
+            let show = list("", true, true, &[Group::Systemd, user.clone()]);
+            assert_eq!(show[1].group.as_ref(), Some(&user));
+            assert_eq!(show[4].group.as_ref(), Some(&system));
+            assert_eq!(
+                show.iter().map(|r| r.indent).collect::<Vec<_>>(),
+                [0, 1, 2, 2, 1, 1, 0, 0]
+            );
+            assert_eq!(
+                show.iter().map(|r| r.pid).collect::<Vec<_>>(),
+                [1, 4, 5, 4, 2, 1, 7, 6]
+            );
+            let one_level = list("", false, true, &[Group::Systemd]);
+            assert!(
+                one_level[1..6]
+                    .iter()
+                    .all(|r| r.indent == 1 && !r.grouped())
+            );
+            let units = list("", true, false, &[]);
+            assert_eq!(
+                units
+                    .iter()
+                    .filter(|r| matches!(r.group, Some(Group::Unit(_))))
+                    .count(),
+                3
+            );
+            assert!(units.iter().all(|r| r.group != Some(Group::Systemd)));
+            let flat = list("", false, false, &[]);
+            assert!(
+                flat.iter()
+                    .all(|r| matches!(r.group, None | Some(Group::App(_))))
+            );
+            let by_pid = list("pid:4", true, true, &[]);
+            assert_eq!(by_pid.len(), 1);
+            assert_eq!(by_pid[0].pid, 4);
+            assert!(!by_pid[0].grouped());
+        }
+    }
+    #[test]
+    fn replacing_a_worker_keeps_the_unit_open_and_never_duplicates_totals() {
+        let mut s = fixture();
+        let mut b = Branches::default();
+        let prefs = Categories {
+            kernel: true,
+            services: true,
+            systemd: true,
+        };
+        b.reveal(&s.processes[&2], prefs);
+        let mut p = s.processes.remove(&2).unwrap();
+        p.id = Identity { pid: 23, start: 50 };
+        s.processes.insert(23, p);
+        b.retain(&s);
+        let rows = arrange(
+            &s,
+            "systemd",
+            Grouping::Flat,
+            ProcessOrder::Pid,
+            false,
+            &b,
+            prefs,
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.indent == 2)
+                .map(|r| r.pid)
+                .collect::<Vec<_>>(),
+            [3, 23]
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|r| !r.grouped() || !b.open(r, &s))
+                .map(|r| r.count)
+                .sum::<usize>(),
+            5
+        );
+    }
+}

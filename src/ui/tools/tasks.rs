@@ -1,6 +1,6 @@
 use super::*;
 use crate::monitor::{
-    self, Control, Grouping, Identity, Page as View, ProcessOrder as Order, Snapshot,
+    self, Control, Group, Grouping, Identity, Page as View, ProcessOrder as Order, Snapshot,
 };
 mod controls;
 mod files;
@@ -36,10 +36,8 @@ pub(super) struct Monitor {
     sort: Order,
     reverse: bool,
     group: Grouping,
-    kernel_open: bool,
-    expanded: HashSet<Identity>,
-    folded: HashSet<Identity>,
-    group_cursor: Option<Identity>,
+    branches: monitor::Branches,
+    group_cursor: Option<Group>,
     selected: Option<Identity>,
     wanted: Option<(u32, Option<u64>)>,
     detail: Option<monitor::Detail>,
@@ -77,9 +75,7 @@ impl Default for Monitor {
             sort: Order::Cpu,
             reverse: true,
             group: Grouping::Flat,
-            kernel_open: false,
-            expanded: Default::default(),
-            folded: Default::default(),
+            branches: Default::default(),
             group_cursor: None,
             selected: None,
             wanted: None,
@@ -101,7 +97,7 @@ impl Monitor {
         self.timer.reset();
         self.manual = true
     }
-    fn filter(&mut self, q: &str, group_kernel: bool) {
+    fn filter(&mut self, q: &str, prefs: monitor::Categories) {
         if self.page == View::Processes {
             self.rows = monitor::arrange(
                 &self.sample,
@@ -109,64 +105,67 @@ impl Monitor {
                 self.group,
                 self.sort,
                 self.reverse,
-                if self.group == Grouping::Tree {
-                    &self.folded
-                } else {
-                    &self.expanded
-                },
-                group_kernel.then_some(self.kernel_open),
+                &self.branches,
+                prefs,
             );
             self.matches = self
                 .rows
                 .iter()
-                .filter(|r| !r.grouped() || !self.is_open(r.identity(&self.sample)))
+                .filter(|r| !r.grouped() || !self.branches.open(r, &self.sample))
                 .map(|r| r.count)
                 .sum();
-            if let Some(group) = self.group_cursor
+            if self.group_cursor.is_some()
                 && self.cursor().is_none()
-            {
-                self.group_cursor = None;
-                if self
+                && let Some(Group::App(id)) = self.group_cursor.take()
+                && self
                     .sample
                     .processes
-                    .get(&group.pid)
-                    .is_some_and(|p| p.id == group)
-                {
-                    self.selected = Some(group)
-                }
+                    .get(&id.pid)
+                    .is_some_and(|p| p.id == id)
+                && self.rows.iter().any(|r| !r.grouped() && r.pid == id.pid)
+            {
+                self.selected = Some(id)
             }
         }
     }
     fn cursor(&self) -> Option<usize> {
-        let cursor = self.group_cursor.or(self.selected)?;
-        self.rows.iter().position(|r| {
-            r.grouped() == self.group_cursor.is_some() && r.identity(&self.sample) == cursor
-        })
-    }
-    fn is_open(&self, id: Identity) -> bool {
-        if id == Identity::KERNEL {
-            return self.kernel_open;
+        if let Some(group) = &self.group_cursor {
+            return self
+                .rows
+                .iter()
+                .position(|r| r.group.as_ref() == Some(group));
         }
-        match self.group {
-            Grouping::Tree => !self.folded.contains(&id),
-            Grouping::Apps => self.expanded.contains(&id),
-            Grouping::Flat => false,
-        }
+        let id = self.selected?;
+        self.rows
+            .iter()
+            .position(|r| r.pid == id.pid && !r.grouped() && self.sample.processes[&r.pid].id == id)
     }
 }
 impl Browser {
-    pub(in crate::ui) fn group_kernel_threads(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.group_kernel_threads = on;
+    pub(in crate::ui) fn regroup_tasks(&mut self, cx: &mut Context<Self>) {
+        let prefs = self.settings.task_groups();
         let v = &mut self.tools.tasks;
-        v.kernel_open = on
-            && v.selected
-                .is_some_and(|id| v.sample.processes.get(&id.pid).is_some_and(|p| p.kernel));
+        if !prefs.kernel {
+            v.branches.expanded.remove(&Group::Kernel);
+        }
+        if !prefs.systemd {
+            v.branches.expanded.remove(&Group::Systemd);
+        }
+        if !prefs.services {
+            v.branches.expanded.retain(|g| !matches!(g, Group::Unit(_)));
+        }
+        if let Some(p) = v
+            .selected
+            .and_then(|id| v.sample.processes.get(&id.pid).filter(|p| p.id == id))
+        {
+            v.branches.reveal(p, prefs);
+        }
         if let Some(page) = self.tools.pages.get_mut(&Tasks)
             && v.page == View::Processes
             && v.files.is_none()
             && v.drill.is_none()
         {
-            v.filter(&page.text, on);
+            v.filter(&page.text, prefs);
             page.selected = v.cursor().unwrap_or(0);
             page.scroll
                 .scroll_to_item(page.selected, ScrollStrategy::Nearest);
@@ -277,11 +276,7 @@ impl Browser {
                     }
                 }
                 if v.page == View::Processes {
-                    let live = |id: &Identity| {
-                        v.sample.processes.get(&id.pid).is_some_and(|p| p.id == *id)
-                    };
-                    v.folded.retain(live);
-                    v.expanded.retain(live);
+                    v.branches.retain(&v.sample);
                 }
                 v.activity.observe(&v.sample, v.selected);
                 if let Some(view) = &mut v.files {
@@ -298,7 +293,7 @@ impl Browser {
                     cx.notify();
                     return;
                 }
-                v.filter(&page.text, s.settings.group_kernel_threads);
+                v.filter(&page.text, s.settings.task_groups());
                 if let Some(i) = v.cursor() {
                     page.selected = i;
                     if manual {
@@ -337,7 +332,7 @@ impl Browser {
         v.drill = None;
         v.files = None;
         v.activity = Default::default();
-        v.filter("", self.settings.group_kernel_threads);
+        v.filter("", self.settings.task_groups());
         v.request();
         self.tools.pages[&Tasks].input.update(cx, |i, cx| {
             i.set_placeholder(
@@ -398,10 +393,7 @@ impl Browser {
             cx.notify();
             return;
         }
-        v.filter(
-            &self.tools.pages[&Tasks].text,
-            self.settings.group_kernel_threads,
-        );
+        v.filter(&self.tools.pages[&Tasks].text, self.settings.task_groups());
         v.metric = None;
         v.facts.set_offset(Default::default());
         v.selected = None;
@@ -457,7 +449,6 @@ impl Browser {
                 let selected = v.cursor();
                 let curr = selected.unwrap_or(0);
                 let current = &v.rows[curr];
-                let id = current.identity(&v.sample);
                 let mut toggle = false;
                 let i = match key {
                     "up" => curr.saturating_sub(1),
@@ -470,7 +461,8 @@ impl Browser {
                         {
                             return false;
                         }
-                        if current.branch && v.is_open(id) == (key == "left") {
+                        if current.branch && v.branches.open(current, &v.sample) == (key == "left")
+                        {
                             toggle = true;
                             curr
                         } else if key == "left" {

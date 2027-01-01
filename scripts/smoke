@@ -651,6 +651,7 @@ source scripts/check-convert-streams
 source scripts/check-convert-pdf
 source scripts/check-tasks
 source scripts/check-kernel
+source scripts/check-task-services
 source scripts/check-power
 source scripts/check-file-users
 source scripts/check-openrc

@@ -106,7 +106,7 @@ impl Browser {
         self.tools.pages[&Tasks].input.update(cx, |input, cx| {
             input.set_placeholder(Tasks.placeholder(), w, cx)
         });
-        v.filter(&drill.previous, self.settings.group_kernel_threads);
+        v.filter(&drill.previous, self.settings.task_groups());
         let selected = v.cursor().unwrap_or(0);
         v.request();
         self.set_tool_input(Tasks, drill.previous, w, cx);
