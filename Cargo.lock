@@ -4914,6 +4914,7 @@ dependencies = [
  "ab_glyph",
  "anyhow",
  "async-channel",
+ "async-io",
  "backhand",
  "base64 0.23.1",
  "blake3",

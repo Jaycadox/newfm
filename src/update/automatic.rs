@@ -255,7 +255,14 @@ pub(crate) fn wake(closed: bool) -> Result<()> {
     crate::worker::detached(ARG, target())
 }
 fn no_windows() -> Result<bool> {
-    Ok(guard("visible")?.try_lock().is_ok())
+    // Closing a single file descriptor does not release flock while a
+    // concurrent child holds the same open file description before exec.
+    let visible = guard("visible")?;
+    if visible.try_lock().is_err() {
+        return Ok(false);
+    }
+    visible.unlock()?;
+    Ok(true)
 }
 
 /// Apply without opening a window. The ordinary transaction checks the
@@ -467,12 +474,12 @@ mod tests {
         assert!(installer.try_lock().is_err());
         assert!(a.try_lock().is_err());
         a.lock_shared()?;
-        drop(b);
+        b.unlock()?;
         assert!(installer.try_lock().is_err());
         a.try_lock()?;
         a.lock_shared()?;
         assert!(installer.try_lock().is_err());
-        drop(a);
+        a.unlock()?;
         installer.try_lock()?;
         assert!(File::open(&path)?.try_lock_shared().is_err());
         Ok(())

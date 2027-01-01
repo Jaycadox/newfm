@@ -21,7 +21,7 @@ fn endpoint() -> Option<SocketAddr> {
     activation::endpoint_for(&program)
 }
 
-fn receive(stream: &UnixStream) -> io::Result<activation::Request> {
+pub(crate) fn receive(stream: &UnixStream) -> io::Result<activation::Request> {
     activation::check(stream)?;
     let mut bytes = Vec::new();
     stream.take(8194).read_to_end(&mut bytes)?;
@@ -32,6 +32,12 @@ fn receive(stream: &UnixStream) -> io::Result<activation::Request> {
         .split(|&b| b == 0)
         .map(std::ffi::OsStr::from_bytes)
         .peekable();
+    let mode = fields
+        .peek()
+        .map_or(activation::Mode::New, |s| activation::Mode::parse(s));
+    if mode != activation::Mode::New {
+        fields.next();
+    }
     let tool = fields.peek().and_then(|s| activation::Tool::parse(s));
     if tool.is_some() {
         fields.next();
@@ -43,7 +49,11 @@ fn receive(stream: &UnixStream) -> io::Result<activation::Request> {
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok(activation::Request { paths, tool })
+    let request = activation::Request { mode, paths, tool };
+    if !request.valid() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(request)
 }
 
 // Only a process that actually displayed a browser can prime its successor.
@@ -233,7 +243,7 @@ pub fn available() -> bool {
 }
 
 // Resolve before GPUI and the driver have a chance to change the environment.
-fn initial_endpoint() -> Option<&'static SocketAddr> {
+pub(crate) fn initial_endpoint() -> Option<&'static SocketAddr> {
     static ADDRESS: std::sync::OnceLock<Option<SocketAddr>> = std::sync::OnceLock::new();
     ADDRESS.get_or_init(endpoint).as_ref()
 }
@@ -394,6 +404,7 @@ mod tests {
         for &tool in Tool::ALL {
             for paths in [vec![], vec![std::path::PathBuf::from("/some dir")]] {
                 let request = Request {
+                    mode: crate::activation::Mode::New,
                     tool: Some(tool),
                     paths,
                 };
@@ -412,6 +423,10 @@ mod tests {
             b"abc\0",
             b"--allow-fixed-disks\0",
             b"--newfm-apply\0/foo\0",
+            b"--standalone\0--boot-media\0",
+            b"--standalone\0--tasks\0/file\0",
+            b"--in-newfm\0--convert\0",
+            b"--reveal\0--disk-usage\0",
             b"--search\0abc\0",
             b"--search\0/a\0/b\0",
             b"--boot-media\0--allow-fixed-disks\0",

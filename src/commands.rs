@@ -872,6 +872,7 @@ impl Browser {
         }
         if a == Settings {
             self.inspect_installation(cx);
+            self.inspect_applications(cx);
             self.watch_index_size(cx);
         }
         if a == Settings && standby::available() {

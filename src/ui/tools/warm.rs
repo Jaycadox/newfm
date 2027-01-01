@@ -150,6 +150,21 @@ impl Browser {
         if !self.settings.system_index {
             self.tools.warm.index.cancel();
         }
+        if let Some(k) = self.applications.standalone {
+            // An application window has no tool strip. Avoid keeping
+            // speculative snapshots of the other five applications in it.
+            let warm = &mut self.tools.warm;
+            if k != Software {
+                warm.packages.cancel()
+            }
+            if k != Windows {
+                warm.wine.cancel()
+            }
+            if k != Services {
+                warm.units.cancel()
+            }
+            return;
+        }
         let view = cx.weak_entity();
         w.on_next_frame(move |_, cx| {
             let _ = view.update(cx, |s, cx| {

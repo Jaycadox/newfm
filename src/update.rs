@@ -8,6 +8,7 @@ mod download;
 pub mod handoff;
 mod install;
 mod patches;
+pub(crate) mod shortcuts;
 mod transaction;
 pub(crate) use install::{Action, Source, Ticket, registered_command, same};
 pub fn install_only() -> Result<PathBuf> {

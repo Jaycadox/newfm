@@ -184,10 +184,17 @@ impl Browser {
         };
         landing && self.return_from(i, w, cx)
     }
-    pub(super) fn tool_back(&mut self, k: Kind, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn tool_back(&mut self, k: Kind, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.tools.history.last(Target::Tool(k))
             && self.return_from(i, w, cx)
         {
+            return;
+        }
+        if let Some(home) = self.app_window(w) {
+            if home != k {
+                self.layout_close(Item::Tool(k), w, cx);
+                self.layout_select(Item::Tool(home), w, cx);
+            }
             return;
         }
         self.layout_close(Item::Tool(k), w, cx);

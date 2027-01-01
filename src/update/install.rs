@@ -535,7 +535,7 @@ fn integrate(
     receipt: &mut Receipt,
 ) -> Result<bool> {
     let entry = profile.desktop_entry()?;
-    let mut refresh_desktop = false;
+    let mut refresh_desktop = super::shortcuts::integrate(tx, source, &profile.bin)?;
     for (file, data) in [(&profile.desktop, entry.as_bytes()), (&profile.icon, ICON)] {
         let before = owned(file, old)?;
         let digest = blake3::hash(data).to_hex().to_string();

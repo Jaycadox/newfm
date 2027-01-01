@@ -17,6 +17,8 @@ pub struct Scan {
 }
 
 pub struct Launch {
+    pub standalone: Option<crate::activation::Tool>,
+    pub reveal: Option<PathBuf>,
     pub tool: Option<(crate::activation::Tool, Option<PathBuf>)>,
     pub settings: Settings,
     pub preferences: Preferences,
@@ -32,9 +34,15 @@ impl Launch {
         let started = Instant::now();
         // Never open the target as a folder in the background. In particular
         // --search must still ask before accessing a slow or remote root.
-        let (paths, tool) = match request.tool {
-            None => (request.paths, None),
-            Some(tool) => (
+        let standalone = request
+            .tool
+            .filter(|_| request.mode == crate::activation::Mode::Standalone);
+        let reveal =
+            (request.mode == crate::activation::Mode::Reveal).then(|| request.paths[0].clone());
+        let (paths, tool) = match (request.tool, reveal.as_deref()) {
+            (None, Some(path)) => (vec![path.parent().unwrap_or(path).to_owned()], None),
+            (None, _) => (request.paths, None),
+            (Some(tool), _) => (
                 vec![crate::files::home()],
                 Some((tool, request.paths.into_iter().next())),
             ),
@@ -42,10 +50,13 @@ impl Launch {
         let (done, finished) = mpsc::channel();
         let sidebar = storage::Sidebar::start(done.clone());
         let (watch, events) = watch_dirs();
-        let _ = watch.send(paths.iter().cloned().collect());
+        if standalone.is_none() {
+            let _ = watch.send(paths.iter().cloned().collect());
+        }
         let (settings, preferences) = Preferences::read();
         let scans = paths
             .iter()
+            .filter(|_| standalone.is_none())
             .map(|path| Scan::start(path.clone(), &settings, done.clone()))
             .collect();
         // The renderer can beat a local listing or the initial mount table.
@@ -57,6 +68,8 @@ impl Launch {
                 finished.recv_timeout(Duration::from_millis(2).saturating_sub(started.elapsed()));
         }
         Self {
+            standalone,
+            reveal,
             tool,
             settings,
             preferences,

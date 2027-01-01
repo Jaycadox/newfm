@@ -36,6 +36,7 @@ if [[ ${NEWFM_TEST_LIVE:-} == 1 ]]; then
     export XDG_DATA_HOME="$tmp/share"
     export SWAYSOCK="$tmp/sway-ipc.$UID.$compositor.sock"
     test -S "$SWAYSOCK"
+    source scripts/check-applications
     source scripts/check-install
     source scripts/check-terminal-handoff
     source scripts/check-draft-handoff
@@ -661,6 +662,7 @@ source scripts/check-fonts
 source scripts/check-presets
 export XDG_DATA_HOME="$tmp/share"
 source scripts/check-tool-launch
+source scripts/check-applications
 source scripts/check-catalog
 source scripts/check-catalog-live
 source scripts/check-index-progress

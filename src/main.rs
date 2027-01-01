@@ -279,6 +279,7 @@ struct Browser {
     steam_places: Option<Vec<(String, PathBuf)>>,
     steam_ticket: Arc<()>,
     tools: ui::tools::Tools,
+    applications: ui::applications::Applications,
     database: ui::database_view::Database,
     picker_history: Vec<PickerPage>,
     font_preview: Option<typefaces::Fonts>,
@@ -450,6 +451,8 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Self {
         let startup::Launch {
+            standalone,
+            reveal,
             tool,
             mut settings,
             preferences,
@@ -659,6 +662,7 @@ impl Browser {
             steam_places: Some(Vec::new()),
             steam_ticket: Arc::new(()),
             tools: Default::default(),
+            applications: Default::default(),
             database: Default::default(),
             picker_history: Vec::new(),
             font_preview: None,
@@ -764,7 +768,7 @@ impl Browser {
                 })
                 .detach();
         }
-        if !b.settings.setup_dismissed {
+        if standalone.is_none() && !b.settings.setup_dismissed {
             b.refresh_doctor(cx);
             if standby::available() {
                 b.service_action(service::Action::Inspect, cx);
@@ -775,7 +779,16 @@ impl Browser {
         runtime::on_close();
         b.schedule_updates(w, cx);
         b.watch_transfers(cx);
-        b.refresh_steam(cx);
+        if let Some(k) = standalone {
+            b.set_application(k, w);
+            b.applications.initial_folder_deferred = true;
+            b.tab_mut().loading = false;
+        } else {
+            b.refresh_steam(cx);
+        }
+        if let Some(path) = reveal {
+            b.tab_mut().created = Some(path);
+        }
         if let Some(snapshot) = resume {
             snapshot.restore(&mut b, w, cx);
         }
@@ -783,6 +796,7 @@ impl Browser {
             b.load_access(Some(i), true, false, Some(scan), cx)
         }
         b.prepare_tools(w, cx);
+        b.connect_windows(w, cx);
         if let Some((kind, path)) = tool {
             b.open_tool(kind, layout::Side::Tab, path, w, cx);
         }
@@ -815,6 +829,7 @@ impl Browser {
         let _ = self.watch.send(
             self.panes
                 .iter()
+                .skip(usize::from(self.applications.initial_folder_deferred))
                 .map(|p| p.tab().path.clone())
                 .chain(self.folder_preview.iter().map(|t| t.path.clone()))
                 .chain(self.pinned_parent.iter().cloned())
@@ -1549,6 +1564,7 @@ fn main() {
     };
     let request = if resume.is_some() {
         activation::Request {
+            mode: activation::Mode::New,
             tool: None,
             paths: session
                 .as_ref()

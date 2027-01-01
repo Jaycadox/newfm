@@ -48,7 +48,8 @@ fn try_activate(exe: &Path) -> bool {
         unsafe { env::set_var("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/radeon_icd.json") };
     }
     let request = activation::Request::current();
-    (request.tool.is_some()
+    (request.mode != activation::Mode::New
+        || request.tool.is_some()
         || !env::args_os()
             .nth(1)
             .is_some_and(|s| s.as_encoded_bytes().starts_with(b"--") && s != "--"))

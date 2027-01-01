@@ -45,6 +45,9 @@ impl Tool {
         Self::Software,
         Self::Media,
     ];
+    pub fn application(self) -> bool {
+        !matches!(self, Self::Media | Self::Convert)
+    }
     pub fn flag(self) -> &'static str {
         match self {
             Self::Search => "--search",
@@ -62,8 +65,38 @@ impl Tool {
     }
 }
 
+/// A normal launch always gets a new window. Explicit application and
+/// workspace links may activate an existing, compatible window first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    New,
+    Standalone,
+    Workspace,
+    Reveal,
+}
+impl Mode {
+    pub fn parse(arg: &std::ffi::OsStr) -> Self {
+        match arg.as_bytes() {
+            b"--standalone" => Self::Standalone,
+            b"--in-newfm" => Self::Workspace,
+            b"--reveal" => Self::Reveal,
+            _ => Self::New,
+        }
+    }
+    fn flag(self) -> &'static str {
+        match self {
+            Self::New => "",
+            Self::Standalone => "--standalone",
+            Self::Workspace => "--in-newfm",
+            Self::Reveal => "--reveal",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Request {
+    pub mode: Mode,
     pub tool: Option<Tool>,
     pub paths: Vec<PathBuf>,
 }
@@ -74,6 +107,10 @@ impl Request {
     }
     fn arguments(args: impl Iterator<Item = std::ffi::OsString>) -> Self {
         let mut args = args.peekable();
+        let mode = args.peek().map_or(Mode::New, |s| Mode::parse(s));
+        if mode != Mode::New {
+            args.next();
+        }
         let tool = args.peek().and_then(|s| Tool::parse(s));
         if tool.is_some() || args.peek().is_some_and(|s| s == "--") {
             args.next();
@@ -85,10 +122,28 @@ impl Request {
         if paths.is_empty() && tool.is_none() {
             paths.push(env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from));
         }
-        Self { tool, paths }
+        let mut request = Self { mode, tool, paths };
+        if !request.valid() {
+            request.mode = Mode::New;
+        }
+        request
+    }
+    pub fn valid(&self) -> bool {
+        match self.mode {
+            Mode::New => true,
+            Mode::Standalone => self.tool.is_some_and(Tool::application) && self.paths.is_empty(),
+            Mode::Workspace if self.tool.is_some() => {
+                self.tool.is_some_and(Tool::application) && self.paths.is_empty()
+            }
+            Mode::Workspace | Mode::Reveal => self.tool.is_none() && self.paths.len() == 1,
+        }
     }
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
+        if self.mode != Mode::New {
+            bytes.extend_from_slice(self.mode.flag().as_bytes());
+            bytes.push(0);
+        }
         if let Some(t) = self.tool {
             bytes.extend_from_slice(t.flag().as_bytes());
             bytes.push(0);
@@ -108,6 +163,13 @@ fn tools_and_literal_flag_paths() {
             Request::arguments([t.flag().into(), "/folder with spaces".into()].into_iter());
         assert_eq!(request.tool, Some(t));
         assert_eq!(request.paths, [Path::new("/folder with spaces")]);
+    }
+    let app = Request::arguments(["--standalone".into(), "--tasks".into()].into_iter());
+    assert_eq!(app.mode, Mode::Standalone);
+    assert_eq!(app.tool, Some(Tool::Tasks));
+    for target in ["--boot-media", "--convert", "--allow-fixed-disks"] {
+        let req = Request::arguments(["--standalone".into(), target.into()].into_iter());
+        assert_eq!(req.mode, Mode::New);
     }
     let literal = Request::arguments(["--".into(), "--search".into()].into_iter());
     assert_eq!(literal.tool, None);
@@ -224,12 +286,18 @@ pub fn check(stream: &UnixStream) -> io::Result<()> {
     stream.set_write_timeout(Some(HANDSHAKE))
 }
 
+pub fn peer(addr: &SocketAddr, app: Option<Tool>) -> Option<SocketAddr> {
+    let mut name = addr.as_abstract_name()?.to_vec();
+    name.extend_from_slice(app.map_or("-workspace", Tool::flag).as_bytes());
+    SocketAddr::from_abstract_name(name).ok()
+}
+
 pub fn activate(exe: &Path, request: &Request) -> bool {
     let Some(addr) = endpoint(exe) else {
         return false;
     };
-    let send = || -> io::Result<bool> {
-        let mut stream = UnixStream::connect_addr(&addr)?;
+    let send = |addr: &SocketAddr| -> io::Result<bool> {
+        let mut stream = UnixStream::connect_addr(addr)?;
         check(&stream)?;
         stream.write_all(&request.encode())?;
         stream.shutdown(std::net::Shutdown::Write)?;
@@ -237,7 +305,17 @@ pub fn activate(exe: &Path, request: &Request) -> bool {
         stream.read_exact(&mut ack)?;
         Ok(ack == [1])
     };
-    send().unwrap_or_else(|err| {
+    if request.mode != Mode::New {
+        let app = (request.mode == Mode::Standalone)
+            .then_some(request.tool)
+            .flatten();
+        if let Some(other) = peer(&addr, app)
+            && send(&other).unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    send(&addr).unwrap_or_else(|err| {
         if env::var_os("NEWFM_TIMING").is_some() {
             eprintln!("NewFM direct launch: {err}");
         }

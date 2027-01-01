@@ -29,7 +29,27 @@ fn layout(w: &Window, cx: &App) -> WindowButtonLayout {
     layout
 }
 
+const GEAR: f32 = 33.;
 pub(super) fn space(w: &Window, cx: &App, left: bool) -> f32 {
+    controls_space(w, cx, left) + if left { 0. } else { units(GEAR) }
+}
+impl Browser {
+    pub(super) fn settings_gear(&self, root: Div, w: &Window, cx: &Context<Self>) -> Div {
+        let right = controls_space(w, cx, false);
+        root.child(
+            row()
+                .absolute()
+                .right(px(right))
+                .top_0()
+                .w(dp(GEAR))
+                .h(dp(34.))
+                .justify_center()
+                .occlude()
+                .child(self.tool(Settings, self.local_pane(w), cx)),
+        )
+    }
+}
+fn controls_space(w: &Window, cx: &App, left: bool) -> f32 {
     if !client(w) {
         return 0.;
     }

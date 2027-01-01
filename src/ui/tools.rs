@@ -31,7 +31,7 @@ impl Kind {
         Self::ALL
             .iter()
             .copied()
-            .filter(|k| !matches!(k, Convert | Media))
+            .filter(|k| k.application())
             .collect()
     }
     pub fn command(self) -> Cmd {
@@ -323,7 +323,7 @@ impl Browser {
         let item = Item::Tool(k);
         let new = !self.tools.pages.contains_key(&k);
         let timing = (!contextual && std::env::var_os("NEWFM_TIMING").is_some()).then(Instant::now);
-        if !contextual {
+        if !contextual && !(new && self.app_window(w) == Some(k)) {
             self.record_tool(k, link, new, w, cx);
         }
         if new && k == Tasks {
@@ -460,7 +460,14 @@ impl Browser {
                 self.export_key(key, true, w, cx);
             }
             _ if editing => return true,
+            "w" if m.control && self.app_window(w) == Some(k) => {
+                if self.window_close(w, cx) {
+                    w.remove_window()
+                }
+            }
+            "w" if m.control && self.app_window(w).is_some() => self.tool_back(k, w, cx),
             "w" if m.control => self.layout_close(Item::Tool(k), w, cx),
+            "tab" if m.control && self.app_window(w).is_some() => {}
             "o" if k == Windows && m.control => self.choose_input(k, w, cx),
             "tab" if m.control => self.layout_cycle(Item::Tool(k), m.shift, w, cx),
             "l" if m.control && m.shift => {
@@ -612,6 +619,10 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.app_window(w).is_some() {
+            self.app_reveal(path, dir, cx);
+            return;
+        }
         let target = if dir {
             path.clone()
         } else {

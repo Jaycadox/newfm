@@ -191,6 +191,8 @@ struct Surface {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Session {
     #[serde(default)]
+    standalone: Option<tools::Kind>,
+    #[serde(default)]
     pub(super) terminals: crate::terminal::Snapshot,
     #[serde(default)]
     draft: Option<code::Buffer>,
@@ -281,6 +283,7 @@ impl Session {
             })
             .collect();
         let session = Self {
+            standalone: b.applications.standalone,
             draft: b.snapshot_code(cx)?,
             terminals: b.dock.snapshot()?,
             windows,
@@ -364,7 +367,9 @@ impl Session {
             }
         }
         ensure!(
-            self.tools.len() <= tools::Kind::ALL.len()
+            self.standalone
+                .is_none_or(|k| k.application() && self.tools.iter().any(|t| t.kind == k))
+                && self.tools.len() <= tools::Kind::ALL.len()
                 && self
                     .tools
                     .iter()
@@ -390,6 +395,9 @@ impl Session {
     }
 
     pub(crate) fn restore(mut self, b: &mut Browser, w: &mut Window, cx: &mut Context<Browser>) {
+        if let Some(k) = self.standalone {
+            b.set_application(k, w);
+        }
         b.panes = self
             .panes
             .into_iter()

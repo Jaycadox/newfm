@@ -214,7 +214,7 @@ impl Browser {
             );
             self.workspace.last_shell = Some(self.dock.active);
         }
-        if !self.settings.no_sidebar {
+        if !self.settings.no_sidebar && self.applications.standalone.is_none() {
             root.split(Node::one(Places), Side::Left, 0.5);
             root.fold(
                 Places,
@@ -267,7 +267,10 @@ impl Browser {
             self.load(i, true, cx);
         }
         let ws = &mut self.workspace;
-        if !self.settings.no_sidebar && ws.owner(Places).is_none() {
+        if self.applications.standalone.is_none()
+            && !self.settings.no_sidebar
+            && ws.owner(Places).is_none()
+        {
             ws.roots
                 .get_mut(&ws.main)
                 .unwrap()
@@ -314,6 +317,9 @@ impl Browser {
                     self.close_preview(w, cx);
                 }
                 self.active = i;
+                if i == 0 && std::mem::take(&mut self.applications.initial_folder_deferred) {
+                    self.load(i, true, cx);
+                }
                 self.focus.focus(w, cx)
             }
             Shell(id) => {
@@ -753,6 +759,11 @@ impl Browser {
         } else {
             0.
         };
+        if let Tool(k) = item
+            && let Some(home) = self.app_window(w)
+        {
+            return self.application_title(home, k, left, right, w, cx);
+        }
         let space = (g.rect.w - right - left) / units(1.) - if g.side.is_some() { 27. } else { 0. };
         let strip_handle = if self.tiled(w) {
             &self.workspace.strips[&w.window_handle().window_id()][k]
@@ -999,9 +1010,6 @@ impl Browser {
                     bar = bar
                         .child(self.tool(Palette, i, cx))
                         .child(self.tool(Info, i, cx))
-                }
-                if space > 380. {
-                    bar = bar.child(self.tool(Settings, i, cx))
                 }
             }
             Shell(_) => {

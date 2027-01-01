@@ -18,6 +18,7 @@ mod mount_index;
 pub(crate) mod property_panel;
 mod setup;
 pub(crate) use setup::Remedies;
+pub(crate) mod applications;
 mod specimen;
 pub(crate) mod tools;
 pub(crate) mod updates;
@@ -875,7 +876,6 @@ impl Browser {
                 .when(room > 300., |d| d.child(self.tool(Palette, i, cx)))
                 .when(room > 240., |d| d.child(self.tool(Split, i, cx)))
                 .when(room > 210., |d| d.child(self.tool(Info, i, cx)))
-                .when(room > 270., |d| d.child(self.tool(Settings, i, cx)))
         }
         strip
     }
@@ -2532,7 +2532,7 @@ impl Render for Browser {
                 .when(self.choosing_save_path(w), |d| {
                     d.children(self.action_sheet(w, cx))
                 });
-            return self.with_prompts(chrome::decorate(root, w, cx), cx);
+            return self.with_prompts(chrome::decorate(self.settings_gear(root, w, cx), w, cx), cx);
         }
         self.layout_sync(w, cx);
         let tiled = self.tiled(w);
@@ -2849,6 +2849,7 @@ impl Render for Browser {
             root = root.child(self.copy_panel(t, w, cx))
         }
         root = self.layout_events(root, cx);
+        root = self.settings_gear(root, w, cx);
         root = self.layout_menu(root, w, cx);
         root = root.children(self.action_sheet(w, cx));
         if let Some(a) = self.dialog
@@ -3695,6 +3696,9 @@ impl Browser {
         }
         if "automatic updates auto updates update frequency check every hour day 3 days week month download and apply when inactive after 24 hours".contains(&query) {
             support.add(self.automatic_controls(groups, cx));
+        }
+        if let Some(controls) = self.application_controls(&query, cx) {
+            support.add(controls);
         }
         if "quick setup checklist first launch getting started places onboarding".contains(&query) {
             support.add(self.setup_setting(cx));
