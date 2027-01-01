@@ -34,6 +34,7 @@ pub(super) fn listen(
     });
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let run = runtime.clone();
+    let profiles = crate::files::xdg("XDG_CONFIG_HOME", ".config").join("stores-v1.json");
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         if event.kind.is_access() {
@@ -47,6 +48,7 @@ pub(super) fn listen(
                 path.starts_with("/dev") && (event.kind.is_create() || event.kind.is_remove())
             };
             if block
+                || path == profiles
                 || run.as_ref().is_some_and(|r| {
                     path.starts_with(r.join("gvfs")) || path.starts_with(r.join(".flatpak"))
                 })
@@ -59,6 +61,10 @@ pub(super) fn listen(
         }
     })
     .ok()?;
+    let _ = watcher.watch(
+        &crate::files::xdg("XDG_CONFIG_HOME", ".config"),
+        RecursiveMode::NonRecursive,
+    );
     for path in ["/run/udev/data", "/dev"] {
         let _ = watcher.watch(Path::new(path), RecursiveMode::NonRecursive);
     }

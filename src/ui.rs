@@ -17,6 +17,7 @@ pub(crate) mod drag;
 mod mount_index;
 pub(crate) mod property_panel;
 mod setup;
+pub(crate) mod store_panel;
 pub(crate) use setup::Remedies;
 pub(crate) mod applications;
 mod specimen;
@@ -449,7 +450,7 @@ impl Browser {
         }
         self.mounts
             .get(path)
-            .filter(|v| v.application.is_some())
+            .filter(|v| v.application.is_some() || v.store.is_some())
             .map_or_else(|| label(path), |v| v.name.clone())
     }
     fn file_icon(&self, e: &Entry, n: f32) -> AnyElement {
@@ -907,7 +908,7 @@ impl Browser {
                 break;
             }
             paths.push(p);
-            if p == recycle::place() {
+            if p == recycle::place() || self.mounts.get(p).is_some_and(|v| v.store.is_some()) {
                 break;
             }
             room -= width + 21.;
@@ -3910,6 +3911,9 @@ impl Browser {
         if self.archives.panel.is_some() {
             return self.archive_panel(w, cx);
         }
+        if a == AddStore {
+            return self.store_dialog(w, cx);
+        }
         if a == Properties {
             return self.property_panel(w, cx);
         }
@@ -4114,6 +4118,9 @@ impl Browser {
                         }
                     })),
             );
+        }
+        if a == Storage {
+            top = top.child(self.add_store_button(false, cx));
         }
         if a == Doctor && !review {
             top = self.setup_controls(top, cx);
@@ -6708,7 +6715,9 @@ impl Browser {
         let target = v.clone();
         let menu = v.clone();
         let action = v.clone();
-        let caption = if v.application.is_some() {
+        let caption = if v.store.is_some() {
+            format!("{}  {}\n{}", v.fs, v.model, v.state())
+        } else if v.application.is_some() {
             format!("{}  {}  {}", v.name, v.kind(), v.state())
         } else {
             format!(
@@ -6843,7 +6852,18 @@ impl Browser {
                     .child(icon("chevron-right", 14., fg))
             });
         }
-        if side {
+        if side && v.store.is_some() {
+            if let Some(f) = v.fraction() {
+                r = r.child(
+                    div()
+                        .absolute()
+                        .bottom(px(1.))
+                        .left(dp(SIDEBAR_LABEL))
+                        .right(dp(9.))
+                        .child(meter(f, v.color(), 2.)),
+                );
+            }
+        } else if side {
             let summary = v
                 .free
                 .map_or_else(
@@ -6888,6 +6908,9 @@ impl Browser {
         let mut end = row().justify_end().flex_shrink_0();
         if !side {
             end = end.w(dp(78.))
+        }
+        if v.store.is_some() && v.path.is_none() {
+            return r.child(end.child(icon("link", 14., fg)));
         }
         let actionable = v.detachable() || v.mountable();
         if actionable {

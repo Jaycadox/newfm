@@ -24,6 +24,7 @@ pub enum Surface {
     Settings,
     Downloads,
     Properties,
+    Stores,
     Sort,
     Panels,
     Git(usize),

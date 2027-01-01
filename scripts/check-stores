@@ -1,0 +1,72 @@
+# UI-only storage profiles. The synthetic host never needs a shell or a mount.
+(
+sandbox=$(mktemp -d "$PWD/stores.XXXXXXXX")
+export HOME=$sandbox/Home XDG_CACHE_HOME=$sandbox/cache XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/share
+export NEWFM_INDEX_ROOT=@home NEWFM_TIMING=1 NEWFM_NO_STANDBY=1
+mkdir -p "$HOME/.ssh" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$sandbox/bin"
+mkdir -p "$HOME"/{Documents,Downloads,Pictures,Music,Desktop,Videos,Projects,Public}
+echo '{"setup_dismissed":true,"system_index":false,"fast_reopen":false}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+printf 'Host photo-lab\n    HostName photo-lab.invalid\nHost *\n' > "$HOME/.ssh/config"
+cat >"$sandbox/bin/ssh" <<'STUB'
+#!/bin/sh
+echo "unexpected connection" >>"$HOME/contact"
+exit 1
+STUB
+chmod +x "$sandbox/bin/ssh"
+ln -s ssh "$sandbox/bin/sshfs"
+export PATH="$sandbox/bin:$PATH"
+config=$XDG_CONFIG_HOME/newfm/stores-v1.json
+pid=
+end_store(){ if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" || :; pid=; fi; }
+trap 'end_store; rm -rf -- "$sandbox"' EXIT
+store_keys(){ wtype -k Shift_L -s 85 -d 12 "$@" -s 250; }
+start_store(){
+    : > "$sandbox/log"
+    "$app" "$HOME" >>"$sandbox/log" 2>&1 &
+    pid=$!
+    for _ in {1..75}; do
+        grep -q 'frame submitted' "$sandbox/log" && break
+        sleep .1
+    done
+    sleep .36
+    kill -0 "$pid"
+}
+start_store
+grim stores-home.png
+click_at 150 385
+sleep .35
+grim stores-add.png
+click_at 510 535
+store_keys -k Tab -s 100 "Photo lab" -s 120 -M ctrl -k Return -m ctrl
+sleep .3
+grim stores-saved.png
+test -f "$config"
+test "$(stat -c %a "$config")" = 600
+python - "$config" <<'PY_PROFILE'
+import json,sys
+p,=json.load(open(sys.argv[1]))
+assert p["uri"]=="ssh://photo-lab" and p["label"]=="Photo lab", p
+PY_PROFILE
+end_store
+start_store
+grim stores-reopen.png
+# An address containing a password must fail, with no secret persisted.
+store_keys -M ctrl -k p -m ctrl -s 150 "add storage" -s 120 -k Return
+store_keys "smb://sam:temporary@studio/photos" -s 110 -M ctrl -k Return -m ctrl
+grep -q 'Photo lab' "$config"
+! grep -q temporary "$config"
+store_keys -M ctrl -k a -m ctrl "smb://sam@studio/shared" -s 110 -k Tab "Studio" -k Tab "temporary"
+grim stores-masked.png
+store_keys -M ctrl -k Return -m ctrl
+sleep .3
+python - "$config" <<'PY_PRIVATE'
+import json,sys
+s=open(sys.argv[1]).read()
+assert "temporary" not in s
+a,b=json.loads(s)
+assert a["uri"]=="ssh://photo-lab"
+assert b["uri"]=="smb://sam@studio/shared" and b["label"]=="Studio",b
+PY_PRIVATE
+test ! -f "$HOME/contact"
+grim stores-multiple.png
+)

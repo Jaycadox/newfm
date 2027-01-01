@@ -69,6 +69,9 @@ commands! {
  SystemSearch,"System search","search","ctrl-shift-f";
  DiskUsage,"Disk usage","hard-drive","";
  Storage,"Storage","hard-drive","ctrl-shift-d";
+ AddStore,"Add storage…","folder-network","";
+ EditStore,"Edit connection…","pencil","";
+ ConnectStore,"Connect","link","";
  BootMedia,"Write disk image…","usb-flash-drive","";
  MountVolume,"Mount","plus","";
  UnmountVolume,"Unmount","eject","";
@@ -419,8 +422,10 @@ impl Browser {
                 OpenPane,
                 OpenWindow,
                 Other,
+                ConnectStore,
                 MountVolume,
                 UnmountVolume,
+                EditStore,
                 DiskUsage,
                 IndexVolume,
                 ShellHere,
@@ -507,9 +512,8 @@ impl Browser {
             })
             .filter(|&&a| match a {
                 Palette => false,
-                MountVolume | UnmountVolume | CopyDevicePath | IndexVolume => {
-                    self.context_menu.is_some()
-                }
+                EditStore | ConnectStore | MountVolume | UnmountVolume | CopyDevicePath
+                | IndexVolume => self.context_menu.is_some(),
                 WithTerminal | WithoutTerminal => {
                     self.available(a)
                         && self.context_menu.as_ref().is_none_or(|menu| {
@@ -816,6 +820,7 @@ impl Browser {
             self.refresh_doctor(cx);
         }
         self.archives.panel = None;
+        self.store_panel = None;
         self.properties = None;
         self.finish_scale(cx);
         self.theme_gallery = false;
@@ -1328,6 +1333,20 @@ impl Browser {
             return;
         }
         match a {
+            AddStore => self.store_editor(None, false, false, w, cx),
+            EditStore | ConnectStore => {
+                if let Some(v) = volume
+                    && let Some(saved) = v.volume.store
+                {
+                    self.store_editor(
+                        Some(saved),
+                        v.volume.path.is_some(),
+                        a == ConnectStore,
+                        w,
+                        cx,
+                    )
+                }
+            }
             Downloads => self.open_downloads(w, cx),
             BootMedia => {
                 let device = volume.and_then(|v| v.device);
@@ -1565,7 +1584,13 @@ impl Browser {
                 }
             }
             Up => {
-                if let Some(p) = dir.parent() {
+                if self.mounts.get(&dir).is_some_and(|v| v.store.is_some()) {
+                    if self.tab().back.is_empty() {
+                        self.go(home(), true, cx)
+                    } else {
+                        self.run(Back, w, cx)
+                    }
+                } else if let Some(p) = dir.parent() {
                     self.go(p.to_owned(), true, cx)
                 }
             }
@@ -1801,6 +1826,13 @@ impl Browser {
         self.motion.stop();
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if self.dialog == Some(AddStore) {
+            if self.store_keys(key, m, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
         if self.pending.is_some() {
             if key == "escape" {
                 self.answer_review(false, cx);
@@ -2299,6 +2331,12 @@ impl Cmd {
                 "Tools",
                 "Create boot media from a disk image, ISO or Windows installer to a USB drive, SD card or blank disc.",
             ),
+            AddStore => (
+                "Storage",
+                "Connect a network share, SSH host or cloud remote.",
+            ),
+            EditStore => ("Storage", "Edit or forget a saved connection."),
+            ConnectStore => ("Storage", "Connect to saved storage."),
             MountVolume => ("Storage", "Mount this volume."),
             IndexVolume => (
                 "Storage",
@@ -2492,10 +2530,12 @@ impl Browser {
         if let Some(v) = self.context_menu.as_ref().and_then(|m| m.volume.as_ref()) {
             return match a {
                 BootMedia => v.device.is_some(),
+                ConnectStore => v.volume.store.is_some() && v.volume.path.is_none(),
+                EditStore => v.volume.store.is_some(),
                 MountVolume => v.volume.mountable(),
                 UnmountVolume => v.volume.detachable(),
                 IndexVolume => v.volume.index_target.is_some(),
-                CopyDevicePath => !v.volume.device.is_empty(),
+                CopyDevicePath => v.volume.store.is_none() && !v.volume.device.is_empty(),
                 Paste => v.volume.path.is_some() && self.clipboard.is_some(),
                 _ => v.volume.path.is_some(),
             };
@@ -2522,7 +2562,8 @@ impl Browser {
                     .is_some_and(|m| m.folder.is_some())
                     || (n <= 1 && !inside && t.path != recycle::place())
             }
-            MountVolume | UnmountVolume | CopyDevicePath | IndexVolume => false,
+            EditStore | ConnectStore | MountVolume | UnmountVolume | CopyDevicePath
+            | IndexVolume => false,
             DeleteNow => n > 0 && !inside,
             RestoreTrash => n > 0 && t.path == recycle::place(),
             ClearTrash => self

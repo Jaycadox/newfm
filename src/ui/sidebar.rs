@@ -93,6 +93,9 @@ impl Render for SidebarDrag {
 
 const MORE: &str = "more";
 fn drive_key(v: &storage::Volume) -> String {
+    if let Some(profile) = &v.store {
+        return format!("store:{}", profile.key());
+    }
     if let Some(path) = &v.path {
         format!("mount:{}", path.display())
     } else {
@@ -293,7 +296,7 @@ impl Browser {
                     .absolute()
                     .map(|d| match key {
                         Key::Place(_) => d.right(dp(1.)),
-                        Key::Heading(Storage) => d.right(dp(22.)),
+                        Key::Heading(Storage) => d.right(dp(47.)),
                         _ => d.left(dp(1.)),
                     })
                     .w(dp(24.))
@@ -557,6 +560,7 @@ impl Browser {
                 .child(icon("hard-drive", 15., palette().soft))
                 .child(small("Storage"))
                 .child(div().flex_1())
+                .child(self.add_store_button(true, cx))
                 .child(icon("chevron-right", 14., palette().soft))
                 .map(|d| self.sortable(d, Key::Heading(Storage), "Storage".into(), group, cx))
                 .on_activate(cx.listener(|s, _, w, cx| s.run(Cmd::Storage, w, cx))),

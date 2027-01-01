@@ -136,7 +136,11 @@ impl Browser {
                                 .truncate()
                                 .child(title),
                         )
-                        .child(small(format!("{} items", stats.items))),
+                        .child(small(if stats.items == 1 {
+                            "1 item".to_owned()
+                        } else {
+                            format!("{} items", stats.items)
+                        })),
                 )
                 .child(progress)
                 .child(controls),

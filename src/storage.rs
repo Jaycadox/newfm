@@ -3,6 +3,7 @@
 pub(crate) mod appimage;
 mod events;
 mod installed;
+pub(crate) mod stores;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Application {
     AppImage,
@@ -42,6 +43,7 @@ pub struct Volume {
     pub removable: bool,
     pub network: bool,
     pub gvfs: bool,
+    pub store: Option<Arc<stores::Store>>,
     pub index_target: Option<Arc<catalog::manual::Target>>,
     pub application: Option<Application>,
     pub app_icon: Option<Arc<RenderImage>>,
@@ -178,9 +180,19 @@ impl Volume {
     }
     pub fn state(&self) -> String {
         if let Some(p) = &self.path {
+            if let Some(profile) = &self.store {
+                return if profile.read_only {
+                    "Read only"
+                } else {
+                    "Connected"
+                }
+                .into();
+            }
             return p.display().to_string();
         }
-        if self.mountable() {
+        if self.store.is_some() {
+            "Disconnected"
+        } else if self.mountable() {
             "Not mounted"
         } else if self.fs.is_empty() {
             "No filesystem"
@@ -418,6 +430,7 @@ fn from_mounts(mounts: &str, blocks: &Value) -> Vec<Volume> {
             item.index_target = catalog::manual::Target::detect(path, mounts).map(Arc::new);
         }
     }
+    stores::merge(&mut list, mounts);
     list.sort_by_key(Volume::rank);
     list
 }
@@ -487,7 +500,8 @@ impl Sidebar {
                             s.refresh_mount_indexes(cx);
                         }
                         for (path, old) in previous.iter() {
-                            if old.application.is_some_and(|a| a != Application::Flatpak)
+                            if (old.application.is_some_and(|a| a != Application::Flatpak)
+                                || old.store.is_some() && !s.volumes.iter().any(|v| v.id == old.id))
                                 && !s.mounts.get(path).is_some_and(|v| v.id == old.id)
                             {
                                 s.forget_mount(path, true, cx);
@@ -618,10 +632,9 @@ fn monitor(
 ) {
     let path = xdg("XDG_CACHE_HOME", ".cache").join("volumes-v1.json");
     let mut saved = read_cache::<Hints>(&path).unwrap_or_default();
-    let mut previous = volumes(
-        &fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
-        &Value::Null,
-    );
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mut previous = volumes(&table, &Value::Null);
+    stores::merge(&mut previous, &table);
     restore(&mut previous, &saved);
     let mut applications = HashMap::<String, appimage::Metadata>::new();
     let mut rows = appimage::Rows::new();
@@ -648,6 +661,7 @@ fn monitor(
     let mut probe_blocks = true;
     let mut refresh = Instant::now();
     let mut capacities_at = refresh;
+    let mut network_at = refresh;
     let mut save_at = None;
     let mut next_write = refresh;
     let mut items = vec![];
@@ -707,7 +721,10 @@ fn monitor(
                 let Some(path) = v.path.clone() else { continue };
                 // AppImage launchers can mount and unmount several times.
                 // Avoid waking every unrelated disk or share with statvfs.
-                if !probe_all && v.application.is_none() && prior.iter().any(|p| p.id == v.id) {
+                if (!probe_all || v.network && now < network_at)
+                    && v.application.is_none()
+                    && prior.iter().any(|p| p.id == v.id)
+                {
                     continue;
                 }
                 if applications.contains_key(&v.id) || !pending.insert(v.id.clone()) {
@@ -738,6 +755,9 @@ fn monitor(
                     });
                     let _ = reply.send(Request::Probed(id, space));
                 });
+            }
+            if probe_all && now >= network_at {
+                network_at = Instant::now() + Duration::from_secs(120);
             }
             if probe_all {
                 capacities_at = Instant::now() + Duration::from_secs(12);
@@ -834,6 +854,11 @@ fn change(v: &Volume) -> Result<String> {
             let mut c = Command::new("gio");
             c.args(["mount", "-u"]).arg(p);
             c
+        } else if v.store.is_some() {
+            let mut c = crate::system::command("fusermount3")
+                .or_else(|_| crate::system::command("fusermount"))?;
+            c.args(["-u", "--"]).arg(p);
+            c
         } else {
             let mut c = Command::new("umount");
             c.arg("--").arg(p);
@@ -849,9 +874,34 @@ fn change(v: &Volume) -> Result<String> {
         ]);
         c
     };
-    let out = cmd
+    let mut out = cmd
         .output()
         .context("Install UDisks2 or the required mount helper")?;
+    if v.store.is_some() && !v.gvfs {
+        // A capacity probe can briefly hold a FUSE mount open. Retry a
+        // normal unmount only while the original mount is still there.
+        for delay in [120, 320, 700] {
+            if out.status.success() || !String::from_utf8_lossy(&out.stderr).contains("busy") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(delay));
+            let table = fs::read_to_string("/proc/self/mountinfo")?;
+            ensure!(
+                volumes(&table, &Value::Null)
+                    .iter()
+                    .any(|d| d.id == v.id && d.device == v.device && d.path == v.path),
+                "This connection changed"
+            );
+            out = cmd.output()?;
+        }
+        ensure!(
+            out.status.success(),
+            "This folder is still in use. Close open files and try again."
+        );
+        if let Some(path) = &v.path {
+            let _ = fs::remove_dir(path);
+        }
+    }
     ensure!(
         out.status.success(),
         "{}",
@@ -963,6 +1013,9 @@ impl Browser {
         if let Some(p) = &v.path {
             self.dismiss(w, cx);
             self.go(p.clone(), true, cx)
+        } else if let Some(profile) = &v.store {
+            self.dismiss(w, cx);
+            self.store_editor(Some(profile.clone()), false, true, w, cx)
         } else if v.mountable() {
             self.volume_action(v, w, cx)
         } else {

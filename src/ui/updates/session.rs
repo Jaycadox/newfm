@@ -231,6 +231,7 @@ impl Session {
             b.creation.is_none()
                 && b.pending.is_none()
                 && b.archives.panel.is_none()
+                && b.store_panel.is_none()
                 && !b.tools.has_sheet(),
             "Finish the open action before switching versions"
         );

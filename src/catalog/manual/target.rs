@@ -139,7 +139,9 @@ impl Target {
                 continue;
             };
             let root = PathBuf::from(crate::storage::decoded(mount));
-            let gvfs = kind == "fuse.gvfsd-fuse" && path.parent() == Some(&root);
+            // GVfs exposes one FUSE mount for all shares. A saved
+            // connection may target a subfolder. Keep consent scoped to it.
+            let gvfs = kind == "fuse.gvfsd-fuse" && path != root && path.starts_with(&root);
             if !gvfs && path != root {
                 continue;
             }
