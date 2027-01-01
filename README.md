@@ -17,7 +17,7 @@ Each push produces an [Actions artifact](https://github.com/Jaycadox/newfm/actio
 
 ### Distribution builds
 
-The AppImage uses `cargo build --locked --profile dist`. Thin LTO and a single codegen unit per crate reduce binary size. The application, thumbnail resizer, JPEG decoder, fuzzy matcher and GPUI retain speed optimizations. Normal release builds keep the faster edit and rebuild cycle.
+The AppImage uses `cargo build --locked --profile dist`. Thin LTO and a single codegen unit per crate reduce binary size. The application, thumbnail resizer, JPEG decoder, fuzzy matcher and GPUI retain speed optimizations. Normal release builds keep the faster edit and rebuild cycle. Native x86-64 Linux builds with glibc 2.36 or newer use compact ELF relocations for the main executable. Use `NEWFM_PACK_RELOCS=0` when targeting an older runtime or using a linker without RELR support.
 
 The [AppImage workflow](.github/workflows/appimage.yml) builds FFmpeg, libmpv and libplacebo from Ubuntu 24.04 source packages. The bundled tools share one local-file media stack for playback, scrubbing, thumbnails and audio fallback. They omit network protocols, capture devices, most encoders and the shader compilers unused by NewFM’s software video surface. They are private to the AppImage. The preview release includes `NewFM-media-source.tar` with the corresponding sources and build script. Only the AppImage is needed to run NewFM.
 
