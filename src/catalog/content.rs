@@ -102,7 +102,7 @@ impl Catalog {
         caches: bool,
         live: impl Fn() -> bool + Sync,
     ) -> (Results, u64) {
-        let Some(root) = self.rows.get(q.parent) else {
+        let Some(root) = self.get(q.parent) else {
             return Default::default();
         };
         let mut at = q.parent + 1;
@@ -112,7 +112,7 @@ impl Catalog {
                 if id & 4095 == 0 && !live() {
                     return None;
                 }
-                let row = &self.rows[id];
+                let row = &self.record(id);
                 at += 1;
                 if row.dir() {
                     if !caches

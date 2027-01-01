@@ -379,7 +379,8 @@ impl Browser {
                 .background_executor()
                 .spawn(async move {
                     if let Some(path) = requested {
-                        let Some(id) = index.locate(&path).filter(|&i| index.rows[i].dir()) else {
+                        let Some(id) = index.locate(&path).filter(|&i| index.record(i).dir())
+                        else {
                             return (
                                 Results::default(),
                                 vec![],
@@ -396,7 +397,7 @@ impl Browser {
                     } else if let Some(path) = parent {
                         q.parent = path
                             .ancestors()
-                            .find_map(|p| index.locate(p).filter(|&i| index.rows[i].dir()))
+                            .find_map(|p| index.locate(p).filter(|&i| index.record(i).dir()))
                             .unwrap_or(0)
                     }
                     let start = Instant::now();
@@ -452,7 +453,7 @@ impl Browser {
                     return;
                 }
                 r.requested = None;
-                if k == Search && r.next.is_some() && index.rows.len() >= 100_000 {
+                if k == Search && r.next.is_some() && index.len() >= 100_000 {
                     let prepare = Arc::downgrade(&index);
                     let ticket = Arc::downgrade(&r.ticket);
                     cx.background_executor()
@@ -507,10 +508,10 @@ impl Browser {
         };
         let r = &mut p.report;
         let Some(index) = &r.index else { return };
-        if id >= index.rows.len() {
+        if id >= index.len() {
             return;
         }
-        let dir = index.rows[id].dir();
+        let dir = index.record(id).dir();
         if k == Usage && dir && !reveal {
             r.leave_duplicates();
             if let Some(view) = &mut r.content {
@@ -631,8 +632,8 @@ impl Browser {
                 cx.notify();
                 let path = index.path(id);
                 let right = key == "right";
-                if index.rows[id].dir()
-                    && index.rows[id].count(id) > 0
+                if index.record(id).dir()
+                    && index.record(id).count(id) > 0
                     && r.expanded.contains(&path) != right
                 {
                     self.toggle_branch(path, cx);
@@ -1032,7 +1033,7 @@ impl Browser {
                     return div().into_any_element();
                 };
                 let id = id as usize;
-                let Some(rec) = c.rows.get(id) else {
+                let Some(rec) = c.get(id) else {
                     return div().into_any_element();
                 };
                 let dir = rec.dir();
@@ -1364,7 +1365,7 @@ impl Browser {
                 |d, c| {
                     d.child(small(format!(
                         "{} indexed · {} · {:.1} ms",
-                        c.rows.len() - 1,
+                        c.len() - 1,
                         bytes(c.memory() as u64),
                         r.elapsed.as_secs_f64() * 1000.
                     )))

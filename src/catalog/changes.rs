@@ -170,7 +170,7 @@ pub(super) enum Visit<'a> {
 }
 impl Catalog {
     pub(super) fn after(&self, id: usize) -> usize {
-        self.rows[id].end().max(id + 1)
+        self.record(id).end().max(id + 1)
     }
     /// Match selected paths across live snapshots. Only walk sibling lists
     /// on the selected branches. Calling locate once per result is quadratic
@@ -188,7 +188,7 @@ impl Catalog {
         for &id in ids {
             let mut child = id;
             while child != 0 {
-                let parent = old.rows[child as usize].parent_id();
+                let parent = old.record(child as usize).parent_id();
                 if needed
                     .entry(parent)
                     .or_default()
@@ -206,9 +206,9 @@ impl Catalog {
                 continue;
             };
             let mut next = now + 1;
-            while next < self.rows[now].end() && !names.is_empty() {
+            while next < self.record(now).end() && !names.is_empty() {
                 if let Some(prev) = names.remove(self.name(next))
-                    && self.rows[next].dir() == old.rows[prev as usize].dir()
+                    && self.record(next).dir() == old.record(prev as usize).dir()
                 {
                     found.insert(prev, next as u32);
                     if needed.contains_key(&prev) {
@@ -225,7 +225,7 @@ impl Catalog {
         let mut parent = 0;
         for component in path.strip_prefix(&self.root).ok()?.iter() {
             let mut i = parent + 1;
-            let end = self.rows[parent].end();
+            let end = self.record(parent).end();
             while i < end && self.name(i) != component {
                 i = self.after(i)
             }
@@ -237,6 +237,22 @@ impl Catalog {
         Some(parent)
     }
     pub(super) fn patch(&self, edits: &Changes, live: &dyn Fn() -> bool) -> Result<Self> {
+        self.build_patch(edits, live, None)
+    }
+    pub(super) fn edit(
+        self: &std::sync::Arc<Self>,
+        edits: &Changes,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        self.build_patch(edits, live, Some(Overlay::new(self.clone())))
+    }
+    fn build_patch(
+        &self,
+        edits: &Changes,
+        live: &dyn Fn() -> bool,
+        overlay: Option<Overlay>,
+    ) -> Result<Self> {
+        ensure!(self.overlay.is_none());
         let dir = Self::open_root(&self.root)?;
         let metadata = rfs::fstat(&dir)?;
         let progress = AtomicUsize::default();
@@ -244,6 +260,7 @@ impl Catalog {
             data: Self {
                 root: self.root.clone(),
                 mounts: Mounts::detect(&self.root),
+                overlay,
 
                 skipped: self.skipped,
                 ..Default::default()
@@ -253,7 +270,9 @@ impl Catalog {
             progress: &progress,
             live,
         };
-        scan.data.reserve(self.rows.len(), self.names.len())?;
+        if scan.data.overlay.is_none() {
+            scan.data.reserve(self.rows.len(), self.names.len())?;
+        }
         scan.data.push(
             0,
             b"",
@@ -277,8 +296,12 @@ impl Catalog {
 }
 impl Scan<'_> {
     fn copy_branch(&mut self, old: &Catalog, id: usize, parent: usize) -> Result<usize> {
-        let at = self.data.rows.len();
+        let at = self.data.len();
         let end = old.after(id);
+        if let Some(o) = &mut self.data.overlay {
+            o.borrow(at, id, end - id, parent)?;
+            return Ok(at);
+        }
         let offset = old.rows[id].start;
         let last = old
             .rows

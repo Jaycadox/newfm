@@ -159,7 +159,7 @@ impl Catalog {
                 return None;
             }
             let id = i;
-            let row = &self.rows[id];
+            let row = &self.record(id);
             i = if !recursive && row.dir() {
                 row.end()
             } else {
@@ -204,7 +204,7 @@ impl Catalog {
                     return Matches::default();
                 }
             }
-            let row = &self.rows[id];
+            let row = &self.record(id);
             if (q.files_only && row.dir())
                 || plan.kind.is_some_and(|d| d != row.dir())
                 || row.mask & plan.required != plan.required
@@ -271,7 +271,7 @@ impl Catalog {
             && q.sort == Sort::Relevance
             && q.text.trim().is_empty()
             && !q.files_only
-            && let Some(parent) = self.rows.get(q.parent)
+            && let Some(parent) = self.get(q.parent)
         {
             let first = q.parent + 1;
             return Results {
@@ -283,7 +283,7 @@ impl Catalog {
         self.typed(q, &live).unwrap_or_else(|| self.query(q, live))
     }
     pub fn query(&self, q: &Query, live: impl Fn() -> bool + Sync) -> Results {
-        let Some(parent) = self.rows.get(q.parent) else {
+        let Some(parent) = self.get(q.parent) else {
             return Results::default();
         };
         let end = parent.end();

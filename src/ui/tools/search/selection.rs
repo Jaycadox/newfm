@@ -187,7 +187,7 @@ impl Report {
             .map(|&i| self.data.get(i))
             .collect::<Option<_>>()?;
         let family = |id: u32| {
-            if index.rows[id as usize].dir() {
+            if index.record(id as usize).dir() {
                 return None;
             }
             let name = std::path::Path::new(index.name(id as usize));
@@ -245,8 +245,8 @@ impl Batch {
             let pos = id as usize;
             if pos < covered {
                 skip.insert(id);
-            } else if self.index.rows[pos].dir() {
-                covered = pos + 1 + self.index.rows[pos].count(pos)
+            } else if self.index.record(pos).dir() {
+                covered = pos + 1 + self.index.record(pos).count(pos)
             }
         }
         self.ids.retain(|id| !skip.contains(id))

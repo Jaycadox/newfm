@@ -140,13 +140,13 @@ impl Listener {
         live: &dyn Fn() -> bool,
     ) -> Result<Changes> {
         let mut edits = Changes::default();
-        self.total = index.rows.iter().filter(|r| r.dir()).count();
+        self.total = index.directory_count();
         let mut queue = VecDeque::from([0]);
         // Look after the user's writable tree first. Register build outputs
         // and hidden locations with the remaining kernel allowance.
         if let Some(id) = index
             .locate(&home())
-            .filter(|&id| id > 0 && index.rows[id].dir())
+            .filter(|&id| id > 0 && index.record(id).dir())
         {
             queue.push_front(id);
         }
@@ -187,8 +187,8 @@ impl Listener {
                 }
             }
             let mut child = id + 1;
-            while child < index.rows[id].end() && queue.len() < self.limit {
-                if index.rows[child].dir() {
+            while child < index.record(id).end() && queue.len() < self.limit {
+                if index.record(child).dir() {
                     if priority(index.name(child)) {
                         queue.push_back(child)
                     } else if delayed.len() < self.limit {
@@ -322,6 +322,9 @@ fn watch(
     }
     let mut topology = edits.any();
     let mut last_rescan: Option<Instant> = None;
+    let mut checkpoint = index.clone();
+    let mut changed = Changes::default();
+    let mut merged = Instant::now();
     loop {
         let mut follow_up = Changes::default();
         if edits.any() {
@@ -334,7 +337,16 @@ fn watch(
                 old.st_dev == new.st_dev && old.st_ino == new.st_ino,
                 "Root changed"
             );
-            index = match index.patch(&edits, &live) {
+            changed.merge(edits);
+            // Consolidate occasionally. A sequence of live updates still has
+            // only a single immutable backing tree, never a chain of copies.
+            let compact = merged.elapsed() > Duration::from_secs(600);
+            let updated = if compact {
+                checkpoint.patch(&changed, &live)
+            } else {
+                checkpoint.edit(&changed, &live)
+            };
+            index = match updated {
                 Ok(updated) => Arc::new(updated),
                 Err(e)
                     if live()
@@ -346,6 +358,11 @@ fn watch(
                 }
                 Err(e) => return Err(e),
             };
+            if index.overlay.is_none() {
+                checkpoint = index.clone();
+                changed = Changes::default();
+                merged = Instant::now();
+            }
             if topology {
                 follow_up = listener.register(&index, Some(started), &live)?;
             }

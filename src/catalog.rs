@@ -41,6 +41,8 @@ mod changes;
 mod column;
 mod journal;
 mod mounts;
+mod overlay;
+use overlay::Overlay;
 mod sharing;
 use column::Column;
 use mounts::Mounts;
@@ -116,7 +118,8 @@ pub struct Catalog {
     mounts: Mounts,
     recents: query::Recents,
     postings: std::sync::OnceLock<query::Postings>,
-    pub rows: Column<Record>,
+    rows: Column<Record>,
+    overlay: Option<Overlay>,
     names: Column<u8>,
     large: Vec<(u64, u64)>,
     pub skipped: usize,
@@ -147,14 +150,14 @@ fn mask(name: &[u8]) -> u32 {
 impl Catalog {
     fn reserve(&mut self, rows: usize, names: usize) -> Result<()> {
         ensure!(
-            rows <= MAX_ROWS - self.rows.len() && names <= MAX_NAMES - self.names.len(),
+            rows <= MAX_ROWS - self.len() && names <= MAX_NAMES - self.names.len(),
             "Index exceeds the storage format"
         );
         self.rows.reserve(rows)?;
         self.names.reserve(names)
     }
     fn push(&mut self, parent: usize, name: &[u8], size: u64, disk: u64, dir: bool) -> usize {
-        let i = self.rows.len();
+        let i = self.len();
         let mut row = Record {
             size: 0,
             parent: parent as u32 | if dir { DIRECTORY } else { 0 },
@@ -168,6 +171,10 @@ impl Catalog {
         i
     }
     pub fn name(&self, id: usize) -> &OsStr {
+        let (source, pos, _) = self.run(id);
+        source.raw_name(pos)
+    }
+    fn raw_name(&self, id: usize) -> &OsStr {
         let start = self.rows[id].start as usize;
         let end = self
             .rows
@@ -188,17 +195,19 @@ impl Catalog {
         path
     }
     pub fn parent(&self, id: usize) -> usize {
-        self.rows[id].parent_id() as usize
+        self.record(id).parent_id() as usize
     }
     fn sizes(&self, id: usize) -> (u64, u64) {
-        self.rows[id].sizes(&self.large)
+        let (source, pos, _) = self.run(id);
+        source.rows[pos].sizes(&source.large)
     }
     pub fn bytes(&self, id: usize, disk: bool) -> u64 {
         let (s, d) = self.sizes(id);
         if disk { d } else { s }
     }
     pub fn memory(&self) -> usize {
-        self.names.capacity()
+        self.overlay.as_ref().map_or(0, |o| o.base.memory())
+            + self.names.capacity()
             + self.rows.capacity() * std::mem::size_of::<Record>()
             + self.large.capacity() * std::mem::size_of::<(u64, u64)>()
     }
@@ -292,7 +301,7 @@ impl Catalog {
                         )
                     })?;
                 ensure!(
-                    entry.dir == self.rows[id as usize].dir(),
+                    entry.dir == self.record(id as usize).dir(),
                     "Item changed · {}",
                     entry.name
                 );
@@ -349,7 +358,7 @@ impl Scan<'_> {
         while let Some(entry) = iter.next() {
             processed += 1;
             if processed & 255 == 1 {
-                self.progress.store(self.data.rows.len(), Ordering::Relaxed);
+                self.progress.store(self.data.len(), Ordering::Relaxed);
                 ensure!((self.live)(), "Scan stopped");
             }
             let Ok(entry) = entry else {
@@ -378,8 +387,8 @@ impl Scan<'_> {
                         let (size, disk) = self.data.sizes(id);
                         total = total.saturating_add(size);
                         allocated = allocated.saturating_add(disk);
-                        if self.data.rows[id].linked() {
-                            self.data.rows[parent].parent |= LINKED;
+                        if self.data.record(id).linked() {
+                            self.data.mark_linked(parent);
                         }
                         continue;
                     }
@@ -453,7 +462,7 @@ impl Scan<'_> {
             self.data.reserve(1, name.to_bytes().len())?;
             let id = self.data.push(parent, name.to_bytes(), size, disk, dir);
             if !dir && st.st_nlink > 1 {
-                self.data.rows[id].parent |= LINKED;
+                self.data.mark_linked(id);
             }
             if let Some(child) = child {
                 if depth < DEPTH && (self.live)() {
@@ -462,8 +471,8 @@ impl Scan<'_> {
                     self.data.skipped += 1;
                 }
             }
-            if self.data.rows[id].linked() {
-                self.data.rows[parent].parent |= LINKED;
+            if self.data.record(id).linked() {
+                self.data.mark_linked(parent);
             }
             let (size, disk) = self.data.sizes(id);
             total = total.saturating_add(size);
@@ -472,7 +481,8 @@ impl Scan<'_> {
         if reuse.is_some_and(|p| p.lost_links()) {
             self.link_change = true;
         }
-        self.data.rows[parent].extent = self.data.rows.len() as u32;
+        let parent = self.data.local_row(parent);
+        self.data.rows[parent].extent = self.data.len() as u32;
         self.data.rows[parent].store_size(total, allocated, &mut self.data.large);
         Ok(())
     }

@@ -31,7 +31,7 @@ impl Tools {
         let mut item = Entry::draft(
             path.parent()?,
             &index.name(id).to_string_lossy(),
-            index.rows[id].dir(),
+            index.record(id).dir(),
         );
         item.path = path;
         Some(item)

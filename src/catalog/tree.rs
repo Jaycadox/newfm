@@ -111,7 +111,7 @@ impl Catalog {
                 mapped.pop().unwrap().row = output.len() as u32;
             }
             output.push(id);
-            if self.rows[id as usize].dir() && open.contains(&(id as usize)) {
+            if self.record(id as usize).dir() && open.contains(&(id as usize)) {
                 if !live() {
                     return (Results::default(), vec![]);
                 }

@@ -197,6 +197,7 @@ impl Catalog {
         Ok(())
     }
     pub(super) fn write(&self, out: impl Write) -> Result<()> {
+        ensure!(self.overlay.is_none());
         let mut stream = zstd::stream::Encoder::new(out, 2)?;
         stream.include_checksum(true)?;
         let mut w = std::io::BufWriter::new(&mut stream);
@@ -359,6 +360,7 @@ impl Catalog {
             root: root.to_owned(),
             mounts: Mounts::detect(root),
             recents: Default::default(),
+            overlay: None,
             postings: Default::default(),
             skipped,
         })

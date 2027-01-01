@@ -135,7 +135,7 @@ impl Catalog {
         {
             return None;
         }
-        let end = self.rows.get(q.parent)?.end();
+        let end = self.get(q.parent)?.end();
         let first = q.parent + 1;
         if first >= end {
             return Some(Results::default());
@@ -153,8 +153,7 @@ impl Catalog {
         }
         let pattern = Pattern::parse(&q.text, CaseMatching::Smart, Normalization::Smart);
         let required = mask(needle);
-        let fast = self.postings.get().filter(|_| first == 1);
-        let by_first = fast.filter(|_| needle.len() == 1 && needle[0].is_ascii_lowercase());
+        let by_first = needle.len() == 1 && needle[0].is_ascii_lowercase();
         let nwords = (end - first).div_ceil(64);
         #[cfg(target_arch = "x86_64")]
         let vectorized = is_x86_feature_detected!("avx2");
@@ -166,8 +165,7 @@ impl Catalog {
             };
             let mut unicode = None;
             let mut buf = vec![];
-            let rows = &self.rows[..];
-            let names = &self.names[..];
+
             for block in start..stop {
                 if block % 32 == 0 && !live() {
                     break;
@@ -175,8 +173,17 @@ impl Catalog {
                 let base = first + block * 64;
                 let mut selected = 0u64;
                 let mut possible = previous.as_ref().map_or(u64::MAX, |h| h.words[block]);
+                if possible == 0 {
+                    part.words.push(0);
+                    continue;
+                }
+                let (source, offset, limit) = self.run(base);
+                let fast = source
+                    .postings
+                    .get()
+                    .filter(|_| offset > 0 && limit >= end.min(base + 64));
                 if let Some(fast) = fast {
-                    possible &= fast.possible(block, required);
+                    possible &= fast.at(offset - 1, required);
                 }
                 while possible != 0 {
                     let bit = possible.trailing_zeros();
@@ -185,8 +192,8 @@ impl Catalog {
                     if id >= end {
                         break;
                     }
-                    if let Some(quick) = by_first {
-                        let band = quick.initial(id - 1, needle[0]);
+                    if by_first && let Some(quick) = fast {
+                        let band = quick.initial(offset + bit as usize - 1, needle[0]);
                         if band != 0 {
                             selected |= 1 << bit;
                             part.total += 1;
@@ -194,12 +201,22 @@ impl Catalog {
                             continue;
                         }
                     }
-                    let row = &rows[id];
+                    let (origin, physical) = if id < limit {
+                        (source, offset + bit as usize)
+                    } else {
+                        let (origin, physical, _) = self.run(id);
+                        (origin, physical)
+                    };
+                    let rows = &origin.rows[..];
+                    let names = &origin.names[..];
+                    let row = &rows[physical];
                     if row.mask & required != required {
                         continue;
                     }
                     let raw = &names[row.start as usize
-                        ..rows.get(id + 1).map_or(names.len(), |r| r.start as usize)];
+                        ..rows
+                            .get(physical + 1)
+                            .map_or(names.len(), |r| r.start as usize)];
                     let band = if row.mask != u32::MAX {
                         #[cfg(target_arch = "x86_64")]
                         if vectorized

@@ -112,7 +112,7 @@ impl Browser {
                 continue;
             }
             let id = area.id.map(|n| n as usize);
-            let dir = id.is_some_and(|id| index.rows[id].dir());
+            let dir = id.is_some_and(|id| index.record(id).dir());
             let label = id.map_or_else(
                 || "Other".into(),
                 |id| index.name(id).to_string_lossy().into_owned(),

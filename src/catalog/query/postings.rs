@@ -63,6 +63,16 @@ impl Postings {
         selected
     }
     #[inline]
+    pub(super) fn at(&self, start: usize, required: u32) -> u64 {
+        let block = start / 64;
+        let shift = start % 64;
+        let w = self.possible(block, required) >> shift;
+        if shift == 0 || block + 1 >= self.planes[0].len() {
+            return w;
+        }
+        w | (self.possible(block + 1, required) << (64 - shift))
+    }
+    #[inline]
     pub(super) fn initial(&self, id: usize, ch: u8) -> u8 {
         let key = self.first[id];
         if key == 255 {
@@ -83,6 +93,9 @@ impl Postings {
 
 impl Catalog {
     pub fn prepare(&self) {
+        if let Some(o) = &self.overlay {
+            return o.base.prepare();
+        }
         // A bounded, optional accelerator. All entries stay searchable
         // above this budget or before the background job has completed.
         if !(100_000..=16_777_216).contains(&self.rows.len()) {
