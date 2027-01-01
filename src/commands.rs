@@ -1,5 +1,7 @@
 use super::*;
+mod menu;
 use crate::layout::{Item, Side};
+pub use menu::ContextChoice;
 use nucleo_matcher::{
     Config, Matcher,
     pattern::{CaseMatching, Normalization, Pattern},
@@ -134,6 +136,7 @@ struct MediaProbe {
     _watch: Task<()>,
 }
 pub struct ActionMenu {
+    tool: Option<menu::ToolMenu>,
     media: Option<MediaProbe>,
     formats: Option<Formats>,
     batch: Option<ui::tools::Batch>,
@@ -376,6 +379,9 @@ impl Browser {
         }
     }
     pub fn matches(&self) -> Vec<Cmd> {
+        if self.has_tool_menu() {
+            return vec![];
+        }
         let mut matcher = Matcher::new(Config::DEFAULT);
         let pat = Pattern::parse(&self.query, CaseMatching::Ignore, Normalization::Smart);
         let mut buf = vec![];
@@ -544,6 +550,7 @@ impl Browser {
         let ticket = Arc::new(());
         let token = Arc::downgrade(&ticket);
         self.context_menu = Some(ActionMenu {
+            tool: None,
             media: None,
             formats: None,
             batch: None,
@@ -588,6 +595,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = Some(ActionMenu {
+            tool: None,
             media: None,
             formats: None,
             batch: Some(batch),
@@ -662,6 +670,7 @@ impl Browser {
             return;
         }
         self.context_menu = Some(ActionMenu {
+            tool: None,
             media: None,
             formats: None,
             position,
@@ -698,6 +707,7 @@ impl Browser {
         let executable = (folder.is_none() && self.available(WithTerminal))
             .then(|| self.tab().inspected().unwrap().path.clone());
         self.context_menu = Some(ActionMenu {
+            tool: None,
             media: None,
             formats: None,
             batch: None,
@@ -1016,6 +1026,12 @@ impl Browser {
             return;
         }
         if a == Palette {
+            if self.has_tool_menu() {
+                if let Some(item) = self.menu_choices().get(self.highlight) {
+                    item.submit(self, w, cx)
+                }
+                return;
+            }
             if self.format_source().is_some() {
                 if let Some(&ext) = self.format_choices().get(self.highlight) {
                     self.submit_format(ext, w, cx);
@@ -1150,6 +1166,9 @@ impl Browser {
         }
     }
     fn dispatch_command(&mut self, a: Cmd, w: &mut Window, cx: &mut Context<Self>) {
+        if self.has_tool_menu() {
+            return;
+        }
         if a == ConvertFiles && self.context_menu.is_some() {
             self.choose_format(w, cx);
             return;
@@ -2125,6 +2144,8 @@ impl Browser {
                     self.storage_matches().len()
                 } else if a == Location {
                     self.suggestions.len()
+                } else if self.has_tool_menu() {
+                    self.menu_choices().len()
                 } else if self.format_source().is_some() {
                     self.format_choices().len()
                 } else {
@@ -2397,6 +2418,9 @@ impl Browser {
             .map(|e| e.path.clone())
     }
     pub fn available(&self, a: Cmd) -> bool {
+        if self.has_tool_menu() {
+            return false;
+        }
         if let Some(batch) = self.context_menu.as_ref().and_then(|m| m.batch.as_ref()) {
             return matches!(a, Copy | CopyPath | Properties)
                 || a == ConvertFiles && batch.convertible;

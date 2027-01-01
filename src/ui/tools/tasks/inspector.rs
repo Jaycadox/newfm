@@ -24,6 +24,13 @@ impl Browser {
         let accessible = own || id.pid == std::process::id();
         let sub = format!("{}  ·  {}", snap.user(p.uid), p.state_name());
         let header = bar()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    s.process_menu(e.position, id, None, w, cx);
+                }),
+            )
             .h(dp(54.))
             .gap_2()
             .child(application_icon(
@@ -66,16 +73,7 @@ impl Browser {
         let mut root = col().child(header);
         if own {
             let mut controls = bar().gap_1().py_1();
-            for a in [
-                if matches!(p.state, 'T' | 't') {
-                    Control::Resume
-                } else {
-                    Control::Pause
-                },
-                Control::End,
-                Control::Kill,
-            ] {
-                let name = p.name.clone();
+            for a in p.controls() {
                 let destructive = matches!(a, Control::End | Control::Kill);
                 let tone = if palette().light { 0xb82c23 } else { 0xf28277 };
                 controls = controls.child(
@@ -86,10 +84,8 @@ impl Browser {
                         .when(destructive, |d| d.text_color(rgb(tone)))
                         .when(matches!(a, Control::End), |d| d.bg(rgb(tone).opacity(0.14)))
                         .on_activate(cx.listener(move |s, _, _, cx| {
-                            let v = &mut s.tools.tasks;
-                            if v.selected == Some(id) {
-                                v.review = Some(Review::Signal(id, name.clone(), a));
-                                cx.notify()
+                            if s.tools.tasks.selected == Some(id) {
+                                s.signal_review(id, a, cx)
                             }
                         })),
                 );
@@ -99,12 +95,20 @@ impl Browser {
         let mut body = col();
         if let Some(ref service) = p.service {
             let unit = service.clone();
+            let menu = unit.clone();
             body = body.child(
                 bar()
                     .h(dp(35.))
                     .cursor_pointer()
                     .gap_2()
                     .id("task-service")
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            s.process_service_menu(e.position, menu.clone(), vec![], w, cx);
+                        }),
+                    )
                     .hover(|d| d.bg(rgb(palette().hover)))
                     .child(icon("server", 16., self.accent()))
                     .child(

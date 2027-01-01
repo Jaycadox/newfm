@@ -237,7 +237,15 @@ impl Browser {
             }
             line = line.child(col);
         }
-        line.on_activate(cx.listener(move |s, _, _, cx| {
+        let menu = key.clone();
+        line.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                s.service_menu(e.position, menu.clone(), w, cx);
+            }),
+        )
+        .on_activate(cx.listener(move |s, _, _, cx| {
             s.tools.pages.get_mut(&Services).unwrap().selected = i;
             s.tools.services.trail.clear();
             s.inspect_service(key.clone(), true, cx)

@@ -70,7 +70,7 @@ pub(super) fn heat(width: f32, fraction: f32, color: u32, text: String) -> Div {
 impl Browser {
     // A refresh can change the sort order between mouse-down and click.
     // Select only the process (or group) that was actually drawn.
-    fn click_process(
+    pub(super) fn click_process(
         &mut self,
         id: Identity,
         group: Option<&Group>,
@@ -476,7 +476,15 @@ impl Browser {
                         }
                     })
                 }
-                d.on_activate(
+                let menu = group.clone();
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.process_menu(e.position, id, menu.as_ref(), w, cx);
+                    }),
+                )
+                .on_activate(
                     cx.listener(move |s, _, _, cx| {
                         s.click_process(id, group.as_ref(), grouped, cx)
                     }),
@@ -513,6 +521,7 @@ impl Browser {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let unit = service.clone();
+        let menu = unit.clone();
         let hint = format!("{} · {} · Open in Services", unit.manager.name(), unit.name);
         let accent = self.accent();
         row()
@@ -523,6 +532,13 @@ impl Browser {
             .gap_1()
             .flex_shrink_0()
             .id(("process-unit", id.pid as usize))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    s.process_service_menu(e.position, menu.clone(), vec![], w, cx);
+                }),
+            )
             .cursor_pointer()
             .hover(|d| d.bg(rgb(accent).opacity(0.12)))
             .child(icon("server", 14., accent))

@@ -4768,10 +4768,7 @@ impl Browser {
     fn context_menu(&self, pos: Point<Pixels>, w: &Window, cx: &Context<Self>) -> Div {
         let family = self.format_source();
         let acts = if family.is_none() {
-            self.matches()
-                .into_iter()
-                .map(|a| (a, self.action_name(a), self.context_warning(a)))
-                .collect::<Vec<_>>()
+            self.menu_choices()
         } else {
             vec![]
         };
@@ -4861,7 +4858,8 @@ impl Browser {
             let list = uniform_list("context-actions", n, move |range, _, _| {
                 range
                     .map(|j| {
-                        let (act, title, warning) = acts[j];
+                        let entry = acts[j].clone();
+                        let warning = entry.warning;
                         let view = entity.clone();
                         row()
                             .h(dp(28.))
@@ -4879,21 +4877,23 @@ impl Browser {
                             })
                             .when(warning.is_some(), |d| d.text_color(rgb(palette().soft)))
                             .child(icon(
-                                act.icon(),
+                                entry.icon,
                                 14.,
                                 if j == active && warning.is_none() {
                                     palette().text
-                                } else if matches!(act, DeleteNow | ClearTrash) {
+                                } else if entry.danger {
                                     if palette().light { 0xb63c31 } else { 0xff897a }
                                 } else {
                                     palette().soft
                                 },
                             ))
-                            .child(div().flex_1().truncate().child(title))
-                            .when(act == ConvertFiles, |d| {
+                            .child(div().flex_1().truncate().child(entry.title.clone()))
+                            .when(entry.file == Some(ConvertFiles), |d| {
                                 d.child(icon("chevron-right", 15., palette().soft))
                             })
-                            .when(!act.key().is_empty(), |d| d.child(cap(key_label(act))))
+                            .when_some(entry.file.filter(|a| !a.key().is_empty()), |d, a| {
+                                d.child(cap(key_label(a)))
+                            })
                             .when_some(warning, |d, hint| {
                                 d.child(icon(
                                     "alert",
@@ -4906,7 +4906,7 @@ impl Browser {
                             })
                             .when(warning.is_none(), |d| {
                                 d.on_activate(move |_, w, cx| {
-                                    let _ = view.update(cx, |s, cx| s.run(act, w, cx));
+                                    let _ = view.update(cx, |s, cx| entry.submit(s, w, cx));
                                 })
                             })
                     })

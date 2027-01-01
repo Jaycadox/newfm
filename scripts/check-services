@@ -42,6 +42,25 @@ grim service-scopes-desc.png
 click_at 774 53
 wtype -k Shift_L -s 120 -d 10 'same' -s 350
 grim service-filter.png
+service_right(){
+    move_cursor 280 "$1"
+    echo "280 $1 5" >&3; sleep .1; echo "280 $1 4" >&3; sleep .2
+}
+# Confirm the selected backend from the same row that received the
+# right-click. Every mutating action is cancelled in review.
+for src in user system; do
+    if [[ $src == user ]]; then at=112; verb=restart; else at=140; verb=disable; fi
+    service_right "$at"
+    grim "service-menu-$src.png"
+    wtype -k Shift_L -s 125 -d 12 "$verb" -s 140 -k Return -s 450
+    grim "service-menu-review-$src.png"
+    test "$(tail -1 "$HOME/details")" = "--$src"
+    wtype -k Shift_L -s 125 -k Escape -s 270 -k Escape -s 300
+    test ! -f "$HOME/unexpected"
+done
+service_right 112
+wtype -k Shift_L -s 120 -d 10 'copy service name' -s 150 -k Return -s 300
+test "$(wl-paste -n)" = same.service
 click_at 280 112
 sleep .2
 grim service-user.png

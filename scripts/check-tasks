@@ -199,6 +199,13 @@ task_keys -M ctrl -k a -k c -m ctrl
 test "$(wl-paste -n)" = "$worker"
 # The explicit service link survives the next sample. It targets the
 # same manager even if another supervisor uses the same unit name.
+move_cursor 728 176
+echo '728 176 5' >&3; sleep .1; echo '728 176 4' >&3; sleep .3
+grim task-unit-menu.png
+task_keys -d 10 'restart' -s 200 -k Return
+grim task-unit-confirm.png
+task_keys -k Escape
+! grep -E '(start|stop|restart) -- ' "$HOME/units.log"
 click_at 728 176
 sleep .45
 grim service-roundtrip.png

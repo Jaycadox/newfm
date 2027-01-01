@@ -1,4 +1,5 @@
 use super::*;
+mod menu;
 mod table;
 use crate::units::{self, Action, Manager, Unit};
 use table::Field;
@@ -366,6 +367,16 @@ impl Browser {
         let Some(u) = v.selected_unit().cloned() else {
             return;
         };
+        self.prepare_service_action(u, a, level, Services, cx);
+    }
+    fn prepare_service_action(
+        &mut self,
+        u: Unit,
+        a: Action,
+        level: Option<String>,
+        source: Kind,
+        cx: &mut Context<Self>,
+    ) {
         let key = Key::from(&u);
         let mut title = if a == Action::DaemonReload {
             format!("{} · {}", a.name(), u.manager.name())
@@ -375,7 +386,11 @@ impl Browser {
         if let Some(level) = &level {
             title.push_str(&format!(" · {level}"))
         }
-        let ticket = Arc::downgrade(&v.inspect);
+        let ticket = if source == Tasks {
+            Arc::downgrade(&self.tools.tasks.timer.ticket)
+        } else {
+            Arc::downgrade(&self.tools.services.inspect)
+        };
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -385,6 +400,13 @@ impl Browser {
                 return;
             }
             let _ = view.update(cx, |s, cx| {
+                if source == Tasks {
+                    match result {
+                        Ok(plan) => s.task_service_review(title, plan, cx),
+                        Err(e) => s.service_message(format!("{e:#}"), cx),
+                    }
+                    return;
+                }
                 let v = &mut s.tools.services;
                 match result {
                     Ok(plan) => v.pending = Some(Review { key, title, plan }),
@@ -572,8 +594,16 @@ impl Browser {
 impl Browser {
     fn unit_details(&self, unit: &Unit, cx: &Context<Self>) -> Div {
         let v = &self.tools.services;
+        let menu = Key::from(unit);
         let mut view = col().min_h_0().min_w_0().overflow_hidden().child(
             bar()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.service_menu(e.position, menu.clone(), w, cx);
+                    }),
+                )
                 .when(!v.trail.is_empty(), |d| {
                     d.child(
                         glyph("unit-back", "arrow-left", "Back to previous service    Esc")

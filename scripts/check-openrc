@@ -24,11 +24,24 @@ sleep 1
 grim services-sources.png
 sleep .5
 grep -Fx 'rc-status --list --nocolor' "$HOME/queries"
+move_cursor 280 112
+echo '280 112 5' >&3; sleep .1; echo '280 112 4' >&3; sleep .2
+grim service-openrc-menu.png
+wtype -k Shift_L -s 110 -d 15 'disable work' -s 230
+grim service-openrc-check.png
+wtype -k Shift_L -s 110 -k Escape -s 280
+test ! -f "$HOME/unexpected"
 click_at 280 112
 sleep .35
 grim service-openrc.png
 python - <<'PY'
 from PIL import Image
+# Searching the contextual actions narrows the runlevel choices to one.
+full=Image.open("service-openrc-menu.png").convert("RGB")
+one=Image.open("service-openrc-check.png").convert("RGB")
+assert one.getpixel((544,167))[2] > 100
+assert one.getpixel((544,222)) == one.getpixel((544,438))
+assert full.getpixel((544,222)) != full.getpixel((544,438))
 im=Image.open("service-openrc.png").convert("RGB")
 def active(x,y):
     r,g,b=im.getpixel((x,y))

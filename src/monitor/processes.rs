@@ -44,6 +44,17 @@ impl Process {
             _ => "Unknown",
         }
     }
+    pub fn controls(&self) -> [Control; 3] {
+        [
+            if matches!(self.state, 'T' | 't') {
+                Control::Resume
+            } else {
+                Control::Pause
+            },
+            Control::End,
+            Control::Kill,
+        ]
+    }
     pub fn ours(&self) -> bool {
         !self.kernel
             && self.uid == process::geteuid().as_raw()

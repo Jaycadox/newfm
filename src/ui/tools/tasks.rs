@@ -7,6 +7,7 @@ mod files;
 mod hold;
 mod inspector;
 mod lists;
+mod menu;
 mod performance;
 mod process;
 mod threads;
@@ -14,6 +15,7 @@ use performance::History;
 enum Review {
     Signal(Identity, String, Control),
     Startup(monitor::Startup),
+    Service(String, Box<runner::Plan>),
 }
 pub(super) struct Monitor {
     page: View,
@@ -541,11 +543,16 @@ impl Browser {
         let Some(review) = self.tools.tasks.review.take() else {
             return;
         };
+        if let Review::Service(title, plan) = review {
+            self.run_reviewed(Services, title, *plan, cx);
+            return;
+        }
         let ticket = Arc::downgrade(&self.tools.tasks.timer.ticket);
         let job = cx.background_executor().spawn(async move {
             match review {
                 Review::Signal(id, _, action) => monitor::control(id, action),
                 Review::Startup(entry) => monitor::change_startup(&entry),
+                Review::Service(..) => unreachable!(),
             }
         });
         cx.spawn(async move |view, cx| {
@@ -572,6 +579,7 @@ impl Browser {
         if let Some(review) = &v.review {
             room -= 34.;
             let text = match review {
+                Review::Service(title, _) => title.clone(),
                 Review::Signal(id, name, a) => format!(
                     "{} · {name} ({}){}",
                     a.title(),
