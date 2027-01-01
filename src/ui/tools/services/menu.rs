@@ -138,10 +138,10 @@ impl Browser {
         let v = &self.tools.services;
         if let Some(unit) = v.find(key.manager, &key.name) {
             items.extend(choices(unit, &v.levels, Tasks));
-            self.tool_menu(at, title, items, w, cx);
+            self.task_menu(at, title, items, w, cx);
             return;
         }
-        let ticket = self.tool_menu(at, title, items, w, cx);
+        let ticket = self.task_menu(at, title, items, w, cx);
         // Only ask for actions if a menu was actually opened, and never
         // delay showing the local items for a slow or missing supervisor.
         let load = cx.background_executor().spawn(async move {

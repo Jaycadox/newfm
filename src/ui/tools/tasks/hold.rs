@@ -6,6 +6,9 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Hold {
     pub inside: bool,
+    // GPUI correctly reports a pointer leave when the overlay occludes the
+    // list. The menu lifetime extends the hold, even over another dock.
+    pub menu: std::sync::Weak<()>,
     pub pending: bool,
     pub missing: HashMap<usize, String>,
 }
@@ -22,6 +25,12 @@ fn key(r: &monitor::Row, s: &Snapshot) -> Key {
     }
 }
 impl Hold {
+    pub fn menu_open(&self) -> bool {
+        self.menu.strong_count() != 0
+    }
+    pub fn active(&self) -> bool {
+        self.inside || self.menu_open()
+    }
     pub fn clear(&mut self) {
         self.missing.clear();
         self.pending = false;
@@ -35,7 +44,7 @@ impl Hold {
         fresh: Vec<monitor::Row>,
         visible_end: usize,
     ) -> Vec<monitor::Row> {
-        if !self.inside || slots.is_empty() || visible_end == 0 {
+        if !self.active() || slots.is_empty() || visible_end == 0 {
             self.clear();
             return fresh;
         }

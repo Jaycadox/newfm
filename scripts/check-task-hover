@@ -20,6 +20,14 @@ click_at 651 84
 move_cursor 286 108
 sleep .25
 grim hover-before.png
+# The menu occludes the table and takes the hover. The original ordering
+# must survive it while a new top process arrives and a prior row exits.
+move_cursor 676 110
+echo '676 110 5' >&3; sleep .1; echo '676 110 4' >&3
+sleep .3
+move_cursor 812 196
+sleep .25
+grim hover-menu.png
 "$HOME/nfmhold-gamma" 60 &
 c=$!
 sleep 1.9
@@ -29,6 +37,8 @@ wait "$b" || true
 b=''
 sleep 1.9
 grim hover-retired.png
+move_cursor 286 108
+wtype -k Shift_L -s 120 -k Escape -s 300
 click_at 286 108
 grim hover-inert.png
 move_cursor 620 51
@@ -41,10 +51,11 @@ def region(name,i):
     return Image.open("hover-"+name+".png").convert("RGB").crop((199,top,396,top+26))
 def same(phase1,i,phase2,j):
     return ImageChops.difference(region(phase1,i),region(phase2,j)).getbbox() is None
-assert same("before",0,"during",0) and same("before",1,"during",1)
+assert same("menu",0,"during",0) and same("menu",1,"during",1)
+assert same("before",1,"during",1)
 assert not same("before",2,"during",2)
 assert same("before",1,"retired",1)
-assert not same("before",0,"retired",0)
+assert not same("menu",0,"retired",0)
 assert same("retired",0,"inert",0)
 assert same("during",2,"after",0)
 assert same("during",1,"after",1)

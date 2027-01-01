@@ -3,6 +3,19 @@
 use super::*;
 
 impl Browser {
+    pub(in crate::ui::tools) fn task_menu(
+        &mut self,
+        at: Point<Pixels>,
+        heading: String,
+        items: Vec<ContextChoice>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::sync::Weak<()> {
+        let menu = self.tool_menu(at, heading, items, w, cx);
+        self.tools.tasks.hover.menu = menu.clone();
+        menu
+    }
+
     fn process_current(&mut self, id: Identity, cx: &mut Context<Self>) -> bool {
         let v = &mut self.tools.tasks;
         if v.page != View::Processes || !self.tools.pages.contains_key(&Tasks) {
@@ -28,7 +41,7 @@ impl Browser {
         self.tools.tasks.review = Some(Review::Signal(Arc::from([id]), name, action));
         cx.notify();
     }
-    fn application_actions(&self, group: &Group, name: &str, actions: &mut Vec<ContextChoice>) {
+    fn group_actions(&self, group: &Group, name: &str, actions: &mut Vec<ContextChoice>) {
         let v = &self.tools.tasks;
         let Some(page) = self.tools.pages.get(&Tasks) else {
             return;
@@ -37,13 +50,13 @@ impl Browser {
         // Use the exact active filter. Hidden apps and other prefixes cannot
         // become signal targets through a matching process name.
         let b = monitor::Branches {
-            expanded: [group.clone()].into(),
+            expanded: [Group::Services, group.clone()].into(),
             ..Default::default()
         };
         let rows = monitor::arrange(
             &v.sample,
             &page.text,
-            Grouping::Apps,
+            v.group,
             Order::Pid,
             false,
             &b,
@@ -54,7 +67,7 @@ impl Browser {
         };
         let members = rows[index + 1..]
             .iter()
-            .take_while(|r| r.indent > 0)
+            .take_while(|r| r.indent > rows[index].indent)
             .map(|r| &v.sample.processes[&r.pid])
             .collect::<Vec<_>>();
         if members.len() != rows[index].count || members.iter().any(|p| !p.ours()) {
@@ -106,7 +119,7 @@ impl Browser {
                             .get(&id.pid)
                             .is_none_or(|p| p.id != *id || !p.ours())
                     }) {
-                        v.message = "Application changed · Reopen its menu".into();
+                        v.message = "Process group changed · Reopen its menu".into();
                     } else {
                         v.review = Some(Review::Signal(ids.clone(), name.clone(), a));
                     }
@@ -146,6 +159,7 @@ impl Browser {
             ));
             match group {
                 Group::Unit(unit) => {
+                    self.group_actions(group, r.label(p), &mut items);
                     self.process_service_menu(at, unit.clone(), items, w, cx);
                     return;
                 }
@@ -160,11 +174,11 @@ impl Browser {
                     |s, w, cx| s.popup(Cmd::Settings, "group kernel".into(), w, cx),
                 )),
                 Group::App(_) => {
-                    self.application_actions(group, r.label(p), &mut items);
+                    self.group_actions(group, r.label(p), &mut items);
                     windows_actions(p, &mut items);
                 }
             }
-            self.tool_menu(at, heading, items, w, cx);
+            self.task_menu(at, heading, items, w, cx);
             return;
         }
         let heading = format!("{}  ·  {}", p.name, id.pid);
@@ -228,7 +242,7 @@ impl Browser {
         items.push(ContextChoice::new("copy", "Copy PID", move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(id.pid.to_string()))
         }));
-        self.tool_menu(at, heading, items, w, cx);
+        self.task_menu(at, heading, items, w, cx);
     }
     pub(in crate::ui::tools) fn task_service_review(
         &mut self,

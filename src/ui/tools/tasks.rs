@@ -305,7 +305,7 @@ impl Browser {
                     if v.sample.processes.get(&id.pid).is_none_or(|p| p.id != id) {
                         v.selected = None;
                         v.detail = None;
-                        if !v.hover.inside {
+                        if !v.hover.active() {
                             v.message = format!("Process {} ended", id.pid)
                         }
                     } else if detail.as_ref().is_some_and(|d| d.id == id) {
@@ -330,12 +330,13 @@ impl Browser {
                     cx.notify();
                     return;
                 }
-                let held = (v.hover.inside && !v.fresh && !manual).then(|| {
-                    let h = page.scroll.0.borrow().base_handle.clone();
-                    let end = (f32::from(h.bounds().size.height - h.offset().y) / units(26.)).ceil()
-                        as usize;
-                    (previous.as_ref(), end.saturating_add(1))
-                });
+                let held =
+                    (v.hover.menu_open() || v.hover.inside && !v.fresh && !manual).then(|| {
+                        let h = page.scroll.0.borrow().base_handle.clone();
+                        let end = (f32::from(h.bounds().size.height - h.offset().y) / units(26.))
+                            .ceil() as usize;
+                        (previous.as_ref(), end.saturating_add(1))
+                    });
                 v.update_rows(&page.text, s.settings.task_groups(), held);
                 if let Some(i) = v.cursor() {
                     page.selected = i;

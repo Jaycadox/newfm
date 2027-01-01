@@ -492,7 +492,7 @@ impl Browser {
                 .on_hover(cx.listener(|s, inside: &bool, _, cx| {
                     let v = &mut s.tools.tasks;
                     v.hover.inside = *inside;
-                    if !inside
+                    if !v.hover.active()
                         && v.hover.pending
                         && v.files.is_none()
                         && v.drill.is_none()
