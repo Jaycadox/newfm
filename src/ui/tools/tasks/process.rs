@@ -501,6 +501,16 @@ impl Browser {
                     )));
                 let controls = controls
                     .child(div().flex_1())
+                    .when(p.ours() || id.pid == std::process::id(), |r| {
+                        r.child(pill(
+                            "process-open-files",
+                            "Open files",
+                            cx,
+                            move |s, w, cx| {
+                                s.inspect_files(monitor::open_files::Scope::Process(id), w, cx)
+                            },
+                        ))
+                    })
                     .when(width >= 330., |r| {
                         r.child(
                             action("process-activity", "Activity", v.show_activity).on_click(

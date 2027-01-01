@@ -57,6 +57,7 @@ commands! {
  PackageManager,"Packages","layers","";
  InstallLocal,"Install package…","layers","";
  TaskManager,"Task manager","pulse","ctrl-shift-escape";
+ FileUsers,"What’s using this?","pulse","";
  ServiceManager,"Service manager","server","";
  ConvertFiles,"Convert files…","arrow-left-right","";
  WindowsApps,"Proton & Wine","application","";
@@ -213,6 +214,7 @@ impl Browser {
                 ExtractFolderTo,
                 InstallLocal,
                 BootMedia,
+                FileUsers,
             ],
             Some(menu) if menu.volume.is_some() => &[
                 Open,
@@ -230,13 +232,14 @@ impl Browser {
                 Paste,
                 Properties,
                 BootMedia,
+                FileUsers,
             ],
             Some(menu) if menu.folder.as_deref() == Some(recycle::place()) => {
                 &[Open, OpenTab, OpenPane, OpenWindow, ClearTrash]
             }
             Some(menu) if menu.folder.is_some() => &[
                 Open, OpenTab, OpenPane, OpenWindow, Other, ShellHere, DiskUsage, Pin, CopyPath,
-                Paste, Properties,
+                Paste, Properties, FileUsers,
             ],
             Some(_) => &[
                 Open,
@@ -276,6 +279,7 @@ impl Browser {
                 Select,
                 Hidden,
                 Refresh,
+                FileUsers,
             ],
         };
         let mut matches: Vec<_> = candidates
@@ -998,6 +1002,12 @@ impl Browser {
                 } else {
                     self.message = "Select a local package first".into()
                 }
+            }
+            FileUsers => {
+                let path = explicit
+                    .or_else(|| self.tab().inspected().map(|e| e.path.clone()))
+                    .unwrap_or(dir);
+                self.file_users(path, w, cx)
             }
             TaskManager => self.open_tool(ui::tools::Kind::Tasks, Side::Tab, None, w, cx),
             ServiceManager => self.open_tool(ui::tools::Kind::Services, Side::Tab, None, w, cx),
@@ -1900,6 +1910,10 @@ impl Cmd {
                 "Tools",
                 "Search across a local filesystem by name, size, extension or path.",
             ),
+            FileUsers => (
+                "Tasks",
+                "Find processes with open files in a folder or on a drive.",
+            ),
             DiskUsage => ("Tools", "Inspect folder totals and find large files."),
             OpenArchive => (
                 "Archive",
@@ -2029,7 +2043,8 @@ impl Browser {
                 }
                 ExtractFolderTo => archives::supported(e),
                 Info | PinPreview | Open => e.regular,
-                Copy | CopyPath | Properties | Other | OpenTab | OpenPane | OpenWindow => true,
+                FileUsers | Copy | CopyPath | Properties | Other | OpenTab | OpenPane
+                | OpenWindow => true,
                 _ => false,
             };
         }
@@ -2049,6 +2064,12 @@ impl Browser {
         let archive = n == 1 && t.inspected().is_some_and(archives::supported);
         match a {
             BootMedia => self.context_menu.is_none() || self.boot_image().is_some(),
+            FileUsers => {
+                self.context_menu
+                    .as_ref()
+                    .is_some_and(|m| m.folder.is_some())
+                    || (n <= 1 && !inside && t.path != recycle::place())
+            }
             MountVolume | UnmountVolume | CopyDevicePath => false,
             DeleteNow => n > 0 && !inside,
             RestoreTrash => n > 0 && t.path == recycle::place(),

@@ -119,6 +119,7 @@ impl Browser {
                 self.clipboard = Some((vec![entry.path.clone()], false));
                 note(self, format!("Ready to copy · {}", entry.name))
             }
+            FileUsers => self.file_users(entry.path, w, cx),
             Properties => self.show_properties(vec![entry.path], w, cx),
             Other => self.reveal_path(entry.path, false, w, cx),
             Location if entry.dir => self.reveal_path(entry.path, true, w, cx),

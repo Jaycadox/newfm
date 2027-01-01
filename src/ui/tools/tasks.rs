@@ -2,6 +2,7 @@ use super::*;
 use crate::monitor::{
     self, Control, Grouping, Identity, Page as View, ProcessOrder as Order, Snapshot,
 };
+mod files;
 mod lists;
 mod performance;
 mod process;
@@ -20,6 +21,7 @@ pub(super) struct Monitor {
     show_activity: bool,
     graphics: bool,
     drill: Option<threads::ThreadView>,
+    files: Option<files::FileView>,
     sort: Order,
     reverse: bool,
     group: Grouping,
@@ -28,7 +30,7 @@ pub(super) struct Monitor {
     group_cursor: Option<Identity>,
     graphs: bool,
     selected: Option<Identity>,
-    wanted: Option<u32>,
+    wanted: Option<(u32, Option<u64>)>,
     detail: Option<monitor::Detail>,
     details_ticket: Arc<()>,
     pause: bool,
@@ -51,6 +53,7 @@ impl Default for Monitor {
             show_activity: false,
             graphics: false,
             drill: None,
+            files: None,
             sort: Order::Cpu,
             reverse: true,
             group: Grouping::Flat,
@@ -126,7 +129,7 @@ impl Monitor {
 impl Browser {
     pub(super) fn poll_tasks(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
-        let fixed = matches!(v.page, View::Startup | View::System);
+        let fixed = v.files.is_some() || matches!(v.page, View::Startup | View::System);
         if (!v.manual && (fixed || v.pause || v.review.is_some())) || !v.timer.ready(Tasks, cx) {
             return;
         }
@@ -134,20 +137,24 @@ impl Browser {
         let last = v.sample.clone();
         let ticket = Arc::downgrade(&v.timer.ticket);
         let (page, selected, manual) = (v.page, v.selected, v.manual);
-        let graphics = v.graphics && page == View::Processes && v.drill.is_none();
+        let scope = v.files.as_ref().map(|d| d.scope.clone());
+        let graphics =
+            v.graphics && page == View::Processes && v.drill.is_none() && scope.is_none();
         let threads = v.drill.as_ref().map(|d| (d.owner, d.sample.clone()));
         v.manual = false;
         let result = cx.background_executor().spawn(async move {
-            let mut sample = Snapshot::read(Some(&last), page, selected, manual);
+            let mut sample = Snapshot::read(Some(&last), page, selected, manual && scope.is_none());
             if graphics {
                 sample.gpu_processes((!manual).then_some(&last));
             }
             let detail = sample.detail.take();
             let threads = threads.map(|(id, old)| monitor::Threads::read(id, old.as_deref()));
-            (Arc::new(sample), detail, threads)
+            let files =
+                scope.map(|scope| monitor::open_files::OpenFiles::read(&scope, &sample.processes));
+            (Arc::new(sample), detail, threads, files)
         });
         cx.spawn(async move |view, cx| {
-            let (sample, detail, threads) = result.await;
+            let (sample, detail, threads, files) = result.await;
             if ticket.strong_count() == 0 {
                 return;
             }
@@ -169,8 +176,13 @@ impl Browser {
                 v.history.push(&sample);
                 v.sample = sample;
                 v.fresh = false;
-                if let Some(pid) = v.wanted.take() {
-                    v.selected = v.sample.processes.get(&pid).map(|p| p.id);
+                if let Some((pid, start)) = v.wanted.take() {
+                    v.selected = v
+                        .sample
+                        .processes
+                        .get(&pid)
+                        .map(|p| p.id)
+                        .filter(|id| start.is_none_or(|value| id.start == value));
                     if v.selected.is_none() {
                         v.message = format!("Process {pid} has exited")
                     }
@@ -192,6 +204,13 @@ impl Browser {
                     v.expanded.retain(live);
                 }
                 v.activity.observe(&v.sample, v.selected);
+                if let Some(view) = &mut v.files {
+                    if let Some(next) = files {
+                        view.update(next, &page.text, &v.sample);
+                    }
+                    cx.notify();
+                    return;
+                }
                 if let Some(drill) = &mut v.drill {
                     if let Some(next) = threads {
                         drill.update(next, &page.text);
@@ -226,6 +245,7 @@ impl Browser {
         v.message.clear();
         v.page = page;
         v.drill = None;
+        v.files = None;
         v.activity = Default::default();
         v.fresh = true;
         v.request();
@@ -253,11 +273,17 @@ impl Browser {
         self.task_page(View::Processes, w, cx);
         let v = &mut self.tools.tasks;
         v.group = Grouping::Flat;
-        v.wanted = Some(pid);
+        v.wanted = Some((pid, None));
         self.set_tool_input(Tasks, pid.to_string(), w, cx)
     }
     pub(super) fn task_filter(&mut self, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
+        if let Some(files) = &mut v.files {
+            files.filter(&self.tools.pages[&Tasks].text, &v.sample);
+            self.reset_tool_position(Tasks);
+            cx.notify();
+            return;
+        }
         if let Some(view) = &mut v.drill {
             view.filter(&self.tools.pages[&Tasks].text);
             self.reset_tool_position(Tasks);
@@ -274,6 +300,10 @@ impl Browser {
         cx.notify()
     }
     pub(super) fn clear_task_review(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tools.tasks.files.is_some() {
+            self.leave_open_files(w, cx);
+            return true;
+        }
         if self.tools.tasks.drill.is_some() {
             self.leave_threads(w, cx);
             return true;
@@ -295,6 +325,7 @@ impl Browser {
         let len = v.rows.len();
         match key {
             "f5" => v.request(),
+            _ if v.files.is_some() => return self.open_files_key(key, w, cx),
             _ if v.drill.is_some() => return self.thread_key(key, cx),
             "escape" => self.layout_close(Item::Tool(Tasks), w, cx),
             "up" | "down" | "pageup" | "pagedown" | "enter" | "left" | "right"
@@ -386,7 +417,7 @@ impl Browser {
         tabs = tabs.child(pill("see-services", "Services ↗", cx, |s, w, cx| {
             s.run(ServiceManager, w, cx)
         }));
-        let fixed = matches!(v.page, View::System | View::Startup);
+        let fixed = v.files.is_some() || matches!(v.page, View::System | View::Startup);
         let mut controls = row()
             .gap_1()
             .flex_1()
@@ -470,7 +501,7 @@ impl Browser {
                     ),
             );
         }
-        if !v.message.is_empty() {
+        if !v.message.is_empty() && v.files.is_none() && v.drill.is_none() {
             root = root.child(bar().child(small(v.message.clone()).flex_1()).child(
                 glyph("task-clear", "x", "Dismiss").on_click(cx.listener(|s, _, _, cx| {
                     s.tools.tasks.message.clear();
@@ -483,6 +514,7 @@ impl Browser {
         }
         let q = p.text.to_lowercase();
         let content = match v.page {
+            View::Processes if v.files.is_some() => self.open_files_table(width, cx),
             View::Processes if v.drill.is_some() => self.thread_table(width, cx),
             View::Processes => self.task_processes(width, cx),
             View::Performance => self.task_performance(width, &q, cx),

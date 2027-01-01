@@ -23,6 +23,7 @@ mod startup;
 pub use startup::{Startup, autostart, change_startup};
 mod connections;
 mod fds;
+pub mod open_files;
 pub use connections::Socket;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]

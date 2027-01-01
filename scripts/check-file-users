@@ -1,0 +1,47 @@
+# A disposable process holds a real open descriptor. No action is taken on it through Tasks.
+(
+export HOME="$tmp/reference-home" XDG_CONFIG_HOME="$tmp/reference-config"
+mkdir -p "$HOME/Project" "$XDG_CONFIG_HOME/newfm"
+printf '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+held="$HOME/Project/active-document.txt"
+touch "$held"
+cp /usr/bin/sleep "$tmp/document-reader"
+"$tmp/document-reader" 60 7<"$held" &
+holder=$!
+"$app" "$HOME/Project" >"$tmp/references.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" "$holder" 2>/dev/null || true' EXIT
+sleep .95
+ref_keys(){ wtype -k Shift_L -s 80 "$@" -s 350; }
+move_cursor 282 79
+echo '282 79 5' >&3; sleep .1; echo '282 79 4' >&3; sleep .3
+ref_keys -d 10 'using this'
+grim refs-menu.png
+ref_keys -k Return
+sleep .65
+grim refs-active.png
+ref_keys -k Down -s 120 -k Return
+sleep .5
+grim refs-owner.png
+ref_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "pid:$holder"
+click_at 1171 832
+sleep .5
+ref_keys -d 10 'active-document' -s 160 -k Down -s 130 -k Return
+grim refs-paths.png
+test "$(wl-paste -n)" = "$held"
+ref_keys -k Escape
+ref_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "pid:$holder"
+# The process and its old ID must not be reusable after it exits.
+click_at 1171 832
+sleep .5
+kill "$holder"; wait "$holder" || true
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+ref_keys -k F5
+sleep .55
+grim refs-exited.png
+wl-copy 'unchanged'
+ref_keys -k Down -k Return
+test "$(wl-paste -n)" = unchanged
+)
