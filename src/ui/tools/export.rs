@@ -5,7 +5,10 @@ mod sound;
 use pdf::Pages;
 mod visual;
 use crate::{
-    convert::{self, Codec, Options, Quality, Source},
+    convert::{
+        self, Codec, Options, Quality, Source,
+        animation::{self, Playback},
+    },
     job::Progress,
 };
 use anyhow::{Context as _, Result, ensure};
@@ -18,6 +21,8 @@ pub(super) struct Export {
     kind: Option<Source>,
     format: String,
     quality: Quality,
+    animation: bool,
+    playback: Playback,
     muted: bool,
     mono: bool,
     codec: Option<Codec>,
@@ -128,10 +133,26 @@ impl Browser {
                     } else {
                         None
                     };
-                    Some((ticket, result, dims, tables, tracks, pages))
+                    let animated = if k != Source::Image {
+                        false
+                    } else if paths.len() > 1 {
+                        paths.iter().any(|p| animation::candidate(p))
+                    } else if let Some(meta) = animation::info(&paths[0]) {
+                        let loops = match meta.plays {
+                            0 => "loops".into(),
+                            1 => "plays once".into(),
+                            n => format!("{n} plays"),
+                        };
+                        result.push_str(&format!("  ·  {} frames  ·  {loops}", meta.count));
+                        true
+                    } else {
+                        animation::candidate(&paths[0]) && n > 64 << 20
+                    };
+                    Some((ticket, result, dims, tables, tracks, pages, animated))
                 });
                 cx.spawn(async move |view, cx| {
-                    if let Some((ticket, result, dims, tables, tracks, pages)) = info.await
+                    if let Some((ticket, result, dims, tables, tracks, pages, animated)) =
+                        info.await
                         && ticket.strong_count() > 0
                     {
                         let _ = view.update(cx, |s, cx| {
@@ -146,6 +167,7 @@ impl Browser {
                                     }
                                 }
                             }
+                            s.tools.export.animation = animated;
                             s.tools.export.page_count = pages;
                             s.tools.export.tracks = tracks;
                             s.tools.export.metadata = result;
@@ -293,6 +315,7 @@ impl Browser {
         let mut opts = Options {
             format: fmt.clone(),
             quality: state.quality,
+            playback: state.playback,
             ..Default::default()
         };
         if k == Source::Sqlite {
@@ -629,6 +652,36 @@ impl Browser {
         }
         if k == Source::Video {
             body = self.export_codecs(body, cx);
+        }
+        if state.animation {
+            let mut choices = row()
+                .flex_shrink_0()
+                .gap_1()
+                .flex_wrap()
+                .child(small("Playback").w(dp(87.)));
+            if animation::output_format(fmt) {
+                for (i, (mode, title)) in [
+                    (Playback::Original, "Original"),
+                    (Playback::Forever, "Loop"),
+                    (Playback::Once, "Once"),
+                    (Playback::First, "First frame"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    choices = choices.child(
+                        action(("playback", i), title, state.playback == mode).on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                s.tools.export.playback = mode;
+                                cx.notify()
+                            }),
+                        ),
+                    );
+                }
+            } else {
+                choices = choices.child(small("First frame"));
+            }
+            body = body.child(choices);
         }
         let fits = target_available(k, fmt) && !state.copy_streams();
         let animation = k == Source::Video && matches!(fmt, "gif" | "webp");

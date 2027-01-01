@@ -197,19 +197,7 @@ fn fit_jpeg(
     bail!("Image cannot fit the target")
 }
 
-pub(super) fn export(
-    input: &Path,
-    out: &Path,
-    opts: &Options,
-    progress: &Progress,
-    page: Option<RgbaImage>,
-) -> Result<()> {
-    let mut im = if let Some(page) = page {
-        page
-    } else {
-        decode(input, opts.width)?
-    };
-    progress.check()?;
+pub(super) fn transform(mut im: RgbaImage, opts: &Options) -> Result<RgbaImage> {
     if let Some([x, y, w, h]) = opts.crop {
         ensure!(
             x.saturating_add(w) <= im.width() && y.saturating_add(h) <= im.height(),
@@ -235,6 +223,23 @@ pub(super) fn export(
             .thumbnail(max, max)
             .into_rgba8()
     }
+    Ok(im)
+}
+
+pub(super) fn export(
+    input: &Path,
+    out: &Path,
+    opts: &Options,
+    progress: &Progress,
+    page: Option<RgbaImage>,
+) -> Result<()> {
+    let im = if let Some(page) = page {
+        page
+    } else {
+        decode(input, opts.width)?
+    };
+    progress.check()?;
+    let im = transform(im, opts)?;
     progress.set("Encoding image", 0.35);
     if opts.format == "jpg" {
         let rgb = flatten(im);

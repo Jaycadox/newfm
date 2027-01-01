@@ -87,6 +87,7 @@ impl Browser {
             return;
         };
         let path = state.paths[0].clone();
+        let animated = state.animation;
         let t = state.visual.time;
         let ticket = Arc::downgrade(&state.ticket);
         state.visual.decoding = true;
@@ -119,6 +120,10 @@ impl Browser {
                 Source::Image => {
                     let ext = convert::extension(&path);
                     let format = thumbs::format(&ext)?;
+                    if animated && let Some(frame) = thumbs::web_image(&path, format, 840) {
+                        let size = image::image_dimensions(&path).ok();
+                        return Some((ticket, frame, size));
+                    }
                     let im = thumbs::convert_source(&path, format, 840)?;
                     let size = image::image_dimensions(&path).ok().map(|(w, h)| {
                         if (w > h) != (im.width() > im.height()) {
@@ -206,11 +211,21 @@ impl Browser {
                 .h(dp(height))
                 .overflow_hidden()
                 .bg(rgb(0x111213))
-                .child(
-                    img(frame.clone())
+                .child({
+                    let image = img(frame.clone())
                         .size_full()
-                        .object_fit(ObjectFit::Contain),
-                );
+                        .object_fit(ObjectFit::Contain);
+                    if frame.frame_count() > 1
+                        && state.playback != Playback::First
+                        && animation::output_format(&state.format)
+                    {
+                        image
+                            .id(("export-animation", frame.id.0))
+                            .into_any_element()
+                    } else {
+                        image.into_any_element()
+                    }
+                });
             if crop {
                 let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
                 let measure = bounds.clone();

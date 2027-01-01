@@ -58,7 +58,7 @@ pub fn video(ext: &str) -> bool {
 pub fn format(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "jpg" | "jpeg" | "jpe" => "jpeg",
-        "png" => "png",
+        "png" | "apng" => "png",
         "webp" => "webp",
         "gif" => "gif",
         "avif" => "avif",
@@ -269,14 +269,30 @@ fn normal_map(root: &Path, j: &Job) -> Option<image::RgbaImage> {
 }
 // Decode disposal/blending and timing on a worker. Only the inspector keeps
 // multiple frames. Reduce resolution progressively on long animations.
-fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
-    use image::{AnimationDecoder, Delay, Frame, ImageDecoder, imageops};
-    let input = std::io::BufReader::new(fs::File::open(path).ok()?);
-    let (size, frames) = if format == "gif" {
-        let d = image::codecs::gif::GifDecoder::new(input).ok()?;
+pub(crate) fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
+    use image::{AnimationDecoder, Delay, Frame, ImageDecoder};
+    let file = fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > 128 << 20 {
+        return None;
+    }
+    let input = std::io::BufReader::new(file);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32768);
+    limits.max_image_height = Some(32768);
+    limits.max_alloc = Some(192 << 20);
+    let (size, frames) = if format == "png" {
+        let decoder = image::codecs::png::PngDecoder::with_limits(input, limits).ok()?;
+        if !decoder.is_apng().ok()? {
+            return None;
+        }
+        (decoder.dimensions(), decoder.apng().ok()?.into_frames())
+    } else if format == "gif" {
+        let mut d = image::codecs::gif::GifDecoder::new(input).ok()?;
+        d.set_limits(limits).ok()?;
         (d.dimensions(), d.into_frames())
     } else {
         let mut d = image::codecs::webp::WebPDecoder::new(input).ok()?;
+        d.set_limits(limits).ok()?;
         if !d.has_animation() {
             let (w, h) = d.dimensions();
             if u64::from(w) * u64::from(h) > 24_000_000 {
@@ -287,10 +303,7 @@ fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
             if let Some(o) = orientation {
                 im.apply_orientation(o);
             }
-            if w.max(h) > edge {
-                im = im.thumbnail(edge, edge);
-            }
-            return render(im.into_rgba8());
+            return render(native::fit(im, edge)?);
         }
         (d.dimensions(), d.into_frames())
     };
@@ -304,8 +317,14 @@ fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
     let mut out = Vec::<Frame>::new();
     let reduce = |frame: Frame, w, h| {
         let delay = frame.delay();
-        let buf = imageops::resize(frame.buffer(), w, h, imageops::FilterType::Triangle);
-        Frame::from_parts(buf, 0, 0, delay)
+        let buf = resize_to(
+            image::DynamicImage::ImageRgba8(frame.into_buffer()),
+            w,
+            h,
+            fast_image_resize::FilterType::Bilinear,
+        )?
+        .into_rgba8();
+        Some(Frame::from_parts(buf, 0, 0, delay))
     };
     let count = if edge == 320 {
         1
@@ -317,12 +336,15 @@ fn web_image(path: &Path, format: &str, edge: u32) -> Thumb {
         while (out.len() + 1) * w as usize * h as usize > 8_388_608 {
             w = (w / 2).max(1);
             h = (h / 2).max(1);
-            out = out.into_iter().map(|f| reduce(f, w, h)).collect();
+            out = out
+                .into_iter()
+                .map(|f| reduce(f, w, h))
+                .collect::<Option<_>>()?;
         }
         let frame = if (w, h) == size {
             frame
         } else {
-            reduce(frame, w, h)
+            reduce(frame, w, h)?
         };
         let delay = if std::time::Duration::from(frame.delay()).as_millis() < 16 {
             Delay::from_numer_denom_ms(16, 1)
@@ -367,7 +389,7 @@ fn pdf_once(pdf: &Path, page: u32, edge: u32) -> Option<image::RgbaImage> {
 }
 
 fn load(root: &Path, j: &Job, edge: u32) -> Thumb {
-    if matches!(j.format, "gif" | "webp")
+    if (matches!(j.format, "gif" | "webp") || j.format == "png" && edge > 320)
         && let Some(im) = web_image(&j.path, j.format, edge)
     {
         return Some(im);

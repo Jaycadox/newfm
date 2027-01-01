@@ -140,7 +140,9 @@ Size targets apply per file. JPEG adjusts quality first, then dimensions if need
 
 For a PDF, export the current page or choose **Range** or **All** for numbered images in a new folder. A range such as `1, 3–6, 9-` includes the first page, pages 3 through 6 and pages 9 to the end. The preview shows the first selected page. Crop by dragging and use **Long edge** to set the render resolution up to 4,096 pixels. A target size applies to each page separately. Cancelling before the folder is published discards the entire unfinished page set. Each export supports up to 10,000 pages per document.
 
-Common still images and JSON, JSON Lines, TOML, CSV and TSV conversions run in-process. Animated image inputs export their first frame. Video and audio exports require a full host FFmpeg installation with the relevant encoders. Some camera formats need ImageMagick. Office exports use LibreOffice in bubblewrap. PDF page rendering is built in, and text extraction uses pdftotext.
+Animated GIF, WebP and PNG inputs retain animation when converting between those formats, including when cropping or resizing. **Original** preserves the repeat count. Choose **Loop**, **Once** or **First frame** to override it. PNG uses APNG for animated output. GIF has a limited palette and timing precision. Still formats use the first frame.
+
+Common still images, animations, JSON, JSON Lines, TOML, CSV and TSV conversions run in-process. Video and audio exports require a full host FFmpeg installation with the relevant encoders. Some camera formats need ImageMagick. Office exports use LibreOffice in bubblewrap. PDF page rendering is built in, and text extraction uses pdftotext.
 
 ### SQLite preview
 

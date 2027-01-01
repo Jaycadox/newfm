@@ -1,0 +1,62 @@
+# Exercise playback modes without any external codecs in NewFM's PATH.
+(
+export HOME="$tmp/anim-export" XDG_CACHE_HOME="$tmp/anim-cache" XDG_CONFIG_HOME="$tmp/anim-config"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm" "$tmp/anim-tools"
+echo '{"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+python - "$HOME" <<'PY'
+from PIL import Image
+from pathlib import Path
+import sys
+colors=[(219,60,66),(33,135,83),(46,92,215)]
+frames=[Image.new('RGB',(216,120),c) for c in colors]
+for name in ['loop','once','still']:
+    frames[0].save(Path(sys.argv[1])/(name+'.gif'),save_all=True,append_images=frames[1:],loop=2,duration=[110,160,310],disposal=2)
+PY
+open_anim(){
+    PATH="$tmp/anim-tools" "$app" --convert "$HOME/$1" >anim.log 2>&1 &
+    pid=$!
+    sleep 1.1
+    kill -0 "$pid"
+}
+close_anim(){ kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+trap 'close_anim' EXIT
+anim_start(){ wtype -k Shift_L -s 80 -M ctrl -k Return -m ctrl -s 500; }
+open_anim loop.gif
+grim animation-plan.png
+anim_start
+grim animation-png.png
+test -s "$HOME/loop.png"
+close_anim
+open_anim loop.png
+click_at 414 127
+grim animation-to-webp.png
+anim_start
+grim animation-webp.png
+test -s "$HOME/loop.webp"
+close_anim
+open_anim once.gif
+click_at 438 197
+anim_start
+grim animation-once.png
+close_anim
+open_anim still.gif
+click_at 501 197
+anim_start
+grim animation-still.png
+close_anim
+python - "$HOME" <<'PY'
+from PIL import Image
+from pathlib import Path
+import sys
+base=Path(sys.argv[1])
+assert not getattr(Image.open(base/'still.png'), 'is_animated', False)
+assert Image.open(base/'once.png').info['loop']==1
+for file in ['loop.png','loop.webp']:
+    im=Image.open(base/file)
+    assert im.n_frames==3 and im.info['loop']==3, im.info
+    for idx,(ms,color) in enumerate([(110,(219,60,66)),(160,(33,135,83)),(310,(46,92,215))]):
+        im.seek(idx)
+        assert im.convert('RGB').getpixel((85,52))==color
+        assert abs(im.info['duration']-ms)<1,im.info
+PY
+)

@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub mod animation;
 mod av;
 pub mod batch;
 mod images;
@@ -121,6 +122,7 @@ impl Quality {
 pub struct Options {
     pub format: String,
     pub quality: Quality,
+    pub playback: animation::Playback,
     pub limit: Option<u64>,
     pub width: Option<u32>,
     pub crop: Option<[u32; 4]>,
@@ -241,7 +243,11 @@ pub fn run(input: &Path, output: &Path, opts: &Options, progress: &Progress) -> 
     progress.set("Preparing", 0.01);
     match kind {
         Video | Audio => av::encode(input, &temp, opts, progress)?,
-        Image => images::export(input, &temp, opts, progress, None)?,
+        Image => {
+            if !animation::export(input, &temp, opts, progress)? {
+                images::export(input, &temp, opts, progress, None)?;
+            }
+        }
         Pdf if opts.format == "txt" => {
             let mut c = std::process::Command::new("pdftotext");
             c.arg(input).arg(&temp);
