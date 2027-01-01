@@ -322,6 +322,7 @@ fn attach(display: &mut newfm_display::Display<'_>) -> Result<()> {
     let _ = PROGRAM.set(program);
     update::target();
     let request = activation::Request {
+        mode: activation::Mode::New,
         paths: session.paths(),
         tool: None,
     };
