@@ -17,8 +17,19 @@ const ACK: u8 = 0x5a;
 // An older client can still transfer a workspace. Never accept its normal
 // acknowledgement when it would silently drop a terminal.
 const ACK_TERMINALS: u8 = 0x5b;
-fn ack(handles: usize) -> u8 {
-    if handles == 0 { ACK } else { ACK_TERMINALS }
+// A v2 workspace can contain an unsaved document. An older process may
+// ignore unknown fields, so only accept an explicit v2 acknowledgement.
+const ACK_WORKSPACE: u8 = 0x5c;
+impl Expected {
+    fn ack(&self) -> u8 {
+        if self.workspace_v2 {
+            ACK_WORKSPACE
+        } else if self.handles > 0 {
+            ACK_TERMINALS
+        } else {
+            ACK
+        }
+    }
 }
 const WRONG_RELEASE: u8 = 0x51;
 const UNKNOWN_WORKSPACE: u8 = 0x52;
@@ -30,6 +41,8 @@ struct Expected {
     installed: bool,
     #[serde(default)]
     handles: usize,
+    #[serde(default)]
+    workspace_v2: bool,
 }
 pub struct Resume {
     socket: UnixStream,
@@ -86,7 +99,7 @@ impl Resume {
             socket,
             data,
             installed: expected.installed,
-            ack: ack(handles.len()),
+            ack: expected.ack(),
             handles,
         })
     }
@@ -153,6 +166,7 @@ pub fn run(
         revision: staged.revision.clone(),
         installed: matches!(action, Action::Install),
         handles: handles.len(),
+        workspace_v2: !state.is_empty(),
     };
     let result = (|| -> Result<()> {
         staged.activate()?;
@@ -184,7 +198,10 @@ pub fn run(
                 bail!("The new window didn’t open. Your original files and workspace are intact.");
             }
             match reply[0] {
-                code if code == ack(handles.len()) => Ok(()),
+                code if code == expected.ack() => Ok(()),
+                ACK | ACK_TERMINALS => bail!(
+                    "This build can’t restore the full workspace. Your original window is still open."
+                ),
                 WRONG_RELEASE => {
                     staged.discard_download();
                     bail!("The release changed. Check for updates again.")
@@ -216,4 +233,25 @@ pub(crate) fn restoring() -> bool {
     std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--newfm-restore-v1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognise_older_workspaces_without_losing_new_state() {
+        let mut request: Expected =
+            serde_json::from_str(r#"{"revision":"abc","format":"Native","installed":true}"#)
+                .unwrap();
+        assert_eq!(request.ack(), ACK);
+        request.handles = 1;
+        assert_eq!(request.ack(), ACK_TERMINALS);
+        request.workspace_v2 = true;
+        let roundtrip: Expected =
+            serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(roundtrip.ack(), ACK_WORKSPACE);
+        request.handles = 0;
+        assert_eq!(request.ack(), ACK_WORKSPACE);
+    }
 }

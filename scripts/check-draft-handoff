@@ -1,0 +1,63 @@
+# Preserve an unsaved edit, a selected range and editor focus. A concurrent
+# writer must still trigger Save As in the installed process.
+(
+set -euo pipefail
+root="$tmp/doc-handoff"
+export HOME="$root/Home" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
+export XDG_RUNTIME_DIR="$root/run" WAYLAND_DISPLAY="$tmp/wayland-1" NEWFM_INDEX_ROOT=@home GIO_USE_VFS=local
+export NEWFM_NO_STANDBY=1 NEWFM_TIMING=1
+unset APPDIR APPIMAGE NEWFM_LAUNCHER
+mkdir -m700 -p "$HOME/Document" "$XDG_CONFIG_HOME/newfm" "$XDG_RUNTIME_DIR"
+echo '{"setup_dismissed":true,"fast_reopen":false}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+doc="$HOME/Document/note.txt"
+printf 'Original\r\n' > "$doc"
+installed="$XDG_DATA_HOME/newfm/application/newfm"
+keys(){ wtype -k Shift_L -s 100 "$@" -s 260; }
+pid='' next=''
+cleanup_doc(){
+    if [[ -n $pid ]];then kill "$pid" 2>/dev/null || :;wait "$pid" 2>/dev/null || :;fi
+    if [[ $next =~ ^[0-9]+$ && /proc/$next/exe -ef $installed ]];then
+        kill "$next" 2>/dev/null || :
+    fi
+}
+trap cleanup_doc EXIT
+"$app" "$HOME/Document" >doc-handoff.log 2>&1 &
+pid=$!
+sleep 1
+keys -k space -s 500 -M ctrl -k e -m ctrl -s 300
+keys -M ctrl -k a -m ctrl -s 100 -d 12 'In memory only' -M shift -k Left -k Left -k Left -k Left -m shift
+grim draft-before.png
+keys -M ctrl -k comma -m ctrl -s 220 -d 10 'install'
+sleep .2
+grim draft-settings.png
+# An unrelated external writer changes the file after the user began editing.
+printf 'Changed elsewhere\n' >"$doc"
+click_at 895 424
+for _ in {1..140};do if ! kill -0 "$pid" 2>/dev/null; then break;fi; sleep .05;done
+if kill -0 "$pid" 2>/dev/null;then
+    grim draft-failed.png
+    cat doc-handoff.log
+    exit 1
+fi
+wait "$pid"
+pid=''
+sleep .4
+next=$(swaymsg -t get_tree -r | python3 -c 'import sys,json
+def visit(v):
+    if v.get("app_id")=="newfm":print(v["pid"])
+    for n in v["nodes"]+v.get("floating_nodes",[]):visit(n)
+visit(json.load(sys.stdin))')
+test /proc/"$next"/exe -ef "$installed"
+keys -k Escape
+grim draft-after.png
+# A printable key must replace the old selection in the original editor.
+keys -d 10 'restored' -k Return -d 10 'ok' -s 200 -M ctrl -k s -m ctrl
+sleep .3
+grim draft-conflict.png
+printf 'Changed elsewhere\n' | cmp - "$doc"
+keys -M ctrl -k a -m ctrl -s 100 -d 8 "$HOME/recovered.txt" -k Return
+sleep .35
+printf 'In memory restored\r\nok' | cmp - "$HOME/recovered.txt"
+printf 'Changed elsewhere\n' | cmp - "$doc"
+echo 'Unsaved text, selection, CRLF and conflict detection survived restart'
+)

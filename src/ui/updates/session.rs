@@ -1,5 +1,5 @@
-//! Transfer navigation and terminal state for a requested handoff. Directory
-//! data, authentication, editor buffers and operation plans stay out.
+//! Transfer navigation, terminal state and the current editor directly
+//! between windows. Authentication and operation plans never travel.
 use super::*;
 use crate::layout::{Item, Node};
 use anyhow::{Result, ensure};
@@ -184,12 +184,16 @@ struct Surface {
     bounds: Geometry,
     root: Option<Node>,
     settings: bool,
+    #[serde(default)]
+    preview_full: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Session {
     #[serde(default)]
     pub(super) terminals: crate::terminal::Snapshot,
+    #[serde(default)]
+    draft: Option<code::Buffer>,
     windows: Vec<Surface>,
     panes: Vec<Group>,
     active: usize,
@@ -214,8 +218,8 @@ impl Session {
             "Wait for the current operation to finish"
         );
         ensure!(
-            b.code.is_none() && b.editor.is_none(),
-            "Finish editing before restarting"
+            b.editor.is_none(),
+            "Finish editing the image before restarting"
         );
         ensure!(
             b.creation.is_none()
@@ -256,6 +260,7 @@ impl Session {
                 bounds,
                 root: b.workspace.roots.get(&id).cloned(),
                 settings: id == current,
+                preview_full: (b.workspace.full_window == Some(id)).then_some(b.restore_full),
             });
         }
         let panes = b
@@ -268,6 +273,7 @@ impl Session {
             })
             .collect();
         let session = Self {
+            draft: b.snapshot_code(cx)?,
             terminals: b.dock.snapshot()?,
             windows,
             panes,
@@ -307,6 +313,13 @@ impl Session {
                     && pane.tabs.iter().all(|t| t.at.path.path().is_absolute()),
                 "Invalid folder tab"
             );
+        }
+        if let Some(draft) = &self.draft {
+            ensure!(
+                self.pinned.as_ref().is_some_and(|n| n.path().is_absolute()),
+                "Missing editor file"
+            );
+            draft.validate()?;
         }
         let mut seen = HashSet::new();
         let mut valid = |item: &Item| {
@@ -398,8 +411,17 @@ impl Session {
         b.active = self.active;
         let main = self.windows.remove(0);
         b.workspace.roots.clear();
+        if let Some(was_windowed) = main.preview_full {
+            b.full = true;
+            b.workspace.full_window = Some(b.workspace.main);
+            b.restore_full = was_windowed;
+        }
         if let Some(root) = main.root {
             b.workspace.roots.insert(b.workspace.main, root);
+        }
+        if let Some(draft) = self.draft {
+            let file = b.pinned.clone().expect("validated editor file");
+            b.attach_code(file, draft, false, w, cx);
         }
         if main.settings {
             b.popup(Cmd::Settings, self.query.clone(), w, cx);
@@ -433,6 +455,11 @@ impl Session {
                     b.workspace
                         .roots
                         .insert(w.window_handle().window_id(), root);
+                    if let Some(was_windowed) = window.preview_full {
+                        b.full = true;
+                        b.workspace.full_window = Some(w.window_handle().window_id());
+                        b.restore_full = was_windowed;
+                    }
                     if window.settings {
                         b.popup(Cmd::Settings, query, w, cx);
                         b.tools.return_to = back;

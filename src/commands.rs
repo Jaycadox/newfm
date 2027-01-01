@@ -836,7 +836,7 @@ impl Browser {
             && self.workspace.active_here(w, Item::Shell(self.dock.active))
         {
             self.term_focus.focus(w, cx)
-        } else {
+        } else if !self.restore_code_focus(w, cx) {
             self.focus.focus(w, cx)
         }
         cx.notify()
@@ -844,8 +844,11 @@ impl Browser {
     pub fn popup(&mut self, a: Cmd, value: String, w: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_none() {
             self.tools.return_to = self.tools.focused(w, cx);
-            if a == Settings && self.term_focus.is_focused(w) {
-                self.dock.return_focus = Some(self.dock.active);
+            if a == Settings {
+                self.remember_code_focus(w, cx);
+                if self.term_focus.is_focused(w) {
+                    self.dock.return_focus = Some(self.dock.active);
+                }
             }
         }
         if a == SyntaxTheme

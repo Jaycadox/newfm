@@ -18,7 +18,9 @@ In **Settings → Updates**, choose **Check for updates**, **Download**, then **
 
 Updates keep the same format. Portable builds update in place, and the installed copy updates in its own directory. Use your package manager for a system-owned executable. Each copy has its own update queue. To update the installed copy while developing, open it from the application menu or run `~/.local/bin/newfm`. Launch your checkout with `./newfm`.
 
-The current window stays dimmed until the replacement opens. NewFM transfers the workspace directly over a local socket and rolls back if the replacement fails to open. Running terminals keep their shells, working directories and pending input. NewFM transfers open terminal connections without replaying commands. The handoff supports up to 64 terminals and 12 MiB of terminal display data. A transferred local program shows “finished” on exit if its exit code is unavailable. Finish active file operations and edits and leave open archives before restarting. Other windows and detached downloads keep running.
+The current window stays dimmed until the replacement opens. NewFM transfers the workspace directly over a local socket and rolls back if the replacement fails to open. Running terminals keep their shells, working directories and pending input. NewFM transfers open terminal connections without replaying commands. The handoff supports up to 64 terminals and 12 MiB of terminal display data. A transferred local program shows “finished” on exit if its exit code is unavailable. Other windows and detached downloads keep running.
+
+Unsaved text, selection, scroll position and Vim mode transfer with the window. The editor starts a new undo history. If the file changed on disk, use **Save As** to keep both versions. The whole workspace must fit in 16 MiB. If it’s too large, the original window stays open. Finish file operations and image edits and leave open archives before restarting.
 
 ## Try the AppImage
 

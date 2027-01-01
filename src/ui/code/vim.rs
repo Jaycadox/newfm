@@ -3,7 +3,7 @@
 use super::*;
 use gpui::component::input::{Redo, Undo};
 use std::ops::Range;
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Vim {
     insert: bool,
     visual: Option<(usize, bool)>,
@@ -14,6 +14,7 @@ pub struct Vim {
     lines: bool,
     search: String,
     backwards: bool,
+    #[serde(skip)]
     cache: Option<(u64, SharedString)>,
 }
 impl Vim {

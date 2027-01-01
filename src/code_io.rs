@@ -12,24 +12,25 @@ use std::{
 use zeroize::Zeroizing;
 const LIMIT: u64 = 8 << 20;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Version {
     dev: u64,
     ino: u64,
     stamp: i64,
     hash: blake3::Hash,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 enum Encoding {
     Utf8,
     Bom,
     Utf16(bool),
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Format {
     encoding: Encoding,
     crlf: bool,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Source {
     pub text: String,
     pub version: Version,

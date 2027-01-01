@@ -7,7 +7,9 @@ use gpui::component::input::{
     Editor, EditorState, GutterStyle, TextDecoration, TextDecorationCollection,
 };
 use zeroize::Zeroizing;
+mod handoff;
 mod vim;
+pub(super) use handoff::Buffer;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Prompt {
@@ -35,6 +37,7 @@ pub(crate) struct Draft {
     language: String,
     vim: Option<vim::Vim>,
     close_after: bool,
+    return_focus: bool,
 }
 impl Draft {
     fn dirty(&self, cx: &App) -> bool {
@@ -101,61 +104,9 @@ impl Browser {
                             return;
                         }
                     };
-                    let check = Check::detect(&entry.path, &data.text);
-                    let saved: SharedString = data.text.into();
-                    let input = cx.new(|cx| {
-                        EditorState::new(w, cx)
-                            .line_number(true)
-                            .soft_wrap(false)
-                            .scroll_bounce(true)
-                            .context_menu(false)
-                            .default_value(saved.clone())
-                    });
-                    let styles =
-                        input.update(cx, |ed, cx| ed.create_decorations_collection(vec![], cx));
-                    cx.subscribe(&input, |s, input, event: &EditEvent, cx| {
-                        if matches!(event, EditEvent::Change)
-                            && let Some(d) = s.code.as_mut().filter(|d| d.input == input)
-                        {
-                            d.revision += 1;
-                            d.modified = d.dirty(cx);
-                            if !d.busy {
-                                d.note.clear();
-                            }
-                            s.color_code(cx);
-                            cx.notify();
-                        }
-                    })
-                    .detach();
                     let was_pinned = s.pinned.is_some() || s.tools.inspect.take().is_some();
-                    let path = entry.path.clone();
-                    s.pinned = Some(entry);
-                    s.strip_visible = false;
-                    s.text.selection = None;
-                    input.read(cx).focus_handle(cx).focus(w, cx);
-                    s.code = Some(Draft {
-                        path,
-                        version: data.version,
-                        format: data.format,
-                        input,
-                        saved,
-                        was_pinned,
-                        prompt: None,
-                        field: None,
-                        note: String::new(),
-                        error: false,
-                        busy: false,
-                        check,
-                        revision: 0,
-                        modified: false,
-                        coloring: Arc::new(()),
-                        styles,
-                        language,
-                        vim: s.settings.vim.then(vim::Vim::default),
-                        close_after: false,
-                    });
-                    s.color_code(cx);
-                    cx.notify();
+                    let buffer = Buffer::fresh(data, language, was_pinned, s.settings.vim);
+                    s.attach_code(entry, buffer, true, w, cx);
                 })
             });
         })
@@ -521,8 +472,8 @@ impl Browser {
             && !self.preview_focus.is_focused(w)
         {
             return false;
-        } else if m.control && key == "," {
-            self.run(Settings, w, cx)
+        } else if m.control && matches!(key, "," | "comma") {
+            self.popup(Settings, String::new(), w, cx)
         } else if m.control && key == "s" {
             if m.shift {
                 self.prompt_code(Prompt::Path, w, cx)
