@@ -7,7 +7,10 @@ pub(super) struct FileView {
     previous: String,
     position: usize,
     files: Arc<Manifest>,
-    rows: Vec<u32>,
+    rows: Vec<files::Item>,
+    folder: String,
+    restore: Option<String>,
+    standalone: bool,
     error: String,
     loading: bool,
     filtering: bool,
@@ -17,7 +20,7 @@ pub(super) struct FileView {
 }
 impl FileView {
     fn path(&self, i: usize) -> Option<&str> {
-        self.files.path(*self.rows.get(i)? as usize)
+        self.files.item_path(*self.rows.get(i)?)
     }
 }
 impl Tools {
@@ -36,7 +39,32 @@ impl Tools {
 }
 impl Browser {
     pub fn package_owner(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_tool(Software, Side::Tab, None, w, cx);
+        self.lookup_owner(path, None, w, cx)
+    }
+    pub(in crate::ui::tools) fn service_files(
+        &mut self,
+        name: String,
+        paths: Vec<PathBuf>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = paths.first().cloned() {
+            self.lookup_owner(target, Some((name, paths)), w, cx);
+        }
+    }
+    fn lookup_owner(
+        &mut self,
+        path: PathBuf,
+        service: Option<(String, Vec<PathBuf>)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = if service.is_some() && f32::from(w.viewport_size().width) > units(920.) {
+            Side::Right
+        } else {
+            Side::Tab
+        };
+        self.prepare_tool(Software, side, false, w, cx);
         if self.tools.software.busy {
             return;
         }
@@ -51,6 +79,7 @@ impl Browser {
         v.status.clear();
         let ticket = Arc::downgrade(&v.read);
         let cached = v.catalogue.clone();
+        let handle = w.window_handle();
         let job = cx.background_executor().spawn(async move {
             let sources = Source::detect();
             let found = (|| -> anyhow::Result<_> {
@@ -88,26 +117,60 @@ impl Browser {
             if ticket.strong_count() == 0 {
                 return;
             }
-            let _ = view.update(cx, |s, cx| {
-                let v = &mut s.tools.software;
-                v.loading = false;
-                v.applications = apps;
-                v.sources = sources;
-                v.source = v.sources.first().copied().unwrap_or_default();
-                match result {
-                    Ok((source, found)) => {
-                        v.source = source;
-                        v.visible = (0..found.rows.len()).collect();
-                        v.list = Arc::new(found);
-                        if s.tools.pages[&Software].text.is_empty() {
-                            s.select_package(0, cx);
-                        } else {
-                            s.filter_packages(cx)
+            let _ = handle.update(cx, |_, w, cx| {
+                let _ = view.update(cx, |s, cx| {
+                    if ticket.strong_count() == 0 {
+                        return;
+                    }
+                    let v = &mut s.tools.software;
+                    v.loading = false;
+                    v.applications = apps;
+                    v.sources = sources;
+                    v.source = v.sources.first().copied().unwrap_or_default();
+                    match result {
+                        Ok((source, found)) => {
+                            v.source = source;
+                            v.visible = (0..found.rows.len()).collect();
+                            v.list = Arc::new(found);
+                            if s.tools.pages[&Software].text.is_empty() {
+                                let unique = v.visible.len() == 1;
+                                s.select_package(0, cx);
+                                if service.is_some()
+                                    && unique
+                                    && s.workspace.active_here(w, Item::Tool(Software))
+                                {
+                                    if source.has_manifest() {
+                                        s.open_manifest(w, cx)
+                                    } else if matches!(
+                                        source,
+                                        Source::Flatpak | Source::FlatpakUser | Source::Snap
+                                    ) {
+                                        s.package_folder(w, cx)
+                                    }
+                                }
+                            } else {
+                                s.filter_packages(cx)
+                            }
+                        }
+                        Err(e) => {
+                            v.error = format!("{e:#}");
+                            if let Some((name, paths)) = service {
+                                // A private unit may have no package. Keep the view
+                                // limited to paths reported by its service manager.
+                                let data = Manifest::references(&paths);
+                                if data.len() > 0 {
+                                    s.init_manifest(name.into(), w, cx);
+                                    let v = s.tools.software.files.as_mut().unwrap();
+                                    v.loading = false;
+                                    v.standalone = true;
+                                    v.files = Arc::new(data);
+                                    s.filter_manifest(cx);
+                                }
+                            }
                         }
                     }
-                    Err(e) => v.error = format!("{e:#}"),
-                }
-                cx.notify();
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -148,28 +211,7 @@ impl Browser {
         let Some((source, pkg)) = self.selected_package() else {
             return;
         };
-        let page = &self.tools.pages[&Software];
-        let state = &mut self.tools.software;
-        if state.files.is_none() {
-            state.review = None;
-            state.files = Some(FileView {
-                name: pkg.name.clone(),
-                previous: page.text.clone(),
-                position: page.selected,
-                files: Default::default(),
-                rows: vec![],
-                error: String::new(),
-                loading: true,
-                filtering: false,
-                pending: None,
-                read: Arc::new(()),
-                filter: Arc::new(()),
-            });
-            page.input.update(cx, |i, cx| {
-                i.set_placeholder("Filter installed paths…", w, cx)
-            });
-            self.set_tool_input(Software, String::new(), w, cx);
-        }
+        self.init_manifest(pkg.name.clone(), w, cx);
         self.reset_tool_position(Software);
         self.tools.focus(Software, w, cx);
         let v = self.tools.software.files.as_mut().unwrap();
@@ -205,6 +247,32 @@ impl Browser {
         })
         .detach();
         cx.notify()
+    }
+    fn init_manifest(&mut self, name: Box<str>, w: &mut Window, cx: &mut Context<Self>) {
+        let page = &self.tools.pages[&Software];
+        let state = &mut self.tools.software;
+        if state.files.is_none() {
+            state.review = None;
+            state.files = Some(FileView {
+                name,
+                folder: "/".into(),
+                restore: None,
+                standalone: false,
+                previous: page.text.clone(),
+                position: page.selected,
+                files: Default::default(),
+                rows: vec![],
+                error: String::new(),
+                loading: true,
+                filtering: false,
+                pending: None,
+                read: Arc::new(()),
+                filter: Arc::new(()),
+            });
+            page.input
+                .update(cx, |i, cx| i.set_placeholder("Search this folder…", w, cx));
+            self.set_tool_input(Software, String::new(), w, cx);
+        }
     }
     pub(in crate::ui::tools) fn leave_manifest(
         &mut self,
@@ -253,6 +321,7 @@ impl Browser {
         let ticket = Arc::downgrade(&v.filter);
         let data = v.files.clone();
         let query = self.tools.pages[&Software].text.clone();
+        let folder = v.folder.clone();
         cx.spawn(async move |view, cx| {
             if !query.is_empty() {
                 cx.background_executor()
@@ -265,7 +334,7 @@ impl Browser {
             let alive = ticket.clone();
             let rows = cx
                 .background_executor()
-                .spawn(async move { data.filter(&query, || alive.strong_count() > 0) })
+                .spawn(async move { data.browse(&folder, &query, || alive.strong_count() > 0) })
                 .await;
             if ticket.strong_count() == 0 {
                 return;
@@ -275,7 +344,15 @@ impl Browser {
                 v.rows = rows;
                 v.filtering = false;
                 let pending = v.pending.take();
+                let pos = v.restore.take().and_then(|path| {
+                    v.rows
+                        .iter()
+                        .position(|&e| v.files.item_path(e) == Some(&path))
+                });
                 s.reset_tool_position(Software);
+                if let Some(i) = pos {
+                    s.scroll_tool_to(Software, i)
+                }
                 cx.notify();
                 pending
             });
@@ -293,6 +370,53 @@ impl Browser {
         })
         .detach()
     }
+    fn manifest_folder(
+        &mut self,
+        folder: String,
+        restore: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .tools
+            .inspect
+            .as_ref()
+            .is_some_and(|(k, _)| *k == Software)
+        {
+            self.close_preview(w, cx);
+            if self.code.is_some() {
+                return;
+            }
+        }
+        let Some(f) = self.tools.software.files.as_mut() else {
+            return;
+        };
+        f.folder = folder;
+        f.restore = restore;
+        self.set_tool_input(Software, String::new(), w, cx);
+        self.tools.focus(Software, w, cx);
+        self.filter_manifest(cx);
+    }
+    pub(in crate::ui::tools) fn manifest_back(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(f) = self.tools.software.files.as_ref() else {
+            return false;
+        };
+        if !self.tools.pages[&Software].text.is_empty() {
+            self.manifest_folder(f.folder.clone(), None, w, cx)
+        } else if let Some(parent) = Path::new(&f.folder).parent() {
+            let p = format!("{}/", parent.to_string_lossy().trim_end_matches('/'));
+            self.manifest_folder(p, Some(f.folder.clone()), w, cx)
+        } else if f.standalone {
+            self.layout_close(Item::Tool(Software), w, cx);
+        } else {
+            self.leave_manifest(w, cx);
+        }
+        true
+    }
     pub(super) fn manifest_key(
         &mut self,
         key: &str,
@@ -305,14 +429,23 @@ impl Browser {
         let index = self.tools.pages[&Software].selected;
         let n = v.rows.len();
         match key {
-            "f5" => self.open_manifest(w, cx),
+            "f5" if !v.standalone => self.open_manifest(w, cx),
+            "backspace" | "left" if self.tools.pages[&Software].text.is_empty() => {
+                self.manifest_back(w, cx);
+            }
             "enter" if v.filtering => {
                 self.tools.software.files.as_mut().unwrap().pending = Some(w.window_handle())
             }
             "enter" if v.loading => {}
-            "enter" => {
+            "enter" | "right" if !v.loading && !v.filtering => {
                 if let Some(path) = v.path(index) {
-                    self.reveal_path(path.into(), false, w, cx)
+                    if path.ends_with('/') {
+                        self.manifest_folder(path.into(), None, w, cx)
+                    } else if key == "enter" {
+                        self.reveal_path(path.into(), false, w, cx)
+                    } else {
+                        return false;
+                    }
                 }
             }
             "up" | "down" | "pageup" | "pagedown" if n > 0 => {
@@ -345,6 +478,12 @@ impl Browser {
             return false;
         };
         if let Some(path) = v.path(i).filter(|_| !v.filtering && !v.loading) {
+            if path.ends_with('/') {
+                if self.tools.inspect.is_none() {
+                    self.manifest_folder(path.into(), None, w, cx)
+                }
+                return true;
+            }
             let path = PathBuf::from(path);
             let page = self.tools.pages.get_mut(&Software).unwrap();
             page.report.status.clear();
@@ -358,40 +497,93 @@ impl Browser {
         let total = v.files.len();
         let n = v.rows.len();
         let summary = if v.loading {
-            "Reading package files…".to_owned()
+            "Reading…".to_owned()
         } else if v.files.truncated {
-            format!("{n} of the first {total} paths")
-        } else if n == total {
-            format!("{n} installed paths")
+            format!("{total}+ paths · partial")
+        } else if !page.text.trim().is_empty() {
+            if n == 1 {
+                "1 match".to_owned()
+            } else {
+                format!("{n} matches")
+            }
+        } else if v.standalone {
+            "Service files".to_owned()
         } else {
-            format!("{n} of {total} paths")
+            if total == 1 {
+                "1 installed path".to_owned()
+            } else {
+                format!("{total} installed paths")
+            }
         };
-        let mut root = col().child(
-            bar()
-                .child(
-                    glyph("manifest-back", "arrow-left", "Back to package    Escape").on_click(
-                        cx.listener(|s, _, w, cx| {
-                            s.leave_manifest(w, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    div()
-                        .max_w(dp((width * 0.3).max(70.)))
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(v.name.to_string()),
-                )
-                .child(panel_input(&page.input))
-                .when(width > 550., |d| d.child(small(summary.clone())))
-                .child(
+        let top = bar()
+            .child(
+                glyph("manifest-back", "arrow-left", "Back    Esc").on_click(cx.listener(
+                    |s, _, w, cx| {
+                        s.manifest_back(w, cx);
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .max_w(dp((width * 0.32).max(64.)))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(v.name.to_string()),
+            )
+            .child(panel_input(&page.input))
+            .when(!v.standalone, |d| {
+                d.child(
                     glyph("refresh-manifest", "refresh-cw", "Refresh    F5")
                         .on_click(cx.listener(|s, _, w, cx| s.open_manifest(w, cx))),
-                ),
+                )
+            });
+        let mut path = row().flex_1().min_w_0().overflow_hidden().gap_1().child(
+            glyph("manifest-root", "folder", "Root")
+                .on_click(cx.listener(|s, _, w, cx| s.manifest_folder("/".into(), None, w, cx))),
         );
-        if width <= 550. {
-            root = root.child(bar().child(small(summary)))
-        };
+        let count = v.folder.matches('/').count() - 1;
+        let limit = (((width - 200.) / 94.).max(1.) as usize).min(7);
+        if count > limit {
+            path = path.child(small("…"))
+        }
+        for (end, _) in v
+            .folder
+            .match_indices('/')
+            .skip(1 + count.saturating_sub(limit))
+        {
+            let dest = v.folder[..=end].to_owned();
+            let text = label(Path::new(&dest));
+            path = path
+                .child(icon("chevron-right", 12., palette().soft))
+                .child(
+                    row()
+                        .id(("manifest-dir", end))
+                        .min_w_0()
+                        .h(dp(24.))
+                        .px_1()
+                        .rounded(dp(3.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(palette().hover)))
+                        .child(div().min_w_0().truncate().child(text))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.manifest_folder(dest.clone(), None, w, cx)
+                        })),
+                );
+        }
+        let mut root = col().child(top).child(
+            bar()
+                .py_0()
+                .h(dp(30.))
+                .child(path)
+                .when(width > 380., |d| d.child(small(summary))),
+        );
+        if n == 0 && !v.loading && !v.filtering && v.error.is_empty() {
+            root = root.child(empty_note(if page.text.is_empty() {
+                "No recorded files"
+            } else {
+                "No matching files"
+            }));
+        }
         if !v.error.is_empty() {
             root = root.child(empty_note(v.error.clone()))
         } else if !page.report.status.is_empty() {
@@ -420,7 +612,18 @@ impl Browser {
                 .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))))
                 .cursor_pointer()
                 .child(s.file_icon(&entry, 17.));
-            if width >= 510. {
+            let dir = path.ends_with('/');
+            let view = s.tools.software.files.as_ref().unwrap();
+            if s.tools.pages[&Software].text.trim().is_empty() {
+                d = d.child(div().flex_1().min_w_0().truncate().child(name));
+                let count = view.rows[i].descendants;
+                if count > 0 && width > 355. {
+                    d = d.child(small(format!(
+                        "{count} {}",
+                        if count == 1 { "path" } else { "paths" }
+                    )));
+                }
+            } else if width >= 510. {
                 d = d
                     .child(div().w(dp((width * 0.31).min(390.))).truncate().child(name))
                     .child(
@@ -440,22 +643,30 @@ impl Browser {
             let target = file.to_owned();
             let copy = path.to_owned();
             let tip = path.to_owned();
+            let original = tip.clone();
             d.child(
-                glyph("manifest-preview", "panel-right", "Preview    Ctrl+Space").on_click(
-                    cx.listener(move |s, _, w, cx| {
-                        cx.stop_propagation();
-                        s.preview_manifest(i, w, cx);
-                    }),
-                ),
+                glyph(
+                    ("manifest-preview", i),
+                    if dir { "chevron-right" } else { "panel-right" },
+                    if dir {
+                        "Open folder"
+                    } else {
+                        "Preview    Ctrl+Space"
+                    },
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.preview_manifest(i, w, cx);
+                })),
             )
             .child(
-                glyph("manifest-copy", "copy", "Copy path").on_click(move |_, _, cx| {
+                glyph(("manifest-copy", i), "copy", "Copy path").on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                 }),
             )
             .child(
-                glyph("manifest-show", "folder-open", "Show location").on_click(cx.listener(
+                glyph(("manifest-show", i), "folder-open", "Show location").on_click(cx.listener(
                     move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.reveal_path(target.clone(), false, w, cx)
@@ -463,9 +674,18 @@ impl Browser {
                 )),
             )
             .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
+                let Some(v) = s.tools.software.files.as_ref() else {
+                    return;
+                };
+                if v.filtering || v.loading || v.path(i) != Some(original.as_str()) {
+                    return;
+                }
                 s.scroll_tool_to(Software, i);
-                if ev.click_count() == 2 {
+                let single = s.settings.single_click(dir);
+                if (single && ev.click_count() == 1) || (!single && ev.click_count() == 2) {
                     s.manifest_key("enter", w, cx);
+                } else if !dir && ev.click_count() == 1 {
+                    s.preview_manifest(i, w, cx);
                 }
                 cx.notify()
             }))

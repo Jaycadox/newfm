@@ -31,13 +31,19 @@ owner_keys -k Return -s 400
 grim package-owner.png
 cat "$HOME/queries"
 grep -q '^-Qi .*palette-tool$' "$HOME/queries"
-click_at 1196 191
+click_at 1196 155
 sleep .45
 grim package-paths.png
 grep -q '^-Qlq -- palette-tool$' "$HOME/queries"
+owner_keys -k Down -s 160 -k Return -s 280 -k Return -s 280 -k Return
+grim package-nested.png
+click_at 1298 115
+test "$(wl-paste -n)" = "/usr/share/palette/Colour000001"
+owner_keys -k BackSpace -s 180 -k Left -s 180 -k Escape
+grim package-root.png
 owner_keys -d 8 'test.json'
 grim package-path-filter.png
-click_at 1298 82
+click_at 1298 115
 test "$(wl-paste -n)" = "$HOME/Paths/Palette test.json"
 owner_keys -M ctrl -k space -m ctrl
 grim package-file-preview.png
@@ -48,8 +54,9 @@ assert any(r > 140 and g > 110 and b < 125 for r,g,b in im.crop((800,54,1300,135
 PY
 owner_keys -k Escape
 owner_keys -k Escape
+owner_keys -k Escape
 grim package-path-back.png
-click_at 1196 191
+click_at 1196 155
 sleep .4
 test "$(grep -c '^-Qlq -- palette-tool$' "$HOME/queries")" -eq 2
 wl-copy "changed"

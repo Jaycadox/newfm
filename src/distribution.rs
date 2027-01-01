@@ -570,10 +570,10 @@ fn native_package_cost() {
                     let manifest = files::Manifest::load(source, candidate).unwrap();
                     let listing = start.elapsed();
                     let start = std::time::Instant::now();
-                    let rows = manifest.filter("BIN/PaCmAn", || true);
+                    let rows = manifest.browse("/", "BIN/PaCmAn", || true);
                     assert!(
                         rows.iter()
-                            .any(|&i| manifest.path(i as usize) == Some("/usr/bin/pacman"))
+                            .any(|&i| manifest.item_path(i) == Some("/usr/bin/pacman"))
                     );
                     eprintln!(
                         "Owned by pacman in {ownership:?} · {} paths in {listing:?} · filter {:?}",

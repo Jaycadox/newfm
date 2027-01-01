@@ -170,6 +170,15 @@ impl Source {
     }
 }
 
+/// A view into the manifest, including virtual parents which may only
+/// exist as the prefix of a stored path. No PathBuf per file or tree node.
+#[derive(Clone, Copy, Debug)]
+pub struct Item {
+    row: u32,
+    end: u16,
+    pub descendants: u32,
+}
+
 // A single string plus 4 bytes per item. Rendering and filtering this list
 // never stats files. Preserve spaces, symlink names and directory markers.
 #[derive(Default)]
@@ -179,6 +188,19 @@ pub struct Manifest {
     pub truncated: bool,
 }
 impl Manifest {
+    pub fn references(paths: &[PathBuf]) -> Self {
+        let mut text = String::new();
+        for path in paths.iter().take(128) {
+            if let Some(s) = path
+                .to_str()
+                .filter(|s| s.starts_with('/') && !s.chars().any(char::is_control))
+            {
+                text.push_str(s);
+                text.push('\n');
+            }
+        }
+        Self::parse(Pacman, &text)
+    }
     pub(super) fn relative(text: &str) -> Self {
         Self::parse_lines(Pacman, text, true)
     }
@@ -212,7 +234,11 @@ impl Manifest {
             } else if !relative && !line.starts_with('/') {
                 continue;
             }
-            if matches!(line, "/" | "/.")
+            if matches!(line, "/" | "/." | ".")
+                || line.contains("//")
+                || line.contains("/./")
+                || line.ends_with("/.")
+                || line.starts_with("./")
                 || Path::new(line)
                     .components()
                     .any(|c| c == Component::ParentDir)
@@ -265,31 +291,66 @@ impl Manifest {
             .map_or(self.data.len(), |n| *n as usize);
         self.data.get(start..end)
     }
-    pub fn filter(&self, query: &str, live: impl Fn() -> bool) -> Vec<u32> {
+    pub fn item_path(&self, item: Item) -> Option<&str> {
+        self.path(item.row as usize)?.get(..item.end as usize)
+    }
+    /// Empty query projects the recorded files onto one directory. A
+    /// nonempty query searches the entire subtree, never the host filesystem.
+    pub fn browse(&self, parent: &str, query: &str, live: impl Fn() -> bool) -> Vec<Item> {
+        if !parent.starts_with('/') || !parent.ends_with('/') {
+            return vec![];
+        }
         let query = query.to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
-        if terms.is_empty() {
-            return (0..self.len() as u32).collect();
-        }
-        let mut indices = vec![];
+        let mut seen = std::collections::HashMap::<&str, Item>::new();
         let mut scratch = String::new();
         for i in 0..self.len() {
             if i % 512 == 0 && !live() {
                 return vec![];
             }
             let path = self.path(i).unwrap();
-            scratch.clear();
-            if path.is_ascii() {
-                scratch.push_str(path);
-                scratch.make_ascii_lowercase();
+            let Some(rest) = path.strip_prefix(parent).filter(|rest| !rest.is_empty()) else {
+                continue;
+            };
+            let part = if terms.is_empty() {
+                rest.find('/')
+                    .map_or(path, |at| &path[..parent.len() + at + 1])
             } else {
-                scratch.extend(path.chars().flat_map(char::to_lowercase));
+                scratch.clear();
+                if path.is_ascii() {
+                    scratch.push_str(path);
+                    scratch.make_ascii_lowercase();
+                } else {
+                    scratch.extend(path.chars().flat_map(char::to_lowercase));
+                }
+                if !terms.iter().all(|term| scratch.contains(term)) {
+                    continue;
+                }
+                path
+            };
+            let key = part.trim_end_matches('/');
+            let node = seen.entry(key).or_insert(Item {
+                row: i as u32,
+                end: part.len() as u16,
+                descendants: 0,
+            });
+            // dpkg and rpm often list a directory without a trailing slash.
+            // A longer child path is also evidence that this is a folder.
+            if part.len() > node.end as usize {
+                node.row = i as u32;
+                node.end = part.len() as u16;
             }
-            if terms.iter().all(|term| scratch.contains(term)) {
-                indices.push(i as u32)
-            }
+            node.descendants += u32::from(path.len() > part.len());
         }
-        indices
+        let mut rows = seen.into_values().collect::<Vec<_>>();
+        if !live() {
+            return vec![];
+        }
+        rows.sort_unstable_by_key(|&item| {
+            let p = self.item_path(item).unwrap();
+            (!p.ends_with('/'), p)
+        });
+        rows
     }
 }
 
@@ -377,6 +438,33 @@ mod tests {
         assert_eq!(deployment(Path::new("/snap/--flag/9")), None);
     }
     #[test]
+    fn virtual_directories_are_scoped_and_inferred_without_probing_disk() {
+        let files = Manifest::parse(
+            Apt,
+            "/usr\n/usr/bin\n/usr/bin/code\n/usr/bin/code-extra\n/usr/share/icons/t.png\n/usr/share/icons/\n/usr/binutils/as\n/usr/../private\n//usr/unwanted\n/usr/./other\n/opt/雪/f\n/off\n",
+        );
+        let paths = |p: &str, q: &str| {
+            files
+                .browse(p, q, || true)
+                .into_iter()
+                .map(|n| files.item_path(n).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths("/", ""), ["/opt/", "/usr/", "/off"]);
+        assert_eq!(
+            paths("/usr/", ""),
+            ["/usr/bin/", "/usr/binutils/", "/usr/share/"]
+        );
+        assert_eq!(
+            paths("/usr/bin/", ""),
+            ["/usr/bin/code", "/usr/bin/code-extra"]
+        );
+        assert_eq!(paths("/usr/", "share t.png"), ["/usr/share/icons/t.png"]);
+        assert!(paths("/usr/bin/", "binutils").is_empty());
+        assert_eq!(paths("/opt/", ""), ["/opt/雪/"]);
+        assert_eq!(files.browse("/usr/", "", || true)[0].descendants, 2);
+    }
+    #[test]
     fn stored_paths_keep_unusual_names_and_filter_without_disk_probes() {
         let files = Manifest::parse(
             Pacman,
@@ -386,9 +474,14 @@ mod tests {
         assert_eq!(files.path(1), Some("/usr/bin/a [*]?"));
         assert_eq!(files.path(2), Some("/share/中文/Étoile test.toml"));
         assert_eq!(files.path(3), None);
-        assert_eq!(files.filter("éTOILE 中文 toml", || true), [2]);
-        assert_eq!(files.filter("bin", || true), [0, 1]);
-        assert!(files.filter("bin", || false).is_empty());
+        let matches = files.browse("/", "éTOILE 中文 toml", || true);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(
+            files.item_path(matches[0]),
+            Some("/share/中文/Étoile test.toml")
+        );
+        assert_eq!(files.browse("/", "bin", || true).len(), 2);
+        assert!(files.browse("/", "bin", || false).is_empty());
         let files = Manifest::parse(
             Apk,
             "busybox-1.37.0-r12 contains:\nbin/sh\n/usr/share/doc/BusyBox.txt\n",

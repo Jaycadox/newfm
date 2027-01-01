@@ -111,6 +111,7 @@ impl Unit {
 pub struct Detail {
     pub pid: Option<u32>,
     pub file: Option<PathBuf>,
+    pub related: Vec<PathBuf>,
     pub props: Vec<(String, String)>,
     pub logs: String,
 }
@@ -527,7 +528,7 @@ pub fn detail(u: &Unit, logs: bool) -> Result<Detail> {
     };
     match m {
         Manager::System | Manager::User => {
-            let fields = "MainPID,FragmentPath,User,Group,ActiveEnterTimestamp,Result,MemoryCurrent,TasksCurrent,NRestarts,Type,Restart,CPUUsageNSec,MemoryPeak,TasksMax,After,Before,Wants,WantedBy,Requires,RequiredBy,PartOf,TriggeredBy,DropInPaths";
+            let fields = "MainPID,FragmentPath,User,Group,ActiveEnterTimestamp,Result,MemoryCurrent,TasksCurrent,NRestarts,Type,Restart,CPUUsageNSec,MemoryPeak,TasksMax,After,Before,Wants,WantedBy,Requires,RequiredBy,PartOf,TriggeredBy,DropInPaths,ExecStart";
             let data = system::read(
                 "systemctl",
                 &[
@@ -547,7 +548,26 @@ pub fn detail(u: &Unit, logs: bool) -> Result<Detail> {
                 if v.is_empty() || matches!(v, "[not set]" | "18446744073709551615") {
                     continue;
                 }
+                if key == "DropInPaths" {
+                    d.related.extend(
+                        v.split_whitespace()
+                            .filter(|p| p.starts_with('/') && !p.contains('\\'))
+                            .map(PathBuf::from),
+                    );
+                }
                 match key {
+                    // Only read absolute executable paths. Never show command
+                    // arguments, which can contain environment or token data.
+                    "ExecStart" => {
+                        for record in v.split("{ path=").skip(1) {
+                            if let Some((path, _)) = record.split_once(" ;")
+                                && path.starts_with('/')
+                                && !path.contains('\\')
+                            {
+                                d.related.push(PathBuf::from(path));
+                            }
+                        }
+                    }
                     "MainPID" => d.pid = v.parse().ok().filter(|v| *v > 0),
                     "FragmentPath" => d.file = Some(PathBuf::from(v)),
                     _ => d.props.push((

@@ -686,12 +686,17 @@ impl Browser {
             ));
         }
         if let Some(path) = details.file.clone() {
-            if distribution::files::package_location(&path) {
-                let target = path.clone();
-                links = links.child(pill("unit-package", "Package ↗", cx, move |s, w, cx| {
-                    s.package_owner(target.clone(), w, cx)
-                }));
-            }
+            let unit_name = unit.name.clone();
+            let mut related = details.related.clone();
+            related.insert(0, path.clone());
+            let title = if distribution::files::package_location(&path) {
+                "Installed files"
+            } else {
+                "Service files"
+            };
+            links = links.child(pill("unit-files", title, cx, move |s, w, cx| {
+                s.service_files(unit_name.clone(), related.clone(), w, cx)
+            }));
             links = links.child(pill("unit-file", "Show definition", cx, move |s, w, cx| {
                 s.reveal_path(path.clone(), false, w, cx)
             }));

@@ -15,11 +15,23 @@ case "$*" in
     *Id,MainPID*) printf 'Id=same.service\nMainPID=%s\nTasksCurrent=4\nMemoryCurrent=2048\n' "$pid";;
     *'show '*)
         printf 'MainPID=%s\nFragmentPath=/usr/lib/systemd/%s/same.service\nAfter=%s.service\n' "$pid" "$who" "$other"
+        printf 'ExecStart={ path=/opt/local/handmade ; argv[]=/opt/local/handmade --never-show ; }\nDropInPaths=/etc/art/handmade.conf\n'
         printf '%s\n' "$scope" >>"$HOME/details";;
     *) echo "$*" >"$HOME/unexpected"; exit 1;;
 esac
 MOCK
-chmod +x "$tmp/scope-bin/systemctl"
+cat >"$tmp/scope-bin/pacman" <<'MOCK'
+#!/bin/bash
+printf '%s\n' "$*" >>"$HOME/packages"
+case "$1" in
+  -Qoq) [[ $3 == /usr/lib/systemd/Personal/same.service ]] || exit 1; echo art-tools;;
+  -Qs) printf 'local/art-tools 1.3\n    Art tools\n';;
+  -Qlq) [[ $3 == art-tools ]] || exit 1; printf '/usr/lib/systemd/Personal/same.service\n/usr/bin/art\n/etc/art/theme.ini\n';;
+  -Qi) echo 'Version 1.3';;
+  *) echo "$*" >"$HOME/unexpected"; exit 1;;
+esac
+MOCK
+chmod +x "$tmp/scope-bin/systemctl" "$tmp/scope-bin/pacman"
 PATH="$tmp/scope-bin" "$app" --services >"$HOME/log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -66,5 +78,27 @@ assert ink(im,110)>ink(im,191)*1.05,(ink(im,110),ink(im,191))
 assert blue(image('review'),147)
 assert blue(image('dismissed'),110)
 CHECK
+click_at 1004 230
+sleep .6
+grim service-files.png
+cat "$HOME/packages"
+wtype -k Shift_L -s 110 -d 20 'theme.ini' -s 400
+grim service-files-query.png
+grep -q '^-Qlq -- art-tools$' "$HOME/packages"
+click_at 1306 115
+test "$(wl-paste -n)" = /etc/art/theme.ini
+wtype -k Shift_L -s 120 -M ctrl -k w -m ctrl -s 400
+click_at 280 139
+sleep .38
+click_at 1004 230
+sleep .6
+grim service-local-files.png
+wtype -k Shift_L -s 120 -d 12 'local/handmade' -s 420
+grim service-local-query.png
+click_at 1306 115
+cat "$HOME/packages"
+test "$(wl-paste -n)" = /opt/local/handmade
+test "$(grep -c '^-Qlq' "$HOME/packages")" -eq 1
+test ! -f "$HOME/unexpected"
 cat "$HOME/log"
 )

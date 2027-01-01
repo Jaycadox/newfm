@@ -410,7 +410,7 @@ impl Browser {
             "escape" if matches!(k, Search | Usage) && self.close_index_filters(k, cx) => {}
             "escape" if k == Search && self.close_contents(w, cx) => {}
             "escape" if k == Usage && self.close_duplicates(w, cx) => {}
-            "escape" if k == Software && self.leave_manifest(w, cx) => {}
+            "escape" if k == Software && self.manifest_back(w, cx) => {}
             "escape" if k == Software && self.software_escape(cx) => {}
             "escape" if k == Services && self.clear_unit_review(w, cx) => {}
             "escape" if k == Tasks && self.clear_task_review(w, cx) => {}
