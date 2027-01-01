@@ -267,6 +267,7 @@ impl Catalog {
             },
             hardlinks: HashSet::new(),
             link_change: false,
+            queue: None,
             progress: &progress,
             live,
         };

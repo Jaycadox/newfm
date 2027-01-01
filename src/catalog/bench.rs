@@ -182,6 +182,7 @@ fn live_merge_cost() -> Result<()> {
                 },
                 hardlinks: HashSet::new(),
                 link_change: false,
+                queue: None,
                 progress: &AtomicUsize::default(),
                 live: &|| true,
             };
@@ -333,5 +334,58 @@ fn millions() -> Result<()> {
     let restored = Catalog::read(packed, Path::new("/fixture"))?;
     eprintln!("load {:?}", now.elapsed());
     assert_eq!(restored.display(&q(""), || true).len(), count);
+    Ok(())
+}
+
+#[test]
+#[ignore = "first scan benchmark on private SSD fixture"]
+fn scan_cost() -> Result<()> {
+    let dir = xdg("XDG_CACHE_HOME", ".cache");
+    ensure!(crate::prefetch::local_destination(&dir));
+    fs::create_dir_all(&dir)?;
+    let temp = tempfile::tempdir_in(dir)?;
+    let mut paths = vec![];
+    for i in 0..2500 {
+        let d = temp.path().join(format!("dir-{i}"));
+        fs::create_dir(&d)?;
+        for j in 0..40 {
+            let path = d.join(format!("file-{j:05}-name.cpp"));
+            fs::File::create(&path)?;
+        }
+        paths.push(d);
+    }
+    let progress = AtomicUsize::default();
+    for n in [0, 1, 2, 3, 4, 6] {
+        let mut times = vec![];
+        for _ in 0..5 {
+            let start = Instant::now();
+            let c = Catalog::scan_with(temp.path(), &progress, || true, n)?;
+            times.push(start.elapsed());
+            assert_eq!(c.len(), 102501);
+        }
+        times.sort();
+        eprintln!("{n} workers, 102500 rows, median {:.2?}", times[2]);
+    }
+    let c = std::sync::Arc::new(Catalog::scan_with(temp.path(), &progress, || true, 3)?);
+    fs::write(paths[100].join("new"), b"test")?;
+    let mut dirty = changes::Changes::default();
+    dirty.mark(Path::new("dir-100/new"), false);
+    for overlay in [false, true] {
+        let mut times = vec![];
+        let mut stored = 0;
+        for _ in 0..12 {
+            let start = Instant::now();
+            let updated = if overlay {
+                c.edit(&dirty, &|| true)?
+            } else {
+                c.patch(&dirty, &|| true)?
+            };
+            times.push(start.elapsed());
+            stored = updated.rows.len();
+            assert_eq!(updated.len(), 102502);
+        }
+        times.sort();
+        eprintln!("Edit · {stored} local records, median {:.2?}", times[6]);
+    }
     Ok(())
 }

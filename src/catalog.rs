@@ -39,6 +39,7 @@ const FLAGS: u32 = LINKED | DIRECTORY | INDIRECT;
 const _: () = assert!(MAX_ROWS < INDIRECT as usize);
 mod changes;
 mod column;
+mod enumerate;
 mod journal;
 mod mounts;
 mod overlay;
@@ -310,6 +311,19 @@ impl Catalog {
             .collect()
     }
     pub fn scan(root: &Path, progress: &AtomicUsize, live: impl Fn() -> bool) -> Result<Self> {
+        let workers = if root == system_root() && crate::prefetch::local_volume(root) {
+            std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(2).min(4))
+        } else {
+            0
+        };
+        Self::scan_with(root, progress, live, workers)
+    }
+    fn scan_with(
+        root: &Path,
+        progress: &AtomicUsize,
+        live: impl Fn() -> bool,
+        workers: usize,
+    ) -> Result<Self> {
         let dir = Self::open_root(root)?;
         let meta = rfs::fstat(&dir)?;
         ensure!(live(), "Scan stopped");
@@ -321,11 +335,15 @@ impl Catalog {
             },
             hardlinks: HashSet::new(),
             link_change: false,
+            queue: enumerate::Queue::new(workers),
             progress,
             live: &live,
         };
         scan.data.push(0, b"", 0, meta.st_blocks as u64 * 512, true);
         scan.walk(&dir, 0, 0, None)?;
+        if let Some(queue) = scan.queue.take() {
+            queue.finish(&mut scan.data, &mut scan.hardlinks)?;
+        }
         ensure!(live(), "Scan stopped");
         scan.data.rows.shrink_to_fit();
         scan.data.names.shrink_to_fit();
@@ -338,6 +356,7 @@ struct Scan<'a> {
     data: Catalog,
     hardlinks: HashSet<(u64, u64)>,
     link_change: bool,
+    queue: Option<enumerate::Queue>,
     progress: &'a AtomicUsize,
     live: &'a dyn Fn() -> bool,
 }
@@ -431,6 +450,12 @@ impl Scan<'_> {
                     }
                 }
             }
+            if child.is_none()
+                && let Some(queue) = self.queue.as_mut()
+            {
+                queue.push(fd, parent, name, &mut self.data, &mut self.hardlinks)?;
+                continue;
+            }
             let Ok(st) = (if let Some(d) = child.as_ref() {
                 rfs::fstat(d)
             } else {
@@ -470,6 +495,9 @@ impl Scan<'_> {
                 } else {
                     self.data.skipped += 1;
                 }
+            }
+            if self.queue.is_some() {
+                continue;
             }
             if self.data.record(id).linked() {
                 self.data.mark_linked(parent);

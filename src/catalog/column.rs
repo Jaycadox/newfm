@@ -60,6 +60,13 @@ impl<T: Pod> Column<T> {
             pages: Some(Pages { file, map, used }),
         })
     }
+    pub(super) fn truncate(&mut self, n: usize) {
+        if let Some(p) = &mut self.pages {
+            p.used = p.used.min(n)
+        } else {
+            self.heap.truncate(n)
+        }
+    }
     pub(super) fn shrink_to_fit(&mut self) {
         self.heap.shrink_to_fit()
     }
