@@ -21,6 +21,7 @@ pub enum Sort {
 pub struct Results {
     pub ids: Vec<u32>,
     pub total: usize,
+    pub(super) sorted_bytes: Option<u64>,
 }
 #[derive(Clone, Default)]
 pub struct Query {
@@ -32,6 +33,7 @@ pub struct Query {
     pub sort: Sort,
 }
 mod filters;
+mod sorting;
 pub(crate) use filters::words;
 
 struct Plan<'a> {
@@ -260,7 +262,11 @@ impl Catalog {
                 .into_iter()
                 .map(|Reverse((_, _, Reverse(id)))| id)
                 .collect();
-            return Results { ids, total };
+            return Results {
+                ids,
+                total,
+                sorted_bytes: None,
+            };
         }
         let mut parts = parts.into_iter();
         let mut ids = parts.next().unwrap().ids;
@@ -268,45 +274,16 @@ impl Catalog {
         for part in parts {
             ids.extend(part.ids)
         }
-        let by_size = |&i: &u32| self.bytes(i as usize, q.disk);
-        match q.sort {
-            Sort::Largest | Sort::Smallest => {
-                if parallel {
-                    ids.par_sort_unstable_by_key(by_size);
-                } else {
-                    ids.sort_unstable_by_key(by_size)
-                }
-                if q.sort == Sort::Largest {
-                    ids.reverse()
-                }
-            }
-            Sort::Name if parallel && ids.len() > 50_000 => {
-                // Sort a short byte prefix inline to avoid chasing three cold
-                // pointers at every comparison. Resolve ties by the full name.
-                let mut keyed: Vec<_> = ids
-                    .par_iter()
-                    .map(|&i| {
-                        let name = self.name(i as usize).as_bytes();
-                        let mut prefix = [0u8; 4];
-                        let n = name.len().min(prefix.len());
-                        prefix[..n].copy_from_slice(&name[..n]);
-                        (u32::from_be_bytes(prefix), i)
-                    })
-                    .collect();
-                keyed.par_sort_unstable_by(|(a, i), (b, j)| {
-                    a.cmp(b)
-                        .then_with(|| self.name(*i as usize).cmp(self.name(*j as usize)))
-                });
-                for (out, (_, id)) in ids.iter_mut().zip(keyed) {
-                    *out = id
-                }
-            }
-            Sort::Name => {
-                ids.sort_unstable_by(|&i, &j| self.name(i as usize).cmp(self.name(j as usize)))
-            }
-            _ => {}
+        let sorted_bytes = if q.sort != Sort::Relevance {
+            self.sort_keys(&mut ids, q, parallel)
+        } else {
+            None
+        };
+        Results {
+            ids,
+            total,
+            sorted_bytes,
         }
-        Results { ids, total }
     }
 }
 fn pool() -> Option<&'static rayon::ThreadPool> {

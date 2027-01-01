@@ -133,6 +133,24 @@ fn catalog_cost() -> Result<()> {
             times[2]
         );
     }
+    let q = Query {
+        recursive: true,
+        files_only: true,
+        sort: Sort::Largest,
+        disk: true,
+        ..Default::default()
+    };
+    let mut times: Vec<_> = (0..7)
+        .map(|_| {
+            let start = Instant::now();
+            let (r, a) = std::hint::black_box(restored.usage(&q, &HashSet::default(), || true));
+            assert_eq!(r.total, 1_000_000);
+            assert_eq!(a.len(), 25);
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    eprintln!("Largest on disk + map · median {:.2?}", times[3]);
     Ok(())
 }
 

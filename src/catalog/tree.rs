@@ -9,7 +9,34 @@ pub struct Area {
 }
 const AREAS: usize = 24;
 impl Catalog {
-    fn areas(&self, q: &Query, ids: &[u32]) -> Vec<Area> {
+    fn areas(&self, q: &Query, data: &Results) -> Vec<Area> {
+        let ids = &data.ids;
+        if let Some(mut rest) = data.sorted_bytes {
+            let mut areas = Vec::with_capacity(AREAS + 1);
+            for i in 0..AREAS.min(ids.len()) {
+                let id = ids[if q.sort == Sort::Largest {
+                    i
+                } else {
+                    ids.len() - 1 - i
+                }];
+                let bytes = self.bytes(id as usize, q.disk);
+                if bytes == 0 {
+                    break;
+                }
+                rest -= bytes;
+                areas.push(Area {
+                    id: Some(id),
+                    bytes,
+                });
+            }
+            if rest > 0 {
+                areas.push(Area {
+                    id: None,
+                    bytes: rest,
+                })
+            }
+            return areas;
+        }
         let mut top = std::collections::BinaryHeap::new();
         let mut other = 0u64;
         for &id in ids {
@@ -54,7 +81,7 @@ impl Catalog {
         if !live() {
             return (Results::default(), vec![]);
         }
-        let areas = self.areas(q, &data.ids);
+        let areas = self.areas(q, &data);
         if q.files_only || expanded.is_empty() || !q.text.trim().is_empty() {
             return (data, areas);
         }
@@ -86,6 +113,28 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packed_size_maps_match_the_full_heap_in_both_orders() {
+        let mut c = Catalog::default();
+        c.push(0, b"", 0, 0, true);
+        for n in 0..40_000u64 {
+            c.push(0, n.to_string().as_bytes(), n * n * n, n % 11 * 4096, false);
+        }
+        c.rows[0].end = c.rows.len() as u32;
+        for sort in [Sort::Largest, Sort::Smallest] {
+            for disk in [false, true] {
+                let q = Query {
+                    sort,
+                    disk,
+                    ..Default::default()
+                };
+                let mut data = c.query(&q, || true);
+                let quick = c.areas(&q, &data);
+                assert!(data.sorted_bytes.take().is_some());
+                assert_eq!(quick, c.areas(&q, &data));
+            }
+        }
+    }
     #[test]
     fn map_and_tree_charge_each_visible_subtree_once() {
         let mut c = Catalog {
