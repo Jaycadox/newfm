@@ -87,7 +87,19 @@ im=Image.open('meter-trace.png').convert('RGB')
 assert sum(r>166 and 88<g<215 and b<137 and r>g+35
            for r,g,b in im.crop((450,100,770,147)).getdata())>16
 PY
+# Simulate the socket hitting the systemd activation limit. Repair stays
+# next to Revoke and needs a full click even with click-on-down enabled.
+printf broken > "$marker"
 meter_settings
+grim meter-repair.png
+move_cursor 828 478
+echo '828 478 1' >&3
+sleep .18
+test "$(cat "$marker")" = broken
+echo '828 478 0' >&3
+sleep .45
+test "$(cat "$marker")" = 'test meter'
+grim meter-repaired.png
 click_at 906 478
 sleep .35
 test ! -e "$marker"

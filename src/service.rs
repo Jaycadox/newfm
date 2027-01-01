@@ -570,8 +570,8 @@ fn supervise() -> Result<()> {
     let socket = runtime().join("control");
     let _ = fs::remove_file(&socket);
     let control = UnixDatagram::bind(&socket)?;
-    // A temporary AppImage mount lives as long as the supervisor. Use that
-    // executable for socket activation even after the granting window exits.
+    // Keep the socket reader independent of AppImage mounts, including
+    // the mount that disappears when the supervisor changes builds.
     meter::refresh();
     let mut pipe = None;
     let mut generation = 0u64;
@@ -756,6 +756,7 @@ pub enum Action {
     Enable,
     Disable,
     GrantPower,
+    RepairPower,
     RevokePower,
 }
 #[derive(Default)]
@@ -769,11 +770,9 @@ pub struct Panel {
 fn change(action: Action) -> Result<()> {
     match action {
         Action::Inspect => return Ok(()),
-        Action::GrantPower | Action::RevokePower => {
+        Action::GrantPower | Action::RepairPower | Action::RevokePower => {
             // Never hold the browser's startup lock during authentication.
-            let result = meter::change(action == Action::GrantPower);
-            signal(b"meter");
-            return result;
+            return meter::change(action);
         }
         _ => {}
     }
@@ -825,7 +824,9 @@ fn change(action: Action) -> Result<()> {
                 }
             }
         }
-        Action::Inspect | Action::GrantPower | Action::RevokePower => unreachable!(),
+        Action::Inspect | Action::GrantPower | Action::RepairPower | Action::RevokePower => {
+            unreachable!()
+        }
     }
     Ok(())
 }

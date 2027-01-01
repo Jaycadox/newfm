@@ -3054,7 +3054,7 @@ impl Browser {
             };
             let hint = match p.power {
                 Status::Repair => {
-                    "The CPU power reader needs repair. Revoke access and grant it again to use the current meters."
+                    "Repair restarts the read-only CPU power reader and checks its first sample. Enable the background service first."
                 }
                 Status::Granted => {
                     "This account has read-only CPU energy access. Revoke removes the power reader with administrator approval."
@@ -3104,7 +3104,21 @@ impl Browser {
                         false,
                     )))
                     .when(p.power == Status::Repair, |d| {
-                        d.child(small("Needs repair"))
+                        let repair = p.enabled && !p.busy;
+                        d.child(
+                            button("background-power-repair")
+                                .w_auto()
+                                .min_w(dp(70.))
+                                .px_2()
+                                .bg(self.tint())
+                                .child("Repair…")
+                                .when(!repair, |d| d.opacity(0.5).cursor_default())
+                                .when(repair, |d| {
+                                    d.on_release(cx.listener(|s, _, _, cx| {
+                                        s.service_action(Action::RepairPower, cx)
+                                    }))
+                                }),
+                        )
                     })
                     .child(toggle)
                     .tooltip(move |w, cx| {
