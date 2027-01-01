@@ -4,7 +4,12 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::{
+    fs::File,
+    io::{BufReader, Read, Write},
+    os::unix::fs::FileExt,
+    sync::Arc,
+};
 
 pub const LIMIT: usize = 160 << 20;
 pub const BLOCK: usize = 1 << 20;
@@ -43,6 +48,10 @@ pub struct Header {
     pub new: Layout,
     pub before: [u8; 32],
     pub after: [u8; 32],
+    // Positions of byte-identical compressed frames. Older readers ignore
+    // the hint and older patches still rebuild entirely from plain bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reuse: Vec<u8>,
 }
 impl Header {
     pub fn read(input: &mut impl Read) -> Result<Self> {
@@ -60,6 +69,16 @@ impl Header {
                 && (header.old.offset == 0) == (header.new.offset == 0),
             "Invalid update layout"
         );
+        ensure!(
+            header.reuse.is_empty()
+                || (header.old.offset != 0
+                    && header.reuse.is_sorted()
+                    && header.reuse.windows(2).all(|w| w[0] != w[1])
+                    && header.reuse.iter().all(|&i| {
+                        (i as usize) < header.old.plain.min(header.new.plain).div_ceil(BLOCK)
+                    })),
+            "Invalid update frame list"
+        );
         Ok(header)
     }
 }
@@ -70,9 +89,24 @@ fn number(input: &mut impl Read) -> Result<usize> {
     Ok(u32::from_le_bytes(n) as usize)
 }
 
+#[derive(Clone)]
+pub struct Frame {
+    file: Arc<File>,
+    at: u64,
+    len: usize,
+}
+impl Frame {
+    pub fn read(&self) -> std::io::Result<Vec<u8>> {
+        let mut bytes = vec![0; self.len];
+        self.file.read_exact_at(&mut bytes, self.at)?;
+        Ok(bytes)
+    }
+}
+
 pub struct State {
     pub layout: Layout,
     pub bytes: Vec<u8>,
+    pub frames: Vec<Option<Frame>>,
 }
 impl State {
     pub fn digest(&self) -> [u8; 32] {
@@ -111,10 +145,14 @@ impl State {
             plain: bytes.len(),
             total: bytes.len(),
         };
-        Ok(Self { layout, bytes })
+        Ok(Self {
+            layout,
+            bytes,
+            frames: vec![],
+        })
     }
 
-    pub fn image(mut input: impl Read, layout: Layout) -> Result<Self> {
+    pub fn image(mut input: File, layout: Layout) -> Result<Self> {
         let Layout {
             offset,
             packed,
@@ -125,14 +163,37 @@ impl State {
         let mut bytes = vec![0; total];
         input.read_exact(&mut bytes[..offset])?;
         let end = offset + plain;
-        let mut stream = zstd::Decoder::new((&mut input).take(packed as u64))?;
-        stream.window_log_max(20)?;
-        stream.read_exact(&mut bytes[offset..end])?;
-        ensure!(stream.read(&mut [0])? == 0, "Unexpected AppImage frame");
+        let file = Arc::new(input.try_clone()?);
+        let mut stream = BufReader::with_capacity(128 << 10, (&mut input).take(packed as u64));
+        let mut frames = Vec::with_capacity(plain.div_ceil(BLOCK));
+        let mut consumed = 0;
+        for chunk in bytes[offset..end].chunks_mut(BLOCK) {
+            let mut decoder = zstd::Decoder::with_buffer(&mut stream)?.single_frame();
+            decoder.window_log_max(20)?;
+            decoder.read_exact(chunk)?;
+            ensure!(decoder.read(&mut [0])? == 0, "Oversized AppImage frame");
+            drop(decoder);
+            let next = packed - stream.get_ref().limit() as usize - stream.buffer().len();
+            ensure!(
+                next > consumed && next - consumed <= BLOCK,
+                "Invalid AppImage frame"
+            );
+            frames.push(Some(Frame {
+                file: file.clone(),
+                at: (offset + consumed) as u64,
+                len: next - consumed,
+            }));
+            consumed = next;
+        }
+        ensure!(consumed == packed, "Unexpected AppImage frame");
         drop(stream);
         input.read_exact(&mut bytes[end..])?;
         ensure!(input.read(&mut [0])? == 0, "AppImage length changed");
-        Ok(Self { layout, bytes })
+        Ok(Self {
+            layout,
+            bytes,
+            frames,
+        })
     }
 
     /// Never seek or write into an installed program. A run is either a
@@ -188,9 +249,19 @@ impl State {
             pos += n;
         }
         ensure!(input.read(&mut [0])? == 0, "Trailing update data");
+        // In a chain, a frame is reusable only if every step preserved it.
+        let mut frames = Vec::new();
+        if !header.reuse.is_empty() {
+            frames.resize(header.new.plain.div_ceil(BLOCK), None);
+        }
+        for &i in &header.reuse {
+            let i = i as usize;
+            frames[i] = self.frames.get(i).cloned().flatten();
+        }
         let state = Self {
             layout: header.new,
             bytes,
+            frames,
         };
         ensure!(
             state.digest() == header.after,
@@ -219,13 +290,23 @@ impl State {
         };
         out.write_all(&self.bytes[..offset])?;
         let mut written = 0;
+        let mut codecs = [None, None, None];
         // Bounded batches also bound cancellation latency and scratch memory
         // on machines with very high logical core counts.
         for (i, batch) in self.bytes[offset..end].chunks(3 * block).enumerate() {
             progress(i * 3 * block, plain)?;
             let frames: Vec<_> = batch
                 .par_chunks(block)
-                .map(|chunk| zstd::bulk::compress(chunk, level))
+                .zip(codecs.par_iter_mut())
+                .enumerate()
+                .map(|(j, (chunk, codec))| match self.frames.get(3 * i + j) {
+                    Some(Some(frame)) => frame.read(),
+                    _ => match codec {
+                        Some(c) => c,
+                        None => codec.insert(zstd::bulk::Compressor::new(level)?),
+                    }
+                    .compress(chunk),
+                })
                 .collect();
             for frame in frames {
                 let frame = frame?;
@@ -257,12 +338,14 @@ mod tests {
         let state = State {
             layout,
             bytes: vec![42; n],
+            frames: vec![],
         };
         let header = Header {
             old: layout,
             new: layout,
             before: state.digest(),
             after: state.digest(),
+            reuse: vec![],
         };
         (state, header)
     }
@@ -309,5 +392,32 @@ mod tests {
         let result = base.apply(&header, &mut input, || stop.replace(true));
         assert!(result.is_err());
         assert_eq!(input.len(), 1);
+    }
+
+    #[test]
+    fn validate_all_frame_indices_before_replay() {
+        let (_, mut header) = sample(BLOCK + 3);
+        let read = |header: &Header| {
+            let data = serde_json::to_vec(header).unwrap();
+            let encoded = [MAGIC, &(data.len() as u32).to_le_bytes(), &data].concat();
+            Header::read(&mut encoded.as_slice())
+        };
+        assert!(read(&header).unwrap().reuse.is_empty());
+        header.reuse = vec![0];
+        assert!(read(&header).is_err());
+        let layout = Layout {
+            offset: 2,
+            packed: 44,
+            plain: BLOCK + 1,
+            total: BLOCK + 3,
+        };
+        header.new = layout;
+        header.old = layout;
+        header.reuse = vec![0, 1];
+        assert!(read(&header).is_ok());
+        for bad in [vec![0, 0], vec![1, 0], vec![2], vec![255]] {
+            header.reuse = bad;
+            assert!(read(&header).is_err());
+        }
     }
 }

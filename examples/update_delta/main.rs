@@ -93,13 +93,23 @@ fn load(path: &Path) -> Result<State> {
 }
 
 fn patch(old: &State, new: &State) -> Result<Vec<u8>> {
+    let mut reuse = vec![];
+    for (index, pair) in old.frames.iter().zip(&new.frames).enumerate() {
+        if let (Some(a), Some(b)) = pair
+            && a.read()? == b.read()?
+        {
+            reuse.push(u8::try_from(index)?);
+        }
+    }
     let header = Header {
         old: old.layout,
         new: new.layout,
         before: old.digest(),
         after: new.digest(),
+        reuse,
     };
     let data = serde_json::to_vec(&header)?;
+    ensure!(data.len() <= 2048, "Update header too large");
     let mut output = zstd::Encoder::new(Vec::new(), 8)?;
     output.write_all(blocks::MAGIC)?;
     output.write_all(&(data.len() as u32).to_le_bytes())?;
@@ -114,14 +124,29 @@ fn replay(old: &State, patch: &[u8]) -> Result<State> {
     let header = Header::read(&mut input)?;
     old.apply(&header, &mut input, || false)
 }
+// Compare the emitted stream without retaining two extra AppImages in CI.
+struct Compare(File, Vec<u8>);
+impl Write for Compare {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        for part in bytes.chunks(self.1.len()) {
+            let buffer = &mut self.1[..part.len()];
+            self.0.read_exact(buffer)?;
+            if buffer != part {
+                return Err(std::io::Error::other("The rebuilt release differs"));
+            }
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn confirm(new: &State, asset: &Path) -> Result<()> {
-    let mut out = Vec::new();
-    new.write(&mut out, |_, _| Ok(()))?;
-    ensure!(
-        out == fs::read(asset)?,
-        "The updated file did not match {}",
-        asset.display()
-    );
+    let mut file = Compare(File::open(asset)?, vec![0; 128 << 10]);
+    new.write(&mut file, |_, _| Ok(()))
+        .with_context(|| format!("Verifying {}", asset.display()))?;
+    ensure!(file.0.read(&mut [0])? == 0, "Incomplete rebuilt release");
     Ok(())
 }
 fn main() -> Result<()> {
@@ -131,7 +156,20 @@ fn main() -> Result<()> {
         [mode, dir, out] if *mode == Path::new("native") => {
             native(dir)?.write(File::create(out)?, |_, _| Ok(()))
         }
-        [mode, asset] if *mode == Path::new("check") => confirm(&load(asset)?, asset),
+        [mode, asset] if *mode == Path::new("check") => {
+            let mut state = load(asset)?;
+            state.frames.clear();
+            confirm(&state, asset)
+        }
+        [mode, base, asset, steps @ ..] if *mode == Path::new("verify") && !steps.is_empty() => {
+            ensure!(steps.len() <= 10, "Too many update steps");
+            let mut state = load(base)?;
+            for step in steps {
+                ensure!(step.metadata()?.len() <= 48 << 20, "Update too large");
+                state = replay(&state, &fs::read(step)?)?;
+            }
+            confirm(&state, asset)
+        }
         [mode, old, new, asset, dest] if *mode == Path::new("diff") => {
             let old = load(old)?;
             let new = load(new)?;
@@ -149,16 +187,20 @@ fn main() -> Result<()> {
             fs::write(dest, &patch)?;
             Ok(())
         }
-        _ => bail!("Expected native DIR DEST or diff BASE NEW RELEASE DEST"),
+        _ => bail!(
+            "Expected native DIR DEST, diff BASE NEW RELEASE DEST or verify BASE RELEASE PATCH..."
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Seek;
     fn sample(bytes: Vec<u8>) -> State {
         let n = bytes.len();
         State {
+            frames: vec![],
             layout: Layout {
                 offset: 0,
                 packed: 0,
@@ -167,6 +209,41 @@ mod tests {
             },
             bytes,
         }
+    }
+
+    fn picture(blocks: [u8; 3]) -> Result<(State, Vec<u8>)> {
+        let mut bytes = b"runtime".to_vec();
+        let offset = bytes.len();
+        for value in blocks {
+            bytes.extend(zstd::bulk::compress(&vec![value; blocks::BLOCK], 18)?);
+        }
+        let plain = blocks.len() * blocks::BLOCK;
+        let layout = Layout {
+            offset,
+            packed: bytes.len() - offset,
+            plain,
+            total: offset + plain + 4,
+        };
+        bytes.extend(b"tail");
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&bytes)?;
+        file.rewind()?;
+        Ok((State::image(file, layout)?, bytes))
+    }
+
+    #[test]
+    fn retain_only_frames_preserved_by_every_hop() -> Result<()> {
+        let (a, _) = picture([7, 2, 3])?;
+        let (b, _) = picture([7, 5, 3])?;
+        let (c, expected) = picture([7, 5, 4])?;
+        let mid = replay(&a, &patch(&a, &b)?)?;
+        assert!(mid.frames[0].is_some() && mid.frames[1].is_none() && mid.frames[2].is_some());
+        let result = replay(&mid, &patch(&b, &c)?)?;
+        assert!(result.frames[0].is_some() && result.frames[1..].iter().all(Option::is_none));
+        let mut out = Vec::new();
+        result.write(&mut out, |_, _| Ok(()))?;
+        assert_eq!(out, expected);
+        Ok(())
     }
 
     #[test]

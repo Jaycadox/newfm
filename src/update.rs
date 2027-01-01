@@ -235,7 +235,7 @@ pub fn check(format: Format) -> Result<Option<Release>> {
         let update = Release::parse(&fs::read(dir.join("preview.json"))?, format)?;
         return Ok((update.revision != REVISION).then_some(update));
     }
-    let item = Release::parse(&metadata(&format!("{API}/releases/tags/preview"))?, format)?;
+    let mut item = Release::parse(&metadata(&format!("{API}/releases/tags/preview"))?, format)?;
     if item.revision == REVISION {
         return Ok(None);
     }
@@ -259,6 +259,17 @@ pub fn check(format: Format) -> Result<Option<Release>> {
             "ahead" => {}
             _ => bail!("The local build and release have different histories"),
         }
+    }
+    // The same commit can produce different bytes on a developer machine.
+    // Don't quote a patch size or fetch a patch when we already know it
+    // cannot be applied. A matching build still needs all integrity checks.
+    if !item.patches.is_empty()
+        && (option_env!("GITHUB_ACTIONS") != Some("true")
+            || option_env!("GITHUB_SHA") != Some(REVISION)
+            || (format == Format::Native
+                && !Source::detect().is_ok_and(|copy| copy.companion.is_some())))
+    {
+        item.patches.clear();
     }
     Ok(Some(item))
 }
