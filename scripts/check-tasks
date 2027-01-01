@@ -13,7 +13,7 @@ Categories=Graphics;
 Exec=/bin/touch ./launcher-must-not-run
 ENTRY
 magick -size 48x48 xc:'#cc36f7' "$XDG_DATA_HOME/icons/hicolor/48x48/apps/newfm-fixture-newfm-worker.png"
-echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+echo '{"setup_dismissed":true,"group_by_application":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
 printf '[Desktop Entry]\nType=Application\nName=NewFM fixture\nExec=/bin/true\n' > "$XDG_CONFIG_DIRS/autostart/fixture.desktop"
 cp /usr/bin/sleep "$tmp/task-bin/newfm-worker"
 "$tmp/task-bin/newfm-worker" 120 &

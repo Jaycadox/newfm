@@ -1,0 +1,65 @@
+# Real Linux comm truncation, two editions sharing an executable name,
+# and launcher artwork. None of the launchers is executed.
+(
+export HOME="$tmp/edition-home" XDG_CONFIG_HOME="$tmp/edition-config" XDG_DATA_HOME="$tmp/edition-share" XDG_DATA_DIRS="$tmp/edition-share"
+settings="$XDG_CONFIG_HOME/newfm/settings.json"
+icons="$XDG_DATA_HOME/icons/hicolor/48x48/apps"
+mkdir -p "$HOME" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/newfm" "$icons"
+echo '{"setup_dismissed":true}' >"$settings"
+jobs=()
+stop_editions(){ for j in "${jobs[@]}"; do kill "$j" 2>/dev/null || true; done; }
+trap stop_editions EXIT
+cc -O2 -o "$HOME/job" -x c - <<'SOURCE'
+#include <sys/prctl.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc != 2 || prctl(PR_SET_NAME, argv[1])) return 1;
+    sleep(90);
+    return 0;
+}
+SOURCE
+for channel in firefox-nightly firefox; do
+    mkdir -p "$HOME/$channel"
+    cp "$HOME/job" "$HOME/$channel/firefox-bin"
+    printf '[Desktop Entry]\nType=Application\nName=%s\nExec=firefox %%u\nIcon=newfm-test-%s\n' "$channel" "$channel" >"$XDG_DATA_HOME/applications/$channel.desktop"
+    for comm in firefox-bin 'Web Content' 'Isolated Web Content'; do
+        "$HOME/$channel/firefox-bin" "$comm" &
+        jobs+=($!)
+    done
+done
+magick -size 48x48 xc:'#f28360' "$icons/newfm-test-firefox.png"
+magick -size 48x48 xc:'#8f36fb' "$icons/newfm-test-firefox-nightly.png"
+"$app" --tasks >"$tmp/edition-log" 2>&1 &
+jobs+=($!)
+app_keys(){ wtype -k Shift_L -s 120 "$@" -s 440; }
+sleep 1.35
+app_keys -d 15 firefox
+click_at 260 84
+sleep .55
+grim task-browsers.png
+app_keys -M ctrl -k f -m ctrl -s 100 -d 10 'firefox nightly' -s 110 -k Down -s 100 -k Right
+grim task-nightly.png
+app_keys -M ctrl -k comma -m ctrl -s 230 -d 10 'group by application'
+grim task-app-settings.png
+click_at 618 444
+grep -q '"group_by_application": false' "$settings"
+app_keys -k Escape
+grim task-app-flat.png
+app_keys -M ctrl -k comma -m ctrl -s 230 -d 10 'group by application'
+click_at 618 444
+grep -q '"group_by_application": true' "$settings"
+app_keys -k Escape
+grim task-app-restored.png
+python - <<'PY'
+from PIL import Image
+def count(name, rgb):
+    im=Image.open("task-"+name+".png").convert("RGB")
+    return sum(max(abs(c-v) for c,v in zip(x,rgb))<5 for x in im.crop((198,96,270,240)).getdata())
+purple=(143,54,251)
+assert count("browsers",(242,131,96))>=200, "Missing stable launcher"
+assert count("browsers",purple)>=200, "Missing Nightly launcher"
+assert count("nightly",purple)>=900 and count("app-restored",purple)>=900
+assert count("app-flat",purple)>=640
+PY
+cat "$tmp/edition-log"
+)

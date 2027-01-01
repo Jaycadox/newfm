@@ -166,6 +166,15 @@ impl Monitor {
     }
 }
 impl Browser {
+    pub(in crate::ui) fn application_mode(&mut self) {
+        let v = &mut self.tools.tasks;
+        v.group = if self.settings.group_by_application {
+            Grouping::Apps
+        } else {
+            Grouping::Flat
+        };
+        v.group_cursor = None;
+    }
     pub(in crate::ui) fn regroup_tasks(&mut self, cx: &mut Context<Self>) {
         let prefs = self.settings.task_groups();
         let v = &mut self.tools.tasks;

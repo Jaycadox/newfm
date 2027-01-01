@@ -274,241 +274,225 @@ impl Browser {
         if v.rows.is_empty() {
             root = root.child(empty_note("No matching processes"))
         }
-        root = root.child(
-            self.tool_list(Tasks, v.rows.len(), cx, move |s, i, _, cx| {
-                let v = &s.tools.tasks;
-                let Some(r) = v.rows.get(i) else {
-                    return div().into_any_element();
-                };
-                let snap = &v.sample;
-                if r.pid == 0 {
-                    return row()
+        root =
+            root.child(
+                self.tool_list(Tasks, v.rows.len(), cx, move |s, i, _, cx| {
+                    let v = &s.tools.tasks;
+                    let Some(r) = v.rows.get(i) else {
+                        return div().into_any_element();
+                    };
+                    let snap = &v.sample;
+                    if r.pid == 0 {
+                        return row()
+                            .h(dp(26.))
+                            .w(dp(width))
+                            .pl(dp(8. + (r.indent as f32 * 11.).min(width * 0.3)))
+                            .child(small(v.hover.missing.get(&i).cloned().unwrap_or_default()))
+                            .into_any_element();
+                    }
+                    let p = &snap.processes[&r.pid];
+                    let id = p.id;
+                    let group = r.group.clone();
+                    let grouped = group.is_some();
+                    let unit_group = matches!(group, Some(Group::Unit(_)));
+                    let kernel_group = group == Some(Group::Kernel);
+                    let selected = if grouped {
+                        v.group_cursor == group
+                    } else {
+                        v.selected == Some(id)
+                    };
+                    let mut d = row()
+                        .id((
+                            match group {
+                                Some(Group::Kernel) => "process-kernel",
+                                Some(Group::Services) => "process-services",
+                                Some(Group::Unit(_)) => "process-unit-group",
+                                Some(Group::App(_)) => "process-app",
+                                None => "process-row",
+                            },
+                            id.pid as usize,
+                        ))
                         .h(dp(26.))
                         .w(dp(width))
-                        .pl(dp(8. + (r.indent as f32 * 11.).min(width * 0.3)))
-                        .child(small(v.hover.missing.get(&i).cloned().unwrap_or_default()))
-                        .into_any_element();
-                }
-                let p = &snap.processes[&r.pid];
-                let id = p.id;
-                let group = r.group.clone();
-                let grouped = group.is_some();
-                let unit_group = matches!(group, Some(Group::Unit(_)));
-                let kernel_group = group == Some(Group::Kernel);
-                let selected = if grouped {
-                    v.group_cursor == group
-                } else {
-                    v.selected == Some(id)
-                };
-                let mut d = row()
-                    .id((
-                        match group {
-                            Some(Group::Kernel) => "process-kernel",
-                            Some(Group::Services) => "process-services",
-                            Some(Group::Unit(_)) => "process-unit-group",
-                            Some(Group::App(_)) => "process-app",
-                            None => "process-row",
-                        },
-                        id.pid as usize,
-                    ))
-                    .h(dp(26.))
-                    .w(dp(width))
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(s.tint()))
-                    .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))));
-                for &(key, w) in &cols {
-                    use Order::*;
-                    d = d.child(match key {
-                        Name => {
-                            let mut name = row()
-                                .w(dp(w))
-                                .pl(dp(8. + (r.indent as f32 * 11.).min(w * 0.4)))
-                                .gap_1()
-                                .flex_shrink_0();
-                            if r.branch {
-                                let target = group.clone();
-                                name = name.child(
-                                    row()
-                                        .id(("task-fold", id.pid as usize))
-                                        .w(dp(17.))
-                                        .h(dp(22.))
-                                        .justify_center()
-                                        .rounded_sm()
-                                        .hover(|d| d.bg(rgb(palette().line)))
-                                        .on_activate(cx.listener(move |s, _, _, cx| {
-                                            cx.stop_propagation();
-                                            s.click_process(id, target.as_ref(), true, cx)
-                                        }))
-                                        .child(icon(
-                                            if v.branches.open(r, snap) {
-                                                "arrow-down"
-                                            } else {
-                                                "chevron-right"
-                                            },
-                                            13.,
-                                            palette().soft,
-                                        )),
-                                )
-                            } else if v.group != Grouping::Flat {
-                                name = name.child(div().w(dp(17.)))
-                            }
-                            let app = p.app.and_then(|i| snap.applications.get(i));
-                            let color = status_tone(p.state == 'R', p.state == 'Z');
-                            let label = if v.group == Grouping::Apps
-                                && r.indent == 0
-                                && matches!(group, None | Some(Group::App(_)))
-                            {
-                                app.map_or_else(|| p.name.clone(), |a| a.name.to_string())
-                            } else {
-                                r.label(p).to_owned()
-                            };
-                            let symbol = if kernel_group {
-                                icon("linux", 17., palette().text).into_any_element()
-                            } else if group == Some(Group::Services) {
-                                icon("settings", 16., palette().text).into_any_element()
-                            } else if unit_group {
-                                icon("layers", 16., s.accent()).into_any_element()
-                            } else if p.id.pid == std::process::id() {
-                                application_icon(
-                                    Some(&crate::apps::Icon::NewFM),
-                                    "application",
-                                    s.accent(),
-                                    16.,
-                                )
-                            } else if let Some(app) = app {
-                                application_icon(app.icon.as_ref(), "application", 0x87b9ec, 16.)
-                            } else if p.kernel {
-                                icon("chip", 14., color).into_any_element()
-                            } else {
-                                icon("terminal", 14., color).into_any_element()
-                            };
-                            name.pr_1()
-                                .overflow_hidden()
-                                .child(symbol)
-                                .child(div().min_w_0().truncate().child(label))
-                                .when(!has_service && (!grouped || unit_group), |d| {
-                                    d.when_some(p.service.as_ref(), |d, service| {
-                                        d.child(div().flex_1()).child(s.service_link(
-                                            id,
-                                            service,
-                                            unit_group,
-                                            if w > 256. { 113. } else { 24. },
-                                            cx,
-                                        ))
-                                    })
-                                })
-                                .when(grouped, |d| d.child(small(format!("({})", r.count))))
-                        }
-                        Unit => row()
-                            .w(dp(w))
-                            .h_full()
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .when(!grouped || unit_group, |d| {
-                                d.when_some(p.service.as_ref(), |d, service| {
-                                    d.child(s.service_link(id, service, unit_group, w, cx))
-                                })
-                            }),
-                        Cpu => heat(w, r.cpu / 100., 0x519ee4, format!("{:.1}%", r.cpu)),
-                        Gpu => heat(
-                            w,
-                            r.graphics.busy.unwrap_or_default() / 100.,
-                            0x61c5c6,
-                            r.graphics
-                                .busy
-                                .map_or_else(|| "—".into(), |n| format!("{n:.1}%")),
-                        ),
-                        Vram => heat(
-                            w,
-                            if gpu_memory > 0. {
-                                r.graphics.vram.unwrap_or(0) as f32 / gpu_memory * 4.
-                            } else {
-                                0.
-                            },
-                            0x74cdb4,
-                            r.graphics.vram.map_or_else(|| "—".into(), bytes),
-                        ),
-                        Memory => heat(
-                            w,
-                            r.memory as f32 / snap.memory.total.max(1) as f32 * 8.,
-                            0xb98af4,
-                            // RSS cannot account for kernel allocations.
-                            if p.kernel {
-                                "—".into()
-                            } else {
-                                bytes(r.memory)
-                            },
-                        ),
-                        Read | Write => {
-                            let n = if key == Read { r.read } else { r.write };
-                            heat(
-                                w,
-                                if n > 0 { (n as f32).log2() / 30. } else { 0. },
-                                0x4ccfa2,
-                                if p.io.is_some() || (grouped && !kernel_group) {
-                                    speed(n)
-                                } else {
-                                    "—".into()
-                                },
-                            )
-                        }
-                        _ => {
-                            let text = match key {
-                                Pid if grouped => "".into(),
-                                Pid => r.pid.to_string(),
-                                User if group == Some(Group::Services) || unit_group => {
-                                    String::new()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(s.tint()))
+                        .when(!selected, |d| d.hover(|d| d.bg(rgb(palette().hover))));
+                    for &(key, w) in &cols {
+                        use Order::*;
+                        d = d.child(match key {
+                            Name => {
+                                let mut name = row()
+                                    .w(dp(w))
+                                    .pl(dp(8. + (r.indent as f32 * 11.).min(w * 0.4)))
+                                    .gap_1()
+                                    .flex_shrink_0();
+                                if r.branch {
+                                    let target = group.clone();
+                                    name = name.child(
+                                        row()
+                                            .id(("task-fold", id.pid as usize))
+                                            .w(dp(17.))
+                                            .h(dp(22.))
+                                            .justify_center()
+                                            .rounded_sm()
+                                            .hover(|d| d.bg(rgb(palette().line)))
+                                            .on_activate(cx.listener(move |s, _, _, cx| {
+                                                cx.stop_propagation();
+                                                s.click_process(id, target.as_ref(), true, cx)
+                                            }))
+                                            .child(icon(
+                                                if v.branches.open(r, snap) {
+                                                    "arrow-down"
+                                                } else {
+                                                    "chevron-right"
+                                                },
+                                                13.,
+                                                palette().soft,
+                                            )),
+                                    )
+                                } else if v.group != Grouping::Flat {
+                                    name = name.child(div().w(dp(17.)))
                                 }
-                                User => snap.user(p.uid),
-                                State if grouped => String::new(),
-                                State => p.state_name().into(),
-                                Threads => r.threads.to_string(),
-                                Nice if !grouped => p.nice.to_string(),
-                                _ => String::new(),
-                            };
-                            row()
+                                let color = status_tone(p.state == 'R', p.state == 'Z');
+                                let label = r.label(p).to_owned();
+                                let symbol = if kernel_group {
+                                    icon("linux", 17., palette().text).into_any_element()
+                                } else if group == Some(Group::Services) {
+                                    icon("settings", 16., palette().text).into_any_element()
+                                } else if unit_group {
+                                    icon("layers", 16., s.accent()).into_any_element()
+                                } else if let Some(key) = p.icon(snap) {
+                                    application_icon(Some(key), "application", 0x87b9ec, 16.)
+                                } else if p.kernel {
+                                    icon("chip", 14., color).into_any_element()
+                                } else {
+                                    icon("terminal", 14., color).into_any_element()
+                                };
+                                name.pr_1()
+                                    .overflow_hidden()
+                                    .child(symbol)
+                                    .child(div().min_w_0().truncate().child(label))
+                                    .when(!has_service && (!grouped || unit_group), |d| {
+                                        d.when_some(p.service.as_ref(), |d, service| {
+                                            d.child(div().flex_1()).child(s.service_link(
+                                                id,
+                                                service,
+                                                unit_group,
+                                                if w > 256. { 113. } else { 24. },
+                                                cx,
+                                            ))
+                                        })
+                                    })
+                                    .when(grouped, |d| d.child(small(format!("({})", r.count))))
+                            }
+                            Unit => row()
                                 .w(dp(w))
-                                .justify_end()
-                                .pr_2()
+                                .h_full()
                                 .flex_shrink_0()
-                                .child(small(text).min_w_0().truncate())
-                        }
-                    })
-                }
-                let menu = group.clone();
-                d.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        s.process_menu(e.position, id, menu.as_ref(), w, cx);
-                    }),
-                )
-                .on_activate(
-                    cx.listener(move |s, _, _, cx| {
-                        s.click_process(id, group.as_ref(), grouped, cx)
-                    }),
-                )
-                .into_any_element()
-            })
-            .id("process-table")
-            .on_hover(cx.listener(|s, inside: &bool, _, cx| {
-                let v = &mut s.tools.tasks;
-                v.hover.inside = *inside;
-                if !inside
-                    && v.hover.pending
-                    && v.files.is_none()
-                    && v.drill.is_none()
-                    && let Some(page) = s.tools.pages.get_mut(&Tasks)
-                {
-                    v.filter(&page.text, s.settings.task_groups());
-                    if let Some(i) = v.cursor() {
-                        page.selected = i;
+                                .overflow_hidden()
+                                .when(!grouped || unit_group, |d| {
+                                    d.when_some(p.service.as_ref(), |d, service| {
+                                        d.child(s.service_link(id, service, unit_group, w, cx))
+                                    })
+                                }),
+                            Cpu => heat(w, r.cpu / 100., 0x519ee4, format!("{:.1}%", r.cpu)),
+                            Gpu => heat(
+                                w,
+                                r.graphics.busy.unwrap_or_default() / 100.,
+                                0x61c5c6,
+                                r.graphics
+                                    .busy
+                                    .map_or_else(|| "—".into(), |n| format!("{n:.1}%")),
+                            ),
+                            Vram => heat(
+                                w,
+                                if gpu_memory > 0. {
+                                    r.graphics.vram.unwrap_or(0) as f32 / gpu_memory * 4.
+                                } else {
+                                    0.
+                                },
+                                0x74cdb4,
+                                r.graphics.vram.map_or_else(|| "—".into(), bytes),
+                            ),
+                            Memory => heat(
+                                w,
+                                r.memory as f32 / snap.memory.total.max(1) as f32 * 8.,
+                                0xb98af4,
+                                // RSS cannot account for kernel allocations.
+                                if p.kernel {
+                                    "—".into()
+                                } else {
+                                    bytes(r.memory)
+                                },
+                            ),
+                            Read | Write => {
+                                let n = if key == Read { r.read } else { r.write };
+                                heat(
+                                    w,
+                                    if n > 0 { (n as f32).log2() / 30. } else { 0. },
+                                    0x4ccfa2,
+                                    if p.io.is_some() || (grouped && !kernel_group) {
+                                        speed(n)
+                                    } else {
+                                        "—".into()
+                                    },
+                                )
+                            }
+                            _ => {
+                                let text = match key {
+                                    Pid if grouped => "".into(),
+                                    Pid => r.pid.to_string(),
+                                    User if group == Some(Group::Services) || unit_group => {
+                                        String::new()
+                                    }
+                                    User => snap.user(p.uid),
+                                    State if grouped => String::new(),
+                                    State => p.state_name().into(),
+                                    Threads => r.threads.to_string(),
+                                    Nice if !grouped => p.nice.to_string(),
+                                    _ => String::new(),
+                                };
+                                row()
+                                    .w(dp(w))
+                                    .justify_end()
+                                    .pr_2()
+                                    .flex_shrink_0()
+                                    .child(small(text).min_w_0().truncate())
+                            }
+                        })
                     }
-                    cx.notify();
-                }
-            })),
-        );
+                    let menu = group.clone();
+                    d.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            s.process_menu(e.position, id, menu.as_ref(), w, cx);
+                        }),
+                    )
+                    .on_activate(cx.listener(move |s, _, _, cx| {
+                        s.click_process(id, group.as_ref(), grouped, cx)
+                    }))
+                    .into_any_element()
+                })
+                .id("process-table")
+                .on_hover(cx.listener(|s, inside: &bool, _, cx| {
+                    let v = &mut s.tools.tasks;
+                    v.hover.inside = *inside;
+                    if !inside
+                        && v.hover.pending
+                        && v.files.is_none()
+                        && v.drill.is_none()
+                        && let Some(page) = s.tools.pages.get_mut(&Tasks)
+                    {
+                        v.filter(&page.text, s.settings.task_groups());
+                        if let Some(i) = v.cursor() {
+                            page.selected = i;
+                        }
+                        cx.notify();
+                    }
+                })),
+            );
         root
     }
 

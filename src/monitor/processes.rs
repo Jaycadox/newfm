@@ -1,4 +1,5 @@
 use super::*;
+mod families;
 mod groups;
 mod services;
 pub use groups::{Branches, Categories, Group, ServiceGroup};
@@ -17,6 +18,8 @@ pub struct Process {
     pub id: Identity,
     pub name: String,
     pub app: Option<usize>,
+    source: Option<std::sync::Arc<families::Source>>,
+    pub family: Option<std::sync::Arc<families::Family>>,
     pub state: char,
     pub kernel: bool,
     pub parent: u32,
@@ -174,20 +177,14 @@ pub fn scan(
         }
         if with_io && p.mem > 0 {
             services::sample(&mut p, old.filter(|_| !refresh), uid, now);
-            p.app = if let Some(old) = old.filter(|o| {
-                o.name == p.name
-                    && last.is_some_and(|s| std::sync::Arc::ptr_eq(apps, &s.applications))
-            }) {
-                old.app
-            } else {
-                apps.id(&p.name).or_else(|| {
-                    if p.uid != uid {
-                        return None;
-                    }
-                    let bin = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-                    apps.id(bin.file_name()?.to_str()?)
-                })
-            };
+            families::identify(
+                &mut p,
+                old.filter(|_| {
+                    !refresh && last.is_some_and(|s| std::sync::Arc::ptr_eq(apps, &s.applications))
+                }),
+                uid,
+                apps,
+            );
         }
         if with_io
             && p.mem > 0
@@ -201,6 +198,7 @@ pub fn scan(
     }
     if with_io {
         services::supervisors(&mut result);
+        families::assign(&mut result, apps);
     }
     result
 }
@@ -249,6 +247,7 @@ pub struct Row {
     pub count: usize,
     pub branch: bool,
     pub group: Option<Group>,
+    pub title: Option<std::sync::Arc<str>>,
     pub cpu: f32,
     pub graphics: GpuUse,
     pub memory: u64,
@@ -279,6 +278,7 @@ impl Row {
             count: 1,
             branch: false,
             group: None,
+            title: None,
             cpu: p.cpu,
             graphics: p.graphics,
             memory: p.mem,
@@ -353,9 +353,7 @@ pub fn arrange(
                 s.user(p.uid),
                 p.state_name(),
                 p.service.as_ref().map_or("", |s| s.name.as_ref()),
-                p.app
-                    .and_then(|i| s.applications.get(i))
-                    .map_or("", |a| a.name.as_ref())
+                p.title(s)
             )
             .to_lowercase();
             terms.iter().all(|q| {
@@ -392,6 +390,11 @@ pub fn arrange(
             State => p.state.cmp(&q.state),
         };
         (if desc { v.reverse() } else { v }).then_with(|| a.pid.cmp(&b.pid))
+    };
+    let mode = if pid.is_some() || parent.is_some() || service.is_some() {
+        Grouping::Flat
+    } else {
+        mode
     };
     groups::display(s, processes, mode, prefs, branches, compare)
 }

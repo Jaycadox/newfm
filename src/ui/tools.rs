@@ -243,6 +243,7 @@ impl Browser {
         let new = self.prepare_tool(k, side, contextual, w, cx);
         match k {
             Media => self.media_open(path, w, cx),
+            Tasks if new => self.application_mode(),
             Services if new => self.units_refresh(cx),
             Software if new || path.is_some() => {
                 self.leave_manifest(w, cx);

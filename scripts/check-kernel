@@ -5,7 +5,7 @@ if ! grep -q '^2 (kthreadd) ' /proc/2/stat 2>/dev/null; then exit 0; fi
 export HOME="$tmp/kernel-home" XDG_CONFIG_HOME="$tmp/kernel-config"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/newfm"
 settings="$XDG_CONFIG_HOME/newfm/settings.json"
-echo '{"setup_dismissed":true}' >"$settings"
+echo '{"setup_dismissed":true,"group_by_application":false}' >"$settings"
 "$app" --tasks >"$tmp/kernel-log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT

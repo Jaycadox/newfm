@@ -180,8 +180,11 @@ impl Database {
             icon,
             desktop: desktop.to_owned(),
         });
+        // A stable channel and its nightly build often advertise the same
+        // Exec alias. An actual launcher ID takes priority over weak aliases.
+        self.aliases
+            .insert(id.to_lowercase().into_boxed_str(), index);
         for key in [
-            Some(id.to_lowercase()),
             id.rsplit_once('.')
                 .map(|(_, s)| s.to_lowercase())
                 .filter(|s| {
@@ -259,6 +262,17 @@ mod tests {
         assert!(Icon::desktop("../file").is_none());
         assert!(Icon::desktop("/usr/share/../../etc/file.png").is_none());
         assert!(Icon::desktop("/opt/credentials").is_none());
+        db.add(
+            p,
+            "firefox-nightly",
+            "[Desktop Entry]\nType=Application\nName=Nightly\nExec=/opt/nightly/firefox\n",
+        );
+        db.add(
+            p,
+            "firefox",
+            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=/usr/bin/firefox\n",
+        );
+        assert_eq!(&*db.lookup("firefox").unwrap().name, "Firefox");
         db.add(p, "org.example.Settings", source);
         assert!(db.lookup("settings").is_none());
         assert!(Icon::desktop("https://example.org/icon.png").is_none());

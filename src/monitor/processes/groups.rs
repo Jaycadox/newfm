@@ -154,7 +154,7 @@ impl Row {
             Some(Group::Kernel) => "Kernel",
             Some(Group::Services) => "Services",
             Some(Group::Unit(unit)) => unit.label(),
-            _ => &p.name,
+            _ => self.title.as_deref().unwrap_or(&p.name),
         }
     }
     fn accumulate(total: &mut Option<Self>, row: &Self, group: Group) {
@@ -226,7 +226,14 @@ pub(super) fn display<'a>(
         if members.len() > 1 {
             let group = match unit {
                 Some(unit) => Group::Unit(unit.clone()),
-                None => Group::App(s.processes[&total.pid].id),
+                None => {
+                    if let Some(f) = &s.processes[&total.pid].family
+                        && members.iter().any(|r| r.pid == f.anchor.pid)
+                    {
+                        total.pid = f.anchor.pid;
+                    }
+                    Group::App(s.processes[&total.pid].id)
+                }
             };
             if branches.expanded.contains(&group) {
                 members.sort_unstable_by(compare);
@@ -252,13 +259,24 @@ pub(super) fn display<'a>(
             roots = std::mem::take(&mut visible);
         }
         Grouping::Apps => {
-            let mut apps = HashMap::<(u32, Option<usize>, &str, Option<&Service>), Vec<Row>>::new();
+            #[derive(Hash, PartialEq, Eq)]
+            enum Key<'a> {
+                Family(Identity),
+                Registry(usize),
+                Name(&'a str),
+            }
+            let mut apps = HashMap::<(u32, Key, Option<&Service>), Vec<Row>>::new();
             for row in visible.drain(..) {
                 let p = &s.processes[&row.pid];
                 let key = (
                     p.uid,
-                    p.app,
-                    if p.app.is_none() { p.name.as_str() } else { "" },
+                    if let Some(f) = &p.family {
+                        Key::Family(f.anchor)
+                    } else if let Some(id) = p.app {
+                        Key::Registry(id)
+                    } else {
+                        Key::Name(&p.name)
+                    },
                     if prefs.workers {
                         p.service.as_ref()
                     } else {
@@ -267,7 +285,18 @@ pub(super) fn display<'a>(
                 );
                 apps.entry(key).or_default().push(row);
             }
-            roots.extend(apps.into_values().map(|v| combine(v, None)));
+            roots.extend(apps.into_values().map(|v| {
+                let mut row = combine(v, None);
+                let p = &s.processes[&row.pid];
+                if let Some(f) = &p.family {
+                    if row.grouped() || p.id == f.anchor {
+                        row.title = Some(f.title.clone());
+                    }
+                } else if let Some(app) = p.app.and_then(|i| s.applications.get(i)) {
+                    row.title = Some(app.name.as_ref().into());
+                }
+                row
+            }));
         }
         Grouping::Tree => {}
     }

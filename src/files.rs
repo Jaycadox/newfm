@@ -189,6 +189,7 @@ pub struct Settings {
     pub library: crate::steam::table::Table,
     pub task_graph_width: u16,
     pub task_graphs_hidden: bool,
+    pub group_by_application: bool,
     pub group_kernel_threads: bool,
     pub group_service_processes: bool,
     #[serde(
@@ -827,6 +828,7 @@ impl Settings {
             library: self.library,
             task_graph_width: self.task_graph_width,
             task_graphs_hidden: self.task_graphs_hidden,
+            group_by_application: self.group_by_application,
             group_kernel_threads: self.group_kernel_threads,
             group_service_processes: self.group_service_processes,
             group_services: self.group_services,
@@ -883,11 +885,13 @@ fn presets_preserve_personal_data_and_track_custom_changes() {
             .group_kernel_threads
     );
     for preset in [Preset::Default, Preset::Advanced] {
+        assert!(preset.settings().group_by_application);
         let groups = preset.settings().task_groups();
         assert!(
             groups.kernel && groups.workers && groups.services == crate::monitor::ServiceGroup::All
         );
     }
+    s.group_by_application = false;
     s.group_kernel_threads = false;
     s.group_service_processes = false;
     s.group_services = crate::monitor::ServiceGroup::Core;
@@ -948,6 +952,7 @@ impl Default for Settings {
             library: Default::default(),
             task_graph_width: 276,
             task_graphs_hidden: false,
+            group_by_application: true,
             group_kernel_threads: true,
             group_service_processes: true,
             group_services: crate::monitor::ServiceGroup::All,

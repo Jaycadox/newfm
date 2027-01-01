@@ -13,13 +13,8 @@ impl Browser {
         let snap = &v.sample;
         let id = p.id;
         let detail = v.detail.as_ref().filter(|d| d.id == id);
-        let app = p.app.and_then(|i| snap.applications.get(i));
-        let icon_key = if p.id.pid == std::process::id() {
-            Some(&crate::apps::Icon::NewFM)
-        } else {
-            app.and_then(|a| a.icon.as_ref())
-        };
-        let title = app.map_or_else(|| p.name.clone(), |a| a.name.to_string());
+        let icon_key = p.icon(snap);
+        let title = p.title(snap).to_string();
         let own = p.ours();
         let accessible = own || id.pid == std::process::id();
         let sub = format!("{}  ·  {}", snap.user(p.uid), p.state_name());
