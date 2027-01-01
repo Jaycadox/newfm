@@ -8,6 +8,8 @@ mod chrome;
 pub(crate) mod code;
 pub(crate) mod database_view;
 mod detail;
+mod folder_icon;
+use folder_icon::{folder, place_icon};
 mod dock;
 pub(crate) mod drag;
 pub(crate) mod property_panel;
@@ -336,52 +338,6 @@ fn button(id: impl Into<ElementId>) -> Stateful<Div> {
         .cursor_pointer()
         .flex_shrink_0()
         .hover(|s| s.bg(rgb(palette().hover)))
-}
-fn folder(n: f32) -> Div {
-    let n = units(n);
-    div()
-        .relative()
-        .w(px(n))
-        .h(px(n * 0.78))
-        .flex_shrink_0()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(n * 0.45))
-                .h(px(n * 0.32))
-                .rounded(px(n * 0.09))
-                .bg(rgb(0xd2963a)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(n * 0.13))
-                .size_full()
-                .h(px(n * 0.65))
-                .rounded(px(n * 0.09))
-                .bg(rgb(0xe3a849)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(n * 0.2))
-                .left(px(n * 0.055))
-                .w(px(n * 0.89))
-                .h(px(n * 0.22))
-                .rounded(px(n * 0.045))
-                .bg(rgb(0xffedc4)),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .w_full()
-                .h(px(n * 0.52))
-                .rounded(px(n * 0.075))
-                .bg(rgb(0xffda80)),
-        )
 }
 type Place = (String, &'static str, PathBuf);
 fn system_glyph(path: &std::path::Path) -> Option<&'static str> {
@@ -4901,81 +4857,6 @@ impl steam::Steam {
             .with_fallback(move || place_icon("disc", size))
             .into_any_element()
     }
-}
-fn place_icon(glyph: &'static str, n: f32) -> AnyElement {
-    let px = |v: f32| gpui::px(units(v * n / 19.).max(1.));
-    let (back, front, ink) = match glyph {
-        "trash-2" => return icon("trash-2", n, 0x95aabe).into_any_element(),
-        "house" => (0x15977d, 0x60e1ba, 0x06463d),
-        "account-group" => (0x418aca, 0x78c5ff, 0x133f71),
-        "rocket-launch" => (0xcd6b42, 0xff9e70, 0x712a11),
-        "harddisk-plus" | "usb-flash-drive" => (0x239888, 0x53d5c4, 0x064e48),
-        "application" | "layers" => (0x8260cb, 0xbba1fa, 0x42257d),
-        "settings" | "tools" => (0xb68a37, 0xf5c86e, 0x60420b),
-        "database" | "server" => (0x3586a4, 0x6ccce8, 0x10465c),
-        "package-variant-closed" | "archive" => (0xbb669c, 0xeaa0cc, 0x62254a),
-        "shield-account" | "shield-lock" | "lifebuoy" => (0xbd515d, 0xfa8792, 0x691626),
-        "terminal" | "pulse" => (0x56934c, 0x9edc8c, 0x234f21),
-        "hard-drive" | "timer-sand" | "chip" => (0x6f849e, 0xa9bcd2, 0x293d56),
-        "flash" | "disc" => (0x6378d1, 0x98aaff, 0x273a83),
-        "download" => (0x279782, 0x54d7b5, 0x064b44),
-        "files" => (0x5989c9, 0x90bef4, 0x183f73),
-        "image" => (0x268ec9, 0x5dc7fa, 0x084877),
-        "music" => (0xc8586a, 0xff909d, 0x721c39),
-        "film" => (0x865ac9, 0xbe9afa, 0x442080),
-        "monitor" => (0x527ac7, 0x86a9ff, 0x143477),
-        "folder-code" => (0xbb793d, 0xf4a864, 0x602f0c),
-        "bookmark" => (0xc59241, 0xf7d380, 0x70511a),
-        _ => return icon(glyph, 18., 0xacb9bf).into_any_element(),
-    };
-    div()
-        .relative()
-        .w(px(19.))
-        .h(px(17.))
-        .flex_shrink_0()
-        .child(
-            div()
-                .absolute()
-                .w(px(9.))
-                .h(px(6.))
-                .rounded_t(px(2.))
-                .bg(rgb(back)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(2.))
-                .w_full()
-                .h(px(12.))
-                .rounded(px(2.))
-                .bg(rgb(back)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(3.))
-                .left(px(1.))
-                .w(px(17.))
-                .h(px(5.))
-                .rounded(px(1.))
-                .bg(rgba(0xffffff92)),
-        )
-        .child(
-            row()
-                .absolute()
-                .bottom_0()
-                .w_full()
-                .h(px(13.))
-                .justify_center()
-                .rounded(px(2.))
-                .bg(rgb(front))
-                .child(icon(
-                    if glyph == "files" { "file-text" } else { glyph },
-                    (n * 0.63).round(),
-                    ink,
-                )),
-        )
-        .into_any_element()
 }
 impl Browser {
     pub fn folder_action(
