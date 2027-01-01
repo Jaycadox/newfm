@@ -1,5 +1,5 @@
 use super::*;
-use crate::monitor::{Cpu, Traffic};
+use crate::monitor::{Pressure, Traffic};
 use std::collections::BTreeMap;
 const MAX: usize = 90;
 const CPU: u32 = 0x5aacf0;
@@ -7,23 +7,42 @@ const MEM: u32 = 0xbb87ec;
 const IO: u32 = 0x50bf93;
 const NET: u32 = 0xe2a251;
 struct Tick {
-    cpus: Vec<Cpu>,
+    cpu: (f32, f32),
+    cores: Vec<(u32, f32, f32)>,
+    pressure: [Option<Pressure>; 3],
     memory: f32,
-    disks: BTreeMap<String, Traffic>,
-    net: BTreeMap<String, Traffic>,
+    disks: Rates,
+    net: Rates,
     gpu: Vec<f32>,
     disk_total: [u64; 2],
     net_total: [u64; 2],
 }
-fn total(rates: &BTreeMap<String, Traffic>) -> [u64; 2] {
+// Only graph rates belong in history. The raw counters, queue data and
+// cumulative totals stay in the latest Snapshot.
+type Rates = BTreeMap<String, (f32, f32)>;
+fn rates<'a>(values: impl Iterator<Item = (&'a String, &'a Traffic)>) -> (Rates, [u64; 2]) {
     let mut total = [0u64; 2];
-    for (name, v) in rates {
-        if name != "lo" {
-            total[0] = total[0].saturating_add(v.rx);
-            total[1] = total[1].saturating_add(v.tx);
-        }
+    let series = values
+        .map(|(name, v)| {
+            if name != "lo" {
+                total[0] = total[0].saturating_add(v.rx);
+                total[1] = total[1].saturating_add(v.tx);
+            }
+            (name.clone(), (v.rx as f32, v.tx as f32))
+        })
+        .collect();
+    (series, total)
+}
+impl Tick {
+    fn core(&self, at: usize, number: u32) -> (f32, f32) {
+        let item = self.cores.get(at).filter(|p| p.0 == number).or_else(|| {
+            self.cores
+                .binary_search_by_key(&number, |p| p.0)
+                .ok()
+                .map(|i| &self.cores[i])
+        });
+        item.map(|v| (v.1, v.2)).unwrap_or_default()
     }
-    total
 }
 #[derive(Default)]
 pub(super) struct History(VecDeque<Tick>);
@@ -32,13 +51,24 @@ impl History {
         if self.0.len() == MAX {
             self.0.pop_front();
         }
+        let (disks, disk_total) = rates(s.disks.iter().map(|(n, d)| (n, &d.traffic)));
+        let (net, net_total) = rates(s.net.iter().map(|(n, d)| (n, &d.traffic)));
+        let cpu = s.cpus.first().copied().unwrap_or_default();
         self.0.push_back(Tick {
-            cpus: s.cpus.clone(),
+            cpu: (cpu.busy, cpu.system),
+            cores: s
+                .cpus
+                .iter()
+                .skip(1)
+                .take(256)
+                .filter_map(|c| Some((c.number?, c.busy, c.system)))
+                .collect(),
+            pressure: s.pressure,
             memory: s.memory.percent(),
-            disk_total: total(&s.disks),
-            net_total: total(&s.net),
-            disks: s.disks.clone(),
-            net: s.net.clone(),
+            disk_total,
+            net_total,
+            disks,
+            net,
             gpu: s
                 .gpus
                 .iter()
@@ -161,12 +191,11 @@ impl History {
             )
             .child(plot)
     }
-    pub(super) fn io(&self, name: &str, disk: bool, t: &Traffic) -> Div {
-        let label = if disk {
-            format!("/dev/{name}  ·  {:.0}% busy", t.busy)
-        } else {
-            name.to_string()
-        };
+    pub(super) fn io(&self, name: &str, busy: Option<f32>, t: &Traffic) -> Div {
+        let disk = busy.is_some();
+        let label = busy
+            .map(|busy| format!("/dev/{name}  ·  {busy:.0}% busy"))
+            .unwrap_or_else(|| name.to_string());
         self.chart(
             label,
             format!("↓ {}/s  ↑ {}/s", bytes(t.rx), bytes(t.tx)),
@@ -179,7 +208,7 @@ impl History {
                 } else {
                     p.net.get(name)
                 };
-                v.map(|v| (v.rx as f32, v.tx as f32)).unwrap_or_default()
+                v.copied().unwrap_or_default()
             },
         )
     }
@@ -229,14 +258,11 @@ impl Browser {
             View::Performance,
             hist.chart(
                 "CPU".into(),
-                format!(
-                    "{:.1}%",
-                    last.cpus.first().copied().unwrap_or_default().busy
-                ),
+                format!("{:.1}%", last.cpu.0),
                 CPU,
                 29.,
                 false,
-                |t| (t.cpus.first().copied().unwrap_or_default().busy, 0.),
+                |t| (t.cpu.0, 0.),
             ),
         );
         add(
@@ -311,12 +337,7 @@ impl Browser {
                 CPU,
                 100.,
                 false,
-                |t| {
-                    t.cpus
-                        .first()
-                        .map(|c| (c.busy, c.system))
-                        .unwrap_or_default()
-                },
+                |t| t.cpu,
             ))
         }
         if matches("RAM memory swap") {
@@ -345,22 +366,21 @@ impl Browser {
                 .skip(1)
                 .take(256)
                 .filter_map(|(i, c)| {
-                    let label = format!("CPU {}", i - 1);
+                    let number = c.number?;
+                    let label = format!("CPU {number}");
                     if !matches(&label) {
                         return None;
                     }
-                    Some(
-                        hist.chart(label, format!("{:.0}%", c.busy), CPU, 58., false, |t| {
-                            t.cpus
-                                .get(i)
-                                .map(|v| (v.busy, v.system))
-                                .unwrap_or_default()
-                        }),
-                    )
+                    let detail = if let Some(&mhz) = snap.speeds.get(i - 1).filter(|&&v| v > 0) {
+                        format!("{:.1} GHz  ·  {:.0}%", mhz as f32 / 1000., c.busy)
+                    } else {
+                        format!("{:.0}%", c.busy)
+                    };
+                    Some(hist.chart(label, detail, CPU, 58., false, |t| t.core(i - 1, number)))
                 })
                 .collect::<Vec<_>>();
             if !tiles.is_empty() {
-                body = body.child(grid(tiles, ((width / 148.) as usize).clamp(1, 12)))
+                body = body.child(grid(tiles, ((width / 166.) as usize).clamp(1, 12)))
             }
         }
         let gpus = snap
@@ -398,6 +418,34 @@ impl Browser {
             .collect::<Vec<_>>();
         if !gpus.is_empty() {
             body = body.child(grid(gpus, cols))
+        }
+        let stalls = ["CPU", "Memory", "I/O"]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| {
+                let p = snap.pressure[i]?;
+                if !matches(&format!("Resource pressure PSI stalls {name}")) {
+                    return None;
+                }
+                let detail = if let Some(full) = p.full {
+                    format!("{:.2}%  ·  Full {full:.2}%", p.some)
+                } else {
+                    format!("{:.2}%", p.some)
+                };
+                Some(
+                    hist.chart((*name).into(), detail, [CPU, MEM, IO][i], 58., false, |t| {
+                        let p = t.pressure[i].unwrap_or_default();
+                        (p.some, p.full.unwrap_or_default())
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        if !stalls.is_empty() {
+            body = body
+                .child(section(
+                    "Resource pressure  ·  Stalled time over 10 seconds",
+                ))
+                .child(grid(stalls, if width >= 735. { 3 } else { 1 }));
         }
         if matches("RAM memory swap") {
             let cells = [

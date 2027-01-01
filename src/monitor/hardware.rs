@@ -246,7 +246,11 @@ pub(super) fn devices(mut tasks: Option<&mut super::gpu::Report>) -> Vec<Gpu> {
 }
 pub fn sensors(s: &mut Snapshot, last: Option<&Snapshot>, refresh: bool) {
     s.gpus = devices(None);
-    s.speeds = (0..s.cpus.len().saturating_sub(1).min(512))
+    s.speeds = s
+        .cpus
+        .iter()
+        .filter_map(|c| c.number)
+        .take(512)
         .map(|id| {
             number(format!(
                 "/sys/devices/system/cpu/cpu{id}/cpufreq/scaling_cur_freq"

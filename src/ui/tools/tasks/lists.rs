@@ -35,13 +35,26 @@ impl Browser {
             .iter()
             .filter(|(k, _)| k.to_lowercase().contains(q))
             .map(|(name, counters)| {
+                let wait = counters
+                    .wait
+                    .map_or_else(|| "—".into(), |n| format!("{n:.2} ms"));
                 col()
                     .flex_1()
-                    .child(v.history.io(name, true, counters))
+                    .min_w_0()
+                    .child(v.history.io(name, Some(counters.busy), &counters.traffic))
+                    .child(
+                        row()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(div().child(format!("{:.0} IOPS", counters.iops)))
+                            .child(small(format!("Latency {wait}")))
+                            .child(small(format!("Avg queue {:.2}", counters.depth)))
+                            .child(small(format!("{} in flight", counters.in_flight))),
+                    )
                     .child(small(format!(
                         "Since boot  ·  {} read  ·  {} written",
-                        bytes(counters.input),
-                        bytes(counters.output)
+                        bytes(counters.traffic.input),
+                        bytes(counters.traffic.output)
                     )))
             })
             .collect::<Vec<_>>();
@@ -173,13 +186,31 @@ impl Browser {
             .iter()
             .filter(|(name, _)| name.as_str() != "lo")
             .collect::<Vec<_>>();
-        devices.sort_by_key(|(_, v)| std::cmp::Reverse(v.rx + v.tx));
+        devices.sort_by_key(|(_, v)| std::cmp::Reverse(v.traffic.rx.saturating_add(v.traffic.tx)));
         for (name, t) in devices
             .iter()
             .filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(q))
             .take(if width > 800. { 3 } else { 1 })
         {
-            tiles.push(v.history.io(name, false, t))
+            let mut info = format!(
+                "{} packets/s  ·  ↓ {}  ↑ {}",
+                t.packets_per_sec,
+                bytes(t.traffic.input),
+                bytes(t.traffic.output)
+            );
+            if t.errors != 0 || t.dropped != 0 {
+                info.push_str(&format!(
+                    "  ·  {} dropped  ·  {} errors",
+                    t.dropped, t.errors
+                ));
+            }
+            tiles.push(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(v.history.io(name, None, &t.traffic))
+                    .child(small(info).truncate()),
+            )
         }
         if !tiles.is_empty() {
             let n = tiles.len();

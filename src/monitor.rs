@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+mod activity;
+pub use activity::{Disk, Interface, Pressure, Traffic};
 mod processes;
 pub use processes::{
     Control, Detail, Grouping, Identity, Process, ProcessOrder, Row, Threads, arrange, control,
@@ -94,6 +96,7 @@ pub fn elapsed(seconds: u64) -> String {
 }
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Cpu {
+    pub number: Option<u32>,
     total: u64,
     idle: u64,
     kernel: u64,
@@ -107,19 +110,30 @@ fn cpus(input: &str, prev: &[Cpu]) -> Vec<Cpu> {
         .take(8193)
         .enumerate()
         .map(|(i, line)| {
-            let mut fields = line.split_ascii_whitespace().skip(1);
+            let mut fields = line.split_ascii_whitespace();
+            let number = fields
+                .next()
+                .and_then(|id| id.strip_prefix("cpu")?.parse().ok());
             let mut times = [0u64; 8];
             for n in &mut times {
                 *n = num(fields.next())
             }
             // Guest and guest_nice are already included in user and nice.
             let mut cpu = Cpu {
+                number,
                 total: times.iter().sum(),
                 idle: times[3] + times[4],
                 kernel: times[2] + times[5] + times[6],
                 ..Default::default()
             };
-            if let Some(last) = prev.get(i) {
+            // Offline CPUs disappear from /proc/stat. Keep the hardware
+            // number instead of comparing a shifted row against its neighbor.
+            let last = prev.get(i).filter(|c| c.number == number).or_else(|| {
+                prev.binary_search_by_key(&number, |c| c.number)
+                    .ok()
+                    .map(|at| &prev[at])
+            });
+            if let Some(last) = last {
                 let delta = cpu.total.saturating_sub(last.total);
                 if delta > 0 {
                     cpu.busy = 100.
@@ -174,63 +188,6 @@ impl Memory {
         m
     }
 }
-#[derive(Default, Debug, Clone, Copy)]
-pub struct Traffic {
-    pub input: u64,
-    pub output: u64,
-    pub rx: u64,
-    pub tx: u64,
-    pub busy: f32,
-    ticks: u64,
-}
-impl Traffic {
-    fn delta(&mut self, prior: Option<&Self>, seconds: f64) {
-        if let Some(p) = prior {
-            self.rx = (self.input.saturating_sub(p.input) as f64 / seconds) as u64;
-            self.tx = (self.output.saturating_sub(p.output) as f64 / seconds) as u64;
-            self.busy =
-                (self.ticks.saturating_sub(p.ticks) as f32 / seconds as f32 / 10.).min(100.);
-        }
-    }
-}
-fn traffic(
-    input: &str,
-    network: bool,
-    prev: Option<&BTreeMap<String, Traffic>>,
-    seconds: f64,
-) -> BTreeMap<String, Traffic> {
-    let mut out = BTreeMap::new();
-    for line in input.lines() {
-        let mut t = Traffic::default();
-        let name = if network {
-            let Some((name, nums)) = line.split_once(':') else {
-                continue;
-            };
-            let mut items = nums.split_ascii_whitespace();
-            t.input = num(items.next());
-            t.output = num(items.nth(7));
-            name.trim()
-        } else {
-            let mut items = line.split_ascii_whitespace();
-            let Some(name) = items.nth(2) else { continue };
-            // Count whole devices only. Skip loops, partitions and device mapper aliases.
-            if ["loop", "ram", "zram", "dm-", "md", "nbd", "rbd"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-                || !Path::new("/sys/block").join(name).exists()
-            {
-                continue;
-            }
-            t.input = num(items.nth(2)).saturating_mul(512);
-            t.output = num(items.nth(3)).saturating_mul(512);
-            t.ticks = num(items.nth(2));
-            name
-        };
-        t.delta(prev.and_then(|v| v.get(name)), seconds);
-        out.insert(name.to_string(), t);
-    }
-    out
-}
 #[derive(Clone, Debug, Default)]
 pub struct Gpu {
     pub name: String,
@@ -248,8 +205,9 @@ pub struct Snapshot {
     pub memory: Memory,
     pub uptime: u64,
     pub load: String,
-    pub disks: BTreeMap<String, Traffic>,
-    pub net: BTreeMap<String, Traffic>,
+    pub disks: BTreeMap<String, Disk>,
+    pub net: BTreeMap<String, Interface>,
+    pub pressure: [Option<Pressure>; 3],
     pub gpus: Vec<Gpu>,
     graphics: Option<gpu::Report>,
     pub sensors: Vec<(String, String)>,
@@ -307,16 +265,14 @@ impl Snapshot {
                 .take(3)
                 .collect::<Vec<_>>()
                 .join("  "),
-            disks: traffic(
+            disks: activity::disks(
                 &string("/proc/diskstats", 2 << 20).unwrap_or_default(),
-                false,
-                last.map(|s| &s.disks),
+                last,
                 seconds,
             ),
-            net: traffic(
+            net: activity::network(
                 &string("/proc/net/dev", 1 << 20).unwrap_or_default(),
-                true,
-                last.map(|s| &s.net),
+                last,
                 seconds,
             ),
             ..Default::default()
@@ -337,7 +293,10 @@ impl Snapshot {
                     snap.detail = detail(id).ok()
                 }
             }
-            Page::Performance => hardware::sensors(&mut snap, last, refresh),
+            Page::Performance => {
+                snap.pressure = Pressure::read();
+                hardware::sensors(&mut snap, last, refresh);
+            }
             Page::System => snap.info = hardware(),
             Page::Startup => snap.startups = autostart(),
             Page::Storage => {}
@@ -355,11 +314,15 @@ mod tests {
         assert_eq!(b[0].busy, 50.);
         assert_eq!(b[0].system, 10.);
         assert_eq!(cpus("cpu 0 0 0 0", &b)[0].busy, 0.);
-        let a = traffic("eth0: 40 0 0 0 0 0 0 0 20", true, None, 1.);
-        let b = traffic("eth0: 840 0 0 0 0 0 0 0 12", true, Some(&a), 2.);
-        assert_eq!((b["eth0"].rx, b["eth0"].tx), (400, 0));
         let m = Memory::read("MemTotal:  400 kB\nMemAvailable:  150 kB\n");
         assert_eq!(m.percent(), 62.5);
+    }
+    #[test]
+    fn offline_cpus_keep_their_original_number_and_history() {
+        let first = cpus("cpu 0\ncpu0 500\ncpu2 15 0 0 60", &[]);
+        let second = cpus("cpu 0\ncpu2 20 0 0 65", &first);
+        assert_eq!(second[1].number, Some(2));
+        assert_eq!(second[1].busy, 50.);
     }
     #[test]
     fn actual_machine_snapshot() {
