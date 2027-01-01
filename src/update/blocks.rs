@@ -1,21 +1,22 @@
 //! Shared by the release builder and updater. Diff the program *before*
 //! compression. Repack only the final hop, never the whole chain. An
 //! AppImage keeps its exact runtime, other compressed files and metadata.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{BufReader, Read, Write},
+    io::{BufReader, Read, Seek, Write},
     os::unix::fs::FileExt,
+    path::Path,
     sync::Arc,
 };
 
 pub const LIMIT: usize = 160 << 20;
 pub const BLOCK: usize = 1 << 20;
-const NATIVE_LEVEL: i32 = 15;
-// Match packaging/build. A different frame changes all following block offsets.
-const IMAGE_LEVEL: i32 = 18;
+// Only the executable is rebuilt. Match packaging/compressor, which keeps
+// the rest of the AppImage at high compression for the initial download.
+pub const PROGRAM_LEVEL: i32 = 3;
 pub const MAGIC: &[u8] = b"NFMupd1\0";
 const MAX_RUNS: usize = 1 << 21;
 
@@ -105,12 +106,27 @@ impl Frame {
 
 pub struct State {
     pub layout: Layout,
-    pub bytes: Vec<u8>,
+    bytes: Vec<u8>,
+    digest: [u8; 32],
     pub frames: Vec<Option<Frame>>,
 }
 impl State {
+    // Hash the immutable bytes once, while preparing the installed copy
+    // or checking a completed step. The next step reuses that same digest.
+    pub(super) fn new(layout: Layout, bytes: Vec<u8>, frames: Vec<Option<Frame>>) -> Self {
+        let digest = Sha256::digest(&bytes).into();
+        Self {
+            layout,
+            bytes,
+            frames,
+            digest,
+        }
+    }
     pub fn digest(&self) -> [u8; 32] {
-        Sha256::digest(&self.bytes).into()
+        self.digest
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     pub fn native(
@@ -145,11 +161,56 @@ impl State {
             plain: bytes.len(),
             total: bytes.len(),
         };
-        Ok(Self {
-            layout,
-            bytes,
-            frames: vec![],
-        })
+        Ok(Self::new(layout, bytes, vec![]))
+    }
+
+    /// Locate the installed ELF before the first patch arrives. Only read the
+    /// current installation or a digest-verified CI artifact here.
+    pub fn appimage(mut file: File) -> Result<Self> {
+        let len = file.metadata()?.len() as usize;
+        ensure!(len <= LIMIT);
+        let mut prefix = vec![];
+        (&file).take(4 << 20).read_to_end(&mut prefix)?;
+        let start = prefix
+            .windows(32)
+            .position(|p| {
+                &p[..4] == b"hsqs"
+                    && p[28..32] == [4, 0, 0, 0]
+                    && u32::from_le_bytes(p[12..16].try_into().unwrap()) as usize == BLOCK
+            })
+            .context("No Zstandard SquashFS payload")?;
+        let fs = backhand::FilesystemReader::from_reader_with_offset(
+            BufReader::new(file.try_clone()?),
+            start as u64,
+        )?;
+        let node = fs
+            .files()
+            .find(|n| n.fullpath == Path::new("/usr/bin/newfm"))
+            .context("Missing AppImage executable")?;
+        let backhand::InnerNode::File(main) = &node.inner else {
+            bail!("Missing AppImage executable")
+        };
+        ensure!(
+            main.block_sizes()
+                .iter()
+                .all(|b| !b.uncompressed() && b.size() != 0)
+        );
+        let offset = start
+            .checked_add(main.blocks_start() as usize)
+            .context("Invalid SquashFS offset")?;
+        let packed: usize = main.block_sizes().iter().map(|n| n.size() as usize).sum();
+        ensure!(offset <= len && packed <= len - offset);
+        let plain = main.file_len();
+        ensure!(plain <= LIMIT);
+        let layout = Layout {
+            offset,
+            packed,
+            plain,
+            total: len - packed + plain,
+        };
+        drop(fs);
+        file.rewind()?;
+        Self::image(file, layout)
     }
 
     pub fn image(mut input: File, layout: Layout) -> Result<Self> {
@@ -189,11 +250,7 @@ impl State {
         drop(stream);
         input.read_exact(&mut bytes[end..])?;
         ensure!(input.read(&mut [0])? == 0, "AppImage length changed");
-        Ok(Self {
-            layout,
-            bytes,
-            frames,
-        })
+        Ok(Self::new(layout, bytes, frames))
     }
 
     /// Never seek or write into an installed program. A run is either a
@@ -228,7 +285,7 @@ impl State {
                 None
             } else {
                 Some(
-                    self.bytes
+                    self.bytes()
                         .get(at..)
                         .and_then(|tail| tail.get(..n))
                         .context("Invalid update offset")?,
@@ -258,11 +315,7 @@ impl State {
             let i = i as usize;
             frames[i] = self.frames.get(i).cloned().flatten();
         }
-        let state = Self {
-            layout: header.new,
-            bytes,
-            frames,
-        };
+        let state = Self::new(header.new, bytes, frames);
         ensure!(
             state.digest() == header.after,
             "Update step failed its integrity check"
@@ -283,27 +336,24 @@ impl State {
             ..
         } = self.layout;
         let end = offset + plain;
-        let (block, level) = if offset == 0 {
-            (4 * BLOCK, NATIVE_LEVEL)
-        } else {
-            (BLOCK, IMAGE_LEVEL)
-        };
+        let block = if offset == 0 { 4 * BLOCK } else { BLOCK };
         out.write_all(&self.bytes[..offset])?;
         let mut written = 0;
-        let mut codecs = [None, None, None];
+        const BATCH: usize = 4;
+        let mut codecs = [const { None }; BATCH];
         // Bounded batches also bound cancellation latency and scratch memory
         // on machines with very high logical core counts.
-        for (i, batch) in self.bytes[offset..end].chunks(3 * block).enumerate() {
-            progress(i * 3 * block, plain)?;
+        for (i, batch) in self.bytes[offset..end].chunks(BATCH * block).enumerate() {
+            progress(i * BATCH * block, plain)?;
             let frames: Vec<_> = batch
                 .par_chunks(block)
                 .zip(codecs.par_iter_mut())
                 .enumerate()
-                .map(|(j, (chunk, codec))| match self.frames.get(3 * i + j) {
+                .map(|(j, (chunk, codec))| match self.frames.get(BATCH * i + j) {
                     Some(Some(frame)) => frame.read(),
                     _ => match codec {
                         Some(c) => c,
-                        None => codec.insert(zstd::bulk::Compressor::new(level)?),
+                        None => codec.insert(zstd::bulk::Compressor::new(PROGRAM_LEVEL)?),
                     }
                     .compress(chunk),
                 })
@@ -335,11 +385,7 @@ mod tests {
             plain: n,
             total: n,
         };
-        let state = State {
-            layout,
-            bytes: vec![42; n],
-            frames: vec![],
-        };
+        let state = State::new(layout, vec![42; n], vec![]);
         let header = Header {
             old: layout,
             new: layout,

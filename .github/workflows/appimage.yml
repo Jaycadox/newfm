@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Start native dependencies and pinned Rust during cache restore
-        run: packaging/ci-native start
+        run: packaging/ci-dependencies native start
       - name: Fingerprint dependencies and vendored renderers
         id: keys
         run: |
@@ -52,7 +52,7 @@ jobs:
           key: app-v2-${{ steps.keys.outputs.deps }}-${{ hashFiles('src/**', 'assets/**', 'examples/update_delta/**', 'build.rs') }}
           restore-keys: app-v2-${{ steps.keys.outputs.deps }}-
       - name: Finish native dependency setup
-        run: packaging/ci-native wait
+        run: packaging/ci-dependencies native wait
       - name: Compile changed Rust crates
         env:
           MATCH: ${{ steps.crates.outputs.cache-matched-key }}
@@ -125,22 +125,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start installing AppImage dependencies
+        run: packaging/ci-dependencies appimage start
       - name: Verify the README installer against local fixtures
         run: packaging/check-command
-      - name: Prepare AppImage tools and the previous verified release
+      - name: Fetch the previous verified release
+        if: github.ref == 'refs/heads/main'
         id: previous
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          packaging/updates fetch &
-          previous=$!
-          sudo apt-get -o Acquire::Languages=none update
-          sudo apt-get install -y --no-install-recommends \
-            libxkbcommon-x11-0 libarchive13t64 libwayland-client0 libwayland-cursor0 libxcursor1 \
-            patchelf squashfs-tools zstd desktop-file-utils fonts-inter fonts-dejavu-core fontconfig \
-            xdg-utils libglib2.0-bin git coreutils util-linux mount udisks2 imagemagick \
-            libheif-plugin-libde265 ffmpegthumbnailer ffmpeg poppler-utils libpoppler-glib8t64 libmpv2
-          wait "$previous"
+        run: packaging/updates fetch
       - name: Restore compact bases for earlier releases
         id: history
         if: github.ref == 'refs/heads/main' && steps.previous.outputs.revision != ''
@@ -151,27 +145,42 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: inputs
-      - name: Reuse the native pair and smoke test the final image
+      - name: Package and test the AppImage while preparing native updates
         env:
           GH_TOKEN: ${{ github.token }}
-          SEED: ${{ github.ref == 'refs/heads/main' && steps.previous.outputs.revision != '' && steps.history.outputs.cache-hit != 'true' }}
+          WARM: ${{ steps.history.outputs.cache-hit }}
+          PREVIOUS: ${{ steps.previous.outputs.revision }}
         run: |
-          if [[ $SEED == true ]]; then
-            packaging/updates seed &
-            seed=$!
-          fi
-          unset GH_TOKEN
           mkdir -p target/dist media dist
           tar -C target/dist -xf inputs/native/build-tools.tar
           mv inputs/native/NewFM-* inputs/playback/NewFM-media-source.tar dist/
           (cd dist && sha256sum -c NewFM-x86_64.tar.zst.sha256)
+          # On a cache miss recover old bases concurrently, then build both
+          # formats together. A hit can start native updates immediately.
+          if [[ $WARM == true ]]; then
+            unset GH_TOKEN
+            packaging/updates build native &
+            parallel=$!
+          elif [[ -n $PREVIOUS ]]; then
+            packaging/updates seed &
+            parallel=$!
+          fi
+          unset GH_TOKEN
+          packaging/ci-dependencies appimage wait
           tar --zstd -xf dist/NewFM-x86_64.tar.zst -C target/dist
           tar --zstd -xf inputs/playback/libraries.tar.zst -C media
           NEWFM_RUNTIME=inputs/playback/runtime packaging/build media
-          if [[ $SEED == true ]]; then wait "$seed"; fi
-      - name: Generate and replay native and AppImage updates
+          if [[ -v parallel ]]; then wait "$parallel"; fi
+      - name: Generate and replay remaining updates
         if: github.ref == 'refs/heads/main'
-        run: packaging/updates build
+        env:
+          WARM: ${{ steps.history.outputs.cache-hit }}
+        run: |
+          if [[ $WARM == true ]]; then
+            packaging/updates build appimage
+          else
+            packaging/updates build
+          fi
       - name: Save reverse patches for the next release
         if: github.ref == 'refs/heads/main' && steps.previous.outputs.revision != ''
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0

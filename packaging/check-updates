@@ -100,15 +100,18 @@ def check(folder, tool):
     assert len(steps) == 10
     for source, step in enumerate(steps):
         subprocess.run([tool, "verify", files[source], files[10], step], check=True)
-    assert len(list(cache.iterdir())) == 9
+    assert len(list(cache.glob("*.rev"))) == 9
     assert not (cache / f"{rev(1)}-{rev(0)}.rev").exists()
 
     # The two newer bases remain usable in spite of a broken third base.
     (cache / f"{rev(9)}-{rev(8)}.rev").write_bytes(b"truncated")
     steps = publish(11)
-    assert len(steps) == 2 and len(list(cache.iterdir())) == 2
+    assert len(steps) == 2 and len(list(cache.glob("*.rev"))) == 2
     subprocess.run([tool, "verify", files[9], files[11], steps[0]], check=True)
-    print("Ten direct updates verified, oldest base expired and corrupt cache recovered")
+    hop = dist / f"NewFM-update-v1-native-{rev(9)}-{rev(10)}.zst"
+    subprocess.run([tool, "verify", files[9], files[11], hop, steps[1]], check=True)
+    assert len(list(cache.glob("*.fwd"))) == 2
+    print("Ten direct updates, adjacent hops, expiry and cache recovery passed")
 
 
 if __name__ == "__main__":

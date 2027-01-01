@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# GitHub runs each step in a new shell. Start signed Ubuntu installs before
+# downloading caches and artifacts. Wait before using the installed tools.
+set -euo pipefail
+job=${1:?expected native or appimage}
+case "$job" in
+    native)
+        packages=(pkg-config libglib2.0-dev libxkbcommon-x11-dev libwayland-dev
+                  libfontconfig-dev libssl-dev libarchive-dev liblzma-dev zlib1g-dev zstd)
+        ;;
+    appimage)
+        packages=(libxkbcommon-x11-0 libarchive13t64 libwayland-client0 libwayland-cursor0
+                  libxcursor1 patchelf squashfs-tools zstd desktop-file-utils fonts-inter
+                  fonts-dejavu-core fontconfig xdg-utils libglib2.0-bin git coreutils util-linux
+                  mount udisks2 imagemagick libheif-plugin-libde265 ffmpegthumbnailer ffmpeg
+                  poppler-utils libpoppler-glib8t64 libmpv2)
+        ;;
+    *) exit 2 ;;
+esac
+dir=${RUNNER_TEMP:?}/newfm-$job
+install_dependencies() {
+    if [[ $job == native ]]; then
+        rustup show active-toolchain &
+        toolchain=$!
+    fi
+    sudo apt-get -o Acquire::Languages=none update
+    sudo apt-get install -y --no-install-recommends "${packages[@]}"
+    if [[ $job == native ]]; then wait "$toolchain"; fi
+}
+
+case "${2:-}" in
+    start)
+        mkdir -m700 "$dir"
+        # Acquire the lock *before* returning. Only our waiting shell holds
+        # it, so no service started by a package script can inherit it.
+        exec 9>"$dir/lock"
+        flock 9
+        (
+            (install_dependencies) 9>&-
+            touch "$dir/done"
+        ) </dev/null >"$dir/install.log" 2>&1 &
+        ;;
+    wait)
+        flock -w 240 "$dir/lock" true
+        if ! test -f "$dir/done"; then
+            cat "$dir/install.log"
+            echo "::warning::Retrying interrupted dependency setup"
+            install_dependencies
+        else
+            tail -n 5 "$dir/install.log"
+        fi
+        ;;
+    *) exit 2 ;;
+esac

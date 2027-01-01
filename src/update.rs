@@ -117,6 +117,8 @@ pub struct Release {
     target: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     patches: Vec<patches::Patch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bundle: Option<patches::Bundle>,
 }
 fn hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
@@ -198,13 +200,22 @@ impl Release {
                 "Release is being published. Check again in a minute."
             );
         }
+        let (bundle, patches) = patches::route(
+            &body.assets,
+            &body.body,
+            format,
+            REVISION,
+            revision,
+            asset.size,
+        );
         let item = Self {
             format,
             revision: revision.to_ascii_lowercase(),
             size: asset.size,
             sha256: digest.to_ascii_lowercase(),
             target: target().to_owned(),
-            patches: patches::choose(&body.assets, format, REVISION, revision, asset.size),
+            patches,
+            bundle,
         };
         ensure!(item.valid(), "Invalid release hash or size");
         Ok(item)
@@ -291,6 +302,7 @@ pub fn check(format: Format) -> Result<Option<Release>> {
                 && !Source::detect().is_ok_and(|copy| copy.companion.is_some())))
     {
         item.patches.clear();
+        item.bundle = None;
     }
     Ok(Some(item))
 }

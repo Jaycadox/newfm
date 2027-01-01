@@ -6,7 +6,10 @@ use std::{
     io::BufReader,
     ops::Range,
     os::unix::fs::FileExt,
-    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -40,9 +43,14 @@ fn fetch(
     item: &Release,
     cancel: &Path,
     report: &mut Report,
-    split: bool,
-) -> Result<Vec<File>> {
-    let jobs = ranges(item.patches.iter().map(|p| p.size), split);
+    ready: Vec<mpsc::Sender<File>>,
+    stopped: &AtomicBool,
+) -> Result<()> {
+    let bundle = item.bundle.as_ref().context("Missing update bundle")?;
+    let jobs = ranges(item.patches.iter().map(|p| p.size), true);
+    let pending: Vec<_> = (0..item.patches.len())
+        .map(|i| AtomicUsize::new(jobs.iter().filter(|(index, _)| *index == i).count()))
+        .collect();
     let agent = client(60 * 10);
     let files: Vec<_> = item
         .patches
@@ -51,7 +59,6 @@ fn fetch(
         .collect::<io::Result<_>>()?;
     let next = AtomicUsize::new(0);
     let received = AtomicU64::new(0);
-    let stopped = AtomicBool::new(false);
     let total = item.download_size();
     let start = Instant::now();
     let work = || -> Result<()> {
@@ -61,10 +68,19 @@ fn fetch(
                 break;
             }
             let patch = &item.patches[*i];
-            let name = patch.name(item.format);
-            let (mut input, mut pos) =
-                open_range(&agent, &name, &patch.sha256, patch.size, range.clone())?;
-            ensure!(pos == range.start, "Server ignored the update range");
+            // The HTTP offset is relative to the whole bundle. Writes are
+            // relative to this patch's private file, even for a split patch.
+            let start = patch.offset + range.start;
+            let end = patch.offset + range.end;
+            let (mut input, origin) = open_range(
+                &agent,
+                patches::FILE,
+                &bundle.sha256,
+                bundle.size,
+                start..end,
+            )?;
+            ensure!(origin == start, "Server ignored the update range");
+            let mut pos = range.start;
             while pos < range.end {
                 if stopped.load(Ordering::Relaxed) || cancel.exists() {
                     return Ok(());
@@ -80,6 +96,13 @@ fn fetch(
                 input.read(&mut [0])? == 0,
                 "Update exceeds the expected length"
             );
+            // The last range to finish releases the patch to the verifier.
+            // Writes use pwrite, so the reader's cursor is independent.
+            if pending[*i].fetch_sub(1, Ordering::AcqRel) == 1 {
+                ready[*i]
+                    .send(files[*i].try_clone()?)
+                    .map_err(|_| anyhow::anyhow!("Update verification stopped"))?;
+            }
         }
         Ok(())
     };
@@ -129,15 +152,15 @@ fn fetch(
         !cancel.exists() && received.load(Ordering::Relaxed) == total,
         "Download stopped"
     );
-    Ok(files)
+    Ok(())
 }
 
-fn source(header: &Header, format: Format) -> Result<State> {
+fn source(format: Format) -> Result<State> {
     let current = Source::detect()?;
     ensure!(current.format == format, "Different installation format");
     let app = install::regular(&current.path, MAX_ASSET)?;
     match format {
-        Format::AppImage => State::image(app, header.old),
+        Format::AppImage => State::appimage(app),
         Format::Native => {
             let small = install::regular(
                 current
@@ -152,35 +175,65 @@ fn source(header: &Header, format: Format) -> Result<State> {
     }
 }
 
+// Prepare and hash the local bytes during the HTTP handshake. Each link
+// has its own one-shot channel: a slow earlier range never serializes the
+// remaining downloads. A failed sender drops its channel and wakes replay.
 fn replay(
     item: &Release,
-    files: Vec<File>,
+    ready: Vec<mpsc::Receiver<File>>,
     cancel: &Path,
-    report: &mut Report,
-    base: impl Fn(&Header, Format) -> Result<State>,
+    mut state: State,
+    completed: &AtomicUsize,
 ) -> Result<State> {
-    let mut current = None;
-    let parts = item.patches.len();
-    ensure!(files.len() == parts);
-    for (i, (patch, mut input)) in item.patches.iter().zip(files).enumerate() {
+    ensure!(ready.len() == item.patches.len());
+    for (i, (patch, receiver)) in item.patches.iter().zip(ready).enumerate() {
+        let mut input = receiver.recv().context("Incomplete update")?;
         ensure!(!cancel.exists(), "Download cancelled");
-        report(
-            format!("Checking update {} of {}", i + 1, parts),
-            Some((82 + 6 * i / parts) as u8),
-            None,
-        )?;
         verify_file(&mut input, patch.size, &patch.sha256)?;
         let mut stream = zstd::Decoder::new(input)?;
         stream.window_log_max(25)?;
         let mut reader = BufReader::new(stream);
         let header = Header::read(&mut reader)?;
-        let state = match current.take() {
-            None => base(&header, item.format)?,
-            Some(state) => state,
-        };
-        current = Some(state.apply(&header, &mut reader, || cancel.exists())?);
+        state = state.apply(&header, &mut reader, || cancel.exists())?;
+        completed.store(i + 1, Ordering::Relaxed);
     }
-    current.context("No update path")
+    Ok(state)
+}
+
+fn pipeline(
+    item: &Release,
+    cancel: &Path,
+    report: &mut Report,
+    base: impl FnOnce() -> Result<State> + Send,
+    receive: impl FnOnce(Vec<mpsc::Sender<File>>, &AtomicBool, &mut Report) -> Result<()>,
+) -> Result<State> {
+    let (send, ready) = (0..item.patches.len()).map(|_| mpsc::channel()).unzip();
+    let completed = AtomicUsize::new(0);
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let done = &completed;
+        let stop = &stopped;
+        let builder = thread::Builder::new()
+            .name("update-replay".into())
+            .spawn_scoped(scope, move || {
+                let result = base().and_then(|state| replay(item, ready, cancel, state, done));
+                if result.is_err() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                result
+            })?;
+        let network = receive(send, &stopped, report);
+        if network.is_ok() && !cancel.exists() {
+            let parts = item.patches.len();
+            let next = (completed.load(Ordering::Relaxed) + 1).min(parts);
+            report(format!("Checking update {next} of {parts}"), Some(83), None)?;
+        }
+        let state = builder
+            .join()
+            .map_err(|_| anyhow::anyhow!("Update verification stopped"))?;
+        network?;
+        state
+    })
 }
 
 pub(super) fn download(
@@ -200,13 +253,13 @@ pub(super) fn download(
         Some(0),
         None,
     )?;
-    let split = count < PARALLEL && item.patches.iter().any(|p| p.size >= SPLIT);
-    let files = match fetch(slot, item, cancel, report, split) {
-        Ok(files) => files,
-        Err(_) if split && !cancel.exists() => fetch(slot, item, cancel, report, false)?,
-        Err(err) => return Err(err),
-    };
-    let state = replay(item, files, cancel, report, source)?;
+    let state = pipeline(
+        item,
+        cancel,
+        report,
+        || source(item.format),
+        |send, stopped, report| fetch(slot, item, cancel, report, send, stopped),
+    )?;
     let mut temp = tempfile::NamedTempFile::new_in(&slot.dir)?;
     let mut last = None;
     state.write(temp.as_file_mut(), |n, total| {

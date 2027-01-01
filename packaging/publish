@@ -5,13 +5,17 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 NATIVE = "NewFM-x86_64.tar.zst"
 IMAGE = "NewFM-x86_64.AppImage"
-STABLE = {NATIVE, IMAGE, NATIVE + ".sha256", IMAGE + ".sha256", "NewFM-media-source.tar"}
+BUNDLE = "NewFM-x86_64.updates"
+REQUIRED = {NATIVE, IMAGE, NATIVE + ".sha256", IMAGE + ".sha256", "NewFM-media-source.tar"}
+STABLE = REQUIRED | {BUNDLE}
+MAX_BUNDLE = 384 << 20
 EDGE = re.compile(r"NewFM-update-v1-(native|appimage)-([0-9a-f]{40})-([0-9a-f]{40})\.zst")
 TEMP = re.compile(r"NewFM-(staged|retired)-[0-9a-f]{40}-(.+)")
 
@@ -44,27 +48,40 @@ def assets(release):
     return {a["name"]: a for a in release["assets"]}
 
 
-def expired(available, current):
-    # Count versions, not assets. A shortcut should never evict the
-    # original consecutive link of a version we still serve.
-    groups = {"native": {}, "appimage": {}}
-    for asset in sorted(available, key=lambda a: a["id"]):
-        edge = EDGE.fullmatch(asset["name"])
-        temp = TEMP.fullmatch(asset["name"])
-        if temp and temp[2] in STABLE:
+def bundle(folder, parts, current):
+    # Concatenated, independently hashed zstd streams. Publish their compact
+    # directory with the release digests so Check needs no extra HTTP request.
+    # The fixed filename sorts after the application, archive and checksums.
+    if not parts:
+        return ""
+    if len(parts) > 38:
+        raise ValueError("Excess update history")
+    rows = []
+    dest = folder / BUNDLE
+    # Keep small patches first if an unusually large set would exceed the cap.
+    with dest.open("xb") as out:
+        for file in sorted(parts, key=lambda p: (p.stat().st_size, p.name)):
+            kind, source, target = EDGE.fullmatch(file.name).groups()
+            size = file.stat().st_size
+            if not 0 < size <= 48 << 20 or source == target or source == current:
+                raise ValueError("Invalid update step")
+            if out.tell() + size > MAX_BUNDLE:
+                continue
+            with file.open("rb") as src:
+                shutil.copyfileobj(src, out, 256 << 10)
+            rows.append([kind, source, target, size, digest(file).split(":")[1]])
+    index = json.dumps(rows, separators=(",", ":"))
+    return f"\n<!-- newfm-bundle-v2 {digest(dest).split(':')[1]} {index} -->"
+
+
+def expired(available, files):
+    # Remove the old individual links only after the replacement release
+    # is visible. Never remove unrelated assets in the rolling preview.
+    for asset in available:
+        name = asset["name"]
+        temp = TEMP.fullmatch(name)
+        if (temp and temp[2] in STABLE) or EDGE.fullmatch(name) or (name == BUNDLE and name not in files):
             yield asset
-        elif edge and asset["state"] == "uploaded":
-            groups[edge[1]].setdefault(edge[2], []).append((edge[3], asset))
-    for versions in groups.values():
-        keep = {base for base, links in versions.items() if any(t == current for t, _ in links)}
-        for base in reversed(versions):
-            if len(keep) >= 10:
-                break
-            keep.add(base)
-        for base, links in versions.items():
-            for i, (target, asset) in enumerate(links):
-                if base not in keep or (i and target != current):
-                    yield asset
 
 
 def rename(asset, name):
@@ -134,23 +151,40 @@ def replace(release, folder, files, current, notes):
 
 def publish(folder):
     current = os.environ["GITHUB_SHA"]
+    if not re.fullmatch("[0-9a-f]{40}", current):
+        raise ValueError("Invalid revision")
+    parts = []
+    with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
+        public = Path(temp)
+        for path in folder.iterdir():
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"Unexpected release member {path.name}")
+            if path.name in REQUIRED:
+                os.link(path, public / path.name)
+            elif EDGE.fullmatch(path.name):
+                parts.append(path)
+            else:
+                raise ValueError(f"Unexpected release member {path.name}")
+        index = bundle(public, parts, current)
+        upload(public, current, index)
+
+
+def upload(folder, current, index):
     repo = os.environ["GH_REPO"]
-    files = {}
-    for path in folder.iterdir():
-        edge = EDGE.fullmatch(path.name)
-        if (path.is_symlink() or not path.is_file()
-                or (path.name not in STABLE and (not edge or edge[3] != current))):
-            raise ValueError(f"Unexpected release member {path.name}")
-        files[path.name] = digest(path)
-    if not STABLE.issubset(files) or not re.fullmatch("[0-9a-f]{40}", current):
+    files = {path.name: digest(path) for path in folder.iterdir()}
+    if not REQUIRED.issubset(files):
         raise ValueError("Incomplete release")
     image, native = (files[n].removeprefix("sha256:") for n in (IMAGE, NATIVE))
     for name, sha in ((IMAGE, image), (NATIVE, native)):
         if (folder / (name + ".sha256")).read_text().split() != [sha, name]:
             raise ValueError(f"Invalid checksum for {name}")
-    notes = (f"Built from {current}. [Matching source](https://github.com/{repo}/archive/{current}.tar.gz). "
-             "The preview tag is fixed. Download the AppImage, run chmod +x NewFM-x86_64.AppImage "
-             f"and launch it.\n\n<!-- newfm-v1 {image} {native} -->")
+    link = f"https://github.com/{repo}/releases/download/preview"
+    notes = (f"Built from {current}. [Source](https://github.com/{repo}/archive/{current}.tar.gz)\n\n"
+             f"**[Download AppImage]({link}/{IMAGE})** · [Native archive]({link}/{NATIVE}) · "
+             f"[Install instructions](https://github.com/{repo}#install-for-your-account)\n\n"
+             "Linux x86-64. Make the AppImage executable to run it. "
+             "For an existing installation, open **Settings → Updates**."
+             f"\n\n<!-- newfm-v1 {image} {native} -->{index}")
     try:
         release = preview()
     except subprocess.CalledProcessError:
@@ -172,7 +206,7 @@ def publish(folder):
     def remove(asset):
         api(f"releases/assets/{asset['id']}", "-X", "DELETE")
 
-    parallel(remove, expired(state["assets"], current))
+    parallel(remove, expired(state["assets"], files))
 
 
 if __name__ == "__main__":

@@ -11,9 +11,45 @@ trap 'rm -rf -- "$tmp"' EXIT
 # each call independent and never pass that pointer to the bundled codec.
 objcopy --redefine-sym ZSTD_compressCCtx=newfm_compressCCtx "$archive" "$tmp/locked.a"
 cc -O2 -fPIC -shared -Wl,-z,defs -x c - -x none "$tmp/locked.a" -o "$dest" <<'C'
-#include <stddef.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 extern size_t ZSTD_compress(void *, size_t, const void *, size_t, int);
+
+// Only the program needs to be recompressed on a client's machine.
+// mksquashfs compresses multiple files concurrently and passes no path to
+// the codec. Match whole input blocks against the immutable, staged ELF.
+static const size_t block = 1u << 20;
+static const unsigned char *program;
+static size_t length;
+
+static void __attribute__((constructor)) load_program(void) {
+    const char *path = getenv("NEWFM_PACK_PROGRAM");
+    if (!path) return;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) ||
+        st.st_size <= 0 || st.st_size > (128u << 20)) _exit(70);
+    length = st.st_size;
+    program = mmap(NULL, length, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (program == MAP_FAILED) _exit(70);
+}
+
 size_t ZSTD_compressCCtx(void *unused, void *out, size_t cap, const void *in, size_t n, int level) {
+    if (n && (n == block || n == length % block)) {
+        for (size_t at = 0; at < length; at += block) {
+            size_t left = length - at;
+            if (n == (left < block ? left : block) && !memcmp(in, program + at, n)) {
+                level = 3; // Match PROGRAM_LEVEL in src/update/blocks.rs
+                break;
+            }
+        }
+    }
     return ZSTD_compress(out, cap, in, n, level);
 }
 C

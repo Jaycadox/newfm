@@ -45,7 +45,7 @@ pub(super) fn encode(old: &State, new: &State, writer: impl Write) -> io::Result
     // those offsets again, or to index compressed media as machine code.
     let split = |s: &State| {
         let at = s.layout.offset;
-        [0, at, at + s.layout.plain, s.bytes.len()]
+        [0, at, at + s.layout.plain, s.bytes().len()]
     };
     let (a, b) = (split(old), split(new));
     let mut out = Runs {
@@ -53,8 +53,8 @@ pub(super) fn encode(old: &State, new: &State, writer: impl Write) -> io::Result
         buffer: vec![0; 128 << 10],
     };
     for i in 0..3 {
-        let before = &old.bytes[a[i]..a[i + 1]];
-        let after = &new.bytes[b[i]..b[i + 1]];
+        let before = &old.bytes()[a[i]..a[i + 1]];
+        let after = &new.bytes()[b[i]..b[i + 1]];
         if after.is_empty() {
             continue;
         }

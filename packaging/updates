@@ -146,6 +146,48 @@ def bases(cache, source, target):
         yield link, source
 
 
+def consecutive(cache, dist, kind, source, target, older, keep):
+    """Retain compact intermediate hops alongside the reverse history.
+
+    The matching reverse step must have replayed during this build. A corrupt
+    or expired cached hop only loses that route, never a direct update.
+    """
+    retained = set()
+    budget = CACHE_BUDGET
+
+    def edge(a, b):
+        return dist / f"NewFM-update-v1-{kind}-{a}-{b}.zst"
+
+    def digest(path):
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+
+    first = edge(source, target)
+    if first.is_file() and f"{target}-{source}.rev" in keep:
+        step = cache / f"{target}-{source}-{digest(first)}.fwd"
+        step.unlink(missing_ok=True)
+        shutil.copyfile(first, step)
+        retained.add(step.name)
+        budget -= first.stat().st_size
+    for reverse, origin in older:
+        candidates = list(cache.glob(f"{reverse.stem}-*.fwd"))
+        if len(candidates) != 1:
+            continue
+        step = candidates[0]
+        if (step.is_symlink() or not step.is_file()
+                or not 0 < step.stat().st_size <= MAX_STEP
+                or not re.fullmatch(r"[0-9a-f]{40}-[0-9a-f]{40}-[0-9a-f]{64}\.fwd", step.name)
+                or digest(step) != step.stem.split("-")[2]):
+            continue
+        shutil.copyfile(step, edge(origin, reverse.stem.split("-")[0]))
+        if reverse.name in keep and step.stat().st_size <= budget:
+            retained.add(step.name)
+            budget -= step.stat().st_size
+    for path in cache.glob("*.fwd"):
+        if path.name not in retained:
+            path.unlink()
+
+
 def prepare(kind, base, asset, source, target, work, tool=TOOL):
     cache = Path(os.environ["RUNNER_TEMP"]) / "update-history" / kind
     cache.mkdir(parents=True, exist_ok=True)
@@ -206,15 +248,17 @@ def prepare(kind, base, asset, source, target, work, tool=TOOL):
         size = patch.stat().st_size
         if 0 < size < full and size <= MAX_STEP:
             shutil.copyfile(patch, asset.parent / patch.name)
-            line = (f"{kind} from `{revision[:8]}` saves {1 - size / full:.1%} "
-                    f"({size / 2**20:.2f} MiB download)")
+            line = (f"{kind} from `{revision[:8]}` saves {1 - size / full:.2%} "
+                    f"({size:,} bytes)")
             print(line)
             if "GITHUB_STEP_SUMMARY" in os.environ:
                 with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
                     print(f"- {line}", file=f)
+    verified = [(link, rev) for link, rev in older if output(rev).is_file()]
+    consecutive(cache, asset.parent, kind, source, target, verified, keep)
 
 
-def build(previous):
+def build(previous, kinds=FORMATS):
     revision = previous / "revision"
     source = revision.read_text() if revision.exists() else ""
     target = os.environ["GITHUB_SHA"]
@@ -233,7 +277,7 @@ def build(previous):
             prepare(kind, base, Path("dist") / name, source, target, Path(work))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for task in [pool.submit(diff, *item) for item in FORMATS.items()]:
+        for task in [pool.submit(diff, kind, FORMATS[kind]) for kind in kinds]:
             task.result()
 
 
@@ -250,7 +294,9 @@ if __name__ == "__main__":
             seed(folder)
         except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
             print(f"::warning::No earlier update cache ({exc})")
-    elif command == "build":
+    elif command == "build" and len(sys.argv) == 2:
         build(folder)
+    elif command == "build" and len(sys.argv) == 3 and sys.argv[2] in FORMATS:
+        build(folder, [sys.argv[2]])
     else:
-        sys.exit("Expected fetch, seed or build")
+        sys.exit("Expected fetch, seed or build [native|appimage]")

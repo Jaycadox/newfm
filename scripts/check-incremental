@@ -28,12 +28,26 @@ info() {
     python3 - "$NEWFM_TEST_RELEASE" "$dir/$asset" "$after" <<'PY'
 import hashlib,json,pathlib,sys
 root=pathlib.Path(sys.argv[1])
-files=[pathlib.Path(sys.argv[2]), *sorted(root.glob("NewFM-update-*.zst"),reverse=True)]
+asset=pathlib.Path(sys.argv[2])
+bundle=root/"NewFM-x86_64.updates"
+rows=[]
+with bundle.open("wb") as out:
+    # Both hops sit at non-zero offsets, in reverse order. Include
+    # unrelated bytes for a second platform that must never be applied.
+    prefix=b"unrelated"
+    out.write(prefix)
+    rows.append(["appimage","e"*40,"f"*40,len(prefix),hashlib.sha256(prefix).hexdigest()])
+    for path in sorted(root.glob("NewFM-update-*.zst"), reverse=True):
+        _,_,_,kind,source,target=path.stem.split("-")
+        part=path.read_bytes()
+        rows.append([kind,source,target,len(part),hashlib.sha256(part).hexdigest()])
+        out.write(part)
 def entry(f):
     return dict(name=f.name,state="uploaded",size=f.stat().st_size,digest="sha256:"+hashlib.sha256(f.read_bytes()).hexdigest())
-assets=list(map(entry,files))
-assert len(assets)==3 and sum(a["size"] for a in assets[1:])<assets[0]["size"]
-(root/'preview.json').write_text(json.dumps(dict(tag_name="preview",draft=False,body="Built from "+sys.argv[3]+". Test",assets=assets)))
+assets=[entry(asset),entry(bundle)]
+assert len(rows)==3 and assets[1]["size"]<assets[0]["size"]
+body=f"Built from {sys.argv[3]}. Test\n<!-- newfm-bundle-v2 {assets[1]['digest'][7:]} {json.dumps(rows)} -->"
+(root/'preview.json').write_text(json.dumps(dict(tag_name="preview",draft=False,body=body,assets=assets)))
 PY
 }
 pid=''
@@ -89,7 +103,9 @@ cp "$dir/$asset" "$NEWFM_TEST_RELEASE/$asset"
 info
 download fallback
 # Corruption in transit must be rejected before opening a patch.
-printf 'damaged' | dd of="$NEWFM_TEST_RELEASE/$first" conv=notrunc status=none
+printf 'damaged' | dd of="$NEWFM_TEST_RELEASE/NewFM-x86_64.updates" bs=1 seek=9 conv=notrunc status=none
 download corrupt
+rm "$NEWFM_TEST_RELEASE/NewFM-x86_64.updates"
+download missing
 echo 'Cancellation, two-hop download, independent final hash and automatic full-file recovery passed'
 )

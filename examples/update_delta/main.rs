@@ -1,10 +1,12 @@
-//! CI-only packer. Keep alignment tables and the SquashFS parser out of
-//! the update path. Independently replay every new patch before publishing.
+//! CI-only packer. Keep alignment tables out of the update path.
+//! Independently replay every new patch before publishing.
 #[path = "../../src/update/blocks.rs"]
 mod blocks;
 mod diff;
 use anyhow::{Context, Result, bail, ensure};
-use blocks::{Header, Layout, State};
+#[cfg(test)]
+use blocks::Layout;
+use blocks::{Header, State};
 use std::{
     fs::{self, File},
     io::{BufReader, Cursor, Read, Write},
@@ -42,53 +44,13 @@ fn native_archive(path: &Path) -> Result<State> {
     State::native(a.as_slice(), a.len() as u64, b.as_slice(), b.len() as u64)
 }
 
-fn image(path: &Path) -> Result<State> {
-    let file = File::open(path)?;
-    let len = file.metadata()?.len() as usize;
-    ensure!(len <= blocks::LIMIT);
-    let mut prefix = vec![];
-    (&file).take(4 << 20).read_to_end(&mut prefix)?;
-    let start = prefix
-        .windows(32)
-        .position(|p| {
-            &p[..4] == b"hsqs"
-                && p[28..32] == [4, 0, 0, 0]
-                && u32::from_le_bytes(p[12..16].try_into().unwrap()) as usize == blocks::BLOCK
-        })
-        .context("No Zstandard SquashFS payload")?;
-    let fs =
-        backhand::FilesystemReader::from_reader_with_offset(BufReader::new(file), start as u64)?;
-    let node = fs
-        .files()
-        .find(|n| n.fullpath == Path::new("/usr/bin/newfm"))
-        .context("Missing AppImage executable")?;
-    let backhand::InnerNode::File(main) = &node.inner else {
-        bail!("Missing AppImage executable")
-    };
-    ensure!(
-        main.block_sizes()
-            .iter()
-            .all(|b| !b.uncompressed() && b.size() != 0)
-    );
-    let offset = start + main.blocks_start() as usize;
-    let packed: usize = main.block_sizes().iter().map(|n| n.size() as usize).sum();
-    ensure!(offset + packed <= len);
-    let plain = main.file_len();
-    let layout = Layout {
-        offset,
-        packed,
-        plain,
-        total: len - packed + plain,
-    };
-    State::image(File::open(path)?, layout)
-}
 fn load(path: &Path) -> Result<State> {
     if path.is_dir() {
         native(path)
     } else if path.extension().is_some_and(|x| x == "zst") {
         native_archive(path)
     } else {
-        image(path)
+        State::appimage(File::open(path)?)
     }
 }
 
@@ -172,7 +134,7 @@ fn history(base: &Path, asset: &Path, dest: &Path, reverse: &Path, pairs: &[&Pat
         return Ok(());
     }
     ensure!(
-        replay(&new, &undo)?.bytes == older.bytes,
+        replay(&new, &undo)?.bytes() == older.bytes(),
         "Invalid history step"
     );
     fs::write(reverse, undo)?;
@@ -192,7 +154,7 @@ fn history(base: &Path, asset: &Path, dest: &Path, reverse: &Path, pairs: &[&Pat
         let delta = patch(&older, &new)?;
         let rebuilt = replay(&older, &delta)?;
         ensure!(
-            rebuilt.layout == new.layout && rebuilt.bytes == new.bytes,
+            rebuilt.layout == new.layout && rebuilt.bytes() == new.bytes(),
             "An older update did not reconstruct this release"
         );
         fs::write(out, delta)?;
@@ -212,7 +174,7 @@ fn main() -> Result<()> {
             let undo = patch(&from, &to)?;
             ensure!(undo.len() <= 48 << 20, "History step is too large");
             ensure!(
-                replay(&from, &undo)?.bytes == to.bytes,
+                replay(&from, &undo)?.bytes() == to.bytes(),
                 "Invalid history step"
             );
             fs::write(dest, undo)?;
@@ -264,16 +226,16 @@ mod tests {
     use std::io::Seek;
     fn sample(bytes: Vec<u8>) -> State {
         let n = bytes.len();
-        State {
-            frames: vec![],
-            layout: Layout {
+        State::new(
+            Layout {
                 offset: 0,
                 packed: 0,
                 plain: n,
                 total: n,
             },
             bytes,
-        }
+            vec![],
+        )
     }
 
     fn noise(len: usize, mut seed: u32) -> Vec<u8> {
@@ -308,7 +270,7 @@ mod tests {
             assert!(delta.len() < 32 << 10);
             let rebuilt = replay(from, &delta)?;
             assert_eq!(rebuilt.layout, to.layout);
-            assert!(rebuilt.bytes == to.bytes);
+            assert!(rebuilt.bytes() == to.bytes());
         }
         Ok(())
     }
@@ -316,20 +278,22 @@ mod tests {
     #[test]
     fn probes_cannot_hide_edits_or_mistake_page_headers_for_unchanged_content() -> Result<()> {
         let source = sample(noise(128 * 8192 + 7, 9));
-        let mut changed = sample(source.bytes.clone());
+        let mut data = source.bytes().to_vec();
         // Outside the first probe, at a scratch buffer boundary and in the final tail.
-        for at in [91, (128 << 10) - 1, 128 << 10, source.bytes.len() - 1] {
-            changed.bytes[at] ^= 7;
+        for at in [91, (128 << 10) - 1, 128 << 10, source.bytes().len() - 1] {
+            data[at] ^= 7;
         }
+        let changed = sample(data.clone());
         let delta = patch(&source, &changed)?;
         assert!(delta.len() < 1024);
-        assert!(replay(&source, &delta)?.bytes == changed.bytes);
-        for page in changed.bytes.chunks_exact_mut(8192) {
+        assert!(replay(&source, &delta)?.bytes() == changed.bytes());
+        for page in data.chunks_exact_mut(8192) {
             page[64..].rotate_left(4096);
         }
+        let changed = sample(data);
         let delta = patch(&source, &changed)?;
-        assert!(delta.len() < changed.bytes.len() / 10);
-        assert!(replay(&source, &delta)?.bytes == changed.bytes);
+        assert!(delta.len() < changed.bytes().len() / 10);
+        assert!(replay(&source, &delta)?.bytes() == changed.bytes());
         Ok(())
     }
 
@@ -339,8 +303,8 @@ mod tests {
         let b = bundle(&noise((1 << 20) + 9, 11), b"defgh", b"x");
         for (from, to) in [(&a, &b), (&b, &a)] {
             let delta = patch(from, to)?;
-            assert!(delta.len() < to.bytes.len() + 2048);
-            assert!(replay(from, &delta)?.bytes == to.bytes);
+            assert!(delta.len() < to.bytes().len() + 2048);
+            assert!(replay(from, &delta)?.bytes() == to.bytes());
         }
         // Propagate a failed writer, including failure at the final flush.
         assert!(diff::encode(&a, &b, &mut [0; 20][..]).is_err());
@@ -353,7 +317,10 @@ mod tests {
         let mut bytes = b"runtime".to_vec();
         let offset = bytes.len();
         for value in blocks {
-            bytes.extend(zstd::bulk::compress(&vec![value; blocks::BLOCK], 18)?);
+            bytes.extend(zstd::bulk::compress(
+                &vec![value; blocks::BLOCK],
+                blocks::PROGRAM_LEVEL,
+            )?);
         }
         let plain = blocks.len() * blocks::BLOCK;
         let layout = Layout {
@@ -387,25 +354,25 @@ mod tests {
     #[test]
     fn replays_insertions_relocations_and_truncation() -> Result<()> {
         let source = sample(noise(250_000, 42));
-        let mut data = source.bytes.clone();
+        let mut data = source.bytes().to_vec();
         data.splice(0..47, [1, 2, 3]);
         data.splice(8191..8195, vec![42; 8000]);
         data[25_000..60_000].rotate_left(11_111);
         data.truncate(240_000);
         let changed = sample(data);
         let delta = patch(&source, &changed)?;
-        assert!(delta.len() < changed.bytes.len() / 10);
-        assert_eq!(replay(&source, &delta)?.bytes, changed.bytes);
+        assert!(delta.len() < changed.bytes().len() / 10);
+        assert_eq!(replay(&source, &delta)?.bytes(), changed.bytes());
         assert!(replay(&changed, &delta).is_err());
         assert!(replay(&source, &delta[..delta.len() - 1]).is_err());
         let tiny = sample(vec![0; 3]);
         assert_eq!(
-            replay(&tiny, &patch(&tiny, &changed)?)?.bytes,
-            changed.bytes
+            replay(&tiny, &patch(&tiny, &changed)?)?.bytes(),
+            changed.bytes()
         );
         assert_eq!(
-            replay(&changed, &patch(&changed, &tiny)?)?.bytes,
-            tiny.bytes
+            replay(&changed, &patch(&changed, &tiny)?)?.bytes(),
+            tiny.bytes()
         );
         Ok(())
     }

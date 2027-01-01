@@ -415,6 +415,7 @@ mod tests {
             sha256: encode(&Sha256::digest(data)),
             target: target().to_owned(),
             patches: vec![],
+            bundle: None,
         }
     }
     #[test]
@@ -426,6 +427,10 @@ mod tests {
             // A source archive without a Git revision cannot use patches.
             return Ok(());
         }
+        item.bundle = Some(patches::Bundle {
+            size: 30,
+            sha256: "c".repeat(64),
+        });
         for i in 1..=10 {
             let to = if i == 10 {
                 item.revision.clone()
@@ -433,6 +438,7 @@ mod tests {
                 format!("{i:040x}")
             };
             item.patches.push(patches::Patch {
+                offset: (i - 1) * 3,
                 from,
                 to: to.clone(),
                 size: 3,
@@ -447,6 +453,9 @@ mod tests {
         assert!(slot.state().unwrap().release.same_file(&plain));
         item.sha256 = "c".repeat(64);
         assert!(!item.same_file(&plain));
+        item.patches[2].offset = u64::MAX;
+        assert!(!item.valid());
+        item.patches[2].offset = 6;
         item.patches[2].size = u64::MAX;
         assert!(!item.valid());
         Ok(())
