@@ -1,5 +1,5 @@
-//! Stream full, composited frames. A frame, its resized output, and the
-//! decoder's disposal buffers are enough even for long animations.
+//! Stream composited frames and keep at most one previous output canvas
+//! for lossless tile comparisons, independent of animation length.
 use super::*;
 use image::{AnimationDecoder, ImageDecoder, RgbaImage};
 use std::io::{BufReader, BufWriter, SeekFrom};
@@ -138,6 +138,50 @@ fn check_size(w: u32, h: u32, count: u32) -> Result<()> {
     Ok(())
 }
 
+/// Find the changed rectangle against the previous composited canvas.
+/// Whole equal scanlines use a byte comparison. Once both edges differ,
+/// interior rows cannot expand the horizontal bounds any further.
+fn difference(before: &RgbaImage, after: &RgbaImage) -> (u32, u32, u32, u32) {
+    let (w, h) = after.dimensions();
+    let stride = w as usize * 4;
+    let rows = before
+        .as_raw()
+        .chunks_exact(stride)
+        .zip(after.as_raw().chunks_exact(stride));
+    let Some(top) = rows.clone().position(|(a, b)| a != b) else {
+        // Keep the frame and its individual delay.
+        return (0, 0, 1, 1);
+    };
+    let end = h as usize - rows.clone().rev().position(|(a, b)| a != b).unwrap();
+    let (mut left, mut right) = (w as usize, 0);
+    for (a, b) in rows.skip(top).take(end - top) {
+        if left > 0
+            && let Some(x) = a[..4 * left]
+                .chunks_exact(4)
+                .zip(b[..4 * left].chunks_exact(4))
+                .position(|(a, b)| a != b)
+        {
+            left = x;
+        }
+        if right < w as usize
+            && let Some(x) = a[4 * right..]
+                .rchunks_exact(4)
+                .zip(b[4 * right..].rchunks_exact(4))
+                .position(|(a, b)| a != b)
+        {
+            right = w as usize - x;
+        }
+        if left == 0 && right == w as usize {
+            break;
+        }
+    }
+    // WebP stores offsets in pairs of pixels. Including the preceding
+    // unchanged row/column is also safe for APNG's source blend.
+    let x = (left as u32) & !1;
+    let y = (top as u32) & !1;
+    (x, y, right as u32 - x, end as u32 - y)
+}
+
 type Sink = BufWriter<fs::File>;
 enum Encoder {
     Gif(gif::Encoder<Sink>),
@@ -188,12 +232,39 @@ impl Encoder {
         })
     }
 
-    fn push(&mut self, mut image: RgbaImage, ms: u32) -> Result<()> {
+    fn push(
+        &mut self,
+        mut image: RgbaImage,
+        ms: u32,
+        previous: &mut Option<RgbaImage>,
+    ) -> Result<()> {
+        // Limit extra retained pixels to 32 MiB, independent of frame count.
+        if matches!(self, Self::Gif(_)) || image.len() > 32 << 20 {
+            return self.write_frame(&mut image, ms, 0, 0);
+        }
+        if let Some(old) = previous.take() {
+            let (x, y, w, h) = difference(&old, &image);
+            drop(old);
+            if u64::from(w) * u64::from(h) * 5
+                < u64::from(image.width()) * u64::from(image.height()) * 4
+            {
+                let mut tile = image::imageops::crop_imm(&image, x, y, w, h).to_image();
+                self.write_frame(&mut tile, ms, x, y)?;
+                *previous = Some(image);
+                return Ok(());
+            }
+        }
+        self.write_frame(&mut image, ms, 0, 0)?;
+        *previous = Some(image);
+        Ok(())
+    }
+
+    fn write_frame(&mut self, image: &mut RgbaImage, ms: u32, x: u32, y: u32) -> Result<()> {
         let (w, h) = image.dimensions();
         match self {
             Self::Gif(gif) => {
                 let mut frame =
-                    gif::Frame::from_rgba_speed(w.try_into()?, h.try_into()?, &mut image, 10);
+                    gif::Frame::from_rgba_speed(w.try_into()?, h.try_into()?, image.as_mut(), 10);
                 frame.delay = ((ms + 5) / 10).max(1).try_into()?;
                 frame.dispose = gif::DisposalMethod::Background;
                 gif.write_frame(&frame)?;
@@ -210,15 +281,18 @@ impl Encoder {
                 };
                 let delay = (u64::from(ms) * u64::from(base) + 500) / 1000;
                 png.set_frame_delay(delay.try_into()?, base)?;
-                png.write_image_data(&image)?;
+                png.reset_frame_position()?;
+                png.set_frame_dimension(w, h)?;
+                png.set_frame_position(x, y)?;
+                png.write_image_data(image)?;
             }
             Self::Webp(sink) => {
                 // Use the lossless encoder for the inner bitstream, including
-                // its VP8L chunk header and word padding. Each full-canvas
-                // frame replaces the previous one, including transparent areas.
+                // its VP8L chunk header and word padding. No blending within
+                // the tile, so clearing a pixel back to transparent works.
                 let mut still = Vec::new();
                 image::codecs::webp::WebPEncoder::new_lossless(&mut still).encode(
-                    &image,
+                    image,
                     w,
                     h,
                     image::ExtendedColorType::Rgba8,
@@ -230,7 +304,8 @@ impl Encoder {
                 let payload = &still[12..];
                 sink.write_all(b"ANMF")?;
                 sink.write_all(&u32::try_from(payload.len() + 16)?.to_le_bytes())?;
-                sink.write_all(&[0; 6])?;
+                write24(sink, x / 2)?;
+                write24(sink, y / 2)?;
                 write24(sink, w - 1)?;
                 write24(sink, h - 1)?;
                 write24(sink, ms)?;
@@ -312,6 +387,7 @@ pub(super) fn export(
         ensure!(identity()? == original, "Animation changed during export");
         let mut encoder = Encoder::new(out, &opts.format, (width, height), info)?;
         let mut count = 0;
+        let mut previous = None;
         // Accumulate the source clock to avoid drifting on fractional delays.
         let mut elapsed = Duration::ZERO;
         let mut written = 0u64;
@@ -330,7 +406,7 @@ pub(super) fn export(
                 "Unexpected frame size"
             );
             let ms = delay_ms(&mut elapsed, &mut written, delay, opts.format == "gif")?;
-            encoder.push(image, ms)?;
+            encoder.push(image, ms, &mut previous)?;
             count += 1;
             if count == 1 || last.elapsed() >= Duration::from_millis(90) {
                 let stage = if attempt == 0 {
@@ -383,6 +459,82 @@ fn delay_ms(
 mod tests {
     use super::*;
     use image::Rgba;
+    fn changing(i: u32) -> RgbaImage {
+        RgbaImage::from_fn(389, 231, |x, y| {
+            if (193..205).contains(&x) && (y == 113 || (i == 3 && y == 223)) {
+                return if i % 2 == 0 {
+                    Rgba([0, 0, 0, 0])
+                } else {
+                    Rgba([190, 21, 55, 255])
+                };
+            }
+            let v = (x * 1315423 ^ y * 422313).wrapping_mul(134775813);
+            Rgba([v as u8, (v >> 8) as u8, (v >> 16) as u8, 255])
+        })
+    }
+
+    #[test]
+    fn repeated_and_partial_frames_clear_pixels_in_both_lossless_formats() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for format in ["png", "webp"] {
+            let path = tmp.path().join(format!("delta.{format}"));
+            let info = Info {
+                count: 6,
+                plays: 0,
+                width: 389,
+                height: 231,
+            };
+            let mut writer = Encoder::new(&path, format, (389, 231), info)?;
+            let mut previous = None;
+            let ids = [0, 1, 1, 2, 3, 0];
+            for i in ids {
+                writer.push(changing(i), 70, &mut previous)?;
+            }
+            writer.finish()?;
+            let mut frames = frames(&path)?;
+            for i in ids {
+                let got = frames.next().unwrap()?.into_buffer();
+                let expected = changing(i);
+                assert_eq!(got.dimensions(), expected.dimensions());
+                assert!(got == expected, "{format} frame {i}");
+            }
+            assert!(frames.next().is_none());
+            assert!(fs::metadata(&path)?.len() < 400_000);
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "release lossless animation benchmark"]
+    fn delta_cost() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for format in ["png", "webp"] {
+            for diff in [false, true] {
+                let path = tmp.path().join(format!("delta.{format}"));
+                let info = Info {
+                    count: 32,
+                    plays: 0,
+                    width: 389,
+                    height: 231,
+                };
+                let mut writer = Encoder::new(&path, format, (389, 231), info)?;
+                let mut previous = None;
+                let start = std::time::Instant::now();
+                for i in 0..info.count {
+                    if !diff {
+                        previous = None;
+                    }
+                    writer.push(changing(i % 4), 100, &mut previous)?;
+                }
+                writer.finish()?;
+                eprintln!(
+                    "{format} delta={diff} {:.2?} {} bytes",
+                    start.elapsed(),
+                    path.metadata()?.len()
+                );
+            }
+        }
+        Ok(())
+    }
     fn pattern(dir: &Path, path: &str) -> Result<PathBuf> {
         let path = dir.join(path);
         let info = Info {
@@ -401,7 +553,7 @@ mod tests {
                 }
                 Rgba(px)
             });
-            writer.push(im, ms)?;
+            writer.push(im, ms, &mut None)?;
         }
         writer.finish()?;
         Ok(path)

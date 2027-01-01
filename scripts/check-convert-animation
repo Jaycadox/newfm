@@ -8,7 +8,11 @@ from PIL import Image
 from pathlib import Path
 import sys
 colors=[(219,60,66),(33,135,83),(46,92,215)]
-frames=[Image.new('RGB',(216,120),c) for c in colors]
+frames=[]
+for c in colors:
+    im=Image.new('RGB',(216,120),(41,46,56))
+    im.paste(c,(77,33,148,104))
+    frames.append(im)
 for name in ['loop','once','still']:
     frames[0].save(Path(sys.argv[1])/(name+'.gif'),save_all=True,append_images=frames[1:],loop=2,duration=[110,160,310],disposal=2)
 PY
@@ -56,7 +60,11 @@ for file in ['loop.png','loop.webp']:
     assert im.n_frames==3 and im.info['loop']==3, im.info
     for idx,(ms,color) in enumerate([(110,(219,60,66)),(160,(33,135,83)),(310,(46,92,215))]):
         im.seek(idx)
-        assert im.convert('RGB').getpixel((85,52))==color
+        rgb=im.convert('RGB')
+        assert rgb.getpixel((85,52))==color
+        assert rgb.getpixel((76,32))==(41,46,56)
+        assert rgb.getpixel((77,33))==color and rgb.getpixel((147,103))==color
+        assert rgb.getpixel((148,104))==(41,46,56)
         assert abs(im.info['duration']-ms)<1,im.info
 PY
 )
