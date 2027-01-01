@@ -1,3 +1,4 @@
+mod files;
 mod updates;
 use super::*;
 use crate::distribution::{
@@ -19,6 +20,8 @@ pub(super) struct Store {
     cache: VecDeque<Cached>,
     query: String,
     selected: Option<usize>,
+    owner: Option<PathBuf>,
+    files: Option<files::FileView>,
     details: String,
     checked: bool,
     loading: bool,
@@ -43,6 +46,8 @@ impl Store {
     }
     fn begin(&mut self, clear: bool) {
         self.reset_detail();
+        self.owner = None;
+        self.files = None;
         self.read = Arc::new(());
         self.filter = Arc::new(());
         self.filtering = false;
@@ -215,6 +220,10 @@ impl Browser {
         self.packages_load(false, false, cx)
     }
     pub(super) fn filter_packages(&mut self, cx: &mut Context<Self>) {
+        if self.tools.software.files.is_some() {
+            self.filter_manifest(cx);
+            return;
+        }
         let v = &mut self.tools.software;
         v.reset_detail();
         v.filter = Arc::new(());
@@ -397,6 +406,8 @@ impl Browser {
             }
         } else if v.selected.is_some() {
             v.reset_detail()
+        } else if v.owner.is_some() {
+            self.packages_load(false, false, cx)
         } else {
             return false;
         }
@@ -410,10 +421,18 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> bool {
         let v = &self.tools.software;
+        if v.files.is_some() {
+            return self.manifest_key(key, w, cx);
+        }
         let page = &self.tools.pages[&Software];
         let len = v.visible.len();
         match key {
             "escape" => self.layout_close(Item::Tool(Software), w, cx),
+            "f5" if v.owner.is_some() => {
+                let path = v.owner.clone().unwrap();
+                self.tools.software.cache.clear();
+                self.package_owner(path, w, cx)
+            }
             "f5" => self.refresh_packages(cx),
             "enter" if v.explicit() && v.query != page.text.trim() => {
                 self.packages_load(true, true, cx)
@@ -440,6 +459,9 @@ impl Browser {
 impl Browser {
     pub(super) fn software_panel(&self, width: f32, cx: &Context<Self>) -> Div {
         let v = &self.tools.software;
+        if let Some(files) = v.files.as_ref() {
+            return self.manifest_panel(files, width, cx);
+        }
         let page = &self.tools.pages[&Software];
         let mut root = col();
         let mut top = bar().flex_wrap();
@@ -467,7 +489,9 @@ impl Browser {
                 "refresh-cw",
                 "Refresh package list    F5",
             )
-            .on_click(cx.listener(|s, _, _, cx| s.refresh_packages(cx))),
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.package_key("f5", w, cx);
+            })),
         );
         root = root.child(top);
         if !v.sources.is_empty() {
@@ -514,6 +538,30 @@ impl Browser {
                 count
             }));
             root = root.child(providers);
+        }
+        if let Some(path) = v.owner.as_ref() {
+            let file = path.clone();
+            root = root.child(
+                bar()
+                    .child(small("Package owners"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_ellipsis_start()
+                            .child(path.display().to_string()),
+                    )
+                    .child(
+                        glyph("package-owner-show", "folder-open", "Reveal original file")
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.reveal_path(file.clone(), false, w, cx)
+                            })),
+                    )
+                    .child(
+                        glyph("package-owner-close", "x", "Show all installed packages")
+                            .on_click(cx.listener(|s, _, _, cx| s.packages_load(false, false, cx))),
+                    ),
+            );
         }
         if v.mode == Mode::Discover && !v.explicit() {
             let mut filters = bar().flex_wrap();
@@ -782,6 +830,17 @@ impl Browser {
         let source = v.selected.map_or(v.source, |i| v.package_source(i));
         if v.all_sources {
             actions = actions.child(small(source.name()));
+        }
+        if p.installed && source.has_manifest() {
+            actions = actions.child(pill("package-files", "Files", cx, |s, w, cx| {
+                s.open_manifest(w, cx)
+            }));
+        } else if p.installed
+            && matches!(source, Source::Flatpak | Source::FlatpakUser | Source::Snap)
+        {
+            actions = actions.child(pill("package-location", "Folder", cx, |s, w, cx| {
+                s.package_folder(w, cx)
+            }));
         }
         for a in p.actions(source, v.mode) {
             actions = actions.child(

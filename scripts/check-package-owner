@@ -1,0 +1,61 @@
+# Local inventory fixture only. Include glob characters and a very long file list.
+(
+export HOME="$tmp/owner-home" XDG_CONFIG_HOME="$tmp/owner-config" XDG_DATA_HOME="$tmp/owner-data"
+mkdir -p "$HOME/Tools" "$HOME/Paths" "$tmp/owner-bin" "$XDG_CONFIG_HOME/newfm"
+echo '{"setup_dismissed":true}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+touch "$HOME/Tools/Colour * [red].sh"
+echo '{"name":"Rosewood","hex":"#dc8170"}' > "$HOME/Paths/Palette test.json"
+cat >"$tmp/owner-bin/pacman" <<'MOCK'
+#!/bin/sh
+echo "$*" >>"$HOME/queries"
+case "$1" in
+ -Qoq) test "$#" = 3 && test "$2" = -- && test "$3" = "$HOME/Tools/Colour * [red].sh" || exit 10
+       echo palette-tool ;;
+ -Qs) printf 'local/palette-tool 2.1\n    Colour selection tool\nlocal/palette-tool-debug 1.2\n    Extra symbols\n' ;;
+ -Qi) printf 'Name            : %s\nVersion         : 2.1\nDescription     : Fixture\n' "$5" ;;
+ -Qlq) test "$3" = palette-tool || exit 11
+       seq -f '/usr/share/palette/Colour%06g' 1 60000
+       printf '%s\n' "$HOME/Tools/Colour * [red].sh" "$HOME/Paths/Palette test.json";;
+ *) exit 12;;
+esac
+MOCK
+chmod +x "$tmp/owner-bin/pacman"
+PATH="$tmp/owner-bin:$PATH" "$app" "$HOME/Tools" >package-owner.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep .9
+owner_keys(){ wtype -k Shift_L -s 80 "$@" -s 420; }
+owner_keys -M ctrl -k p -m ctrl -s 200 -d 12 "what installed"
+grim owner-command.png
+owner_keys -k Return -s 400
+grim package-owner.png
+cat "$HOME/queries"
+grep -q '^-Qi .*palette-tool$' "$HOME/queries"
+click_at 1196 191
+sleep .45
+grim package-paths.png
+grep -q '^-Qlq -- palette-tool$' "$HOME/queries"
+owner_keys -d 8 'test.json'
+grim package-path-filter.png
+click_at 1298 82
+test "$(wl-paste -n)" = "$HOME/Paths/Palette test.json"
+owner_keys -M ctrl -k space -m ctrl
+grim package-file-preview.png
+python - <<'PY'
+from PIL import Image
+im = Image.open('package-file-preview.png').convert('RGB')
+assert any(r > 140 and g > 110 and b < 125 for r,g,b in im.crop((800,54,1300,135)).getdata()), "Missing JSON preview"
+PY
+owner_keys -k Escape
+owner_keys -k Escape
+grim package-path-back.png
+click_at 1196 191
+sleep .4
+test "$(grep -c '^-Qlq -- palette-tool$' "$HOME/queries")" -eq 2
+wl-copy "changed"
+owner_keys -d 5 'test.json' -k Return
+grim package-revealed.png
+owner_keys -M ctrl -M shift -k c -m shift -m ctrl
+test "$(wl-paste -n)" = "$HOME/Paths/Palette test.json"
+cat package-owner.log
+)

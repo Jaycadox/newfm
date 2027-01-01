@@ -431,6 +431,15 @@ impl Browser {
                     ))
                 }
                 if let Some(bin) = d.exe.clone() {
+                    if distribution::files::package_location(&bin) {
+                        let target = bin.clone();
+                        actions = actions.child(pill(
+                            "task-package",
+                            "Package ↗",
+                            cx,
+                            move |s, w, cx| s.package_owner(target.clone(), w, cx),
+                        ))
+                    }
                     actions = actions.child(pill("task-bin", "Executable", cx, move |s, w, cx| {
                         s.reveal_path(bin.clone(), false, w, cx)
                     }))

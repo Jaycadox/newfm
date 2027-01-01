@@ -601,6 +601,12 @@ impl Browser {
             ));
         }
         if let Some(path) = details.file.clone() {
+            if distribution::files::package_location(&path) {
+                let target = path.clone();
+                links = links.child(pill("unit-package", "Package ↗", cx, move |s, w, cx| {
+                    s.package_owner(target.clone(), w, cx)
+                }));
+            }
             links = links.child(pill("unit-file", "Show definition", cx, move |s, w, cx| {
                 s.reveal_path(path.clone(), false, w, cx)
             }));

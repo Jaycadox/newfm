@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Snapshot {
     index: Arc<Catalog>,
-    status: String,
+    pub(super) status: String,
     watch_since: Option<std::time::SystemTime>,
     save: bool,
 }
@@ -37,14 +37,14 @@ pub(super) struct Report {
     filters: bool,
     q: Query,
     ticket: Arc<()>,
-    action: Arc<()>,
+    pub(super) action: Arc<()>,
     engaged: bool,
     selection: Selection,
     notice: String,
     query: Arc<()>,
     progress: Option<Arc<AtomicUsize>>,
     warning: bool,
-    status: String,
+    pub(super) status: String,
     elapsed: Duration,
     pending: bool,
 }

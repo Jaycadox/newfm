@@ -4,11 +4,24 @@ impl Tools {
     pub(in crate::ui) fn result_position(&self) -> Option<(usize, usize)> {
         let (k, _) = self.inspect.as_ref()?;
         let p = self.pages.get(k)?;
-        Some((p.selected, p.report.data.ids.len()))
+        let count = if *k == Software {
+            self.manifest_count()
+        } else {
+            p.report.data.ids.len()
+        };
+        Some((p.selected, count))
     }
     pub(in crate::ui) fn result_entry(&self, i: usize) -> Option<Entry> {
         let (k, inspected) = self.inspect.as_ref()?;
         let p = self.pages.get(k)?;
+        if *k == Software {
+            let item = self.manifest_entry(i)?;
+            return Some(if item.path == inspected.path {
+                inspected.clone()
+            } else {
+                item
+            });
+        }
         let id = *p.report.data.ids.get(i)? as usize;
         let index = p.report.index.as_ref()?;
         let path = index.path(id);
@@ -34,6 +47,10 @@ impl Browser {
             return;
         };
         if item.path == e.path {
+            return;
+        }
+        if k == Software {
+            self.preview_manifest(j, w, cx);
             return;
         }
         self.tools
@@ -64,7 +81,12 @@ impl Browser {
             cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
             return;
         }
-        let root = r.root.clone();
+        let root = if k == Software {
+            let Some(parent) = path.parent() else { return };
+            parent.to_owned()
+        } else {
+            r.root.clone()
+        };
         let pos = w.mouse_position();
         let handle = w.window_handle();
         let job = cx
@@ -92,8 +114,11 @@ impl Browser {
                         Ok(entry) => s.perform_index_action(k, entry, cmd, pos, w, cx),
                         Err(e) => {
                             if let Some(p) = s.tools.pages.get_mut(&k) {
-                                p.report.status =
-                                    format!("Result unavailable · {e} · F5 to refresh");
+                                p.report.status = if k == Software {
+                                    format!("Installed path unavailable · {e}")
+                                } else {
+                                    format!("Result unavailable · {e} · F5 to refresh")
+                                };
                             }
                         }
                     }
@@ -124,6 +149,7 @@ impl Browser {
                 self.clipboard = Some((vec![entry.path.clone()], false));
                 note(self, format!("Ready to copy · {}", entry.name))
             }
+            PackageOwner => self.package_owner(entry.path, w, cx),
             FileUsers => self.file_users(entry.path, w, cx),
             Properties => self.show_properties(vec![entry.path], w, cx),
             Other => self.reveal_path(entry.path, false, w, cx),

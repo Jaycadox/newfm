@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, path::Path};
 mod appstream;
 mod catalog;
+pub mod files;
 mod parse;
 mod plans;
 mod updates;
@@ -550,6 +551,28 @@ fn native_package_cost() {
                     .find(|p| p.name.as_ref() == "pacman")
                     .unwrap();
                 assert!(details(source, candidate).unwrap().contains("Name"));
+                if page == Page::Installed {
+                    let start = std::time::Instant::now();
+                    let (_, owners) =
+                        files::owner(Path::new("/usr/bin/pacman"), &[source]).unwrap();
+                    assert_eq!(owners, ["pacman"]);
+                    assert_eq!(files::owner_rows(source, &owners, &inv).len(), 1);
+                    let ownership = start.elapsed();
+                    let start = std::time::Instant::now();
+                    let manifest = files::Manifest::load(source, candidate).unwrap();
+                    let listing = start.elapsed();
+                    let start = std::time::Instant::now();
+                    let rows = manifest.filter("BIN/PaCmAn", || true);
+                    assert!(
+                        rows.iter()
+                            .any(|&i| manifest.path(i as usize) == Some("/usr/bin/pacman"))
+                    );
+                    eprintln!(
+                        "Owned by pacman in {ownership:?} · {} paths in {listing:?} · filter {:?}",
+                        manifest.len(),
+                        start.elapsed()
+                    );
+                }
                 if page == Page::Discover {
                     assert_eq!(
                         inv.rows[filter_apps(&inv, Section::All, "firefox", true, &apps)[0]]

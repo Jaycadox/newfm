@@ -58,6 +58,7 @@ commands! {
  InstallLocal,"Install package…","layers","";
  TaskManager,"Task manager","pulse","ctrl-shift-escape";
  FileUsers,"What’s using this?","pulse","";
+ PackageOwner,"What installed this?","layers","";
  ServiceManager,"Service manager","server","";
  ConvertFiles,"Convert files…","arrow-left-right","";
  WindowsApps,"Proton & Wine","application","";
@@ -225,6 +226,7 @@ impl Browser {
                 InstallLocal,
                 BootMedia,
                 FileUsers,
+                PackageOwner,
             ],
             Some(menu) if menu.volume.is_some() => &[
                 Open,
@@ -290,6 +292,7 @@ impl Browser {
                 Hidden,
                 Refresh,
                 FileUsers,
+                PackageOwner,
             ],
         };
         let mut matches: Vec<_> = candidates
@@ -1035,6 +1038,11 @@ impl Browser {
                     )
                 } else {
                     self.message = "Select a local package first".into()
+                }
+            }
+            PackageOwner => {
+                if let Some(path) = self.tab().inspected().map(|e| e.path.clone()) {
+                    self.package_owner(path, w, cx)
                 }
             }
             FileUsers => {
@@ -1944,6 +1952,10 @@ impl Cmd {
                 "Tools",
                 "Search across a local filesystem by name, size, extension or path.",
             ),
+            PackageOwner => (
+                "Packages",
+                "Look up this file in the local package database.",
+            ),
             FileUsers => (
                 "Tasks",
                 "Find processes with open files in a folder or on a drive.",
@@ -2080,6 +2092,7 @@ impl Browser {
                         && !(self.settings.archives_as_folders && archives::folder_format(e))
                 }
                 ExtractFolderTo => archives::supported(e),
+                PackageOwner => distribution::files::package_location(&e.path),
                 Info | PinPreview | Open => e.regular,
                 FileUsers | Copy | CopyPath | Properties | Other | OpenTab | OpenPane
                 | OpenWindow => true,
@@ -2102,6 +2115,15 @@ impl Browser {
         let archive = n == 1 && t.inspected().is_some_and(archives::supported);
         match a {
             BootMedia => self.context_menu.is_none() || self.boot_image().is_some(),
+            PackageOwner => {
+                n == 1
+                    && !inside
+                    && t.path != recycle::place()
+                    && t.inspected().is_some_and(|e| {
+                        self.context_menu.is_none()
+                            || distribution::files::package_location(&e.path)
+                    })
+            }
             FileUsers => {
                 self.context_menu
                     .as_ref()
