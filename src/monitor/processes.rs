@@ -193,6 +193,7 @@ pub struct Row {
     pub pid: u32,
     pub indent: usize,
     pub count: usize,
+    pub branch: bool,
     pub cpu: f32,
     pub memory: u64,
     pub read: u64,
@@ -206,6 +207,7 @@ impl Row {
             pid: p.id.pid,
             indent,
             count: 1,
+            branch: false,
             cpu: p.cpu,
             memory: p.mem,
             read: io.rx,
@@ -227,14 +229,33 @@ pub fn arrange(
     mode: Grouping,
     order: ProcessOrder,
     desc: bool,
-    open: &HashSet<Identity>,
+    toggled: &HashSet<Identity>,
 ) -> Vec<Row> {
     let q = query.to_lowercase();
-    let terms = q.split_whitespace().collect::<Vec<_>>();
+    let mut pid = None;
+    let mut parent = None;
+    let terms = q
+        .split_whitespace()
+        .filter(|term| {
+            for (prefix, slot) in [("pid:", &mut pid), ("parent:", &mut parent)] {
+                if let Some(n) = term
+                    .strip_prefix(prefix)
+                    .and_then(|n| n.parse::<u32>().ok())
+                {
+                    *slot = Some(n);
+                    return false;
+                }
+            }
+            true
+        })
+        .collect::<Vec<_>>();
     let mut rows = s
         .processes
         .values()
         .filter(|p| {
+            if pid.is_some_and(|n| p.id.pid != n) || parent.is_some_and(|n| p.parent != n) {
+                return false;
+            }
             terms.is_empty() || {
                 let text = format!(
                     "{} {} {} {} {}",
@@ -296,7 +317,8 @@ pub fn arrange(
                     total.memory += child.memory;
                     total.threads += child.threads;
                 }
-                let expanded = open.contains(&s.processes[&total.pid].id);
+                total.branch = children.len() > 1;
+                let expanded = toggled.contains(&s.processes[&total.pid].id);
                 if !expanded || children.len() == 1 {
                     children.clear()
                 } else {
@@ -329,12 +351,15 @@ pub fn arrange(
             let mut stack = children.remove(&0).unwrap_or_default();
             stack.reverse();
             let mut result = vec![];
-            while let Some(row) = stack.pop() {
+            while let Some(mut row) = stack.pop() {
                 if let Some(mut group) = children.remove(&row.pid) {
-                    for r in &mut group {
-                        r.indent = (row.indent + 1).min(12)
+                    row.branch = true;
+                    if !toggled.contains(&s.processes[&row.pid].id) {
+                        for r in &mut group {
+                            r.indent = row.indent + 1;
+                        }
+                        stack.extend(group.into_iter().rev())
                     }
-                    stack.extend(group.into_iter().rev())
                 }
                 result.push(row)
             }
@@ -489,6 +514,15 @@ mod tests {
         }
         let rows = |g| arrange(&s, "", g, ProcessOrder::Memory, true, &HashSet::new());
         let apps = rows(Grouping::Apps);
+        assert!(apps[0].branch);
+        let one = HashSet::from([s.processes[&2].id]);
+        let test = |q, mode| arrange(&s, q, mode, ProcessOrder::Memory, true, &one);
+        let tree = test("", Grouping::Tree);
+        assert_eq!(tree.len(), 2);
+        assert!(tree[1].branch);
+        assert_eq!(test("", Grouping::Apps).len(), 4);
+        assert_eq!(test("pid:2", Grouping::Flat)[0].pid, 2);
+        assert_eq!(test("parent:2 app", Grouping::Tree)[0].pid, 3);
         assert_eq!((apps.len(), apps[0].memory, apps[0].count), (2, 61, 2));
         assert_eq!(
             rows(Grouping::Tree)

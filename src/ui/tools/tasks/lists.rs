@@ -193,6 +193,13 @@ impl Browser {
                 if q.is_empty() {
                     return true;
                 }
+                if let Some(pid) = q
+                    .trim()
+                    .strip_prefix("pid:")
+                    .and_then(|p| p.parse::<u32>().ok())
+                {
+                    return s.pid == Some(pid);
+                }
                 let name = s
                     .pid
                     .and_then(|pid| snap.processes.get(&pid))

@@ -19,6 +19,9 @@ pub(super) struct Monitor {
     reverse: bool,
     group: Grouping,
     expanded: HashSet<Identity>,
+    folded: HashSet<Identity>,
+    group_cursor: Option<Identity>,
+    graphs: bool,
     selected: Option<Identity>,
     wanted: Option<u32>,
     detail: Option<monitor::Detail>,
@@ -43,6 +46,9 @@ impl Default for Monitor {
             reverse: true,
             group: Grouping::Flat,
             expanded: Default::default(),
+            folded: Default::default(),
+            group_cursor: None,
+            graphs: true,
             selected: None,
             wanted: None,
             detail: None,
@@ -71,8 +77,40 @@ impl Monitor {
                 self.group,
                 self.sort,
                 self.reverse,
-                &self.expanded,
-            )
+                if self.group == Grouping::Tree {
+                    &self.folded
+                } else {
+                    &self.expanded
+                },
+            );
+            if let Some(group) = self.group_cursor
+                && self.cursor().is_none()
+            {
+                self.group_cursor = None;
+                if self
+                    .sample
+                    .processes
+                    .get(&group.pid)
+                    .is_some_and(|p| p.id == group)
+                {
+                    self.selected = Some(group)
+                }
+            }
+        }
+    }
+    fn cursor(&self) -> Option<usize> {
+        let cursor = self.group_cursor.or(self.selected)?;
+        self.rows.iter().position(|r| {
+            r.pid == cursor.pid
+                && (r.count > 1) == self.group_cursor.is_some()
+                && self.sample.processes[&r.pid].id == cursor
+        })
+    }
+    fn is_open(&self, id: Identity) -> bool {
+        match self.group {
+            Grouping::Tree => !self.folded.contains(&id),
+            Grouping::Apps => self.expanded.contains(&id),
+            Grouping::Flat => false,
         }
     }
 }
@@ -131,15 +169,22 @@ impl Browser {
                         v.detail = detail
                     }
                 }
+                if v.page == View::Processes {
+                    let live = |id: &Identity| {
+                        v.sample.processes.get(&id.pid).is_some_and(|p| p.id == *id)
+                    };
+                    v.folded.retain(live);
+                    v.expanded.retain(live);
+                }
                 v.filter(&page.text);
-                if let Some(id) = v.selected
-                    && let Some(i) = v.rows.iter().position(|r| r.pid == id.pid && r.count == 1)
-                {
+                if let Some(i) = v.cursor() {
                     page.selected = i;
                     if manual {
                         page.scroll.scroll_to_item(i, ScrollStrategy::Nearest)
                     }
-                    if v.detail.is_none() {
+                    if let Some(id) = v.selected
+                        && v.detail.is_none()
+                    {
                         s.select_process(id, cx)
                     }
                 }
@@ -151,6 +196,7 @@ impl Browser {
     fn task_page(&mut self, page: View, w: &mut Window, cx: &mut Context<Self>) {
         let v = &mut self.tools.tasks;
         v.selected = None;
+        v.group_cursor = None;
         v.wanted = None;
         v.detail = None;
         v.review = None;
@@ -189,6 +235,7 @@ impl Browser {
         let v = &mut self.tools.tasks;
         v.filter(&self.tools.pages[&Tasks].text);
         v.selected = None;
+        v.group_cursor = None;
         v.wanted = None;
         v.detail = None;
         v.review = None;
@@ -201,7 +248,7 @@ impl Browser {
             cx.notify();
             return true;
         }
-        if v.selected.take().is_some() {
+        if v.selected.take().is_some() || v.group_cursor.take().is_some() {
             v.detail = None;
             cx.notify();
             return true;
@@ -214,27 +261,50 @@ impl Browser {
         match key {
             "f5" => v.request(),
             "escape" => self.layout_close(Item::Tool(Tasks), w, cx),
-            "up" | "down" | "pageup" | "pagedown" | "enter"
-                if v.page == View::Processes && len > 0 =>
+            "up" | "down" | "pageup" | "pagedown" | "enter" | "left" | "right"
+                if v.page == View::Processes && !v.fresh && len > 0 && v.review.is_none() =>
             {
-                let curr = self.tools.pages[&Tasks].selected;
+                let selected = v.cursor();
+                let curr = selected.unwrap_or(0);
+                let current = &v.rows[curr];
+                let id = v.sample.processes[&current.pid].id;
+                let mut toggle = false;
                 let i = match key {
                     "up" => curr.saturating_sub(1),
-                    "down" if v.selected.is_some() => curr + 1,
+                    "down" if selected.is_some() => curr + 1,
                     "pageup" => curr.saturating_sub(15),
                     "pagedown" => curr + 15,
+                    "left" | "right" => {
+                        if v.group == Grouping::Flat || selected.is_none() {
+                            return false;
+                        }
+                        if current.branch && v.is_open(id) == (key == "left") {
+                            toggle = true;
+                            curr
+                        } else if key == "left" {
+                            v.rows[..curr]
+                                .iter()
+                                .rposition(|r| r.indent < current.indent)
+                                .unwrap_or(curr)
+                        } else if v
+                            .rows
+                            .get(curr + 1)
+                            .is_some_and(|r| r.indent > current.indent)
+                        {
+                            curr + 1
+                        } else {
+                            curr
+                        }
+                    }
+                    "enter" => {
+                        toggle = current.branch;
+                        curr
+                    }
                     _ => curr,
                 }
                 .min(len - 1);
-                let row = &v.rows[i];
-                let id = v.sample.processes[&row.pid].id;
-                let group = row.count > 1;
+                self.point_process(i, toggle, cx);
                 self.scroll_tool_to(Tasks, i);
-                if group && key == "enter" {
-                    self.toggle_group(id, cx)
-                } else if !group {
-                    self.select_process(id, cx)
-                }
             }
             _ => return false,
         }

@@ -18,6 +18,8 @@ printf '[Desktop Entry]\nType=Application\nName=NewFM fixture\nExec=/bin/true\n'
 cp /usr/bin/sleep "$tmp/task-bin/newfm-worker"
 "$tmp/task-bin/newfm-worker" 90 &
 worker=$!
+"$tmp/task-bin/newfm-worker" 90 &
+other=$!
 export NEWFM_FIXTURE_PID="$worker"
 cat >"$tmp/task-bin/systemctl" <<'MOCK'
 #!/bin/sh
@@ -32,7 +34,7 @@ MOCK
 chmod +x "$tmp/task-bin/systemctl"
 PATH="$tmp/task-bin:$PATH" "$app" "$HOME" >tasks.log 2>&1 &
 pid=$!
-trap 'kill "$pid" "$worker" 2>/dev/null || true' EXIT
+trap 'kill "$pid" "$worker" "$other" 2>/dev/null || true' EXIT
 sleep 1
 task_keys(){ wtype -k Shift_L -s 100 "$@" -s 450; }
 task_keys -M ctrl -M shift -k Escape -m shift -m ctrl
@@ -47,6 +49,27 @@ rgb=(204, 54, 247)
 assert sum(max(abs(c-t) for c,t in zip(px,rgb))<5 for px in im.crop((198,85,229,245)).getdata()) > 120, 'Missing installed app artwork'
 PY
 test ! -e ./launcher-must-not-run
+# Follow one process to its sockets. The filter must be a PID, not a
+# substring that happens to match ports or numeric addresses.
+click_at 1074 799
+task_keys -M ctrl -k a -k c -m ctrl
+test "$(wl-paste -n)" = "pid:$worker"
+click_at 235 51
+task_keys -d 10 'newfm-worker'
+click_at 260 87
+task_keys -k Down -s 170 -k Right -s 170 -k Down
+grim tasks-group.png
+task_keys -k Left -s 170 -k Left
+grim tasks-collapse.png
+python - <<'PY'
+from PIL import Image
+def selected(path, row):
+    r,g,b=Image.open(path).convert('RGB').getpixel((475,204+26*row))
+    return b>r+30 and g>r+20
+assert selected("tasks-group.png",1)
+assert selected("tasks-collapse.png",0)
+assert not selected("tasks-collapse.png",1)
+PY
 click_at 326 52
 sleep 1.7
 grim task-graphs.png

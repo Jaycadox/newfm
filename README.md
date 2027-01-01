@@ -79,7 +79,7 @@ Open an EXE or MSI normally, or choose **Windows launch options** to pick a runn
 
 ### Task manager and services
 
-**Ctrl+Shift+Escape** opens Task manager. Click a column to sort or switch to grouped apps or the process tree. CPU per process uses 100% per logical CPU. Grouped memory is the sum of resident sizes, which can include shared pages more than once. Select a process for details, its folder, its executable and a link to its systemd service when identifiable. Process controls ask for confirmation, work only on your own processes and use Linux pidfds.
+**Ctrl+Shift+Escape** opens Task manager. Click a column to sort or switch to grouped apps or the process tree. Left and Right collapse and expand branches. Use `pid:123` or `parent:123` for exact matches. Click a resource graph to open the corresponding metrics, or toggle **Graphs** for a denser list. CPU per process uses 100% per logical CPU. Grouped memory is the sum of resident sizes, which can include shared pages more than once. Select a process for details, its folder, its executable, connections and a link to its systemd service when identifiable. Process controls ask for confirmation, work only on your own processes and use Linux pidfds.
 
 Performance tracks up to 90 samples of CPU, kernel time, RAM and GPU activity. Hardware readings depend on the kernel and driver. Suspended GPUs are skipped. Disks shows I/O and links to disk usage. Network shows interface rates and the local kernel’s socket table. Process attribution is limited to accessible file descriptors. The network page does no DNS lookups. Background sampling stops when the tab is hidden.
 

@@ -12,6 +12,18 @@ struct Tick {
     disks: BTreeMap<String, Traffic>,
     net: BTreeMap<String, Traffic>,
     gpu: Vec<f32>,
+    disk_total: [u64; 2],
+    net_total: [u64; 2],
+}
+fn total(rates: &BTreeMap<String, Traffic>) -> [u64; 2] {
+    let mut total = [0u64; 2];
+    for (name, v) in rates {
+        if name != "lo" {
+            total[0] = total[0].saturating_add(v.rx);
+            total[1] = total[1].saturating_add(v.tx);
+        }
+    }
+    total
 }
 #[derive(Default)]
 pub(super) struct History(VecDeque<Tick>);
@@ -23,6 +35,8 @@ impl History {
         self.0.push_back(Tick {
             cpus: s.cpus.clone(),
             memory: s.memory.percent(),
+            disk_total: total(&s.disks),
+            net_total: total(&s.net),
             disks: s.disks.clone(),
             net: s.net.clone(),
             gpu: s
@@ -41,7 +55,11 @@ impl History {
         auto: bool,
         values: impl Fn(&Tick) -> (f32, f32),
     ) -> Div {
-        let points = self.0.iter().map(values).collect::<Vec<_>>();
+        let mut points = self.0.iter().map(values).collect::<Vec<_>>();
+        // Show the first measurement without fabricating past samples.
+        if points.len() == 1 {
+            points.push(points[0]);
+        }
         let peak = if auto {
             points.iter().map(|(a, b)| a.max(*b)).fold(1024., f32::max) * 1.1
         } else {
@@ -60,7 +78,7 @@ impl History {
                 let point_at =
                     |x: f32, y: f32| b.origin + point(px(x * wpx), px(y * (hpx - 2.) + 1.));
                 let mut lines = PathBuilder::stroke(px(1.));
-                for i in 1..4 {
+                for i in 1..if hpx > 44. { 4 } else { 1 } {
                     let y = i as f32 / 4.;
                     lines.move_to(point_at(0., y));
                     lines.line_to(point_at(1., y))
@@ -158,6 +176,83 @@ pub(super) fn grid(items: Vec<Div>, count: usize) -> Div {
     wrap
 }
 impl Browser {
+    pub(super) fn task_overview(&self, width: f32, cx: &Context<Self>) -> Div {
+        let hist = &self.tools.tasks.history;
+        let mut charts = Vec::with_capacity(4);
+        let Some(last) = hist.0.back() else {
+            return div();
+        };
+        let label = |n: [u64; 2]| {
+            if width >= 860. {
+                format!("↓ {}  ↑ {}/s", bytes(n[0]), bytes(n[1]))
+            } else {
+                format!("{}/s", bytes(n[0].saturating_add(n[1])))
+            }
+        };
+        let mut add = |key: &'static str, target: View, content: Div| {
+            let tile = content
+                .id(key)
+                .cursor_pointer()
+                .px_1()
+                .hover(|d| d.bg(rgb(palette().hover)))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.task_page(target, w, cx);
+                    if key == "history-ram" {
+                        s.set_tool_input(Tasks, "memory".into(), w, cx);
+                    }
+                }));
+            charts.push(tile);
+        };
+        add(
+            "history-cpu",
+            View::Performance,
+            hist.chart(
+                "CPU".into(),
+                format!(
+                    "{:.1}%",
+                    last.cpus.first().copied().unwrap_or_default().busy
+                ),
+                CPU,
+                29.,
+                false,
+                |t| (t.cpus.first().copied().unwrap_or_default().busy, 0.),
+            ),
+        );
+        add(
+            "history-ram",
+            View::Performance,
+            hist.chart(
+                "Memory".into(),
+                format!("{:.1}%", last.memory),
+                MEM,
+                29.,
+                false,
+                |t| (t.memory, 0.),
+            ),
+        );
+        if width >= 606. {
+            add(
+                "history-disk",
+                View::Storage,
+                hist.chart("Disk".into(), label(last.disk_total), IO, 29., true, |t| {
+                    (t.disk_total[0] as f32, t.disk_total[1] as f32)
+                }),
+            );
+            add(
+                "history-net",
+                View::Network,
+                hist.chart(
+                    "Network".into(),
+                    label(last.net_total),
+                    NET,
+                    29.,
+                    true,
+                    |t| (t.net_total[0] as f32, t.net_total[1] as f32),
+                ),
+            );
+        }
+        bar().gap_2().py_0().pb_1().children(charts)
+    }
     pub(super) fn task_performance(&self, width: f32, q: &str, cx: &Context<Self>) -> Div {
         let v = &self.tools.tasks;
         let snap = &v.sample;
