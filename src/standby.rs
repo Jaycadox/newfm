@@ -19,21 +19,29 @@ fn endpoint() -> Option<SocketAddr> {
     activation::endpoint(std::path::Path::new("/proc/self/exe"))
 }
 
-fn receive(stream: &UnixStream) -> io::Result<Vec<PathBuf>> {
+fn receive(stream: &UnixStream) -> io::Result<activation::Request> {
     activation::check(stream)?;
     let mut bytes = Vec::new();
     stream.take(8194).read_to_end(&mut bytes)?;
     let Some(body) = bytes.strip_suffix(&[0]) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
-    let paths: Vec<_> = body
+    let mut fields = body
         .split(|&b| b == 0)
-        .map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p)))
-        .collect();
-    if paths.len() > 2 || paths.iter().any(|p| !p.is_absolute()) || bytes.len() > 8192 {
+        .map(std::ffi::OsStr::from_bytes)
+        .peekable();
+    let tool = fields.peek().and_then(|s| activation::Tool::parse(s));
+    if tool.is_some() {
+        fields.next();
+    }
+    let paths: Vec<_> = fields.take(3).map(PathBuf::from).collect();
+    if paths.len() > if tool.is_some() { 1 } else { 2 }
+        || paths.iter().any(|p| !p.is_absolute())
+        || bytes.len() > 8192
+    {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok(paths)
+    Ok(activation::Request { paths, tool })
 }
 
 // Only a process that actually displayed a browser can prime its successor.
@@ -293,13 +301,13 @@ fn wait_for_launch() -> Option<(UnixStream, startup::Launch, Instant)> {
             Ok(_) => {}
         }
         let (stream, _) = listener.accept().ok()?;
-        if let Ok(paths) = receive(&stream) {
+        if let Ok(request) = receive(&stream) {
             drop(listener);
             let activated = Instant::now();
             if env::var_os("NEWFM_TIMING").is_some() {
                 eprintln!("NewFM launch accepted");
             }
-            return Some((stream, startup::Launch::start(paths, true), activated));
+            return Some((stream, startup::Launch::start(request, true), activated));
         }
     }
 }
@@ -312,7 +320,7 @@ mod tests {
         os::unix::{ffi::OsStrExt, net::UnixStream},
     };
 
-    fn decode(bytes: &[u8]) -> std::io::Result<Vec<std::path::PathBuf>> {
+    fn decode(bytes: &[u8]) -> std::io::Result<crate::activation::Request> {
         let (mut sender, receiver) = UnixStream::pair()?;
         sender.write_all(bytes)?;
         drop(sender);
@@ -321,10 +329,26 @@ mod tests {
 
     #[test]
     fn handoff_preserves_both_paths_including_non_utf8() {
-        let paths = decode(b"/a b\0/\xff\0").unwrap();
+        let paths = decode(b"/a b\0/\xff\0").unwrap().paths;
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0].as_os_str().as_bytes(), b"/a b");
         assert_eq!(paths[1].as_os_str().as_bytes(), b"/\xff");
+    }
+
+    #[test]
+    fn only_known_tabs_accept_optional_targets() {
+        use crate::activation::{Request, Tool};
+        for &tool in Tool::ALL {
+            for paths in [vec![], vec![std::path::PathBuf::from("/some dir")]] {
+                let request = Request {
+                    tool: Some(tool),
+                    paths,
+                };
+                let decoded = decode(&request.encode()).unwrap();
+                assert_eq!(decoded.tool, Some(tool));
+                assert_eq!(decoded.paths, request.paths);
+            }
+        }
     }
 
     #[test]
@@ -333,6 +357,11 @@ mod tests {
             b"".as_slice(),
             b"/abc",
             b"abc\0",
+            b"--allow-fixed-disks\0",
+            b"--newfm-apply\0/foo\0",
+            b"--search\0abc\0",
+            b"--search\0/a\0/b\0",
+            b"--boot-media\0--allow-fixed-disks\0",
             b"/a\0\0",
             b"/a\0/b\0/c\0",
         ] {

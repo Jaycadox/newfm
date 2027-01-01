@@ -10,22 +10,9 @@ mod software;
 mod tasks;
 mod windows;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
-pub enum Kind {
-    Search,
-    Usage,
-    Windows,
-    Convert,
-    Tasks,
-    Services,
-    Software,
-    Media,
-}
+pub use crate::activation::Tool as Kind;
 use Kind::*;
 impl Kind {
-    pub const ALL: &'static [Self] = &[
-        Search, Usage, Windows, Convert, Tasks, Services, Software, Media,
-    ];
     pub fn command(self) -> Cmd {
         match self {
             Search => SystemSearch,

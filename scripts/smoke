@@ -625,6 +625,7 @@ source scripts/check-setup
 source scripts/check-fonts
 source scripts/check-presets
 export XDG_DATA_HOME="$tmp/share"
+source scripts/check-tool-launch
 source scripts/check-catalog
 source scripts/check-catalog-live
 source scripts/check-search-actions

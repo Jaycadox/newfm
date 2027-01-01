@@ -412,6 +412,7 @@ impl Browser {
     }
     fn new(launch: startup::Launch, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let startup::Launch {
+            tool,
             mut settings,
             paths,
             scans,
@@ -723,6 +724,9 @@ impl Browser {
         b.refresh_steam(cx);
         for (i, scan) in scans.into_iter().enumerate() {
             b.load_access(Some(i), true, false, Some(scan), cx)
+        }
+        if let Some((kind, path)) = tool {
+            b.open_tool(kind, layout::Side::Tab, path, w, cx);
         }
         b
     }
@@ -1309,17 +1313,17 @@ fn main() {
         return;
     }
     let start = Instant::now();
-    let paths = activation::paths();
+    let request = activation::Request::current();
     let standby = std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--prewarm" || arg == "--standby" || arg == "--managed-standby");
     if !standby::available() && standby {
         return;
     }
-    if !standby && activation::activate(std::path::Path::new("/proc/self/exe"), &paths) {
+    if !standby && activation::activate(std::path::Path::new("/proc/self/exe"), &request) {
         return;
     }
-    let launch = (!standby).then(|| startup::Launch::start(paths, false));
+    let launch = (!standby).then(|| startup::Launch::start(request, false));
     gpui::application()
         .with_assets(icons::Icons)
         .run(move |cx| {

@@ -42,10 +42,12 @@ fn main() -> std::io::Result<()> {
         // SAFETY: this launcher is single-threaded until exec.
         unsafe { env::set_var("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/radeon_icd.json") };
     }
-    if !env::args_os()
-        .nth(1)
-        .is_some_and(|s| s.as_encoded_bytes().starts_with(b"--"))
-        && activation::activate(&exe, &activation::paths())
+    let request = activation::Request::current();
+    if (request.tool.is_some()
+        || !env::args_os()
+            .nth(1)
+            .is_some_and(|s| s.as_encoded_bytes().starts_with(b"--") && s != "--"))
+        && activation::activate(&exe, &request)
     {
         return Ok(());
     }

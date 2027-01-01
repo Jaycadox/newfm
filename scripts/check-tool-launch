@@ -1,0 +1,37 @@
+# Keyboard bindings can launch tools directly. Check both a fresh process
+# and a real launcher -> parked-renderer handoff, using only an SSD fixture.
+(
+tools_root=$(mktemp -d "$PWD/tool-test.XXXXXXXX")
+export HOME=$tools_root/home XDG_CACHE_HOME=$tools_root/cache XDG_CONFIG_HOME=$tools_root/config
+export XDG_DATA_HOME=$tools_root/share NEWFM_TIMING=1
+unset NEWFM_NO_STANDBY
+trap 'if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi; rm -rf -- "$tools_root"' EXIT
+mkdir -p "$HOME/My Projects" "$XDG_CONFIG_HOME/newfm" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+launcher=$(dirname "$app")/newfm-launch
+echo '{"setup_dismissed":true,"fast_reopen":false}' > "$XDG_CONFIG_HOME/newfm/settings.json"
+echo 'one' > "$HOME/My Projects/Magic Light.txt"
+echo 'two' > "$HOME/Magic.txt"
+dd if=/dev/zero of="$HOME/My Projects/Large.bin" bs=4096 count=400 status=none
+dd if=/dev/zero of="$HOME/Bigger.bin" bs=4096 count=800 status=none
+tool_copy(){
+    echo -n 'no result' | wl-copy
+    wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 310
+    test "$(wl-paste -n)" = "$HOME/My Projects/$1"
+}
+"$launcher" --disk-usage "$HOME/My Projects" >"$tools_root/direct-log" 2>&1 &
+pid=$!
+sleep 1
+grim direct-usage.png
+tool_copy Large.bin
+kill "$pid"
+wait "$pid" || true
+"$launcher" --prewarm >"$tools_root/warm-log" 2>&1 &
+pid=$!
+for _ in {1..100}; do grep -q 'standby ready' "$tools_root/warm-log" && break; sleep .06; done
+grep -q 'standby ready' "$tools_root/warm-log" || { cat "$tools_root/warm-log"; exit 1; }
+timeout 4s "$launcher" --search "$HOME/My Projects"
+grep -q 'warm activation' "$tools_root/warm-log" || { cat "$tools_root/warm-log"; exit 1; }
+wtype -k Shift_L -s 120 -d 8 "magic" -s 360
+grim direct-search.png
+tool_copy "Magic Light.txt"
+)

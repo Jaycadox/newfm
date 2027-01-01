@@ -31,6 +31,10 @@ Build locally with `cargo build --release --locked`, or use the desktop builder 
 ./newfm                             # Home
 ./newfm ~/Downloads                 # One pane
 ./newfm ~/Documents ~/Downloads     # Two panes
+./newfm --search                    # System search, ready to type
+./newfm --search ~/Projects         # Search only this directory
+./newfm --disk-usage ~/Downloads    # Space map and directory tree
+./newfm --tasks                     # Task manager
 ```
 
 The launcher uses the build in `target/release`. On hybrid laptops with a connected AMD internal display and both Radeon and NVIDIA Vulkan drivers, it prefers Radeon to avoid waking the discrete GPU. Set `NEWFM_SYSTEM_GPU=1` to leave GPU selection to the system. Set `NEWFM_TIMING=1` to print startup milestones.
@@ -48,6 +52,8 @@ Open **Settings → Transparency and blur** to try Subtle or Glass, or drag a sl
 ## Tools
 
 Open a tool from **Places → Tools** or the command palette. Middle-click a tool to open it beside the current folder. Drag its tab to dock it, or right-click the tab to detach it. **Ctrl+W** closes a tab.
+
+You can bind these commands to global shortcuts in your desktop settings. Direct launches work with Fast startup and the background service. Other tool shortcuts are `--services`, `--packages`, `--wine`, `--convert` and `--boot-media`. The last four accept an optional file to review. Opening a tool this way never starts an installation, runs an EXE, converts a file or writes a drive.
 
 **System search** (Ctrl+Shift+F) searches Home, the current folder or the root filesystem. Combine fuzzy words with filters like `type:folder`, `ext:pdf,epub`, `path:projects`, `size:>1m` and `size:<4g`. Enter reveals a file or enters a folder. Double-click or press Shift+Enter to open a file. Right-click for actions, Alt+Enter for properties, or middle-click to reveal the item in a new tab. Ctrl+Space previews the current result. Once you select a row, Space also works, the preview follows the arrow keys and Ctrl+C copies the item for pasting in NewFM. Shift+Space pins it. Ctrl+Shift+C copies the path. Search ranks up to 10,000 fuzzy matches and shows the full match count. F5 rescans.
 

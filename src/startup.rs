@@ -17,6 +17,7 @@ pub struct Scan {
 }
 
 pub struct Launch {
+    pub tool: Option<(crate::activation::Tool, Option<PathBuf>)>,
     pub settings: Settings,
     pub sidebar: storage::Sidebar,
     pub paths: Vec<PathBuf>,
@@ -26,8 +27,17 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn start(paths: Vec<PathBuf>, warm: bool) -> Self {
+    pub fn start(request: crate::activation::Request, warm: bool) -> Self {
         let started = Instant::now();
+        // Never open the target as a folder in the background. In particular
+        // --search must still ask before accessing a slow or remote root.
+        let (paths, tool) = match request.tool {
+            None => (request.paths, None),
+            Some(tool) => (
+                vec![crate::files::home()],
+                Some((tool, request.paths.into_iter().next())),
+            ),
+        };
         let sidebar = storage::Sidebar::start();
         let (watch, events) = watch_dirs();
         let _ = watch.send(paths.iter().cloned().collect());
@@ -49,6 +59,7 @@ impl Launch {
                 finished.recv_timeout(Duration::from_millis(2).saturating_sub(started.elapsed()));
         }
         Self {
+            tool,
             settings,
             sidebar,
             paths,

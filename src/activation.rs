@@ -21,16 +21,98 @@ pub fn allow_fixed_disks() -> bool {
         .is_some_and(|s| s == "--allow-fixed-disks")
 }
 
-pub fn paths() -> Vec<PathBuf> {
-    let mut paths: Vec<_> = env::args_os()
-        .skip(1 + usize::from(allow_fixed_disks()))
-        .take(2)
-        .filter_map(|p| std::path::absolute(p).ok())
-        .collect();
-    if paths.is_empty() {
-        paths.push(env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from));
+/// The only non-path requests accepted by standby are inert tool tabs.
+/// This list deliberately excludes worker commands and --allow-fixed-disks.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Tool {
+    Search,
+    Usage,
+    Windows,
+    Convert,
+    Tasks,
+    Services,
+    Software,
+    Media,
+}
+impl Tool {
+    pub const ALL: &'static [Self] = &[
+        Self::Search,
+        Self::Usage,
+        Self::Windows,
+        Self::Convert,
+        Self::Tasks,
+        Self::Services,
+        Self::Software,
+        Self::Media,
+    ];
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Search => "--search",
+            Self::Usage => "--disk-usage",
+            Self::Windows => "--wine",
+            Self::Convert => "--convert",
+            Self::Tasks => "--tasks",
+            Self::Services => "--services",
+            Self::Software => "--packages",
+            Self::Media => "--boot-media",
+        }
     }
-    paths
+    pub fn parse(arg: &std::ffi::OsStr) -> Option<Self> {
+        Self::ALL.iter().copied().find(|t| arg == t.flag())
+    }
+}
+
+#[derive(Debug)]
+pub struct Request {
+    pub tool: Option<Tool>,
+    pub paths: Vec<PathBuf>,
+}
+impl Request {
+    pub fn current() -> Self {
+        let args = env::args_os().skip(1 + usize::from(allow_fixed_disks()));
+        Self::arguments(args)
+    }
+    fn arguments(args: impl Iterator<Item = std::ffi::OsString>) -> Self {
+        let mut args = args.peekable();
+        let tool = args.peek().and_then(|s| Tool::parse(s));
+        if tool.is_some() || args.peek().is_some_and(|s| s == "--") {
+            args.next();
+        }
+        let mut paths: Vec<_> = args
+            .take(if tool.is_some() { 1 } else { 2 })
+            .filter_map(|p| std::path::absolute(p).ok())
+            .collect();
+        if paths.is_empty() && tool.is_none() {
+            paths.push(env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from));
+        }
+        Self { tool, paths }
+    }
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if let Some(t) = self.tool {
+            bytes.extend_from_slice(t.flag().as_bytes());
+            bytes.push(0);
+        }
+        for p in &self.paths {
+            bytes.extend_from_slice(p.as_os_str().as_bytes());
+            bytes.push(0);
+        }
+        bytes
+    }
+}
+
+#[test]
+fn tools_and_literal_flag_paths() {
+    for &t in Tool::ALL {
+        let request =
+            Request::arguments([t.flag().into(), "/folder with spaces".into()].into_iter());
+        assert_eq!(request.tool, Some(t));
+        assert_eq!(request.paths, [Path::new("/folder with spaces")]);
+    }
+    let literal = Request::arguments(["--".into(), "--search".into()].into_iter());
+    assert_eq!(literal.tool, None);
+    assert!(literal.paths[0].ends_with("--search"));
+    assert_eq!(Tool::parse("--allow-fixed-disks".as_ref()), None);
 }
 
 pub const SESSION_KEYS: &[&str] = &[
@@ -137,19 +219,14 @@ pub fn check(stream: &UnixStream) -> io::Result<()> {
     stream.set_write_timeout(Some(HANDSHAKE))
 }
 
-pub fn activate(exe: &Path, paths: &[PathBuf]) -> bool {
+pub fn activate(exe: &Path, request: &Request) -> bool {
     let Some(addr) = endpoint(exe) else {
         return false;
     };
     let send = || -> io::Result<bool> {
         let mut stream = UnixStream::connect_addr(&addr)?;
         check(&stream)?;
-        let mut bytes = Vec::new();
-        for p in paths {
-            bytes.extend_from_slice(p.as_os_str().as_bytes());
-            bytes.push(0);
-        }
-        stream.write_all(&bytes)?;
+        stream.write_all(&request.encode())?;
         stream.shutdown(std::net::Shutdown::Write)?;
         let mut ack = [0];
         stream.read_exact(&mut ack)?;
