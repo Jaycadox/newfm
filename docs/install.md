@@ -51,9 +51,9 @@ Recent versions can fetch just the changed blocks. NewFM verifies the complete f
 
 ### What stays open
 
-Compatible releases keep the window, graphics device and Wayland or X11 connection. The running process swaps in the new interface. It only dims the window if that step takes more than 90 ms. This works without a background service.
+Compatible releases keep the window, graphics device and Wayland or X11 connection. The running process swaps in the new interface, usually without a visible frame in between. This works without a background service, and nearly every release is compatible.
 
-A changed runtime or shared resource, a detached panel, a standalone development build or two previous in-process switches trigger a replacement window. The original window waits for its replacement. A private socket carries workspace state and terminal handles. The compositor connection stays with the process that opened it.
+A new version of GPUI or Rust, a detached panel or a standalone development build triggers a replacement window. An update to the renderer takes effect the next time you open NewFM. The original window waits for its replacement. A private socket carries workspace state and terminal handles. The compositor connection stays with the process that opened it.
 
 - Shells keep running, including input you have typed but have yet to submit. A transferred program can show “finished” if its exit code is unavailable.
 - Manual updates preserve text drafts, selection, scroll position and Vim mode. Undo history starts fresh. If a file changed on disk, use **Save as**.

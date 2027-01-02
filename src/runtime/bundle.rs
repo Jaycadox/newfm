@@ -90,6 +90,46 @@ pub fn immutable(file: &File) -> bool {
     })
 }
 
+/// A file this account owns that has no name and that nobody holds for writing.
+#[allow(dead_code)]
+pub fn private(file: &File) -> bool {
+    use rustix::fs::{FileType, Mode, OFlags, fcntl_getfl, fstat};
+    fstat(file).is_ok_and(|m| {
+        FileType::from_raw_mode(m.st_mode) == FileType::RegularFile
+            && m.st_nlink == 0
+            && m.st_uid == rustix::process::geteuid().as_raw()
+            && !Mode::from_raw_mode(m.st_mode).intersects(Mode::WUSR | Mode::WGRP | Mode::WOTH)
+    }) && fcntl_getfl(file).is_ok_and(|f| f & OFlags::ACCMODE == OFlags::RDONLY)
+}
+
+/// Keep a module in an unnamed file on disk, where its pages can be dropped
+/// and read again. Several retained builds would otherwise hold 60 MB of
+/// memory each. Fall back to memory when the cache can't hold programs.
+#[allow(dead_code)]
+pub fn stored(input: &mut impl Read, count: u64, dir: &std::path::Path) -> Result<File> {
+    use rustix::fs::{Mode, OFlags, StatVfsMountFlags, open, statfs, statvfs};
+    use std::os::fd::AsRawFd;
+    let usable = std::fs::create_dir_all(dir).is_ok()
+        && statvfs(dir).is_ok_and(|v| !v.f_flag.contains(StatVfsMountFlags::NOEXEC))
+        && statfs(dir).is_ok_and(|v| v.f_type != libc::TMPFS_MAGIC);
+    let unnamed = usable.then(|| {
+        open(
+            dir,
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR,
+        )
+    });
+    let Some(Ok(fd)) = unnamed else {
+        return sealed(input, count);
+    };
+    let mut out = File::from(fd);
+    ensure!(io::copy(input, &mut out)? == count, "Truncated component");
+    // The only handle that leaves this function can't write.
+    let file = File::open(format!("/proc/self/fd/{}", out.as_raw_fd()))?;
+    drop(out);
+    Ok(file)
+}
+
 pub fn sealed(input: &mut impl Read, count: u64) -> Result<File> {
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
     let mut out = File::from(memfd_create(

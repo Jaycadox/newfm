@@ -563,7 +563,31 @@ fn display_ready(plan: &Plan) -> bool {
             .is_ok_and(|bytes| write(&runtime().join("session.json"), &bytes, 0o600).is_ok())
 }
 
+// Changing builds keeps this process and its children, but not the threads
+// that were waiting for them. Collect each one when it ends.
+fn adopt_children() {
+    let Ok(threads) = fs::read_dir("/proc/self/task") else {
+        return;
+    };
+    for thread in threads.flatten() {
+        let list = fs::read_to_string(thread.path().join("children")).unwrap_or_default();
+        for child in list
+            .split_whitespace()
+            .filter_map(|p| p.parse::<i32>().ok())
+        {
+            if let Some(pid) = rustix::process::Pid::from_raw(child) {
+                std::thread::spawn(move || {
+                    let _ =
+                        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
+                });
+            }
+        }
+    }
+}
+
 fn supervise() -> Result<()> {
+    // Before this process starts any children of its own.
+    adopt_children();
     use std::os::unix::net::UnixDatagram;
     fs::create_dir_all(runtime())?;
     let guard = fs::File::create(runtime().join("running"))?;
@@ -597,6 +621,17 @@ fn supervise() -> Result<()> {
         if current.as_ref() == Some(&plan.revision) && running != current && attempted != current {
             use std::os::unix::process::CommandExt;
             attempted = current.clone();
+            // The AppImage runtime keeps an image mounted for as long as its
+            // pipe is open. Release that one along with everything else.
+            // SAFETY: this only marks descriptors. It closes none if exec fails.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_close_range,
+                    3u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                );
+            }
             let error = host_command(&plan.exe).arg("--prewarm-service").exec();
             // If the new executable vanished, keep supervising and retry
             // when a different revision arrives.

@@ -133,6 +133,10 @@ timeout 4s "$bin" "$HOME/Installed" >"$fixture/upgraded.log" 2>&1
 check_coexist exe_is "$supervisor" "$installed/newfm"
 check_coexist standbys 7
 same_owner
+# The supervisor changed builds without changing process. It still has to
+# collect the children its earlier build started.
+reaped(){ ! ps -o stat= --ppid "$supervisor" | grep -q Z; }
+check_coexist reaped
 test /proc/"$local_again"/exe -ef "$local_app"
 test /proc/"$old"/exe -ef "$local_app"
 for p in "$parked" "$first"; do test "$previous_inode" = "$(stat -Lc '%d:%i' "/proc/$p/exe")"; done

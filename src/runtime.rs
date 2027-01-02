@@ -1,8 +1,9 @@
 //! Live release upgrades. Only the installer can propose a replacement,
 //! using the verified transaction's own file. The UI never searches for
 //! libraries by name, follows an update URL or uses a saved plugin path.
-//! A different build of GPUI, Rust, the launcher or shared resources goes
-//! through the normal new-process handoff.
+//! Only a different GPUI core, standard library or contract between the two
+//! sides goes through the normal new-process handoff. The window keeps the
+//! renderer and bundled tools it opened with until then.
 mod bundle;
 use crate::{activation, update};
 use anyhow::{Context, Result, ensure};
@@ -78,8 +79,17 @@ pub(crate) fn warm_image() {
 pub(crate) fn compatibility() -> Option<[u8; 32]> {
     HOST.get().map(|h| h.compatibility)
 }
+/// A renderer or I/O callback may still have a return address in an older
+/// module, so none is ever unmapped. Unused code costs address space and a few
+/// MB of relocated data. A native build also holds its code in the sealed
+/// memory it shares with later windows, so it stops sooner.
 pub fn available() -> bool {
-    HOST.get().is_some() && newfm_display::can_replace()
+    let limit = if activation::image_file().is_some() {
+        24
+    } else {
+        6
+    };
+    HOST.get().is_some() && newfm_display::replacements() < limit
 }
 
 pub fn program() -> Option<PathBuf> {
@@ -124,7 +134,11 @@ fn image(program: &File, host: &Host) -> Result<File> {
     let ui = component("/usr/lib/newfm/app.so").context("Missing UI")?;
     ensure!((1..=160 << 20).contains(&ui.file_len()));
     let mut data = fs.file(ui).reader();
-    bundle::sealed(&mut data, ui.file_len() as u64)
+    bundle::stored(
+        &mut data,
+        ui.file_len() as u64,
+        &crate::files::xdg("XDG_CACHE_HOME", ".cache"),
+    )
 }
 
 /// The installer opens the actual staged inode before activation. It
@@ -165,7 +179,10 @@ impl Module {
             .try_into()
             .map_err(|_| anyhow::anyhow!("Incomplete display handoff"))?;
         let file = File::from(file);
-        ensure!(bundle::immutable(&file), "Unsealed application module");
+        ensure!(
+            bundle::immutable(&file) || bundle::private(&file),
+            "Application module could still change"
+        );
         let library = bundle::load(&file)?;
         // SAFETY: the two sides matched the exact display runtime. Keep
         // the library and file alive for the lifetime of the entry point.
@@ -274,10 +291,16 @@ impl Swap {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn newfm_attach_v1(display: &mut newfm_display::Display<'_>) -> bool {
-    match attach(display) {
-        Ok(()) => true,
-        Err(err) => {
+    // A fault in the new build must not take the open window with it. The
+    // installer then starts the same build in a process of its own.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attach(display))) {
+        Ok(Ok(())) => true,
+        Ok(Err(err)) => {
             eprintln!("NewFM could not reuse the display: {err:#}");
+            false
+        }
+        Err(_) => {
+            eprintln!("NewFM could not reuse the display: the new build stopped");
             false
         }
     }

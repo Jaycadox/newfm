@@ -258,6 +258,21 @@ def prepare(kind, base, asset, source, target, work, tool=TOOL):
     consecutive(cache, asset.parent, kind, source, target, verified, keep)
 
 
+def report(base):
+    """Say whether this release will make open windows restart."""
+    program = Path("target/dist/newfm")
+    if not program.is_file():
+        return
+    with tempfile.NamedTemporaryFile() as old:
+        subprocess.run(["tar", "--zstd", "-xOf", base, "newfm"], stdout=old, check=True)
+        text = subprocess.check_output(
+            ["packaging/modules", "compare", old.name, program], text=True).strip()
+    print(text)
+    if "GITHUB_STEP_SUMMARY" in os.environ:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            print(text + ".", file=f)
+
+
 def build(previous, kinds=FORMATS):
     revision = previous / "revision"
     source = revision.read_text() if revision.exists() else ""
@@ -273,6 +288,11 @@ def build(previous, kinds=FORMATS):
         if not base.is_file():
             print(f"::warning::Previous {kind} file not available for an update")
             return
+        if kind == "native":
+            try:
+                report(base)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"::warning::Could not compare runtimes ({exc})")
         with tempfile.TemporaryDirectory(dir=previous) as work:
             prepare(kind, base, Path("dist") / name, source, target, Path(work))
 

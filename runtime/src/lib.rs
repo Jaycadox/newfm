@@ -1,8 +1,12 @@
 //! The resident part of a NewFM window. All generations use this one
 //! instance of GPUI, its event loop and its element arenas. The loader only
 //! admits modules linked to these exact runtime and standard library bytes.
+//!
+//! Every change here makes the next update restart. Keep policy in the
+//! application, and use `provide` for anything new that a later build should
+//! find in a window opened by this one.
 use gpui::{App, Window};
-use std::{cell::Cell, fs::File, os::fd::OwnedFd};
+use std::{cell::Cell, collections::BTreeMap, fs::File, os::fd::OwnedFd, sync::Mutex};
 
 /// Borrowed by the incoming UI only for the duration of its attach call.
 /// No application types, entities or callbacks are copied between builds.
@@ -24,7 +28,7 @@ pub type Attach = extern "C" fn(&mut Display<'_>) -> bool;
 
 thread_local! {
     static CLOSE: Cell<Option<fn()>> = const { Cell::new(None) };
-    static COUNT: Cell<u8> = const { Cell::new(0) };
+    static COUNT: Cell<u32> = const { Cell::new(0) };
 }
 
 pub fn on_close(f: fn()) {
@@ -37,11 +41,9 @@ pub fn close() {
     }
 }
 
-pub fn can_replace() -> bool {
-    // A renderer or I/O callback may still have a return address in an
-    // older module. Keep it mapped and bound the number of generations
-    // retained by a single, continuously open window.
-    COUNT.get() < 2
+/// How many times this window has changed builds.
+pub fn replacements() -> u32 {
+    COUNT.get()
 }
 
 pub fn replaced() {
@@ -63,4 +65,18 @@ pub fn register(renderer: Renderer) {
 }
 pub fn renderer() -> Option<&'static Renderer> {
     RENDERER.get()
+}
+
+/// A named capability of the build that opened the window. Plain bytes in and
+/// out, so neither side depends on the other's types.
+pub type Service = fn(&[u8]) -> Vec<u8>;
+static SERVICES: Mutex<BTreeMap<String, Service>> = Mutex::new(BTreeMap::new());
+
+pub fn provide(name: &str, service: Service) {
+    if let Ok(mut all) = SERVICES.lock() {
+        all.insert(name.to_owned(), service);
+    }
+}
+pub fn service(name: &str) -> Option<Service> {
+    SERVICES.lock().ok()?.get(name).copied()
 }

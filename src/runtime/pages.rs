@@ -142,6 +142,23 @@ mod tests {
     }
 
     #[test]
+    fn modules_on_disk_have_no_name_and_no_writer() -> Result<()> {
+        use crate::bundle::{private, stored};
+        // The target directory is on a real disk. /tmp often isn't.
+        let dir = std::env::current_exe()?.parent().unwrap().to_owned();
+        let file = stored(&mut &b"module"[..], 6, &dir)?;
+        assert!(private(&file) || immutable(&file));
+        assert!(file.set_len(0).is_err() && file.write_at(b"x", 0).is_err());
+        let mut bytes = [0; 6];
+        file.read_exact_at(&mut bytes, 0)?;
+        assert_eq!(&bytes, b"module");
+        assert!(stored(&mut &b"short"[..], 9, &dir).is_err());
+        assert!(!private(&tempfile::tempfile()?));
+        assert!(!private(&File::open(std::env::current_exe()?)?));
+        Ok(())
+    }
+
+    #[test]
     fn only_exact_immutable_modules_can_be_shared() -> Result<()> {
         let bytes = [b"hoststdscreenapp".as_slice(), &footer([3, 6, 3])].concat();
         let program = sealed(&mut bytes.as_slice(), bytes.len() as u64)?;

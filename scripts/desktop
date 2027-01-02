@@ -60,7 +60,14 @@ if [[ $1 == dist || $1 == update-* ]]; then
     "$dest/newfm" --version
   }
   if [[ $1 == update-* ]]; then
+    # Give the older build another renderer and other assets. None of that is
+    # shared with an open window, so the update must still happen in place.
+    cp -a vendor/gpui-fast-wgpu/src/backdrop.rs assets/icon.svg .
+    echo 'pub const OLDER_BUILD: u8 = 1;' >> vendor/gpui-fast-wgpu/src/backdrop.rs
+    echo '<!-- older -->' >> assets/icon.svg
     NEWFM_BUILD_REVISION=0000000000000000000000000000000000000000 package fixture live-update,ui-test
+    cp backdrop.rs vendor/gpui-fast-wgpu/src/
+    cp icon.svg assets/
     cargo test --profile dist --locked --features live-update --bin newfm-host
     cargo build --profile dist --locked --example update_delta
     cp "$CARGO_TARGET_DIR/dist/examples/update_delta" update_delta
