@@ -50,6 +50,7 @@ mod ui;
 mod units;
 mod update;
 mod video;
+mod watch;
 mod worker;
 mod xdnd;
 use commands::*;
@@ -71,6 +72,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use watch::{Watch, watch_dirs};
 
 struct Visit {
     path: PathBuf,
@@ -249,6 +251,14 @@ struct CachedDirectory {
     ids: Arc<Vec<usize>>,
     options: (bool, Sort, bool, String, Arc<DirectoryPins>),
 }
+impl CachedDirectory {
+    fn remember(cache: &mut VecDeque<Self>, cached: Self) {
+        cache.push_front(cached);
+        while cache.len() > 24 || cache.iter().map(|c| c.data.len()).sum::<usize>() > 200_000 {
+            cache.pop_back();
+        }
+    }
+}
 const STANDARD_PLACES: [(&str, &str); 8] = [
     ("Home", "house"),
     ("Downloads", "download"),
@@ -374,79 +384,6 @@ struct Browser {
     cache: VecDeque<CachedDirectory>,
     serial: u64,
     watch: Watch,
-}
-type Watch = std::sync::mpsc::Sender<(HashSet<PathBuf>, bool)>;
-struct Changed {
-    dir: PathBuf,
-    loader: Option<PathBuf>,
-}
-fn watch_dirs() -> (Watch, async_channel::Receiver<Changed>) {
-    use notify::{RecursiveMode, Watcher};
-    let (tx, rx) = std::sync::mpsc::channel::<(HashSet<PathBuf>, bool)>();
-    let (events, out) = async_channel::bounded(128);
-    std::thread::spawn(move || {
-        let Ok(mut watcher) =
-            notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
-                use notify::{
-                    EventKind,
-                    event::{AccessKind, AccessMode, ModifyKind, RenameMode},
-                };
-                if let Ok(e) = e {
-                    let closed = matches!(
-                        e.kind,
-                        EventKind::Access(AccessKind::Close(AccessMode::Write))
-                    );
-                    if e.kind.is_access() && !closed {
-                        return;
-                    }
-                    let finished = closed
-                        || matches!(
-                            e.kind,
-                            EventKind::Create(_)
-                                | EventKind::Modify(ModifyKind::Name(
-                                    RenameMode::To | RenameMode::Both
-                                ))
-                        );
-                    for path in e.paths {
-                        if transfer::staging(&path) {
-                            continue;
-                        }
-                        let loader = finished && runner::overrides::loader(&path).is_some();
-                        if closed && !loader {
-                            continue;
-                        }
-                        if let Some(dir) = path.parent() {
-                            let _ = events.try_send(Changed {
-                                dir: dir.into(),
-                                loader: loader.then_some(path),
-                            });
-                        }
-                    }
-                }
-            })
-        else {
-            return;
-        };
-        let mut paths = HashSet::new();
-        let mut downloads = None;
-        while let Ok((mut next, suggest)) = rx.recv() {
-            if suggest {
-                let paths = downloads.get_or_insert_with(runner::overrides::downloads);
-                next.extend(paths.iter().cloned());
-            } else {
-                downloads = None
-            }
-
-            for p in paths.difference(&next) {
-                let _ = watcher.unwatch(p);
-            }
-            for p in next.difference(&paths) {
-                let _ = watcher.watch(p, RecursiveMode::NonRecursive);
-            }
-            paths = next;
-        }
-    });
-    (tx, out)
 }
 impl Browser {
     fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -615,89 +552,7 @@ impl Browser {
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            while let Ok(dir) = events.recv().await {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                let mut changed = HashSet::new();
-                let mut loaders = HashSet::new();
-                for event in std::iter::once(dir)
-                    .chain(std::iter::from_fn(|| events.try_recv().ok()).take(128))
-                {
-                    changed.insert(event.dir);
-                    if let Some(path) = event.loader {
-                        loaders.insert(path);
-                    }
-                }
-
-                for path in &changed {
-                    git::invalidate(path);
-                }
-                if this
-                    .update(cx, |s, cx| {
-                        if !loaders.is_empty() {
-                            s.mod_candidates(loaders.into_iter().collect(), cx);
-                        }
-                        if s.pinned_parent
-                            .as_ref()
-                            .is_some_and(|p| changed.contains(p))
-                            && let Some(entry) = &s.pinned
-                        {
-                            let path = entry.path.clone();
-                            s.pin_request = Arc::new(());
-                            let ticket = Arc::downgrade(&s.pin_request);
-                            let job = cx
-                                .background_executor()
-                                .spawn(async move { Entry::read(path) });
-                            cx.spawn(async move |view, cx| {
-                                let updated = job.await;
-                                let _ = view.update(cx, |s, cx| {
-                                    if ticket.strong_count() > 0
-                                        && s.pinned.as_ref().is_some_and(|e| {
-                                            e.path == updated.path && e.stamp != updated.stamp
-                                        })
-                                    {
-                                        s.pinned = Some(updated);
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .detach();
-                        }
-                        if let Some(d) = &s.creation
-                            && let Some(changed) = changed
-                                .iter()
-                                .find(|p| **p != d.base && d.tab.path.starts_with(p))
-                        {
-                            s.refresh_creation(changed, cx);
-                        }
-                        if s.folder_preview
-                            .as_ref()
-                            .is_some_and(|t| changed.contains(&t.path))
-                        {
-                            s.load_target(None, true, cx)
-                        }
-                        for i in 0..s.panes.len() {
-                            if changed.contains(&s.panes[i].tab().path) {
-                                s.load(i, true, cx)
-                            } else if s.panes[i]
-                                .tab()
-                                .git
-                                .as_ref()
-                                .is_some_and(|g| changed.contains(&g.git_dir))
-                            {
-                                s.refresh_git(i, s.dialog == Some(Cmd::Git) && i == s.active, cx)
-                            }
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
+        events.observe(cx);
         let panes = paths
             .into_iter()
             .map(|p| Pane::new(p.clone(), settings.grid_for(&p)))
@@ -1060,17 +915,13 @@ impl Browser {
                     s.warm.folders.retain(|c| c.path != t.path);
                     s.cache.retain(|c| c.path != t.path);
                     if !private && data.len() <= 150000 {
-                        s.cache.push_front(CachedDirectory {
+                        let cached = CachedDirectory {
                             path: t.path.clone(),
                             data,
                             ids: t.ids.clone(),
                             options,
-                        });
-                    }
-                    while s.cache.len() > 24
-                        || s.cache.iter().map(|c| c.data.len()).sum::<usize>() > 200000
-                    {
-                        s.cache.pop_back();
+                        };
+                        CachedDirectory::remember(&mut s.cache, cached);
                     }
                 }
                 Err(e) => {

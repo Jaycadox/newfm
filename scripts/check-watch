@@ -1,0 +1,42 @@
+# Exercise native notifications, including replacements and imports much
+# larger than a watch batch. No manual refresh between these checks.
+export XDG_CONFIG_HOME="$tmp/watch-config"
+mkdir -p "$XDG_CONFIG_HOME/newfm" "$HOME/Watch"
+printf '{"hidden":false,"setup_dismissed":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+touch "$HOME/Watch/other" "$HOME/Watch/selected"
+touch -d '2021-01-02' "$HOME/Watch/selected"
+touch -d '2021-01-01' "$HOME/Watch/other"
+"$app" "$HOME/Watch" >"$tmp/watch-log" 2>&1 &
+pid=$!
+sleep 1
+watch_selection() {
+    wtype -k Shift_L -s 65 -M ctrl -M shift -k c -m shift -m ctrl -s 130
+    actual=$(wl-paste -n)
+    [[ $actual == "$HOME/Watch/$1" ]] || { echo "Wanted $1, got $actual"; cat "$tmp/watch-log";exit 1; }
+}
+wtype -k Shift_L -s 65 -k Home -s 100
+watch_selection selected
+touch "$HOME/Watch/newest" "$HOME/Watch/.hidden"
+sleep .35
+watch_selection selected
+wtype -k Shift_L -s 65 -k Up -s 100
+watch_selection newest
+mv "$HOME/Watch/newest" "$HOME/Watch/renamed"
+sleep .35
+wtype -k Shift_L -s 65 -k Home -s 100
+watch_selection renamed
+rm "$HOME/Watch/renamed"
+touch "$HOME/Watch/burst-"{001..550}
+touch -d '2037-04-05' "$HOME/Watch/last"
+sleep .65
+wtype -k Shift_L -s 65 -k Home -s 100
+watch_selection last
+printf 'new content' >"$HOME/Watch/.staging"
+touch -d '2037-05-05' "$HOME/Watch/.staging"
+mv "$HOME/Watch/.staging" "$HOME/Watch/other"
+sleep .4
+wtype -k Shift_L -s 65 -k Home -s 100
+watch_selection other
+grim watch.png
+kill "$pid"; wait "$pid" || true
+pid=

@@ -246,7 +246,7 @@ pub fn config() -> PathBuf {
 mod preferences;
 pub(crate) use preferences::Preferences;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,

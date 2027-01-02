@@ -26,7 +26,7 @@ pub struct Launch {
     pub paths: Vec<PathBuf>,
     pub scans: Vec<Scan>,
     pub watch: super::Watch,
-    pub events: async_channel::Receiver<super::Changed>,
+    pub events: super::watch::Changes,
 }
 
 impl Launch {
