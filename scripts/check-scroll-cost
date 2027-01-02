@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""CPU a window uses while it is scrolled without a pause, as on a real display.
+
+Runs on a hidden compositor at the given mode. Input arrives as touchpad
+movement at 125 Hz. Time comes from the scheduler, summed over every thread.
+"""
+import argparse, collections, json, os, re, signal, statistics, subprocess as sp, sys, tempfile, time
+from contextlib import ExitStack
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("app", type=Path)
+parser.add_argument("--mode", default="1920x1080@300Hz")
+parser.add_argument("--node", default="/dev/dri/renderD128")
+parser.add_argument("--files", type=int, default=3000)
+parser.add_argument("--seconds", type=float, default=5)
+parser.add_argument("--speed", type=int, default=18, help="pixels per input event")
+parser.add_argument("--record", type=Path, help="save a perf profile of the scroll here")
+parser.add_argument("--shot", type=Path)
+parser.add_argument("--compare", type=Path, metavar="DIR",
+                    help="instead check that gliding frames look like drawn ones; keeps pictures here")
+parser.add_argument("--x", type=int, default=600, help="where the pointer is while comparing, of 1360")
+parser.add_argument("--scale", default="1")
+parser.add_argument("--settings", type=json.loads, default={}, help="more app settings, as JSON")
+parser.add_argument("--log", type=Path, help="keep what the app printed here")
+args = parser.parse_args()
+if not os.environ.get("NEWFM_TEST_BUS"):
+    os.environ["NEWFM_TEST_BUS"] = "1"
+    os.execvp("dbus-run-session", ["dbus-run-session", "--", sys.executable, *sys.argv])
+here = Path(__file__).resolve().parent
+quiet = dict(stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+
+def stop(p):
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(3)
+        except sp.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+def until(ready):
+    end = time.monotonic() + 15
+    while not ready():
+        if time.monotonic() > end:
+            sys.exit("Timed out")
+        time.sleep(0.01)
+
+
+with ExitStack() as stack:
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="nfscroll")))
+    # Kept apart from every folder the app watches, or each line would wake it.
+    notes = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="nfnotes")))
+    for d in ("Home/Huge", "Home/Documents", "config/newfm"):
+        (root / d).mkdir(parents=True)
+    kinds = ["rs", "md", "json", "toml", "txt", "cpp", "sh", "log", "xml", "py"]
+    for i in range(args.files):
+        (root / f"Home/Huge/Build notes - revision {i:06} - {'production' if i % 3 else 'nightly'}.{kinds[i % 10]}").write_bytes(b"x" * (i % 900))
+    (root / "config/newfm/settings.json").write_text(json.dumps(
+        {"setup_dismissed": True, "hidden": True, "ui_theme": "OLED Black", **args.settings}))
+    (root / "sway.conf").write_text(
+        f"output HEADLESS-1 mode {args.mode} scale {args.scale}\ndefault_border none\nseat seat0 fallback true\nxwayland disable\n")
+    env = {k: v for k, v in os.environ.items() if k not in (
+        "SWAYSOCK", "WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_SOCKET", "APPDIR", "APPIMAGE")}
+    env.update(HOME=str(root / "Home"), XDG_CONFIG_HOME=str(root / "config"),
+               XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"),
+               XDG_RUNTIME_DIR=str(root), NEWFM_NO_STANDBY="1", NEWFM_TIMING="1",
+               NEWFM_INDEX_ROOT="@home")
+    proto = next(Path.home().glob(".cargo/registry/src/*/wayland-protocols-wlr-*/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml"))
+    sp.run(["wayland-scanner", "client-header", proto, root / "pointer.h"], check=True)
+    sp.run(["wayland-scanner", "private-code", proto, root / "wlr.c"], check=True)
+    sp.run(["cc", f"-I{root}", here / "pointer.c", root / "wlr.c", "-lwayland-client", "-o", root / "pointer"], check=True)
+    if "radeon" in args.node or args.node.endswith("128"):
+        env["VK_DRIVER_FILES"] = "/usr/share/vulkan/icd.d/radeon_icd.json"
+    sway = sp.Popen(["sway", "--unsupported-gpu", "-c", root / "sway.conf"],
+                    env={**env, "WLR_BACKENDS": "headless", "WLR_RENDERER": "gles2",
+                         "WLR_RENDER_DRM_DEVICE": args.node}, **quiet)
+    stack.callback(stop, sway)
+    until((root / "wayland-1").exists)
+    env["WAYLAND_DISPLAY"] = "wayland-1"
+    pointer = sp.Popen([root / "pointer"], stdin=sp.PIPE, env=env, **quiet)
+    stack.callback(stop, pointer)
+    time.sleep(0.2)
+    log = (notes / "log").open("w+")
+    app = sp.Popen([args.app.resolve(), root / "Home/Huge"], env={**env, "NEWFM_TRACE_FRAMES": "1"},
+                   stdout=sp.DEVNULL, stderr=log)
+    stack.callback(stop, app)
+    until(lambda: "frame submitted" in (notes / "log").read_text() or app.poll() is not None)
+    time.sleep(5)
+
+    def send(x, y, op):
+        pointer.stdin.write(f"{x} {y} {op}\n".encode())
+        pointer.stdin.flush()
+
+    def used(name=None):
+        total = 0
+        for t in Path(f"/proc/{app.pid}/task").iterdir():
+            total += int((t / "schedstat").read_text().split()[0])
+        return total / 1e9
+
+    def split():
+        """User and kernel seconds of the process, and of each busy thread."""
+        out = {}
+        for t in Path(f"/proc/{app.pid}/task").iterdir():
+            f = (t / "stat").read_text().rsplit(") ", 1)[1].split()
+            name = (t / "comm").read_text().strip()
+            u, k = out.get(name, (0, 0))
+            out[name] = (u + int(f[11]) / 100, k + int(f[12]) / 100)
+        return out
+
+    def events():
+        """Page faults, and waits and preemptions of the process so far."""
+        faults = int(Path(f"/proc/{app.pid}/stat").read_text().rsplit(") ", 1)[1].split()[7])
+        waits = 0
+        for t in Path(f"/proc/{app.pid}/task").iterdir():
+            waits += sum(int(l.split()[1]) for l in (t / "status").read_text().splitlines() if "ctxt_switches" in l)
+        return faults, waits
+
+    def memory():
+        f = {l.split(":")[0]: int(l.split()[1]) / 1024 for l in
+             Path(f"/proc/{app.pid}/smaps_rollup").read_text().splitlines()[1:]}
+        return f"{f['Rss']:.0f} MB resident, {f['Pss']:.0f} MB proportional, {f['Anonymous']:.0f} MB anonymous"
+
+    if args.compare:
+        # The app is stopped halfway through a glide, and again once it rests.
+        # Rows must be the same pixels, moved; everything else must not move.
+        import numpy as np
+        from PIL import Image
+        args.compare.mkdir(parents=True, exist_ok=True)
+
+        def picture(name):
+            path = args.compare / f"{name}.png"
+            sp.run(["grim", path], env=env, check=True)
+            return np.asarray(Image.open(path).convert("RGB")).astype(int)
+
+        def whole():
+            lines = [l for l in (notes / "log").read_text().splitlines() if l.startswith("NewFM draw ")]
+            return lines[-1].split()[3:5] != ["0", "0"]
+
+        failed = slid = 0
+        for i, (speed, count) in enumerate([(4, 60), (18, 50), (37, 30), (-7, 70), (-40, 20), (90, 30), (-3, 9), (1, 30)]):
+            for _ in range(count):
+                send(args.x, 400, 1000 + speed)
+                time.sleep(0.008)
+            time.sleep(0.03)
+            app.send_signal(signal.SIGSTOP)
+            time.sleep(0.05)
+            glided = not whole()
+            a = picture(f"{i}-glide")
+            # A press ends the movement where it is.
+            send(args.x, 400, 8)
+            send(args.x, 400, 9)
+            app.send_signal(signal.SIGCONT)
+            time.sleep(0.6)
+            drawn = whole()
+            b = picture(f"{i}-rest")
+            # The list and its scrollbar, as the largest area that changed.
+            scale = float(args.scale)
+            x0, y0 = int(196 * scale), int(65 * scale)
+            y1, x1 = a.shape[0], a.shape[1] - round(16 * scale)
+            la, lb = a[y0:y1, x0:x1], b[y0:y1, x0:x1]
+            h = y1 - y0
+            # The pointer's row is highlighted at rest.
+            ra, rb = ([hash(line.tobytes()) for line in p] for p in (la, lb))
+            places = {}
+            for y, line in enumerate(ra):
+                places.setdefault(line, []).append(y)
+            votes = collections.Counter(y - at for at, line in enumerate(rb)
+                                        if len(places.get(line, [])) in (1, 2) for y in places[line])
+            d = votes.most_common(1)[0][0] if votes else 0
+            n = h - abs(d)
+            pa, pb = (la[d:], lb[:n]) if d >= 0 else (la[:n], lb[-d:])
+            rows = np.abs(pa - pb).max(axis=2) > 1
+            lines = np.nonzero(rows.any(axis=1))[0]
+            around = np.abs(a - b).max(axis=2) > 1
+            around[y0:y1, x0:] = False
+            span = f"lines {lines.min()}-{lines.max()}" if len(lines) else ""
+            bars = [np.nonzero((p[y0:y1, x1 + 2:].max(axis=2) > 40).any(axis=1))[0] for p in (a, b)]
+            bars = [f"{v.min()}-{v.max()}" if len(v) else "hidden" for v in bars]
+            print(f"speed {speed}: gliding {glided}, at rest drawn {drawn}, moved {d} px, "
+                  f"{int(rows.sum())} row pixels differ {span}, {int(around.sum())} around; scrollbar {bars}")
+            # The row under the pointer is highlighted at rest only.
+            failed += not drawn or bool(around.any()) or len(lines) > 30 * scale
+            slid += glided
+        args.log and args.log.write_text((notes / "log").read_text())
+        print(f"{slid} of 8 pictures were taken gliding")
+        sys.exit(f"{failed} pictures are wrong" if failed else 0)
+    print("idle:", memory(), flush=True)
+    a, t = used(), time.monotonic()
+    time.sleep(2)
+    print(f"idle CPU: {100 * (used() - a) / (time.monotonic() - t):.1f}%")
+    send(900, 500, -1)
+    perf = None
+    if args.record:
+        perf = sp.Popen(["perf", "record", "-e", "cpu-clock:u", "-F", "2500", "--all-user", "--user-callchains", "-g", "-m", "128", "-o", args.record,
+                         "-p", str(app.pid), "--", "sleep", str(args.seconds + 0.5)],
+                        stdout=sp.DEVNULL)
+        time.sleep(0.4)
+    down, up = 1000 + args.speed, 1000 - args.speed
+    log.flush()
+    mark = (notes / "log").stat().st_size
+    threads, counted = split(), events()
+    started, before = time.monotonic(), used()
+    step = 0
+    while (now := time.monotonic()) < started + args.seconds:
+        send(900, 500, down if (step // 220) % 2 == 0 else up)
+        step += 1
+        time.sleep(max(0, started + step / 125 - time.monotonic()))
+    spent, wall = used() - before, time.monotonic() - started
+    after = split()
+    faults, waits = (b - a for a, b in zip(counted, events()))
+    if perf:
+        perf.wait()
+    with (notes / "log").open("rb") as f:
+        f.seek(mark)
+        frames = [int(l.split()[2]) / 1000 for l in f.read().splitlines() if l.startswith(b"NewFM draw ")]
+    gaps = sorted(b - a for a, b in zip(frames, frames[1:])) or [0]
+    print(f"scrolling CPU: {100 * spent / wall:.1f}% of one core at {len(frames) / wall:.0f} frames per second"
+          f" ({1000 * spent / max(1, len(frames)):.2f} ms each)")
+    print(f"per frame: {faults / max(1, len(frames)):.1f} page faults, {waits / max(1, len(frames)):.1f} waits")
+    print(f"frame gaps: median {gaps[len(gaps) // 2]:.1f} ms, 99% {gaps[int(len(gaps) * .99)]:.1f} ms, worst {gaps[-1]:.1f} ms, "
+          f"{sum(g > 1.6 * gaps[len(gaps) // 2] for g in gaps) / wall:.0f} refreshes missed a second")
+    busy = sorted(((v[0] - threads.get(k, (0, 0))[0], v[1] - threads.get(k, (0, 0))[1], k)
+                   for k, v in after.items()), key=lambda b: -b[0] - b[1])[:4]
+    print("user / kernel %:", ", ".join(f"{k} {100 * u / wall:.0f} / {100 * s / wall:.0f}" for u, s, k in busy))
+    counts = re.findall(r"NewFM frames (\d+) (\d+)", (notes / "log").read_text())
+    if counts:
+        print("frames (drawn, slid):", counts[-1])
+    print("after:", memory())
+    if args.log:
+        args.log.write_text((notes / "log").read_text())
+    if args.shot:
+        sp.run(["grim", args.shot], env=env, check=True)

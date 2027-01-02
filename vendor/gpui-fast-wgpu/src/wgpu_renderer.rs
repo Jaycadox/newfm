@@ -259,9 +259,9 @@ pub struct WgpuRenderer {
     pub(crate) state: RendererState,
     pub(crate) surface_config: wgpu::SurfaceConfiguration,
     pub(crate) atlas: Arc<WgpuAtlas>,
-    transparent_alpha_mode: wgpu::CompositeAlphaMode,
+    pub(crate) transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
-    max_texture_size: u32,
+    pub(crate) max_texture_size: u32,
     pub(crate) is_bgr: bool,
     failed_frame_count: u32,
     device_errors: Arc<DeviceErrorState>,
@@ -275,9 +275,9 @@ pub struct WgpuRenderer {
 /// The shaders write sRGB-encoded colors, so they draw through a non-sRGB view, which stores
 /// them unchanged. An sRGB view would encode them a second time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SurfaceFormats {
+pub(crate) struct SurfaceFormats {
     texture: wgpu::TextureFormat,
-    view: wgpu::TextureFormat,
+    pub(crate) view: wgpu::TextureFormat,
 }
 
 impl SurfaceFormats {
@@ -313,7 +313,7 @@ impl SurfaceFormats {
         Some(Self { texture, view })
     }
 
-    fn of(config: &wgpu::SurfaceConfiguration) -> Self {
+    pub(crate) fn of(config: &wgpu::SurfaceConfiguration) -> Self {
         Self {
             texture: config.format,
             view: config
@@ -1275,19 +1275,15 @@ impl WgpuRenderer {
         }
         // Optional counts for animation and first-frame regression tests.
         // No framebuffer readback, atlas contents or user strings.
-        static TRACE: std::sync::OnceLock<Option<std::time::Instant>> =
-            std::sync::OnceLock::new();
-        if let Some(start) = TRACE.get_or_init(|| {
-            std::env::var_os("NEWFM_TRACE_FRAMES").map(|_| std::time::Instant::now())
-        }) {
+        if let Some(at) = trace_clock() {
             let dirty: usize = scene.layers.frames.iter().map(|l| l.dirty_tiles.len()).sum();
-            eprintln!(
-                "NewFM draw {} {} {} {} {} {} {}",
-                start.elapsed().as_micros(), size.width.0, size.height.0, scene.quads.len(),
+            crate::fast::strips::eprint_line(format!(
+                "NewFM draw {} {} {} {} {} {} {}\n",
+                at.as_micros(), size.width.0, size.height.0, scene.quads.len(),
                 scene.monochrome_sprites.len() + scene.subpixel_sprites.len()
                     + scene.polychrome_sprites.len(),
                 scene.layers.frames.len(), dirty
-            );
+            ));
         }
         // NewFM measures submission, separately from GPUI's pre-draw callback.
         static FIRST: std::sync::Once = std::sync::Once::new();
@@ -2923,6 +2919,16 @@ pub(crate) trait FrameQueries {
 
 fn instance_range(range: Range<usize>) -> Range<u32> {
     range.start as u32..range.end as u32
+}
+
+/// Time since the first traced frame, when frames are traced.
+pub(crate) fn trace_clock() -> Option<std::time::Duration> {
+    static TRACE: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
+    TRACE
+        .get_or_init(|| {
+            std::env::var_os("NEWFM_TRACE_FRAMES").map(|_| std::time::Instant::now())
+        })
+        .map(|start| start.elapsed())
 }
 
 #[cfg(not(target_family = "wasm"))]

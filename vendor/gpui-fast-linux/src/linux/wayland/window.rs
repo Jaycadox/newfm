@@ -121,6 +121,7 @@ pub(crate) struct WaylandWindowState {
     /// mustn't outlive the window, which a display mode switch relies on.
     pub(crate) renderer: Option<WgpuRenderer>,
     pub(crate) fast_composition: crate::fast::composition::wayland::Composition,
+    pub(crate) strips: crate::fast::composition::strips::Strips,
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
@@ -661,6 +662,7 @@ impl WaylandWindowState {
                 &surface,
                 bounds.size,
             ),
+            strips: Default::default(),
             surface_state,
             parent,
             children: FxHashMap::default(),
@@ -807,6 +809,7 @@ impl Drop for WaylandWindow {
         let client = state.client.clone();
 
         crate::fast::composition::wayland::Composition::destroy(&state.fast_composition);
+        state.strips.destroy();
         state.renderer.take();
 
         // Destroy blur first, this has no dependencies.
@@ -916,9 +919,106 @@ impl WaylandWindow {
 
         Ok((this, surface.id()))
     }
+
+    /// Draws the window's own surface and commits it.
+    pub(crate) fn draw_content(&self, scene: &Scene) {
+        let mut state = self.borrow_mut();
+        let state = &mut *state;
+        let Some(renderer) = &mut state.renderer else {
+            return;
+        };
+
+        if renderer.device_lost() {
+            let raw_window = RawWindow {
+                window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
+                display: state
+                    .surface
+                    .backend()
+                    .upgrade()
+                    .unwrap()
+                    .display_ptr()
+                    .cast::<std::ffi::c_void>(),
+            };
+            match renderer.recover(&raw_window) {
+                Ok(()) => {
+                    crate::fast::composition::wayland::Composition::renderers_lost(
+                        &state.fast_composition,
+                    );
+                }
+                Err(err) => {
+                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
+                }
+            }
+
+            state.redraw_requested = true;
+            return;
+        }
+
+        // NewFM: remain responsive to configure, scale and ping events in
+        // standby. Do not request a surface callback until a buffer is due.
+        if state.unmapped {
+            renderer.prepare_frame(scene);
+            state.redraw_requested = false;
+            state.presentation = PresentationState::Presented;
+            return;
+        }
+
+        // Surface state changed during this GPUI tick is included in this presentation.
+        state.redraw_requested = false;
+        if state.pending_frame_callback.is_none() {
+            let callback = state.surface.frame(&state.globals.qh, state.surface.id());
+            state.pending_frame_callback = Some(callback);
+        }
+        if renderer.draw(scene) {
+            state.presentation = PresentationState::Presented;
+            self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+        } else {
+            state.presentation = state.presentation.failed();
+            self.0.frame_loop.set(FrameLoop::PresentationFailed);
+        }
+
+        if renderer.needs_redraw() {
+            state.redraw_requested = true;
+        }
+    }
+
+    /// NewFM: shows what its subsurfaces committed, the window's own content
+    /// staying as it is.
+    pub(crate) fn commit_strips(&self) {
+        let mut state = self.borrow_mut();
+        let state = &mut *state;
+        if state.pending_frame_callback.is_none() {
+            let callback = state.surface.frame(&state.globals.qh, state.surface.id());
+            state.pending_frame_callback = Some(callback);
+        }
+        state.surface.commit();
+        state.presentation = PresentationState::Presented;
+        self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+    }
+
+    /// Whether the window's own surface has to be drawn before anything else.
+    pub(crate) fn owes_content(&self) -> bool {
+        let state = self.borrow();
+        state.unmapped
+            || state.redraw_requested
+            || state.presentation != PresentationState::Presented
+            || state.renderer.as_ref().is_none_or(|r| r.device_lost())
+    }
+
+    pub(crate) fn scale(&self) -> f32 {
+        self.borrow().scale
+    }
 }
 
 impl WaylandWindowStatePtr {
+    pub(crate) fn state_mut(&self) -> RefMut<'_, WaylandWindowState> {
+        self.state.borrow_mut()
+    }
+
+    pub(crate) fn state_rc(&self) -> Rc<RefCell<WaylandWindowState>> {
+        self.state.clone()
+    }
+
     pub(crate) fn handle(&self) -> AnyWindowHandle {
         self.state.borrow().handle
     }
@@ -2135,64 +2235,16 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn draw(&self, scene: &Scene) {
-        let mut state = self.borrow_mut();
-        let state = &mut *state;
-        let Some(renderer) = &mut state.renderer else {
-            return;
-        };
+        crate::fast::composition::strips::hide(self);
+        self.draw_content(scene);
+    }
 
-        if renderer.device_lost() {
-            let raw_window = RawWindow {
-                window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
-                display: state
-                    .surface
-                    .backend()
-                    .upgrade()
-                    .unwrap()
-                    .display_ptr()
-                    .cast::<std::ffi::c_void>(),
-            };
-            match renderer.recover(&raw_window) {
-                Ok(()) => {
-                    crate::fast::composition::wayland::Composition::renderers_lost(
-                        &state.fast_composition,
-                    );
-                }
-                Err(err) => {
-                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-                }
-            }
+    fn supports_strips(&self) -> bool {
+        crate::fast::composition::strips::supported(self)
+    }
 
-            state.redraw_requested = true;
-            return;
-        }
-
-        // NewFM: remain responsive to configure, scale and ping events in
-        // standby. Do not request a surface callback until a buffer is due.
-        if state.unmapped {
-            renderer.prepare_frame(scene);
-            state.redraw_requested = false;
-            state.presentation = PresentationState::Presented;
-            return;
-        }
-
-        // Surface state changed during this GPUI tick is included in this presentation.
-        state.redraw_requested = false;
-        if state.pending_frame_callback.is_none() {
-            let callback = state.surface.frame(&state.globals.qh, state.surface.id());
-            state.pending_frame_callback = Some(callback);
-        }
-        if renderer.draw(scene) {
-            state.presentation = PresentationState::Presented;
-            self.0.frame_loop.set(FrameLoop::AwaitingCallback);
-        } else {
-            state.presentation = state.presentation.failed();
-            self.0.frame_loop.set(FrameLoop::PresentationFailed);
-        }
-
-        if renderer.needs_redraw() {
-            state.redraw_requested = true;
-        }
+    fn draw_strips(&self, strips: &[gpui::StripFrame], scene: Option<&Scene>) -> bool {
+        crate::fast::composition::strips::draw(self, strips, scene)
     }
 
     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {

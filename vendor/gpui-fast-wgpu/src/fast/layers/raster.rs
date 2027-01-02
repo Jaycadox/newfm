@@ -12,6 +12,7 @@
 use gpui::{Rgba, Scene, SceneLayers, TileCoord};
 
 use crate::fast::frame::{DrawGraph, FrameState, FrameTarget, SceneDraw, draw_scene};
+use crate::fast::layers::tile_cache::Planned;
 use crate::fast::rounded_clip::{ClipPass, Masks};
 use crate::wgpu_renderer::GlobalParams;
 
@@ -22,16 +23,25 @@ pub(crate) struct TileRaster {
     pub(crate) layer: usize,
     pub(crate) tile: TileCoord,
     pub(crate) scene: Scene,
+    /// Whether the scene only covers part of a tile that stands.
+    pub(crate) partial: bool,
 }
 
 /// The scenes of the tiles `planned` by `TileCache::begin_frame`.
-pub(crate) fn plan(layers: &SceneLayers, planned: &[(usize, TileCoord)]) -> Vec<TileRaster> {
+pub(crate) fn plan(layers: &SceneLayers, planned: &[Planned]) -> Vec<TileRaster> {
     planned
         .iter()
-        .map(|&(layer, tile)| TileRaster {
-            layer,
-            tile,
-            scene: layers.frames[layer].tile_scene(tile),
+        .map(|plan| {
+            let layer = &layers.frames[plan.index];
+            let bands = (!plan.bands.is_empty())
+                .then(|| layer.band_scene(plan.coord, &plan.bands))
+                .flatten();
+            TileRaster {
+                layer: plan.index,
+                tile: plan.coord,
+                partial: bands.is_some(),
+                scene: bands.unwrap_or_else(|| layer.tile_scene(plan.coord)),
+            }
         })
         .collect()
 }
@@ -79,6 +89,7 @@ pub(crate) fn rasterize(
             label: "layer_tile_pass",
             graph,
             clip_pass: ClipPass::Tile,
+            keep: tile.partial,
         },
     );
 }

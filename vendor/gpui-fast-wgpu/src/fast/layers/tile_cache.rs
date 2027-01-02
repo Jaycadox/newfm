@@ -9,7 +9,7 @@
 //! of the previous generation stays as it is. A tile the cache has missed a
 //! generation of could have changed in it, so it is rasterized again.
 
-use gpui::{LayerKey, SceneLayers, TileCoord};
+use gpui::{Bounds, LayerKey, ScaledPixels, SceneLayers, TileCoord};
 use gpui_util::collections::{FxHashMap, FxHashSet};
 
 use crate::fast::frame::FrameTarget;
@@ -54,6 +54,16 @@ struct Tile {
     /// The last frame that composited or rasterized the tile.
     last_used: u64,
     texture: Option<TileTexture>,
+    /// NewFM: what has changed in the tile since it was last drawn.
+    pending: Vec<Bounds<ScaledPixels>>,
+}
+
+/// A tile to rasterize, whole or only in the bands that changed.
+#[derive(Clone, Debug)]
+pub(crate) struct Planned {
+    pub(crate) index: usize,
+    pub(crate) coord: TileCoord,
+    pub(crate) bands: Vec<Bounds<ScaledPixels>>,
 }
 
 struct SeenLayer {
@@ -115,7 +125,7 @@ impl TileCache {
         &mut self,
         layers: &SceneLayers,
         composited: impl Iterator<Item = (LayerKey, TileCoord)>,
-    ) -> Vec<(usize, TileCoord)> {
+    ) -> Vec<Planned> {
         self.frame += 1;
         let frame = self.frame;
         let mut planned = FxHashSet::default();
@@ -144,12 +154,20 @@ impl TileCache {
                     && !dirty.contains(coord)
                 {
                     tile.generation = layer.generation;
+                    let bounds = layer.tile_bounds(*coord);
+                    for band in layer.bands.iter().flat_map(|bands| bands.iter()) {
+                        if band.intersects(&bounds) {
+                            tile.pending.push(*band);
+                        }
+                    }
                 } else {
                     tile.valid = false;
+                    tile.pending.clear();
                 }
             }
         }
 
+        let mut partial = Vec::new();
         let mut indices = FxHashMap::default();
         for (index, layer) in layers.frames.iter().enumerate() {
             indices.insert(layer.key, index);
@@ -167,6 +185,13 @@ impl TileCache {
                         && tile.tile_size == layer.tile_size =>
                 {
                     tile.last_used = frame;
+                    if !tile.pending.is_empty() {
+                        partial.push(Planned {
+                            index,
+                            coord,
+                            bands: std::mem::take(&mut tile.pending),
+                        });
+                    }
                 }
                 _ => {
                     planned.insert((index, coord));
@@ -184,7 +209,9 @@ impl TileCache {
                 valid: false,
                 last_used: frame,
                 texture: None,
+                pending: Vec::new(),
             });
+            tile.pending.clear();
             tile.generation = layer.generation;
             tile.tile_size = layer.tile_size;
             tile.valid = true;
@@ -192,7 +219,21 @@ impl TileCache {
         }
 
         self.drop_unseen_layers();
-        planned
+        let whole = planned.into_iter().map(|(index, coord)| Planned {
+            index,
+            coord,
+            bands: Vec::new(),
+        });
+        whole.chain(partial).collect()
+    }
+
+    /// NewFM: gives back the large tiles of a list once it stops sliding.
+    pub(crate) fn release_large(&mut self) {
+        if self.tiles.values().all(|tile| tile.tile_size <= 512) {
+            return;
+        }
+        self.tiles.retain(|_, tile| tile.tile_size <= 512);
+        self.pool.retain(|texture| texture.size <= 512);
     }
 
     /// Releases the tiles of layers no frame has composited for a while.
@@ -282,10 +323,10 @@ impl TileCache {
         &mut self,
         target: &FrameTarget,
         layers: &SceneLayers,
-        planned: &[(usize, TileCoord)],
+        planned: &[Planned],
     ) {
         self.evict_to_budget(self.budget_bytes);
-        for &(index, coord) in planned {
+        for &Planned { index, coord, .. } in planned {
             let layer = &layers.frames[index];
             let Some(tile) = self.tiles.get_mut(&(layer.key, coord)) else {
                 continue;

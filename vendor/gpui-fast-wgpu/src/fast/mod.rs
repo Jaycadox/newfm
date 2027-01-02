@@ -20,6 +20,8 @@ pub(crate) mod layers;
 pub(crate) mod limits;
 pub(crate) mod pass_state;
 pub(crate) mod rounded_clip;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod strips;
 pub(crate) mod surface_config;
 pub(crate) mod surface_format;
 pub(crate) mod synthetic_italic;

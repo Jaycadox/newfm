@@ -111,9 +111,39 @@ opt-level = 3
 opt-level = 3
 [profile.dist.package.nucleo-matcher]
 opt-level = 3
+# What a frame runs. Everything else is built for size.
 [profile.dist.package.gpui-fast]
-opt-level = 2
+opt-level = 3
+[profile.dist.package.taffy]
+opt-level = 3
+[profile.dist.package.cosmic-text]
+opt-level = 3
+[profile.dist.package.harfrust]
+opt-level = 3
+[profile.dist.package.hashbrown]
+opt-level = 3
+[profile.dist.package.wgpu-core]
+opt-level = 3
+[profile.dist.package.wgpu-hal]
+opt-level = 3
+[profile.dist.package.wgpu]
+opt-level = 3
+[profile.dist.package.gpui-fast-wgpu]
+opt-level = 3
+[profile.dist.package.gpui-fast-linux]
+opt-level = 3
+[profile.dist.package.smallvec]
+opt-level = 3
+[profile.dist.package.wayland-client]
+opt-level = 3
+[profile.dist.package.wayland-backend]
+opt-level = 3
+[profile.dist.package.calloop]
+opt-level = 3
+[profile.dist.package.read-fonts]
+opt-level = 3
 
 [patch.crates-io]
+gpui-fast = { path = "vendor/gpui-fast" }
 gpui-fast-linux = { path = "vendor/gpui-fast-linux" }
 gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }

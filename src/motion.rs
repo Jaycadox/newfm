@@ -66,6 +66,7 @@ struct Motion {
     carry: f32,
     lifted: bool,
     bounce: f32,
+    sprung: bool,
     spring_velocity: f32,
     samples: VecDeque<(Instant, f32)>,
     target: Option<(WindowId, Surface)>,
@@ -490,7 +491,7 @@ impl Motion {
                     m.samples.clear();
                     m.carry = 0.;
                 }
-                Self::notify_motion(&view, target, cx);
+                m.show(&view, target, !settled, w, cx);
                 if settled {
                     return;
                 }
@@ -505,7 +506,7 @@ impl Motion {
         handle: Option<ScrollHandle>,
         size: Size<Pixels>,
         e: &ScrollEvent,
-        w: &Window,
+        w: &mut Window,
         cx: &mut App,
     ) {
         let target = (w.window_handle().window_id(), key);
@@ -592,17 +593,38 @@ impl Motion {
         m.frame = Some(now);
         m.advance(view, delta + extra, w, cx);
         m.schedule_motion(view, w);
-        Self::notify_motion(view, Some(key), cx);
+        m.show(view, Some(key), true, w, cx);
     }
-    fn notify_motion(view: &Entity<Browser>, target: Option<Surface>, cx: &mut App) {
-        let id = if let Some(Surface::Files(i, _)) = target
+    /// Put the new offset on screen. A file list that is still moving only
+    /// slides what the GPU holds. Everything else, including the end of the
+    /// scroll and the spring at either edge, has its view drawn.
+    fn show(
+        &mut self,
+        view: &Entity<Browser>,
+        target: Option<Surface>,
+        moving: bool,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let sprung = std::mem::replace(&mut self.sprung, self.bounce != 0.);
+        if let Some(Surface::Files(i, _)) = target
             && let Some(area) = view.read(cx).file_regions.get(i)
         {
-            area.entity_id()
+            let id = area.entity_id();
+            if moving
+                && !sprung
+                && self.bounce == 0.
+                && let Some(handle) = &self.handle
+            {
+                w.slide_scroll(handle, id, cx);
+                trace_frames(w);
+            } else {
+                w.end_slide();
+                cx.notify(id);
+            }
         } else {
-            view.entity_id()
-        };
-        cx.notify(id);
+            cx.notify(view.entity_id());
+        }
     }
 }
 impl Browser {
@@ -858,4 +880,67 @@ pub fn simulate_pinch(w: &mut Window) {
         }
     }
     w.on_next_frame(|w, cx| frame(w, cx, 0));
+}
+
+fn trace_frames(w: &Window) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("NEWFM_TIMING").is_some())
+        && COUNT.fetch_add(1, Ordering::Relaxed).is_multiple_of(100)
+    {
+        let (drawn, slid) = w.slide_counts();
+        eprintln!("NewFM frames {drawn} {slid}");
+    }
+}
+
+/// A list's scrollbar. Its thumb keeps up on frames that only slide the rows.
+pub struct Bar(AnyElement, ScrollHandle);
+pub fn bar(handle: &UniformListScrollHandle, child: impl IntoElement) -> Bar {
+    Bar(
+        child.into_any_element(),
+        handle.0.borrow().base_handle.clone(),
+    )
+}
+impl Element for Bar {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.0.request_layout(w, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.prepaint(w, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        w.with_sliding_scrollbar(&self.1, |w| self.0.paint(w, cx));
+    }
 }

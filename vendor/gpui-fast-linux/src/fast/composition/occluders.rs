@@ -210,6 +210,7 @@ mod tests {
             tile_size: 0,
             content: child.into(),
             dirty_tiles: Vec::new(),
+            bands: None,
         });
         scene.insert_primitive(gpui::PolychromeSprite {
             order: 0,

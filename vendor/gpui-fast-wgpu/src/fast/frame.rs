@@ -298,6 +298,9 @@ fn record_with(
     let planned = state
         .layers
         .begin_frame(&scene.layers, composite::composited_tiles(scene));
+    if scene.layers.frames.iter().all(|layer| layer.tile_size <= 512) {
+        state.layers.release_large();
+    }
     let rasters = raster::plan(&scene.layers, &planned);
 
     let mut paints = std::mem::take(&mut state.paints);
@@ -659,6 +662,7 @@ fn record(
             label: "main_pass",
             graph,
             clip_pass: ClipPass::Main,
+            keep: false,
         },
     );
     masks.finish_frame();
@@ -675,6 +679,8 @@ pub(crate) struct SceneDraw<'a> {
     pub(crate) label: &'a str,
     pub(crate) graph: &'a DrawGraph<'a>,
     pub(crate) clip_pass: ClipPass,
+    /// Draw over what the view holds instead of clearing it.
+    pub(crate) keep: bool,
 }
 
 enum StepKind {
@@ -858,7 +864,11 @@ pub(crate) fn draw_scene(
             binding,
             steps,
             draw.view,
-            wgpu::LoadOp::Clear(draw.clear),
+            if draw.keep {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(draw.clear)
+            },
         );
     }
 }

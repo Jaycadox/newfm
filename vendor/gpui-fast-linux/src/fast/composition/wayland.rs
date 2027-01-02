@@ -190,16 +190,16 @@ impl WaylandClientStatePtr {
 /// destroys the role object and requests a new one for the same surface.
 /// Destroying the role object also unmaps the surface, which is how hidden
 /// surfaces leave the composition.
-struct WaylandSubsurface {
-    surface: wl_surface::WlSurface,
-    subsurface: Option<wl_subsurface::WlSubsurface>,
+pub(super) struct WaylandSubsurface {
+    pub(super) surface: wl_surface::WlSurface,
+    pub(super) subsurface: Option<wl_subsurface::WlSubsurface>,
     parent: Option<ObjectId>,
-    viewport: Option<wp_viewport::WpViewport>,
+    pub(super) viewport: Option<wp_viewport::WpViewport>,
     synchronized: bool,
 }
 
 impl WaylandSubsurface {
-    fn new(globals: &Globals, synchronized: bool) -> anyhow::Result<Self> {
+    pub(super) fn new(globals: &Globals, synchronized: bool) -> anyhow::Result<Self> {
         anyhow::ensure!(
             globals.fast_subcompositor.is_some(),
             "the Wayland compositor does not support wl_subcompositor"
@@ -218,7 +218,7 @@ impl WaylandSubsurface {
         })
     }
 
-    fn attach(
+    pub(super) fn attach(
         &mut self,
         globals: &Globals,
         parent: &wl_surface::WlSurface,
@@ -245,7 +245,7 @@ impl WaylandSubsurface {
             .context("Wayland subsurface was not created")
     }
 
-    fn detach(&mut self) {
+    pub(super) fn detach(&mut self) {
         if let Some(subsurface) = self.subsurface.take() {
             subsurface.destroy();
         }
@@ -261,7 +261,7 @@ impl WaylandSubsurface {
         }
     }
 
-    fn destroy(&mut self) {
+    pub(super) fn destroy(&mut self) {
         self.detach();
         // The viewport must be destroyed before its wl_surface.
         if let Some(viewport) = self.viewport.take() {

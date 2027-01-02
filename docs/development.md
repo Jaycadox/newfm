@@ -66,6 +66,7 @@ scripts/check-startup ./newfm --gpu nvidia --runs 20 --strict --input
 
 Use Python 3, dbus-run-session, Sway, Hyprland with Lua configuration, kwin_wayland for nested Hyprland, XWayland and the appropriate Vulkan driver. Input tests require wtype or xdotool. To restrict the run, pass `--session sway sway-x11`. Use `--node` to select the headless Sway renderer, `--files` for folder size and `--idle` for time between renderer readiness and activation.
 
+- [check-scroll-cost](../scripts/check-scroll-cost) scrolls a folder on a hidden display of any mode and scale. It reports CPU time, the real frame rate, missed refreshes and memory, and can save a profile. With `--compare DIR` it instead freezes the app mid-scroll and checks that the rows and everything around them are the pixels the window shows at rest.
 - [check-flash](../scripts/check-flash) records launches through the compositor and lists every frame that changes after the window appears.
 - `NEWFM_TIMING=1` prints startup milestones. `NEWFM_SYSTEM_GPU=1` leaves adapter selection to the system on hybrid laptops where the launcher would normally prefer the integrated Radeon.
 - A cold launch overlaps directory work with display and driver setup. A warm launch gives folder and sidebar workers a shared 32 ms budget, so a folder of thousands of files still opens complete. Ordinary folders finish in about 2 ms. Slow reads continue asynchronously. A compatible AppImage launch can reach a waiting renderer before creating another FUSE mount.

@@ -2384,10 +2384,11 @@ impl Browser {
                             list,
                             owner.downgrade(),
                         ))
-                        .child(
+                        .child(motion::bar(
+                            handle,
                             Scrollbar::vertical(handle)
                                 .id(SharedString::from(format!("scroll-{i}-{}", section.key))),
-                        )
+                        ))
                         .when(section.key == "pins", |d| {
                             d.child(
                                 div()
@@ -2574,7 +2575,7 @@ impl Render for FileLine {
             cols,
         } = self.layout;
         if *TRACE_ROWS.get_or_init(|| std::env::var_os("NEWFM_TRACE_FRAMES").is_some()) {
-            eprintln!("NewFM rows {} 1", first);
+            trace_line(format!("NewFM rows {first} 1\n"));
         }
         let mut cells = row()
             .w(px(width - 1.))
@@ -2622,6 +2623,12 @@ impl Tab {
     }
 }
 static TRACE_ROWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+// `eprintln!` makes a write for every part of a line, which would show up in
+// the measurements these lines are for.
+fn trace_line(line: String) {
+    use std::io::Write as _;
+    let _ = std::io::stderr().lock().write_all(line.as_bytes());
+}
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if *TRACE_ROWS.get_or_init(|| std::env::var_os("NEWFM_TRACE_FRAMES").is_some()) {

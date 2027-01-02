@@ -33,6 +33,7 @@ stamp_sources() {
 }
 stamp_sources renderer vendor/gpui-fast-wgpu/src/gpui_renderer_wgpu.rs vendor/gpui-fast-wgpu
 stamp_sources platform vendor/gpui-fast-linux/src/gpui_platform_linux.rs vendor/gpui-fast-linux
+stamp_sources gpui vendor/gpui-fast/src/gpui.rs vendor/gpui-fast
 stamp_sources display runtime/src/lib.rs runtime
 stamp_sources build build.rs build.rs Cargo.toml
 stamp_sources launcher src/bin/newfm-launch.rs src/bin src/activation.rs src/meter_reader.rs Cargo.toml
