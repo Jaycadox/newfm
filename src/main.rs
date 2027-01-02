@@ -1222,6 +1222,7 @@ impl Browser {
         cx.notify()
     }
     fn go(&mut self, path: PathBuf, history: bool, cx: &mut Context<Self>) {
+        self.motion.stop();
         self.scrub.clear(cx);
         let grid = self.settings.grid_for(&path);
         let t = self.tab_mut();

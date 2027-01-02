@@ -2,11 +2,12 @@
 export XDG_CONFIG_HOME="$tmp/motion-config"
 mkdir -p "$HOME/Motion"
 touch "$HOME/Motion/item-"{001..200}
-SHELL=/bin/bash "$app" "$HOME/Motion" >"$tmp/motion.log" 2>&1 &
+NEWFM_TRACE_SWIPE=1 SHELL=/bin/bash "$app" "$HOME/Motion" >"$tmp/motion.log" 2>&1 &
 pid=$!
 sleep 1
 flick() {
     for _ in {1..7}; do echo "$1 $2 $3" >&3; sleep .012; done
+    echo "$1 $2 $((10 + ($3 >= 6)))" >&3
 }
 rebound() {
     move_cursor "$1" "$2"
@@ -26,6 +27,23 @@ glide() {
     grim "$4-coast.png"
 }
 rebound 80 185 3 places
+# Two rapid, separate swipes accelerate. A reversal immediately brakes.
+# Only the real Wayland axis-stop can separate these at this interval.
+move_cursor 425 330
+flick 425 330 2
+sleep .012
+flick 425 330 2
+sleep .012
+flick 425 330 3
+sleep .08
+grep '^Swipe ' "$tmp/motion.log" || { cat "$tmp/motion.log"; exit 1; }
+python - "$tmp/motion.log" <<'PY'
+import re, sys
+stats = re.findall(r'^Swipe Files.*?velocity=([-0-9.e]+) carry=([-0-9.e]+)', open(sys.argv[1]).read(), re.M)
+assert len(stats) == 3, stats
+(v1, c1), (v2, c2), (v3, c3) = [(float(v), float(c)) for v,c in stats]
+assert v1 < 0 and not c1 and v2 < v1 and c2 < 0 and v3 >= 0 and not c3, stats
+PY
 for _ in {1..16}; do wtype -k Shift_L -s 65 -M ctrl -k t -m ctrl -s 95; done
 sleep .35
 rebound 440 18 6 tab-edge

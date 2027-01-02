@@ -403,6 +403,11 @@ pub(crate) struct WaylandClientState {
     pub(crate) axis_source: AxisSource,
     pub(super) mouse_location: Option<Point<Pixels>>,
     continuous_scroll_delta: Option<Point<Pixels>>,
+    // Wayland sends a per-axis stop when the fingers leave the pad.
+    // Keep that information through frame coalescing, including a final
+    // frame with a stop but no delta.
+    finger_axes: u8,
+    finger_ended: bool,
     discrete_scroll_delta: Option<Point<f32>>,
     pub(crate) fast_wheel: crate::fast::wayland_wheel::WheelScroll,
     pub(crate) vertical_modifier: f32,
@@ -567,6 +572,17 @@ pub(crate) enum PendingActivation {
 }
 
 impl WaylandClientState {
+    // The next seat or surface must never receive this one's queued scroll.
+    fn reset_scroll(&mut self) {
+        self.axis_source = AxisSource::Wheel;
+        self.finger_axes = 0;
+        self.finger_ended = false;
+        self.scroll_event_received = false;
+        self.continuous_scroll_delta = None;
+        self.discrete_scroll_delta = None;
+        let _ = crate::fast::wayland_wheel::frame(&mut self.fast_wheel, None);
+    }
+
     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
         let Some(startup_activation_token) = self.startup_activation_token.take() else {
             return;
@@ -1131,6 +1147,8 @@ impl WaylandConnection {
             axis_source: AxisSource::Wheel,
             mouse_location: None,
             continuous_scroll_delta: None,
+            finger_axes: 0,
+            finger_ended: false,
             discrete_scroll_delta: None,
             fast_wheel: crate::fast::wayland_wheel::WheelScroll::default(),
             vertical_modifier: -1.0,
@@ -2012,6 +2030,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
 
                 state.wl_keyboard = Some(keyboard);
             }
+            state.reset_scroll();
             if capabilities.contains(wl_seat::Capability::Pointer) {
                 let pointer = seat.get_pointer(qh, ());
 
@@ -2501,6 +2520,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
             }
             wl_pointer::Event::Leave { .. } => {
+                state.reset_scroll();
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
                     let input = PlatformInput::MouseExited(MouseExitEvent {
                         position: state.mouse_location.unwrap(),
@@ -2675,12 +2695,20 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 axis_source: WEnum::Value(axis_source),
             } => {
                 state.axis_source = axis_source;
+                if axis_source != AxisSource::Finger {
+                    state.finger_axes = 0;
+                    state.finger_ended = false;
+                }
             }
             wl_pointer::Event::Axis {
                 axis: WEnum::Value(axis),
                 value,
                 ..
             } => {
+                if state.axis_source == AxisSource::Finger {
+                    state.finger_axes |= 1 << (axis as u32);
+                    state.finger_ended = false;
+                }
                 crate::fast::wayland_wheel::axis(&mut state, axis, value);
                 if state.axis_source == AxisSource::Wheel {
                     return;
@@ -2708,6 +2736,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         scroll_delta.x += px(value as f32 * modifier * axis_modifier);
                     }
                     _ => unreachable!(),
+                }
+            }
+            wl_pointer::Event::AxisStop {
+                axis: WEnum::Value(axis),
+                ..
+            } if state.finger_axes != 0 => {
+                state.finger_axes &= !(1 << (axis as u32));
+                if state.finger_axes == 0 {
+                    state.finger_ended = true;
+                    state.scroll_event_received = true;
                 }
             }
             wl_pointer::Event::AxisDiscrete {
@@ -2770,30 +2808,23 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
             wl_pointer::Event::Frame => {
                 if state.scroll_event_received {
                     state.scroll_event_received = false;
+                    let ended = std::mem::take(&mut state.finger_ended);
                     let continuous = state.continuous_scroll_delta.take();
                     let discrete = state.discrete_scroll_delta.take();
                     let discrete =
                         crate::fast::wayland_wheel::frame(&mut state.fast_wheel, discrete);
-                    if let Some(continuous) = continuous {
-                        if let Some(window) = state.mouse_focused_window.clone() {
-                            let input = PlatformInput::Scroll(ScrollEvent {
-                                position: state.mouse_location.unwrap(),
-                                delta: ScrollDelta::Pixels(continuous),
-                                modifiers: state.modifiers,
-                                touch_phase: TouchPhase::Moved,
-                                source: ScrollSource::Pointer,
-                            });
-                            drop(state);
-                            window.handle_input(input);
-                        }
-                    } else if let Some(discrete) = discrete
-                        && let Some(window) = state.mouse_focused_window.clone()
+                    let delta = continuous
+                        .or_else(|| ended.then(|| point(px(0.), px(0.))))
+                        .map(ScrollDelta::Pixels)
+                        .or_else(|| discrete.map(ScrollDelta::Lines));
+                    if let (Some(delta), Some(window), Some(position)) =
+                        (delta, state.mouse_focused_window.clone(), state.mouse_location)
                     {
                         let input = PlatformInput::Scroll(ScrollEvent {
-                            position: state.mouse_location.unwrap(),
-                            delta: ScrollDelta::Lines(discrete),
+                            position,
+                            delta,
                             modifiers: state.modifiers,
-                            touch_phase: TouchPhase::Moved,
+                            touch_phase: if ended { TouchPhase::Ended } else { TouchPhase::Moved },
                             source: ScrollSource::Pointer,
                         });
                         drop(state);

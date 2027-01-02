@@ -42,11 +42,18 @@ impl Surface {
     }
 }
 
+// Time for an unassisted flick to slow to 1/e of its speed. Keep the
+// decay and its integral together so a monitor switch cannot change travel.
+const GLIDE: f32 = 0.32;
+const MAX_SPEED: f32 = 11400.;
+const RELEASE_GAP: Duration = Duration::from_millis(26);
 #[derive(Default)]
 pub struct Motion {
     last: Option<Instant>,
     frame: Option<Instant>,
     velocity: f32,
+    carry: f32,
+    lifted: bool,
     bounce: f32,
     spring_velocity: f32,
     samples: VecDeque<(Instant, f32)>,
@@ -72,14 +79,15 @@ impl Motion {
         self.bounce = (self.bounce + excess * 0.43 * drag).clamp(-limit, limit);
         self.spring_velocity = (self.velocity * 0.34).clamp(-1150., 1150.);
         self.velocity = 0.;
+        self.carry = 0.;
     }
     fn coast(&mut self, dt: f32) -> f32 {
-        if self.velocity.abs() <= 15. {
+        if self.velocity.abs() <= 20. {
             self.velocity = 0.;
             return 0.;
         }
-        let decay = (-dt / 0.185).exp();
-        let delta = self.velocity * 0.185 * (1. - decay);
+        let decay = (-dt / GLIDE).exp();
+        let delta = self.velocity * GLIDE * (1. - decay);
         self.velocity *= decay;
         delta
     }
@@ -90,31 +98,60 @@ impl Motion {
         self.bounce = (self.bounce + impulse * dt) * decay;
         self.spring_velocity = (self.spring_velocity - impulse * rate * dt) * decay;
     }
-    fn sample(&mut self, now: Instant, dy: f32) {
-        if self
-            .samples
-            .back()
-            .is_some_and(|(t, last)| now.duration_since(*t).as_secs_f32() > 0.07 || dy * last < 0.)
-        {
-            self.samples.clear()
+    // Return the distance from the previous swipe while the new one is
+    // in contact. Use the preceding velocity once per gesture, never once
+    // per input packet. Reversals brake immediately.
+    fn sample(&mut self, now: Instant, dy: f32) -> f32 {
+        let previous = self.samples.back().copied();
+        let gap = previous.map_or(Duration::MAX, |(t, _)| now.saturating_duration_since(t));
+        let reverse = previous.is_some_and(|(_, v)| v * dy < 0.);
+        let start = self.lifted || gap > Duration::from_millis(56) || reverse;
+        self.lifted = false;
+        if start {
+            self.samples.clear();
+            self.carry = if !reverse
+                && gap < Duration::from_millis(520)
+                && self.velocity * dy > 0.
+                && self.velocity.abs() >= 115.
+            {
+                self.velocity * 0.92
+            } else {
+                0.
+            };
         }
         self.samples.push_back((now, dy));
-        while self
-            .samples
-            .front()
-            .is_some_and(|(time, _)| now.duration_since(*time).as_secs_f32() > 0.085)
+        while self.samples.len() > 32
+            || self
+                .samples
+                .front()
+                .is_some_and(|(t, _)| now.saturating_duration_since(*t) > Duration::from_millis(85))
         {
             self.samples.pop_front();
         }
-        let elapsed = now.duration_since(self.samples[0].0).as_secs_f32();
-        // libinput often ends a flick with tiny deltas. Measure travel over
-        // the last several frames so a single slow sample cannot erase it.
-        let dt = (elapsed / (self.samples.len() - 1).max(1) as f32).clamp(0.006, 0.018);
-        self.velocity = if self.samples.len() < 2 {
-            0.
-        } else {
-            (self.samples.iter().map(|p| p.1).sum::<f32>() / (elapsed + dt)).clamp(-7400., 7400.)
-        };
+        if self.samples.len() < 2 {
+            // One tiny nudge after a flick should still let the user stop.
+            self.velocity = if dy.abs() >= 1.5 { self.carry } else { 0. };
+            return 0.;
+        }
+        let elapsed = now
+            .saturating_duration_since(self.samples[0].0)
+            .as_secs_f32();
+        let dt = (elapsed / (self.samples.len() - 1) as f32).clamp(0.006, 0.018);
+        let speed = self.samples.iter().map(|p| p.1).sum::<f32>() / (elapsed + dt);
+        let mut travel = 0.;
+        if self.carry != 0. {
+            let decay = (-gap.as_secs_f32() / GLIDE).exp();
+            // Only purposeful swipes accelerate. Slow positioning gestures
+            // discard the old momentum after the first few samples.
+            self.carry *= ((speed.abs() - 90.) / 200.).clamp(0., 1.);
+            if self.carry.abs() < 20. {
+                self.carry = 0.;
+            }
+            travel = self.carry * GLIDE * (1. - decay);
+            self.carry *= decay;
+        }
+        self.velocity = (self.carry + speed.clamp(-8200., 8200.)).clamp(-MAX_SPEED, MAX_SPEED);
+        travel
     }
 }
 
@@ -354,11 +391,13 @@ impl Browser {
                 m.scheduled = None;
                 let Some(last) = m.last else { return };
                 let now = Instant::now();
-                let dt = now
-                    .duration_since(m.frame.replace(now).unwrap_or(last))
-                    .as_secs_f32()
-                    .min(0.05);
-                if now.duration_since(last).as_secs_f32() >= 0.026 {
+                let prior = m.frame.replace(now).unwrap_or(last);
+                let release = if m.lifted { last } else { last + RELEASE_GAP };
+                if now >= release {
+                    let dt = now
+                        .saturating_duration_since(prior.max(release))
+                        .as_secs_f32()
+                        .min(0.05);
                     let delta = m.coast(dt);
                     s.advance(delta, w, cx);
                     let m = &mut s.motion;
@@ -368,6 +407,7 @@ impl Browser {
                         m.bounce = 0.;
                         m.spring_velocity = 0.;
                         m.samples.clear();
+                        m.carry = 0.;
                         return;
                     }
                 }
@@ -384,6 +424,22 @@ impl Browser {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
+        let target = (w.window_handle().window_id(), key);
+        let ended = matches!(e.touch_phase, TouchPhase::Ended);
+        if ended && matches!(e.delta, ScrollDelta::Pixels(p) if p.x == px(0.) && p.y == px(0.)) {
+            if self.motion.target == Some(target) {
+                self.motion.lifted = true;
+                #[cfg(feature = "ui-test")]
+                if std::env::var_os("NEWFM_TRACE_SWIPE").is_some() {
+                    eprintln!(
+                        "Swipe {key:?} velocity={} carry={}",
+                        self.motion.velocity, self.motion.carry
+                    );
+                }
+                cx.stop_propagation();
+            }
+            return;
+        }
         if key == Surface::Picker
             && self
                 .dialog
@@ -443,7 +499,6 @@ impl Browser {
         if delta.abs() < 0.001 {
             return;
         }
-        let target = (w.window_handle().window_id(), key);
         let m = &mut self.motion;
         if m.target != Some(target) {
             m.stop()
@@ -456,15 +511,20 @@ impl Browser {
             size.height
         });
         let now = Instant::now();
-        if smooth {
-            m.sample(now, delta * 0.61)
+        let extra = if smooth {
+            let extra = m.sample(now, delta * 0.61);
+            m.lifted = ended;
+            extra
         } else {
             m.samples.clear();
+            m.carry = 0.;
+            m.lifted = false;
             m.velocity = 0.;
-        }
+            0.
+        };
         m.last = Some(now);
         m.frame = Some(now);
-        self.advance(delta, w, cx);
+        self.advance(delta + extra, w, cx);
         self.schedule_motion(w, cx);
         cx.notify();
     }
@@ -595,7 +655,7 @@ impl Browser {
 }
 #[cfg(test)]
 mod tests {
-    use super::Motion;
+    use super::{GLIDE, Motion};
     use std::time::{Duration, Instant};
     #[test]
     fn fractional_rows_and_both_edges() {
@@ -614,7 +674,8 @@ mod tests {
                 ..Default::default()
             };
             let travel: f32 = (0..fps).map(|_| m.coast(1. / fps as f32)).sum();
-            assert!((travel - 368.).abs() < 1.);
+            let expected = 2000. * GLIDE * (1. - (-1. / GLIDE).exp());
+            assert!((travel - expected).abs() < 0.1 && travel > 600.);
             m.velocity = -1700.;
             m.extent = 350.;
             m.impact(-10.);
@@ -627,11 +688,56 @@ mod tests {
         let mut m = Motion::default();
         let start = Instant::now();
         for (i, dy) in [10., 18., 25., 15., 5., 0.3].into_iter().enumerate() {
-            m.sample(start + Duration::from_millis(10 * i as u64), dy)
+            m.sample(start + Duration::from_millis(10 * i as u64), dy);
         }
         assert!(m.velocity > 1000.);
         m.sample(start + Duration::from_millis(60), -2.);
         assert_eq!(m.velocity, 0.);
+    }
+    #[test]
+    fn same_direction_flicks_stack_once_per_gesture_and_brake() {
+        for explicit in [false, true] {
+            let mut m = Motion::default();
+            let mut now = Instant::now();
+            let mut velocities = vec![];
+            for _ in 0..4 {
+                for _ in 0..7 {
+                    now += Duration::from_millis(10);
+                    m.sample(now, -16.);
+                }
+                velocities.push(m.velocity.abs());
+                m.lifted = explicit;
+                let gap = if explicit { 0.035 } else { 0.09 };
+                m.coast(gap);
+                now += Duration::from_secs_f32(gap);
+            }
+            assert!(velocities[1] > velocities[0] * 1.45, "{velocities:?}");
+            assert!(velocities[2] > velocities[1] && velocities[3] < velocities[0] * 4.);
+            m.sample(now, 5.);
+            assert_eq!((m.velocity, m.carry), (0., 0.));
+        }
+    }
+    #[test]
+    fn contact_brakes_and_edges_stop_accumulation() {
+        let mut now = Instant::now();
+        let mut m = Motion::default();
+        for _ in 0..8 {
+            m.sample(now, 22.);
+            now += Duration::from_millis(10)
+        }
+        m.lifted = true;
+        for _ in 0..6 {
+            m.sample(now, 0.7);
+            now += Duration::from_millis(10)
+        }
+        assert!(m.velocity < 100. && m.carry == 0.);
+        m.velocity = 2000.;
+        m.carry = 1150.;
+        m.impact(11.);
+        assert_eq!(m.velocity, 0.);
+        assert_eq!(m.carry, 0.);
+        m.stop();
+        assert!(m.samples.is_empty());
     }
     #[test]
     fn spring_settles_at_any_frame_rate() {
