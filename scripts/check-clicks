@@ -8,13 +8,6 @@ chmod +x "$HOME/Clicks/Child/run"
 "$app" "$HOME/Clicks" >"$tmp/clicks-log" 2>&1 &
 pid=$!
 sleep .9
-double_click_entry() {
-    move_cursor 264 78
-    for _ in 1 2; do
-        echo '264 78 1' >&3; sleep .05; echo '264 78 0' >&3; sleep .12
-    done
-    sleep .45
-}
 double_click_entry
 test ! -e "$HOME/click-log"
 wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 200

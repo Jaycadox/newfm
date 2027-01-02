@@ -1,0 +1,553 @@
+SHELL=/bin/bash NEWFM_TIMING=1 "$app" "$HOME" "$HOME/Videos" >"$tmp/log" 2>&1 &
+pid=$!
+for _ in {1..150};do grep -q 'first frame' "$tmp/log" && break; kill -0 "$pid" 2>/dev/null || break; sleep .1;done
+cat "$tmp/log"
+kill -0 "$pid"
+sleep 1
+grim screen.png
+for y in 142 172 202; do
+    echo "90 $y -1" >&3
+    sleep .07
+    grim -g "0,90 190x158" "sidebar-$y.png"
+done
+wtype -k Shift_L -s 200 -M ctrl -k p -m ctrl -s 850 -d 20 settings -s 200 -k Return -s 850 -k Escape -s 200 -k Escape -s 250 -M ctrl -k n -m ctrl -s 300 created.txt -s 200 -k Return -s 300 &
+keys=$!
+sleep .6
+grim palette.png
+sleep 1.25
+grim settings.png
+wait "$keys"
+sleep .4
+grim after.png
+cat "$tmp/log"
+[[ -f $HOME/created.txt ]] || { echo "File creation failed" >&2; exit 1; }
+# Pick a subfolder, create an item there, then copy it into the second pane.
+echo "355 50 -1" >&3
+sleep .08
+echo "355 50 1" >&3
+sleep .05
+echo "355 50 0" >&3
+wtype -k Shift_L -s 100 -d 20 "/D" -s 200 -k Down -s 200 -k Up -s 100 "ocu" -s 200 -k Return -s 500 -M ctrl -k n -m ctrl -s 200 "transfer.txt" -s 150 -k Return -s 600 -M ctrl -k c -m ctrl -s 150 -k Tab -s 150 -M ctrl -k v -m ctrl -s 600 &
+keys=$!
+sleep .55
+grim path.png
+wait "$keys"
+grim transfer.png
+cat "$tmp/log"
+[[ -f $HOME/Documents/transfer.txt && -f $HOME/Videos/transfer.txt ]] || { echo "Path picker or split-pane copy failed" >&2; exit 1; }
+# Copy an image from the first grid tile to the empty area of the details pane.
+move_cursor 868 120
+echo "868 120 1" >&3
+sleep .15
+move_cursor 845 130
+move_cursor 750 180
+move_cursor 480 255
+grim drag.png
+echo "480 255 0" >&3
+sleep .6
+grim drop.png
+cat "$tmp/log"
+cmp "$HOME/Videos/orange.png" "$HOME/Documents/orange.png"
+move_cursor 605 200
+wtype -k Shift_L -s 150 -k Down -s 120 -k space
+sleep .6
+grim inspect.png
+wtype -k Shift_L -s 150 -k space
+sleep .3
+export SWAYSOCK=$(echo "$tmp"/sway-ipc.*.sock)
+swaymsg -q output HEADLESS-1 mode 1100x690
+sleep .5
+grim resized.png
+wtype -k Shift_L -s 150 -M ctrl -k a -m ctrl -s 150 -k F2 -s 600 -k Return -s 600 &
+keys=$!
+sleep .65
+grim rename.png
+wait "$keys"
+cmp "$HOME/Videos/orange.png" "$HOME/Documents/01 - orange.png"
+[[ -f "$HOME/Documents/02 - transfer.txt" ]]
+# Copies keep their timestamps. Put the image behind files made from here on.
+touch -d "@1000000000" "$HOME/Documents/01 - orange.png"
+kill "$pid"; wait "$pid" || true
+source scripts/check-sidebar
+SHELL=/usr/bin/fish NEWFM_TIMING=1 "$app" "$HOME" >"$tmp/log2" 2>&1 &
+pid=$!
+for _ in {1..120};do grep -q 'first frame' "$tmp/log2" && break; sleep .05;done
+echo 'Second launch'
+cat "$tmp/log2"
+grep -q 'first frame' "$tmp/log2"
+kill -0 "$pid"
+
+sleep .5
+grim single.png
+python scripts/check-layout.py screen.png inspect.png resized.png single.png
+
+# Fuzzy search, history and shell state across hide/show.
+wtype -k Shift_L -s 120 -d 30 "dcmts" -s 350
+grim search-popup.png
+wtype -k Shift_L -s 100 -k Return -s 350
+grim search-result.png
+python - <<'CHECK'
+from PIL import Image
+popup = Image.open("search-popup.png").convert("RGB")
+after = Image.open("search-result.png").convert("RGB")
+accent = (0, 122, 163)
+# Search occupies the right end of the toolbar, above the first selected row.
+for x in range(popup.width - 300, popup.width - 20):
+    assert popup.getpixel((x, 34)) == accent and after.getpixel((x, 34)) != accent
+assert popup.getpixel((450, 78)) == accent
+CHECK
+wtype -k Shift_L -s 100 -k Escape -s 200 -M alt -k Right -m alt -s 300 -M ctrl -k grave -m ctrl -s 600
+grim shell.png
+wtype -k Shift_L -s 100 -d 15 "set -gx NFM working" -k Return -s 200 -M ctrl -k grave -m ctrl -s 200 -M ctrl -k grave -m ctrl -s 250 -d 15 'echo $NFM > shell.txt' -k Return -s 400
+grim shell-after.png
+cat "$tmp/log2"
+grep -qx working "$HOME/Documents/shell.txt"
+wtype -k Shift_L -s 100 -M ctrl -k grave -m ctrl -s 200 -k Home -s 100 -k F2 -s 200
+grim inline.png
+wtype -k Shift_L -s 100 'changed.txt' -k Return -s 400
+grep -qx working "$HOME/Documents/changed.txt"
+touch "$HOME/Documents/row-"{001..180}
+sleep .7
+move_cursor 560 320
+grim motion-before.png
+for i in {1..9}; do echo "560 320 2" >&3; sleep .012; done
+sleep .03
+grim motion-release.png
+sleep .23
+grim motion-after.png
+sleep 1.9
+grim detail-before.png
+wtype -k Shift_L -s 100 -k F8 -s 450
+grim zoom.png
+wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 350
+grim grid-before.png
+wtype -k Shift_L -s 100 -k F8 -s 450
+grim grid-after.png
+python - <<'PY'
+from PIL import Image
+def content(name):
+    return Image.open(name+".png").crop((220,125,565,605)).tobytes()
+assert content("motion-before")!=content("motion-release"), "no scroll"
+assert content("motion-after")!=content("motion-release"), "no momentum"
+assert content("detail-before")!=content("zoom"),"no details pinch"
+assert content("grid-before")!=content("grid-after"), "no grid zoom"
+PY
+cp src/main.rs "$HOME/Documents/demo.rs"
+sleep .6
+wtype -k Shift_L -s 100 -M ctrl -k 1 -m ctrl -s 250 -k Home -s 160 -k space -s 650
+grim syntax.png
+# Switch the open preview through Settings and back via the command palette.
+wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 200 -d 15 syntax -s 250
+move_cursor 720 446
+echo "720 446 1" >&3; sleep .08; echo "720 446 0" >&3
+sleep .55
+grim syntax-themes.png
+wtype -k Shift_L -s 100 -d 15 latte -s 200 -k Return -s 400
+grim syntax-latte.png
+grep -q '"syntax_theme": "Catppuccin Latte"' "$XDG_CONFIG_HOME/newfm/settings.json"
+wtype -k Shift_L -s 100 -M ctrl -k p -m ctrl -s 200 -d 15 'syntax theme' -s 200 -k Return -s 220 -d 15 'gruvbox dark' -s 200 -k Return -s 400
+grim syntax-restored.png
+grep -q '"syntax_theme": "gruvbox-dark"' "$XDG_CONFIG_HOME/newfm/settings.json"
+move_cursor 818 91
+echo "818 91 1" >&3
+sleep .08
+move_cursor 950 91
+move_cursor 956 136
+echo "956 136 0" >&3
+sleep .15
+grim selected-text.png
+wtype -k Shift_L -s 80 -M ctrl -k c -m ctrl -s 150
+cat "$tmp/log2"
+wl-paste -n >"$tmp/copied"
+cat "$tmp/copied"
+[[ $(cat "$tmp/copied") == "$(head -n 3 src/main.rs)" ]]
+cat "$tmp/log2"
+python - <<'PY'
+from PIL import Image
+img = Image.open("syntax.png").convert("RGB").crop((630,80,1095,610))
+colors = img.getcolors(1<<20)
+assert sum(n for n,c in colors if c[0]>170 and c[0]-c[1]>80)>60, "missing Gruvbox keywords"
+for name, bg in [('syntax', (21,23,24)),('syntax-latte',(239,241,245)),('syntax-restored',(21,23,24))]:
+    assert Image.open(name+'.png').convert('RGB').getpixel((1050,100))==bg, name
+PY
+# Escape after selecting code closes the inspector without navigating.
+wtype -k Shift_L -s 100 -k Escape -s 250
+grim code-escape.png
+wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+[[ $(wl-paste -n) == "$HOME/Documents/demo.rs" ]] || { echo "Escape changed the selected file"; exit 1; }
+python - <<'PY'
+from PIL import Image
+assert Image.open("code-escape.png").convert("RGB").getpixel((616,500))!=(52,55,56), "code preview still open"
+PY
+# Exercise a pinned directory as a second copy target in both directions.
+swaymsg -q output HEADLESS-1 mode 1360x850
+mkdir "$HOME/Documents/preview"
+echo "from preview" >"$HOME/Documents/preview/inside.txt"
+sleep .5
+wtype -k Shift_L -s 100 -k Home -s 180 -M shift -k space -m shift -s 400
+grim pinned.png
+click_at 815 79
+wtype -k Shift_L -s 100 -M ctrl -k c -m ctrl -s 100 -k Tab -s 150 -M ctrl -k v -m ctrl -s 450
+grim from-preview.png
+cmp "$HOME/Documents/preview/inside.txt" "$HOME/Documents/inside.txt"
+wtype -k Shift_L -s 100 -k Home -k Down -k Down -s 120 -M ctrl -k c -m ctrl
+click_at 940 300
+wtype -k Shift_L -s 120 -M ctrl -k v -m ctrl -s 500
+grim to-preview.png
+cmp "$HOME/Documents/demo.rs" "$HOME/Documents/preview/demo.rs"
+move_cursor 762 390
+echo "762 390 1" >&3
+sleep .12
+move_cursor 740 390
+move_cursor 600 390
+echo "600 390 0" >&3
+sleep .3
+move_cursor 450 390
+grim wider.png
+python - <<'PY'
+from PIL import Image
+im=Image.open("wider.png").convert("RGB")
+assert im.getpixel((600,500))==(52,55,56), "inspector resize failed"
+PY
+click_at 920 380
+wtype -k Shift_L -s 100 -k Escape -s 250
+grim folder-escape.png
+wtype -k Shift_L -s 100 -M ctrl -M shift -k c -m shift -m ctrl -s 150
+[[ $(wl-paste -n) == "$HOME/Documents/demo.rs" ]] || { echo "Escape changed the selected file"; exit 1; }
+python - <<'PY'
+from PIL import Image
+assert Image.open("folder-escape.png").convert("RGB").getpixel((600,500))!=(52,55,56), "preview still open"
+PY
+ffmpeg -v error -f lavfi -i "testsrc2=s=480x270:r=24:d=6" -threads 1 "$HOME/Documents/movie.mp4"
+sleep .6
+wtype -k Shift_L -s 120 -k Home -s 100 -k Down -s 120 -k space -s 500
+grim movie-start.png
+click_at 950 370
+sleep .45
+grim movie1.png
+sleep .45
+grim movie2.png
+wtype -k Shift_L -s 100 -k k
+sleep .35
+grim paused1.png
+sleep .4
+grim paused2.png
+click_at 1130 813
+sleep .45
+grim seek.png
+wtype -k Shift_L -s 80 -k F11 -s 350
+move_cursor 655 801
+grim fullscreen.png
+wtype -k Shift_L -s 80 -k Escape -s 350
+cat "$tmp/log2"
+python - <<'PY'
+from PIL import Image, ImageChops
+def area(name):
+    return Image.open(name+".png").convert("RGB").crop((620,250,1300,585))
+def changed(a,b):
+    return ImageChops.difference(area(a),area(b)).getbbox() is not None
+assert changed("movie1","movie2"),"playback did not advance"
+assert not changed("paused1","paused2"),"pause failed"
+assert changed("paused2","seek"),"seek failed"
+PY
+# Test inline bookmarks and independent scrolling in the horizontal split.
+wtype -k Shift_L -s 100 -k space -s 180 -k Home -s 100 -k Return -s 350 -M ctrl -k d -m ctrl -s 200 -k Escape -s 350
+mkdir "$HOME/Documents/sub-"{001..110}
+sleep .7
+choose_folder_layout() {
+    wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 250 -d 12 'folders and files' -s 200
+    click_at "$1" "${2:-446}"
+    wtype -k Shift_L -s 100 -k Escape -s 250
+}
+choose_folder_layout 885
+# The default scrolls with the list. Explicitly request sticky bookmarks for this check.
+wtype -k Shift_L -s 100 -M ctrl -k comma -m ctrl -s 250 -d 12 "pinned folders" -s 200
+click_at 700 465
+wtype -k Shift_L -s 100 -k Escape -s 250
+grep -q '"pin_mode": "Sticky"' "$XDG_CONFIG_HOME/newfm/settings.json"
+move_cursor 500 50
+grim grouped.png
+move_cursor 500 240
+for i in {1..8};do echo "500 240 3" >&3; sleep .012;done
+grim spring.png
+sleep .7
+move_cursor 500 50
+grim settled.png
+move_cursor 500 240
+for i in {1..6};do echo "500 240 2" >&3; sleep .012;done
+sleep 1.9
+move_cursor 500 50
+grim folders-scrolled.png
+move_cursor 510 665
+for i in {1..6};do echo "510 665 2" >&3; sleep .012;done
+sleep 1.9
+move_cursor 500 50
+grim files-scrolled.png
+cat "$tmp/log2"
+python - <<'PY'
+from PIL import Image
+def part(name,y,h):
+    return Image.open(name+".png").crop((218,y,400,y+h)).tobytes()
+def top(name):return part(name,190,240)
+def bottom(name):return part(name,550,235)
+assert top("spring")!=top("grouped"),"no top overscroll"
+assert top("settled")==top("grouped"),"top overscroll failed to settle"
+assert top("folders-scrolled")!=top("grouped")
+assert bottom("folders-scrolled")==bottom("grouped"),"files moved with folders"
+assert bottom("files-scrolled")!=bottom("grouped")
+assert top("files-scrolled")==top("folders-scrolled"),"folders moved with files"
+assert part("files-scrolled",66,26)==part("grouped",66,26),"sticky bookmark moved with folders"
+PY
+
+wtype -k Shift_L -s 100 -k End -s 300
+move_cursor 510 665
+grim bottom.png
+for i in {1..8}; do echo "510 665 2" >&3; sleep .012; done
+grim bottom-spring.png
+sleep .75
+grim bottom-settled.png
+python - <<'PY'
+from PIL import Image
+def files(name):
+    return Image.open(name+".png").crop((220,550,410,798)).tobytes()
+assert files("bottom")!=files("bottom-spring")
+assert files("bottom")==files("bottom-settled")
+PY
+choose_folder_layout 688 428
+# Exercise the repository panel against real staged, dirty and ignored files.
+(
+    cd "$HOME/Documents"
+    git init -q -b fixture
+    printf 'sub-002/\n' >.gitignore
+    git add .gitignore demo.rs
+    git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm "Import demo"
+    echo "// staged" >>demo.rs
+    git add demo.rs
+    echo "// local" >>demo.rs
+)
+sleep .5
+wtype -k Shift_L -s 100 -M ctrl -k g -m ctrl -s 550
+grim git.png
+click_at 485 194
+grim git-history.png
+wtype -k Shift_L -s 100 -k Escape -s 200 -M ctrl -k n -m ctrl -s 180 -d 20 'example.rs' -s 150
+grim draft-rust.png
+wtype -k Shift_L -s 80 -k BackSpace -k BackSpace -d 25 'py' -s 160
+grim draft-python.png
+touch "$HOME/Documents/example.py"
+sleep .45
+grim draft-conflict.png
+rm "$HOME/Documents/example.py"
+sleep .45
+grim draft-resolved.png
+wtype -k Shift_L -s 100 -k Escape
+python - <<'PY'
+from PIL import Image
+def draft_row(name):
+    im = Image.open(name+".png").convert("RGB")
+    y = next(y for y in range(65,im.height) if im.getpixel((208,y)) == (14,57,72))
+    return im.crop((202,y,1350,y+22))
+def draft(name):
+    return draft_row(name).crop((0,0,33,22)).tobytes()
+def warning(name):
+    row=draft_row(name)
+    return sum(r > 210 and r > g + 60 and r > b + 60 for r,g,b in row.getdata())
+assert warning("draft-conflict") > warning("draft-resolved")+10, "stale collision hint"
+assert draft("draft-rust") != draft("draft-python"), "stale draft icon"
+PY
+# Use the builder's local SSD for hover reads, since /tmp may be tmpfs.
+kill "$pid"; wait "$pid" || true
+local_dir=$(mktemp -d "$PWD/media.XXXXXXXX")
+cp "$HOME/Documents/movie.mp4" "$local_dir/test.mp4"
+"$app" "$local_dir" >"$tmp/log3" 2>&1 &
+pid=$!
+sleep .9
+wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 350
+move_cursor 229 126
+sleep .65
+grim scrub-start.png
+move_cursor 333 126
+sleep .55
+grim scrub-end.png
+cat "$tmp/log3"
+python - <<'PY'
+from PIL import Image, ImageChops
+def thumb(name):
+    return Image.open(name+".png").convert("RGB").crop((224,104,336,145))
+a,b=thumb("scrub-start"),thumb("scrub-end")
+assert ImageChops.difference(a,b).getbbox(),"hover position did not seek"
+PY
+magick -size 800x500 gradient:orange-blue "$local_dir/photo.png"
+sleep .65
+wtype -k Shift_L -s 100 -k Home -s 150 -M ctrl -k e -m ctrl -s 500
+grim editor.png
+move_cursor 300 220
+echo "300 220 1" >&3
+sleep .1
+move_cursor 980 640
+echo "980 640 0" >&3
+sleep .4
+click_at 88 830
+sleep .25
+wtype -k Shift_L -s 100 -M ctrl -M shift -k s -m shift -m ctrl -s 250
+grim editor-save.png
+wtype -k Shift_L -s 100 -d 25 'copy.png' -s 120 -k Return -s 700
+cat "$tmp/log3"
+grim editor-result.png
+ls -l "$local_dir"
+python - "$local_dir" <<'PY'
+import sys
+from PIL import Image
+original=Image.open(sys.argv[1]+"/photo.png")
+copy=Image.open(sys.argv[1]+"/copy.png").convert("RGB")
+assert original.size==(800,500)
+assert 450 < copy.width < 530 and 270 < copy.height < 340, copy.size
+assert len(set(copy.getpixel((10,10))))==1, "mono filter missing"
+PY
+rm -rf -- "$local_dir"
+# Reproduce a slow write and flush on a disposable destination.
+kill "$pid"; wait "$pid" || true
+mkdir -p "$HOME/source" "$HOME/destination" "$XDG_CONFIG_HOME/newfm"
+printf '{"side_by_side":true,"combine_toolbar":true}' >"$XDG_CONFIG_HOME/newfm/settings.json"
+truncate -s 32M "$HOME/source/video.bin"
+NEWFM_SLOW_COPY=1 "$app" "$HOME/source" "$HOME/destination" >"$tmp/log4" 2>&1 &
+pid=$!
+sleep .85
+wtype -k Shift_L -s 100 -k Home -s 120 -M ctrl -k c -m ctrl -s 100 -k Tab -s 120 -M ctrl -k v -m ctrl -s 900
+grim copying.png
+[[ ! -e "$HOME/destination/video.bin" ]]
+sleep .83
+grim flushing.png
+[[ ! -e "$HOME/destination/video.bin" ]]
+sleep 1.2
+cmp "$HOME/source/video.bin" "$HOME/destination/video.bin"
+grim copied.png
+python - <<'PY'
+from PIL import Image
+def blue(name):
+    graph=Image.open(name+".png").convert("RGB").crop((960,670,1350,820))
+    return sum(n for n,(r,g,b) in graph.getcolors(1<<20) if b>210 and g>170 and r<115)
+assert blue("copying")>300
+assert blue("flushing")>blue("copying")
+assert blue("copied")<100
+PY
+wtype -k Shift_L -s 100 -M ctrl -M shift -k d -m shift -m ctrl -s 250
+grim storage.png
+wtype -k Shift_L -s 100 -k Escape -s 150 -k F3 -s 350
+grim dual-files-only.png
+wtype -k Shift_L -s 100 -M alt -k Home -m alt -s 450
+grim dual.png
+python - <<'PYTHON'
+from PIL import Image
+# Both copy fixtures contain a single file. Returning home adds folders
+# and pinned places but must leave the vertical divider exactly in place.
+def divider(name):
+    im = Image.open(name+'.png').convert('RGB')
+    return [x for x in range(400,900) if all(im.getpixel((x,y))==(52,55,56) for y in (150,350,690))]
+files = divider('dual-files-only')
+assert len(files)==1 and files==divider('dual'), 'side-by-side columns shifted'
+PYTHON
+wtype -k Shift_L -s 100 -M ctrl -M shift -k o -m shift -m ctrl -s 200
+grim cols.png
+move_cursor 1050 228
+echo "1050 228 1" >&3
+sleep .08
+move_cursor 1050 239
+move_cursor 1050 288
+echo "1050 288 0" >&3
+sleep .25
+grim reordered.png
+cat "$tmp/log4"
+python - "$XDG_CONFIG_HOME/newfm/settings.json" <<'PY'
+import json,sys
+assert json.load(open(sys.argv[1]))["columns"][3]["field"]=="Kind"
+PY
+
+# Sway supplies decorations while tiled, but negotiates client controls
+# when floating. Only Close is supported in this compositor.
+wtype -k Escape -s 200
+export SWAYSOCK=$(echo "$tmp"/sway-ipc.*.sock)
+swaymsg -q floating enable, resize set 940 610, move position 150 100
+sleep .4
+move_cursor 1073 117
+grim floating.png
+click_at 1073 117
+for _ in {1..30}; do kill -0 "$pid" 2>/dev/null || break; sleep .05; done
+if kill -0 "$pid" 2>/dev/null; then echo "Window close failed"; exit 1; fi
+wait "$pid"
+pid=
+
+# Check that a drag keeps the multi-selection, inserts literal arguments
+# into fish, focuses the shell and never submits the command on drop.
+mkdir "$HOME/drag"
+touch "$HOME/drag/two's #2.txt" "$HOME/drag/a file \$HOME.txt"
+touch -d @2100000000 "$HOME/drag/a file \$HOME.txt"
+SHELL=/usr/bin/fish "$app" "$HOME/drag" >"$tmp/log-drag" 2>&1 &
+pid=$!
+sleep 1
+wtype -k Shift_L -s 100 -M ctrl -k grave -m ctrl -s 550 -d 10 'printf "%s\n" > ../arguments '
+click_at 800 49
+wtype -k Shift_L -s 100 -M ctrl -k a -m ctrl -s 200
+move_cursor 800 49
+echo "800 49 1" >&3
+sleep .1
+move_cursor 820 54
+move_cursor 440 750
+echo "440 750 0" >&3
+sleep .3
+grim terminal-drop.png
+test ! -e "$HOME/arguments"
+wtype -k Shift_L -s 100 -k Return -s 350
+printf '%s\n' "$HOME/drag/a file \$HOME.txt" "$HOME/drag/two's #2.txt" | cmp - "$HOME/arguments"
+
+# Exercise GVfs discovery under the private runtime directory, without a
+# network, mount privileges or touching the host's real GVfs mounts.
+kill "$pid"; wait "$pid" || true
+mkdir -p "$tmp/gvfs/Studio archive" "$tmp/gvfs/Photos"
+touch "$tmp/gvfs/Notes.txt"
+touch -d @2100000000 "$tmp/gvfs/"*
+XDG_CONFIG_HOME="$tmp/mount-config" "$app" "$tmp/gvfs" >"$tmp/log-mount" 2>&1 &
+pid=$!
+sleep 1.5
+grim mount-list.png
+wtype -k Shift_L -s 100 -M ctrl -k 2 -m ctrl -s 350
+grim mount-grid.png
+python - <<'PY'
+from PIL import Image
+details = Image.open("mount-list.png").convert("RGB")
+grid = Image.open("mount-grid.png").convert("RGB")
+def network_icon(img, box):
+    region = img.crop(box)
+    pixels = region.get_flattened_data() if hasattr(region, "get_flattened_data") else region.getdata()
+    return sum(1 for r,g,b in pixels if abs(r-119)+abs(g-200)+abs(b-233)<10)
+def meter_pixels(img, box):
+    colors = {(65,70,72), (84,185,214), (234,185,89), (255,148,89), (255,100,106)}
+    return sum(n for n,c in img.crop(box).getcolors(1<<16) if c in colors)
+for y in (65, 93, 121):
+    assert details.getpixel((721,y+27)) == (30,32,33), "mount changed row height"
+    assert (network_icon(details,(208,y,232,y+27))>15) == (y<121)
+    assert (meter_pixels(details,(740,y,912,y+27))>200) == (y<121)
+    assert details.crop((1094,y,1260,y+27)).tobytes() == details.crop((1094,65,1260,92)).tobytes(), "modified column shifted"
+assert network_icon(grid,(211,78,350,166))>350
+assert network_icon(grid,(377,78,520,166))>350
+assert network_icon(grid,(545,78,685,166))==0
+assert meter_pixels(grid,(211,209,350,219))>200
+PY
+
+# Navigation should reclaim the inspector width unless the preview is pinned.
+wtype -k Shift_L -s 100 -M ctrl -k 1 -m ctrl -s 200 -k Home -s 100 -k space -s 350
+grim inspector-before.png
+wtype -k Shift_L -s 100 -k Return -s 350
+grim inspector-navigated.png
+wtype -k Shift_L -s 100 -M alt -k Left -m alt -s 350 -k Home -s 100 -M shift -k space -m shift -s 300 -k Return -s 350
+grim inspector-pinned.png
+python - <<'PY'
+from PIL import Image
+for name, expected in [('before', True), ('navigated', False), ('pinned', True)]:
+    im = Image.open(f"inspector-{name}.png").convert("RGB")
+    divider = im.width - round(im.width * .44)
+    visible = all(im.getpixel((divider, y)) == (52,55,56) for y in (140, 350, 500))
+    assert visible == expected, f"unexpected inspector visibility: {name}"
+PY
+
+kill "$pid"; wait "$pid" || true

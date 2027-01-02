@@ -46,7 +46,7 @@ export_keys -k Down -s 100 -M shift -k space -m shift
 grim export-pinned.png
 export_keys -k Down
 grim export-selection.png
-click_at 1207 17
+click_at 1174 17
 sleep .35
 grim export-pinned-source.png
 export_keys -M ctrl -k Return -m ctrl

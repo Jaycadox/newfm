@@ -20,10 +20,6 @@ preview_sample() {
     wtype -k Shift_L -s 90 -k space -s 680
     grim "media-$1.png"
 }
-finish_sample() {
-    kill "$pid"; wait "$pid" || true
-    pid=
-}
 preview_sample Audio
 click_at 785 836
 sleep .65

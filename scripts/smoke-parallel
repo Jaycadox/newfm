@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# The checks in scripts/smoke, several at a time. Every shard gets a private
+# compositor, runtime directory and home, so they can't see each other's windows.
+# A shard that fails is repeated with little else running: input timing is part of these tests.
+set -euo pipefail
+app=$(realpath "$1") production=$(realpath "$2")
+shift 2
+jobs=${NEWFM_SMOKE_JOBS:-8}
+out=$PWD/smoke-logs
+rm -rf -- "$out"
+mkdir -p "$out"
+# Checks on one line share their fixtures and run in this order.
+if (($#)); then
+    shards=("$@")
+else
+    mapfile -t shards <<'SHARDS'
+core
+properties create
+editor editor-picker
+terminals clicks single-entry
+watch hover-preview
+git-history pins
+layout-options scrollbars
+motion preview-motion
+folder-actions sidebar-order
+access safety relocate
+media
+click-timing native-previews
+model
+archives archive-preview
+trash marquee
+syntax-background formats
+workspace
+setup doctor-install
+fonts presets
+tool-launch applications
+catalog catalog-live
+index-progress catalog-service
+tool-ready
+install terminal-handoff draft-handoff
+coexist install-x11
+update
+incremental
+automatic
+stores volume-index
+search-actions search-selection
+contents
+usage duplicates
+sqlite
+windows steam-prefix
+steam-table mods
+runner-install
+transfers
+runtime
+convert convert-as
+convert-batch
+convert-animation convert-streams
+convert-pdf
+tasks task-traffic
+kernel task-services
+task-apps task-wine
+task-hover task-menus task-batch
+power meter
+file-users openrc
+services detail
+packages package-owner package-sources
+boot boot-review
+glass
+appearance
+SHARDS
+fi
+root=$PWD
+# Unix socket paths are short, and some fixtures keep a runtime directory here.
+work=$(mktemp -d "$HOME/.cache/nfs.XXXX")
+trap 'rm -rf -- "$work"' EXIT
+run() {
+    local checks=$1 name=${1// /+} dir status=0 began=$SECONDS
+    dir=$(mktemp -d "$work/XXX")
+    for entry in "$root"/*; do
+        case ${entry##*/} in smoke-logs|*.png) ;; *) ln -s "$entry" "$dir/";; esac
+    done
+    # Software rendering would otherwise start a thread per core in each app.
+    (cd "$dir" && LP_NUM_THREADS=2 RAYON_NUM_THREADS=4 NEWFM_SMOKE_CHECKS=$checks timeout 400 \
+        scripts/smoke "$app" "$production") >"$out/$name.log" 2>&1 || status=$?
+    mkdir -p "$out/$name"
+    find "$dir" -maxdepth 1 -name '*.png' -type f -exec mv -t "$out/$name" {} +
+    rm -rf -- "$dir"
+    echo "$status $((SECONDS-began)) $checks" >"$out/$name.status"
+}
+each() {
+    local limit=$1 shard
+    shift
+    for shard; do
+        while (($(jobs -rp | wc -l) >= limit)); do wait -n || true; done
+        run "$shard" &
+        # Starting a compositor and a renderer is the busiest part of a shard.
+        sleep .4
+    done
+    wait
+}
+status() { cut -d' ' -f1 "$out/${1// /+}.status"; }
+each "$jobs" "${shards[@]}"
+again=() failed=()
+for shard in "${shards[@]}"; do
+    if (($(status "$shard"))); then
+        again+=("$shard")
+        cp "$out/${shard// /+}.log" "$out/${shard// /+}.first.log"
+    fi
+done
+each 3 "${again[@]}"
+for shard in "${again[@]}"; do
+    if (($(status "$shard"))); then failed+=("$shard"); else echo "Passed on a quiet run: $shard"; fi
+done
+sort -k2 -rn "$out"/*.status | head -4 | sed 's/^/Slowest: /'
+find "$out" -mindepth 2 -maxdepth 2 -name '*.png' -type f -print0 |
+    while IFS= read -r -d '' image; do cp "$image" "$root/"; done
+for shard in "${failed[@]}"; do
+    echo "FAILED: $shard"
+    tail -n 8 "$out/${shard// /+}.log"
+done
+echo "$((${#shards[@]}-${#failed[@]})) of ${#shards[@]} shards passed"
+((${#failed[@]} == 0))

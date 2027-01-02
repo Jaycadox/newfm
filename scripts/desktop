@@ -88,7 +88,12 @@ if [[ $1 == smoke ]]; then
   # Give the isolated release fixture a real older binary with a distinct
   # revision. Its replacement is the production build above, unchanged.
   NEWFM_BUILD_REVISION=0000000000000000000000000000000000000000 cargo build --release --locked --features ui-test
-  scripts/smoke "$CARGO_TARGET_DIR/$profile/newfm" "$PWD/newfm" || touch smoke-failed
+  cp "$CARGO_TARGET_DIR/$profile/newfm" newfm-uitest
+  cp "$CARGO_TARGET_DIR/$profile/newfm-launch" uitest-launch
+  mkdir -p uitest/examples && cp "$CARGO_TARGET_DIR/release/examples/update_delta" uitest/examples/ && mv newfm-uitest uitest/newfm && mv uitest-launch uitest/newfm-launch
+  # The shared target directory is free again while the checks run.
+  flock -u 9
+  scripts/smoke-parallel "$PWD/uitest/newfm" "$PWD/newfm" || touch smoke-failed
 fi
 REMOTE
 profile=release

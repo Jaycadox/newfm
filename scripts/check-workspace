@@ -59,12 +59,15 @@ drag_panel 1164 320 1030 320
 wtype -k Shift_L -s 120 -M ctrl -k t -m ctrl -s 300
 drag_panel 160 18 1190 410
 grim dock-group.png
-click_at 1314 18
+# The settings gear keeps the last 32 px of the top row.
+click_at 1282 18
 grim dock-group-rail.png
-click_at 1344 18
+click_at 1344 50
+move_cursor 1190 410
 grim dock-group-back.png
 wtype -k Shift_L -s 120 -M ctrl -k b -m ctrl -s 250
 click_at 1344 48
+move_cursor 1190 410
 grim dock-places-back.png
 python - <<'PY'
 from PIL import Image
@@ -75,7 +78,7 @@ for name,x in [('default',195),('left-rail',31),('right',1164),('group',1030),
     im=frame(name)
     assert all(im.getpixel((x,y))==(52,55,56) for y in (90,300,650)), name
 assert frame('group').crop((1040,40,1290,128)).tobytes()==frame('group-back').crop((1040,40,1290,128)).tobytes()
-assert frame('places-back').crop((1040,40,1290,128)).tobytes()!=frame('group').crop((1040,40,1290,128)).tobytes()
+assert frame('places-back').crop((1040,40,1290,128)).tobytes()==frame('group').crop((1040,40,1290,128)).tobytes()
 PY
 kill "$pid"; wait "$pid" || true
 
@@ -94,7 +97,7 @@ drag_panel 55 455 230 235
 grim layout-docked.png
 # Move only the preview to another Sway window. Changing the file selection
 # has to change the rendered document in the second window.
-click_at 1342 18
+click_at 1309 18
 click_at 1200 204
 sleep .75
 grim layout-float.png

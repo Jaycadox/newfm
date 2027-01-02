@@ -50,7 +50,7 @@ def active(x,y):
 # must appear as active while default remains inactive.
 assert active(483,111) and not active(483,139)
 assert not active(941,198)
-assert active(992,199) and active(1038,199)
+assert active(1005,199) and active(1075,199)
 PY
 test ! -e "$HOME/unexpected"
 )

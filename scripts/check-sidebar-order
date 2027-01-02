@@ -17,7 +17,7 @@ drag_side 143 220 178 500
 test ! -e "$HOME/Alpha/Documents"
 drag_side 143 53 178
 drag_side 383 413 17
-drag_side 447 50 155
+drag_side 447 50 128
 grim side-after.png
 drag_side 82 110 17
 grim side-drives.png

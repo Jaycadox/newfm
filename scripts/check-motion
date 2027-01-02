@@ -5,27 +5,6 @@ touch "$HOME/Motion/item-"{001..200}
 NEWFM_TRACE_SWIPE=1 SHELL=/bin/bash "$app" "$HOME/Motion" >"$tmp/motion.log" 2>&1 &
 pid=$!
 sleep 1
-flick() {
-    for _ in {1..7}; do echo "$1 $2 $3" >&3; sleep .012; done
-    echo "$1 $2 $((10 + ($3 >= 6)))" >&3
-}
-rebound() {
-    move_cursor "$1" "$2"
-    grim "$4-start.png"
-    flick "$1" "$2" "$3"
-    grim "$4-impact.png"
-    sleep .75
-    grim "$4-rest.png"
-}
-glide() {
-    move_cursor "$1" "$2"
-    grim "$4-start.png"
-    flick "$1" "$2" "$3"
-    sleep .035
-    grim "$4-release.png"
-    sleep .20
-    grim "$4-coast.png"
-}
 rebound 80 185 3 places
 # Two rapid, separate swipes accelerate. A reversal immediately brakes.
 # Only the real Wayland axis-stop can separate these at this interval.
