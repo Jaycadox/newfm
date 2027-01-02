@@ -156,6 +156,23 @@ pub struct ActionMenu {
     terminal: terminal::ProgramTerminal,
 }
 
+// What people call a command when it isn't what the label says.
+fn also_known_as(a: Cmd) -> &'static str {
+    match a {
+        PackageManager => "package manager software apps install update",
+        TaskManager => "process system monitor",
+        ServiceManager => "systemd daemons",
+        WindowsApps => "steam games exe",
+        SystemSearch => "find files index",
+        DiskUsage => "space duplicates largest",
+        Doctor => "dependencies health check",
+        AddStore => "network share ssh smb sftp server",
+        BootMedia => "bootable usb iso flash",
+        Downloads => "transfers progress jobs",
+        _ => "",
+    }
+}
+
 impl Browser {
     pub fn new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let old = self.tab().id;
@@ -536,8 +553,9 @@ impl Browser {
             })
             .filter_map(|&a| {
                 let text = format!(
-                    "{} {} {} {}",
+                    "{} {} {} {} {}",
                     self.action_name(a),
+                    also_known_as(a),
                     a.key(),
                     a.details().0,
                     a.details().1
