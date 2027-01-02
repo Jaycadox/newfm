@@ -96,7 +96,7 @@ The native executable embeds the display runtime and UI. The AppImage mounts the
 
 ### Media sources
 
-The AppImage bundles a local-file playback build of FFmpeg, libmpv and libplacebo. It omits capture, networking and most encoders. For the corresponding sources, extract `NewFM-media-source.tar` from the preview in an empty directory on an Ubuntu 24.04 builder with the workflow dependencies. Run `dpkg-source -x` on each of the three `.dsc` files and run `./media /absolute/path/to/prefix` there. In the checkout, run `packaging/rust`, `packaging/launcher` and `packaging/build /absolute/path/to/prefix` in order.
+The AppImage bundles a local-file playback build of FFmpeg, libmpv and libplacebo. It omits capture, networking and most encoders. [packaging/stubs](../packaging/stubs) stands in for libraries Ubuntu links for features NewFM can't reach, such as opening a PDF from a URL. Packaging checks that the features next to them still work. For the corresponding sources, extract `NewFM-media-source.tar` from the preview in an empty directory on an Ubuntu 24.04 builder with the workflow dependencies. Run `dpkg-source -x` on each of the three `.dsc` files and run `./media /absolute/path/to/prefix` there. In the checkout, run `packaging/rust`, `packaging/launcher` and `packaging/build /absolute/path/to/prefix` in order.
 
 ### Delta updates
 

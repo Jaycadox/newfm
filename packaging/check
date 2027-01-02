@@ -51,6 +51,56 @@ done
 git --version
 gio version
 lsblk --properties-by udev -Jbp -o NAME,TYPE,SIZE >/dev/null
+# Features behind the stand-in libraries stay out, and their neighbours work.
+for name in libcrypto.so.3 libgnutls.so.30 libaom.so.3 libldap.so.2 libkrb5.so.3 libicudata.so.74; do
+    test ! -e "$root/lib/$name" || { echo "$name is back in the bundle" >&2; exit 1; }
+done
+size=$(cat "$root"/lib/{libicuuc,libcurl-gnutls,libfftw3}.so.* | wc -c)
+((size < 100000)) || { echo "Stand-in libraries take $size bytes" >&2; exit 1; }
+/usr/bin/ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=s=96x64 -frames:v 1 \
+    -c:v libaom-av1 -cpu-used 8 -pix_fmt yuv420p still.avif
+magick 'avif:-[0]' -thumbnail '32x32>' avif.png < still.avif
+shape() { python3 -c 'import struct, sys; print(*struct.unpack(">II", sys.stdin.buffer.read(24)[16:]))'; }
+echo "AVIF thumbnail: $(shape < avif.png)"
+[[ $(shape < avif.png) == "32 21" ]]
+/usr/bin/python3 - <<'PYTHON'
+from pathlib import Path
+body = b"BT /F1 24 Tf 20 40 Td (NewFM) Tj ET"
+parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+         b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R"
+         b"/Resources<</Font<</F1 5 0 R>>>>>>",
+         b"<</Length %d>>stream\n%s\nendstream" % (len(body), body),
+         b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+out, offsets = b"%PDF-1.4\n", []
+for i, part in enumerate(parts, 1):
+    offsets.append(len(out))
+    out += b"%d 0 obj%s endobj\n" % (i, part)
+table = b"".join(b"%010d 00000 n \n" % at for at in offsets)
+out += b"xref\n0 6\n0000000000 65535 f \n" + table
+out += b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % out.rindex(b"xref\n0")
+Path("page.pdf").write_bytes(out)
+PYTHON
+pdfinfo page.pdf | grep -E '^Pages: +1$'
+pdftoppm -r 72 -png page.pdf page
+echo "PDF page: $(shape < page-1.png)"
+[[ $(shape < page-1.png) == "200 100" ]]
+/usr/bin/python3 - "$root/lib" <<'PYTHON'
+import ctypes
+import sys
+xml = ctypes.CDLL(sys.argv[1] + "/libxml2.so.2")
+xml.xmlReadMemory.restype = ctypes.c_void_p
+quiet = 32 | 64
+def parses(text, encoding):
+    data = f'<?xml version="1.0" encoding="{encoding}"?><a>{text}</a>'.encode(encoding)
+    return bool(xml.xmlReadMemory(data, len(data), b"x", None, quiet))
+assert parses("caf\u00e9 \u65e5\u672c", "utf-8")
+assert parses("caf\u00e9", "iso-8859-1")
+assert parses("\u65e5\u672c", "utf-16")
+assert parses("\u65e5", "shift_jis")
+archive = ctypes.CDLL(sys.argv[1] + "/ui/libarchive.so.13")
+archive.archive_version_details.restype = ctypes.c_char_p
+assert b"libarchive" in archive.archive_version_details()
+PYTHON
 # UDisks needs a system bus, so check linkage without contacting the daemon.
 ldd -r "$root/bin/udisksctl" > linkage
 if grep -E "not found|undefined symbol" linkage; then exit 1; fi

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Ubuntu links a few libraries for features NewFM has no way to reach. Each
+# stand-in here exports only what its consumer imports and reports that the
+# feature is unavailable. Put the directory ahead of the system libraries
+# when collecting dependencies and everything behind them drops out too.
+set -euo pipefail
+out=${1:?pass the output directory}
+system=/usr/lib/x86_64-linux-gnu
+mkdir -p "$out"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+# All functions the named library imports from another one.
+imports() { readelf -W --dyn-syms "$1" | awk -v want="$2" '$7 == "UND" && $8 ~ want {sub(/@.*/, "", $8); print $8}' | sort -u; }
+build() { cc -O2 -s -fPIC -shared -Wl,-soname,"$1" "${@:3}" -o "$out/$1" "$2"; }
+
+# Poppler can open PDFs from a URL. NewFM only gives it local files. The
+# real library brings GnuTLS, OpenSSL, LDAP, Kerberos and SSH.
+library() { for file in "$system"/$1; do realpath "$file"; break; done; }
+poppler=$(library "libpoppler.so.[0-9]*")
+{
+    for name in $(imports "$poppler" '@CURL_'); do
+        case $name in
+            curl_easy_init) echo "void *$name(void) { return 0; }" ;;
+            curl_easy_cleanup | curl_easy_reset) echo "void $name(void *h) { (void)h; }" ;;
+            curl_easy_*) echo "int $name(void *h, int o, ...) { (void)h; (void)o; return 1; }" ;;
+            *) echo "Unexpected libcurl import: $name" >&2; exit 1 ;;
+        esac
+    done
+} >"$tmp/curl.c"
+test -s "$tmp/curl.c"
+echo 'CURL_GNUTLS_3 { global: curl_*; local: *; };' >"$tmp/curl.map"
+build libcurl-gnutls.so.4 "$tmp/curl.c" -Wl,--version-script="$tmp/curl.map"
+
+# ImageMagick only needs FFTW for the -fft and -ift operators.
+magick=$(realpath "$system"/libMagickCore-6.Q16.so.7)
+{
+    for name in $(imports "$magick" '^fftw_'); do
+        case $name in
+            fftw_plan_*) echo "void *$name(void) { return 0; }" ;;
+            fftw_execute_* | fftw_destroy_plan | fftw_cleanup) echo "void $name(void) {}" ;;
+            *) echo "Unexpected FFTW import: $name" >&2; exit 1 ;;
+        esac
+    done
+} >"$tmp/fftw.c"
+test -s "$tmp/fftw.c"
+build libfftw3.so.3 "$tmp/fftw.c"
+
+# libxml2 tries ICU for uncommon encodings, then falls back to the converters
+# in glibc. Go straight to those and leave out 30 MB of locale, calendar and
+# collation data.
+xml=$(realpath "$system"/libxml2.so.2)
+icu=$(readelf -d "$xml" | sed -n 's/.*NEEDED.*\[\(libicuuc\.so\.[0-9]*\)\].*/\1/p')
+test -n "$icu"
+{
+    for name in $(imports "$xml" '^(ucnv|UCNV|u)_'); do
+        case $name in
+            ucnv_open_*) echo "void *$name(const char *n, int *error) { (void)n; *error = 4; return 0; }" ;;
+            ucnv_convertEx_*) echo "void $name(void) { __builtin_trap(); }" ;;
+            ucnv_close_* | ucnv_set*CallBack_* | UCNV_*_CALLBACK_STOP_*) echo "void $name(void) {}" ;;
+            *) echo "Unexpected ICU import: $name" >&2; exit 1 ;;
+        esac
+    done
+} >"$tmp/icu.c"
+grep -q ucnv_open "$tmp/icu.c"
+build "$icu" "$tmp/icu.c"
+du -cb "$out"/*.so.* | tail -n 1

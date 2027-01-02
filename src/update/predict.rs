@@ -5,7 +5,8 @@
 //! alignment between the builds already says where each old address went, so
 //! both sides can work out those fields and the patch only carries the rest.
 //! A wrong prediction costs a few bytes and is corrected like any other edit.
-//! The caller checks the digest of the result.
+//! The caller checks the digest of the result. Items marked as dead code are
+//! for the release packer, which shares this file.
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::io::Read;
@@ -107,6 +108,7 @@ impl Image {
             .find(|s| addr >= s.addr && addr - s.addr < s.file)
             .map(|s| self.start + (s.at + (addr - s.addr)) as usize)
     }
+    #[allow(dead_code)]
     pub fn write(&self, out: &mut Vec<u8>) {
         number(out, self.start);
         number(out, self.unwind as usize);

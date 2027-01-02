@@ -24,7 +24,8 @@ chmod 755 "$bin/umount"
 cp -L "$system"/{libarchive.so.13,libpoppler-glib.so.8,libwayland-client.so.0,libwayland-cursor.so.0,libX11.so.6,libXcursor.so.1} "$lib/"
 cp "$system"/ImageMagick-6*/modules-Q16/coders/{jpeg,png,webp,gif,heic,bmp,tiff,psd,tga,dds,pnm,icon}.{so,la} "$lib/coders/"
 sed -i "s/^installed=yes/installed=no/" "$lib"/coders/*.la
-cp "$system"/libheif/plugins/*.so "$lib/heif/"
+# dav1d is already here for video. It decodes AVIF without adding libaom.
+cp "$system"/libheif/plugins/libheif-{dav1d,libde265}.so "$lib/heif/"
 cp -r /etc/ImageMagick-6 "$share/"
 cp packaging/fonts.conf "$share/"
 cp /usr/share/fonts/opentype/inter/Inter-{Regular,Medium,SemiBold,Bold}.otf \
@@ -34,7 +35,8 @@ for pkg in git libglib2.0-bin xdg-utils fontconfig ffmpeg ffmpegthumbnailer popp
            imagemagick-6.q16 udisks2 mount util-linux libmpv2 libplacebo338 libarchive13t64 libpoppler-glib8t64 fonts-inter fonts-dejavu-core; do
   cp "/usr/share/doc/$pkg/copyright" "$share/licenses/$pkg"
 done
-LD_LIBRARY_PATH="$media/lib" python3 packaging/libraries.py "$app"
+packaging/stubs "$work/stubs"
+LD_LIBRARY_PATH="$work/stubs:$media/lib" python3 packaging/libraries.py "$app"
 # Noble sets a private RUNPATH that would bypass the bundled libpulsecommon.
 patchelf --remove-rpath "$lib/libpulse.so.0"
 packaging/modules finish "$app"

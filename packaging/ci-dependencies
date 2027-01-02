@@ -12,7 +12,7 @@ case "$job" in
         packages=(libxkbcommon-x11-0 libarchive13t64 libwayland-client0 libwayland-cursor0
                   libxcursor1 patchelf squashfs-tools zstd desktop-file-utils fonts-inter
                   fonts-dejavu-core fontconfig xdg-utils libglib2.0-bin git coreutils util-linux
-                  mount udisks2 imagemagick libheif-plugin-libde265 ffmpegthumbnailer ffmpeg
+                  mount udisks2 imagemagick libheif-plugin-libde265 libheif-plugin-dav1d ffmpegthumbnailer ffmpeg
                   poppler-utils libpoppler-glib8t64 libmpv2)
         ;;
     *) exit 2 ;;
