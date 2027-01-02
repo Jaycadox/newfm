@@ -260,13 +260,12 @@ def prepare(kind, base, asset, source, target, work, tool=TOOL):
 
 def report(base):
     """Say whether this release will make open windows restart."""
-    program = Path("target/dist/newfm")
-    if not program.is_file():
-        return
-    with tempfile.NamedTemporaryFile() as old:
-        subprocess.run(["tar", "--zstd", "-xOf", base, "newfm"], stdout=old, check=True)
+    with tempfile.NamedTemporaryFile() as old, tempfile.NamedTemporaryFile() as new:
+        for archive, out in [(base, old), (Path("dist") / FORMATS["native"], new)]:
+            subprocess.run(["tar", "--zstd", "-xOf", archive, "newfm"], stdout=out,
+                           stderr=subprocess.DEVNULL, check=True)
         text = subprocess.check_output(
-            ["packaging/modules", "compare", old.name, program], text=True).strip()
+            ["packaging/modules", "compare", old.name, new.name], text=True).strip()
     print(text)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
