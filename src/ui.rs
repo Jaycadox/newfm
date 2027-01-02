@@ -2131,7 +2131,8 @@ impl Browser {
         vertical: bool,
         start: f32,
         extent: f32,
-        cx: &Context<Self>,
+        w: &Window,
+        owner: &Entity<Self>,
     ) -> Stateful<Div> {
         div()
             .absolute()
@@ -2154,7 +2155,7 @@ impl Browser {
             .hover(|d| d.bg(rgba(0x93999d30)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                w.listener_for(owner, move |s, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     if e.click_count == 1 {
                         s.folder_drag = Some(FolderDrag {
@@ -2177,7 +2178,7 @@ impl Browser {
                 }),
             )
     }
-    fn file_area(&self, mut d: Div, i: usize, w: &Window, cx: &Context<Self>) -> Div {
+    fn file_area(&self, mut d: Div, i: usize, w: &Window, owner: &Entity<Self>) -> Div {
         let t = self.display_tab(i);
         let n = t.ids.len();
         let width = self.pane_width(w, i);
@@ -2201,7 +2202,7 @@ impl Browser {
                         .w_auto()
                         .px_3()
                         .child("Retry")
-                        .on_activate(cx.listener(move |s, _, _, cx| {
+                        .on_activate(w.listener_for(owner, move |s, _, _, cx| {
                             cx.stop_propagation();
                             s.load_target((i != PREVIEW).then_some(i), true, cx);
                         })),
@@ -2223,7 +2224,7 @@ impl Browser {
                                 )
                                 .build(w, cx)
                             })
-                            .on_activate(cx.listener(move |s, _, _, cx| {
+                            .on_activate(w.listener_for(owner, move |s, _, _, cx| {
                                 cx.stop_propagation();
                                 s.request_access(i, cx);
                             })),
@@ -2293,7 +2294,7 @@ impl Browser {
                 .when(stacked, |d| d.h(px(top_height)).flex_shrink_0());
             let mut files = col().flex_1();
             for section in sections {
-                let entity = cx.weak_entity();
+                let entity = owner.downgrade();
                 let start = section.start;
                 let end = section.end;
                 let handle = section.handle;
@@ -2311,26 +2312,31 @@ impl Browser {
                     (section.key, i),
                     count.div_ceil(cols),
                     move |range, w, cx| {
-                        let Some(view) = entity.upgrade() else {
-                            return vec![];
-                        };
-                        let s = view.read(cx);
                         range
                             .map(|r| {
-                                let mut cells = row()
-                                    .w(px(width - 1.))
-                                    .h(px(height))
-                                    .px(dp(4.))
-                                    .when(cols > 1, |d| d.gap_1().py_1());
                                 let first = start + r * cols;
-                                for j in first..first + cols {
-                                    cells = cells.child(if j < end {
-                                        s.item(i, j, width, entity.clone(), w)
-                                    } else {
-                                        div().flex_1().into_any_element()
-                                    })
+                                let layout = LineLayout {
+                                    i,
+                                    first,
+                                    end: end.min(first + cols),
+                                    width,
+                                    height,
+                                    cols,
+                                };
+                                let row =
+                                    w.use_keyed_state(("file-row", first), cx, |_, _| FileLine {
+                                        view: entity.clone(),
+                                        layout,
+                                    });
+                                if row.read(cx).layout != layout {
+                                    row.update(cx, |s, cx| {
+                                        s.layout = layout;
+                                        cx.notify()
+                                    });
                                 }
-                                cells
+                                row.cached(
+                                    StyleRefinement::default().w(px(width - 1.)).h(px(height)),
+                                )
                             })
                             .collect()
                     },
@@ -2339,7 +2345,7 @@ impl Browser {
                 .size_full();
                 let region = div().relative().min_h_0().overflow_hidden().on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |s, ev, w, cx| {
+                    w.listener_for(owner, move |s, ev, w, cx| {
                         s.arm_marquee(i, ev, w);
                         if i != PREVIEW {
                             s.active = i;
@@ -2368,7 +2374,7 @@ impl Browser {
                 };
                 let region = region.when(count > 0, |region| {
                     region
-                        .child(self.list_view(
+                        .child(self.bound_list_view(
                             if self.dialog == Some(Filter) && self.active == i {
                                 Surface::Search(i)
                             } else {
@@ -2376,7 +2382,7 @@ impl Browser {
                             },
                             handle,
                             list,
-                            cx,
+                            owner.downgrade(),
                         ))
                         .child(
                             Scrollbar::vertical(handle)
@@ -2407,7 +2413,7 @@ impl Browser {
                 }
             }
             if parallel {
-                let grip = self.folder_grip(i, true, left_width, width, cx);
+                let grip = self.folder_grip(i, true, left_width, width, w, owner);
                 d = d.child(
                     row()
                         .relative()
@@ -2427,7 +2433,7 @@ impl Browser {
                         .child(folders)
                         .child(div().h(px(1.)).flex_shrink_0().bg(rgb(palette().line)))
                         .child(files)
-                        .child(self.folder_grip(i, false, top_height, available, cx)),
+                        .child(self.folder_grip(i, false, top_height, available, w, owner)),
                 );
             }
         }
@@ -2511,21 +2517,86 @@ impl Browser {
                     .when(width > 440., |d| d.child(small("{n} number   {name} stem"))),
             );
         }
-        if effects::translucent() {
+        if let Some(list) = self.file_regions.get(i) {
             d.child(
-                self.file_area(
-                    col()
-                        .flex_1()
-                        .overflow_hidden()
-                        .bg(Layer::Files.paint(palette().bg)),
-                    i,
-                    w,
-                    cx,
-                ),
+                list.clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
             )
         } else {
-            self.file_area(d, i, w, cx)
+            self.file_area(d, i, w, &cx.entity())
         }
+    }
+}
+
+// Retain the file pane independently. A scrollbar change is local to
+// this part of the window, and a hover in the UI around the files needn't
+// pay to build the list again. Browser notifications still invalidate it.
+pub(super) struct FileRegion {
+    owner: WeakEntity<Browser>,
+    pane: usize,
+}
+impl Render for FileRegion {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut area = col().size_full().overflow_hidden();
+        if effects::translucent() {
+            area = area.bg(Layer::Files.paint(palette().bg));
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return area;
+        };
+        if self.pane >= owner.read(cx).panes.len() {
+            return area;
+        }
+        owner.read(cx).file_area(area, self.pane, w, &owner)
+    }
+}
+#[derive(PartialEq, Clone, Copy)]
+struct LineLayout {
+    i: usize,
+    first: usize,
+    end: usize,
+    width: f32,
+    height: f32,
+    cols: usize,
+}
+struct FileLine {
+    view: WeakEntity<Browser>,
+    layout: LineLayout,
+}
+impl Render for FileLine {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let LineLayout {
+            i,
+            first,
+            end,
+            width,
+            height,
+            cols,
+        } = self.layout;
+        if *TRACE_ROWS.get_or_init(|| std::env::var_os("NEWFM_TRACE_FRAMES").is_some()) {
+            eprintln!("NewFM rows {} 1", first);
+        }
+        let mut cells = row()
+            .w(px(width - 1.))
+            .h(px(height))
+            .px(dp(4.))
+            .when(cols > 1, |d| d.gap_1().py_1());
+        let Some(view) = self.view.upgrade() else {
+            return cells;
+        };
+        let s = view.read(cx);
+        if (i == PREVIEW && s.folder_preview.is_none()) || (i != PREVIEW && i >= s.panes.len()) {
+            return cells;
+        }
+        let end = end.min(s.display_tab(i).ids.len());
+        for j in first..first + cols {
+            cells = cells.child(if j < end {
+                s.item(i, j, width, self.view.clone(), w)
+            } else {
+                div().flex_1().into_any_element()
+            });
+        }
+        cells
     }
 }
 impl Tab {
@@ -2550,8 +2621,12 @@ impl Tab {
             })
     }
 }
+static TRACE_ROWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if *TRACE_ROWS.get_or_init(|| std::env::var_os("NEWFM_TRACE_FRAMES").is_some()) {
+            eprintln!("NewFM main");
+        }
         click::configure(self.settings.click_on_down);
         w.set_background_appearance(self.settings.effects.window());
         if self.editor.is_some()
@@ -2569,6 +2644,13 @@ impl Render for Browser {
             return self.with_prompts(chrome::decorate(self.settings_gear(root, w, cx), w, cx), cx);
         }
         self.layout_sync(w, cx);
+        self.file_regions.truncate(self.panes.len());
+        while self.file_regions.len() < self.panes.len() {
+            let owner = cx.weak_entity();
+            let pane = self.file_regions.len();
+            self.file_regions
+                .push(cx.new(|_| FileRegion { owner, pane }));
+        }
         let tiled = self.tiled(w);
         let divs = if tiled { self.arrange(w) } else { vec![] };
         if (tiled && !self.full) || self.tools.has_sheet() {
@@ -5198,7 +5280,7 @@ impl Browser {
     fn folder_panel(&self, panel: Div, t: &Tab, w: &Window, cx: &Context<Self>) -> Div {
         let n = t.ids.len();
         let area = folder_actions(
-            self.file_area(col().flex_1(), PREVIEW, w, cx),
+            self.file_area(col().flex_1(), PREVIEW, w, &cx.entity()),
             cx.weak_entity(),
             t.path.clone(),
             None,

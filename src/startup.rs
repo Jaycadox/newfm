@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Two frames at 60 Hz. Anything slower shows its own progress.
+const COMPLETE: Duration = Duration::from_millis(32);
+
 pub type Listing = anyhow::Result<(Snapshot, Vec<usize>)>;
 pub struct Scan {
     pub result: async_channel::Receiver<Listing>,
@@ -60,12 +63,13 @@ impl Launch {
             .map(|path| Scan::start(path.clone(), &settings, done.clone()))
             .collect();
         // The renderer can beat a local listing or the initial mount table.
-        // Share one deadline across both panes and the sidebar. The last
-        // worker drops its sender as soon as its first result is queued.
+        // A window that opens empty and fills in looks slower than one that
+        // opens a frame later. Both panes and the sidebar share the deadline,
+        // and the last worker drops its sender as soon as its first result is
+        // queued, so an ordinary folder still opens in a couple of ms.
         drop(done);
         if warm {
-            let _ =
-                finished.recv_timeout(Duration::from_millis(2).saturating_sub(started.elapsed()));
+            let _ = finished.recv_timeout(COMPLETE.saturating_sub(started.elapsed()));
         }
         Self {
             standalone,

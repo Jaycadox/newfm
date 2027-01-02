@@ -624,6 +624,28 @@ fn restore(items: &mut [Volume], saved: &Hints) {
     items.sort_by_key(Volume::rank);
 }
 
+// The last lsblk result. It is only a picture for the first frame, and only
+// while the same boot still has the same devices. Every action looks again.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Inventory {
+    boot: String,
+    devices: Vec<String>,
+    blocks: Value,
+}
+fn boot() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default()
+}
+fn block_names() -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir("/sys/class/block")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|d| d.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 fn monitor(
     rx: mpsc::Receiver<Request>,
     reply: mpsc::Sender<Request>,
@@ -633,11 +655,25 @@ fn monitor(
     let path = xdg("XDG_CACHE_HOME", ".cache").join("volumes-v1.json");
     let mut saved = read_cache::<Hints>(&path).unwrap_or_default();
     let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    let mut previous = volumes(&table, &Value::Null);
+    let inventory = xdg("XDG_CACHE_HOME", ".cache").join("devices-v1.json");
+    let apps = inventory.with_file_name("apps-v1.json");
+    let mut inventory_saved = read_cache::<Inventory>(&inventory);
+    // Unmounted drives and running apps belong in the first frame too.
+    let blocks_hint = inventory_saved
+        .as_ref()
+        .filter(|saved| saved.boot == boot() && saved.devices == block_names())
+        .map_or(Value::Null, |saved| saved.blocks.clone());
+    let mut previous = volumes(&table, &blocks_hint);
     stores::merge(&mut previous, &table);
     restore(&mut previous, &saved);
+    if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") {
+        previous.extend(installed::flatpaks(Path::new(&run)));
+    }
     let mut applications = HashMap::<String, appimage::Metadata>::new();
     let mut rows = appimage::Rows::new();
+    if let Some(saved) = read_cache(&apps) {
+        rows.restore(saved);
+    }
     let now = Instant::now();
     rows.observe(&previous, &mut applications, now, true);
     rows.present(&mut previous, &applications, now);
@@ -688,13 +724,7 @@ fn monitor(
         if now >= refresh {
             // The capacity timer doubles as recovery for missed hotplug events.
             // It never launches lsblk on an unchanged device inventory.
-            let mut current = fs::read_dir("/sys/class/block")
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|d| d.file_name())
-                .collect::<Vec<_>>();
-            current.sort_unstable();
+            let current = block_names();
             if probe_blocks || devices != current {
                 let next = block_info();
                 if !next.is_null() || devices != current {
@@ -702,6 +732,15 @@ fn monitor(
                 }
                 devices = current;
                 probe_blocks = false;
+                let next = Inventory {
+                    boot: boot(),
+                    devices: devices.clone(),
+                    blocks: blocks.clone(),
+                };
+                if !blocks.is_null() && inventory_saved.as_ref() != Some(&next) {
+                    let _ = write_cache(&inventory, &next);
+                    inventory_saved = Some(next);
+                }
             }
             let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") else {
                 // A transient read failure is not an unmount notification.
@@ -714,7 +753,6 @@ fn monitor(
                 items.extend(installed::flatpaks(Path::new(&run)));
             }
             applications.retain(|id, _| items.iter().any(|v| &v.id == id));
-            rows.observe(&items, &mut applications, Instant::now(), false);
             cached.retain(|id, _| items.iter().any(|v| &v.id == id));
             let probe_all = now >= capacities_at;
             for v in &items {
@@ -770,6 +808,10 @@ fn monitor(
                 v.total = total;
                 v.free = Some(avail);
             }
+        }
+        rows.observe(&list, &mut applications, Instant::now(), false);
+        if let Some(next) = rows.save() {
+            let _ = write_cache(&apps, &next);
         }
         let reveal = rows.present(&mut list, &applications, Instant::now());
         if list != previous {

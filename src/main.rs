@@ -21,6 +21,7 @@ mod icons;
 mod job;
 mod layout;
 mod media;
+mod memory;
 mod meter_reader;
 mod model;
 mod monitor;
@@ -324,7 +325,9 @@ struct Browser {
     media: media::Inspector,
     player: video::Player,
     text: text::Preview,
-    motion: motion::Motion,
+    motion: motion::Controller,
+    background: memory::Background,
+    file_regions: Vec<Entity<ui::FileRegion>>,
     grid_lock: Option<(usize, usize)>,
     search_moved: bool,
     scrolls: motion::Scrolls,
@@ -438,7 +441,9 @@ impl Browser {
         settings.fonts.clamp_sizes();
         settings.ui_scale = settings.ui_scale.clamp(75, 175);
         ui::appearance::apply(&settings, cx);
+        memory::settle(Duration::from_secs(4), cx);
         cx.observe_window_activation(w, |s, w, cx| {
+            s.background.changed(w, cx);
             if w.is_window_active()
                 && (s.dialog == Some(Cmd::Settings) || !s.settings.setup_dismissed)
                 && standby::available()
@@ -599,6 +604,8 @@ impl Browser {
             player: Default::default(),
             text: Default::default(),
             motion: Default::default(),
+            background: Default::default(),
+            file_regions: vec![],
             pinch: None,
             grid_lock: None,
             search_moved: false,
@@ -1305,6 +1312,7 @@ fn close_browser() {
 }
 
 fn main() {
+    memory::configure();
     // The AppImage path can be replaced while a window is open. Remember the
     // original file before handing control to the UI. Native builds can rely
     // on /proc/self/exe instead and do no extra disk I/O during startup.

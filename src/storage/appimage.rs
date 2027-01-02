@@ -37,6 +37,66 @@ impl Metadata {
     }
 }
 
+/// A confirmed row, kept for the first frame of the next launch.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Saved {
+    name: String,
+    newfm: bool,
+    desktop: Option<[u8; 32]>,
+    icon: String,
+}
+impl Saved {
+    fn new(meta: &Metadata) -> Self {
+        use base64::Engine;
+        let newfm = meta.identity == Some(Identity::NewFM);
+        let icon = meta
+            .icon
+            .as_ref()
+            .filter(|_| !newfm)
+            .and_then(|icon| {
+                let size = icon.size(0);
+                let mut pixels = icon.as_bytes(0)?.to_vec();
+                // RenderImage holds BGRA.
+                pixels
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .for_each(|p| p.swap(0, 2));
+                let image =
+                    image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)?;
+                let mut out = Cursor::new(Vec::new());
+                image::imageops::thumbnail(&image, 64, 64)
+                    .write_to(&mut out, image::ImageFormat::Png)
+                    .ok()?;
+                Some(base64::engine::general_purpose::STANDARD.encode(out.into_inner()))
+            })
+            .unwrap_or_default();
+        Self {
+            name: meta.name.clone().unwrap_or_default(),
+            newfm,
+            desktop: match meta.identity {
+                Some(Identity::Desktop(hash)) => Some(hash.into()),
+                _ => None,
+            },
+            icon,
+        }
+    }
+    fn load(self) -> Metadata {
+        use base64::Engine;
+        if self.newfm {
+            return Metadata::newfm();
+        }
+        Metadata {
+            name: Some(self.name),
+            icon: base64::engine::general_purpose::STANDARD
+                .decode(self.icon)
+                .ok()
+                .and_then(|bytes| thumbs::render(decode(&bytes)?)),
+            identity: self.desktop.map(|hash| Identity::Desktop(hash.into())),
+        }
+    }
+}
+
 pub(super) fn fallback(path: &Path, fs: &str, source: &str) -> Option<String> {
     let mount = path.file_name()?.to_str()?.strip_prefix(".mount_")?;
     if !matches!(fs, "fuse" | "fuseblk" | "squashfs") && !fs.starts_with("fuse.") {

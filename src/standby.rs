@@ -282,6 +282,8 @@ pub fn park(w: &mut Window, cx: &mut App) -> Entity<Slot> {
     // continuation runs after that callback has returned to the event loop.
     w.on_next_frame(move |_, cx| {
         ui::tools::warm::Warm::standby(table, cx);
+        // After the tool snapshots above have been prepared.
+        memory::settle(Duration::from_millis(1500), cx);
         cx.spawn(async move |cx| {
             let request = cx
                 .background_executor()

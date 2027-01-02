@@ -26,12 +26,15 @@ pub(crate) struct LinuxDispatcher {
 }
 
 const MIN_THREADS: usize = 2;
+// NewFM: a thread per core only adds stacks and heaps on a large workstation.
+// Long searches and scans bring their own pool.
+const MAX_THREADS: usize = 8;
 
 impl LinuxDispatcher {
     pub(crate) fn new(main_sender: PriorityQueueCalloopSender<RunnableVariant>) -> Self {
         let (background_sender, background_receiver) = PriorityQueueReceiver::new();
         let thread_count =
-            std::thread::available_parallelism().map_or(MIN_THREADS, |i| i.get().max(MIN_THREADS));
+            std::thread::available_parallelism().map_or(MIN_THREADS, |i| i.get().clamp(MIN_THREADS, MAX_THREADS));
 
         let mut background_threads = (0..thread_count)
             .map(|i| {

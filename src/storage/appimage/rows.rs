@@ -1,6 +1,6 @@
 //! The kernel reports a mount for every AppImage invocation. The sidebar
 //! represents applications. Keep the complete mount map for open folders.
-use super::{Application, HashMap, Identity, Instant, Metadata, PathBuf, Volume};
+use super::{Application, HashMap, Identity, Instant, Metadata, PathBuf, Saved, Volume};
 use std::time::Duration;
 
 // Skip transient launchers and accumulate the desktop title and icon before
@@ -13,9 +13,62 @@ pub(in crate::storage) struct Rows {
     own: Option<PathBuf>,
     since: HashMap<String, Instant>,
     chosen: HashMap<(Identity, String), String>,
+    // Names and icons already confirmed for this source. They only fill in a
+    // row for a live mount while its own metadata is still being read.
+    recent: HashMap<String, Metadata>,
+    changed: bool,
+}
+
+const REMEMBER: usize = 24;
+// The mountpoint has a random suffix. Everything before it belongs to the app.
+fn source(v: &Volume) -> Option<String> {
+    let kind = v.application?;
+    let stem = v
+        .path
+        .as_deref()
+        .and_then(|p| p.file_name()?.to_str()?.strip_prefix(".mount_"))
+        .and_then(|n| n.get(..n.len().checked_sub(6)?))
+        .unwrap_or_default();
+    Some(format!("{}\n{}\n{stem}", kind.section(), v.device))
 }
 
 impl Rows {
+    pub(in crate::storage) fn restore(&mut self, saved: HashMap<String, Saved>) {
+        self.recent = saved
+            .into_iter()
+            .take(REMEMBER)
+            .map(|(key, value)| (key, value.load()))
+            .collect();
+    }
+    /// What to keep for the next launch, when there is something new.
+    pub(in crate::storage) fn save(&mut self) -> Option<HashMap<String, Saved>> {
+        std::mem::take(&mut self.changed).then(|| {
+            self.recent
+                .iter()
+                .map(|(key, meta)| (key.clone(), Saved::new(meta)))
+                .collect()
+        })
+    }
+    fn remember(&mut self, v: &Volume, known: &mut HashMap<String, Metadata>) {
+        let Some(key) = source(v) else { return };
+        let Some(meta) = known.get_mut(&v.id).filter(|m| m.name.is_some()) else {
+            return;
+        };
+        if let Some(old) = self.recent.get(&key) {
+            if old.name == meta.name && old.identity == meta.identity {
+                // Same app. Keep the image on screen, not an equal copy.
+                if old.icon.is_some() || meta.icon.is_none() {
+                    meta.icon.clone_from(&old.icon);
+                    return;
+                }
+            }
+        } else if self.recent.len() >= REMEMBER {
+            return;
+        }
+        self.recent.insert(key, meta.clone());
+        self.changed = true;
+    }
+
     pub(in crate::storage) fn new() -> Self {
         Self {
             own: crate::activation::image_file()
@@ -40,9 +93,21 @@ impl Rows {
                 // The browser's own mount is already identified at first paint.
                 known.entry(v.id.clone()).or_insert_with(Metadata::newfm);
             }
+            // An update mounts the next image before releasing this one. Its
+            // row was already on screen, so don't hide it to settle again.
+            let successor = source(v)
+                .and_then(|key| self.recent.get(&key)?.identity)
+                .is_some_and(|id| self.chosen.keys().any(|(shown, _)| *shown == id));
             self.since
                 .entry(v.id.clone())
-                .or_insert(if initial { now - SETTLE } else { now });
+                .or_insert(if initial || successor {
+                    now - SETTLE
+                } else {
+                    now
+                });
+        }
+        for v in items {
+            self.remember(v, known);
         }
     }
 
@@ -55,7 +120,9 @@ impl Rows {
         let mut next = None;
         let mut winners = HashMap::<(Identity, String), (u8, usize)>::new();
         for (i, v) in items.iter_mut().enumerate() {
-            let meta = known.get(&v.id);
+            let hint = source(v).and_then(|key| self.recent.get(&key));
+            let meta = known.get(&v.id).filter(|m| m.name.is_some()).or(hint);
+            let meta = meta.or_else(|| known.get(&v.id));
             if let Some(meta) = meta {
                 if let Some(name) = &meta.name {
                     v.name.clone_from(name);
@@ -114,7 +181,7 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::{
-        Application, HashMap, Identity, Instant, Metadata, PROBE_LIMIT, Rows, SETTLE, Volume,
+        Application, HashMap, Identity, Instant, Metadata, PROBE_LIMIT, Rows, SETTLE, Saved, Volume,
     };
     use crate::storage::{appimage::inspect, mount_index};
     use std::{fs, sync::Arc};
@@ -207,6 +274,60 @@ mod tests {
         rows.present(items, &known, now + PROBE_LIMIT);
         assert_eq!(items[0].name, "NewFM");
         assert!(items[0].app_icon.is_some());
+    }
+
+    #[test]
+    fn saved_apps_are_complete_at_first_paint_and_survive_an_update() {
+        let now = Instant::now();
+        let icon = crate::thumbs::render(image::RgbaImage::from_pixel(
+            32,
+            32,
+            image::Rgba([200, 30, 20, 255]),
+        ));
+        let mut known = HashMap::from([(
+            "old_abcdef".to_owned(),
+            Metadata {
+                name: Some("Example Studio".into()),
+                icon,
+                identity: Some(Identity::Desktop(blake3::hash(b"desktop"))),
+            },
+        )]);
+        let mut rows = Rows::default();
+        let list = vec![mount("old_abcdef", "Example.AppImage")];
+        rows.observe(&list, &mut known, now, true);
+        let saved = serde_json::to_vec(&rows.save().unwrap()).unwrap();
+        assert!(rows.save().is_none());
+
+        let mut rows = Rows::default();
+        rows.restore(serde_json::from_slice::<HashMap<String, Saved>>(&saved).unwrap());
+        let mut known = HashMap::new();
+        let mut first = list.clone();
+        rows.observe(&first, &mut known, now, true);
+        assert!(rows.present(&mut first, &known, now).is_none());
+        assert_eq!(displayed(&first), ["old_abcdef"]);
+        assert_eq!(first[0].name, "Example Studio");
+        assert!(first[0].app_icon.is_some());
+
+        // The replacement takes over in the same pass, with the same image.
+        let mut both = vec![list[0].clone(), mount("old_ghijkl", "Example.AppImage")];
+        rows.observe(&both, &mut known, now, false);
+        rows.present(&mut both, &known, now);
+        assert_eq!(displayed(&both).len(), 1);
+        let mut next = vec![mount("old_ghijkl", "Example.AppImage")];
+        rows.observe(&next, &mut known, now, false);
+        rows.present(&mut next, &known, now);
+        assert_eq!(displayed(&next), ["old_ghijkl"]);
+        assert!(Arc::ptr_eq(
+            first[0].app_icon.as_ref().unwrap(),
+            next[0].app_icon.as_ref().unwrap()
+        ));
+        // An app that was closed earlier still has to outlive a brief launcher.
+        rows.observe(&[], &mut known, now, false);
+        rows.present(&mut [], &known, now);
+        let mut later = list;
+        rows.observe(&later, &mut known, now, false);
+        assert!(rows.present(&mut later, &known, now).is_some());
+        assert!(displayed(&later).is_empty());
     }
 
     #[test]

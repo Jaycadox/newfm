@@ -47,8 +47,19 @@ impl Surface {
 const GLIDE: f32 = 0.32;
 const MAX_SPEED: f32 = 11400.;
 const RELEASE_GAP: Duration = Duration::from_millis(26);
+// Motion only changes viewport offsets. Keep these writes independent of
+// the browser entity so GPUI can keep rows, shapes and hitboxes on screen.
+#[derive(Default, Clone)]
+pub struct Controller(std::rc::Rc<std::cell::RefCell<Motion>>);
+
+impl Controller {
+    pub fn stop(&self) {
+        self.0.borrow_mut().stop();
+    }
+}
+
 #[derive(Default)]
-pub struct Motion {
+struct Motion {
     last: Option<Instant>,
     frame: Option<Instant>,
     velocity: f32,
@@ -240,9 +251,43 @@ impl Element for Viewport {
         }
         w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
             if phase == DispatchPhase::Capture && hit.should_handle_scroll(w) {
-                let _ = view.update(cx, |s, cx| {
-                    s.scroll_event(key, handle.clone(), bounds.size, e, w, cx)
-                });
+                let Some(owner) = view.upgrade() else { return };
+                if e.modifiers.control
+                    && let Surface::Files(i, _) = key
+                    && owner.read(cx).dialog.is_none()
+                {
+                    let dy = f32::from(e.delta.pixel_delta(px(38.)).y);
+                    if dy != 0. {
+                        owner.update(cx, |s, cx| {
+                            if s.view_tab_mut(i).is_some() {
+                                s.zoom(i, e.position, (dy * 0.003).clamp(-0.24, 0.24).exp(), w, cx);
+                            }
+                        });
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == Surface::Picker
+                    && owner
+                        .read(cx)
+                        .dialog
+                        .is_some_and(|a| a.is_font() || a == Cmd::SyntaxTheme)
+                {
+                    owner.update(cx, |s, _| {
+                        s.font_scroll = true;
+                        s.font_held = false;
+                    });
+                }
+                let controller = owner.read(cx).motion.clone();
+                controller.0.borrow_mut().scroll_event(
+                    &owner,
+                    key,
+                    handle.clone(),
+                    bounds.size,
+                    e,
+                    w,
+                    cx,
+                );
             }
         });
         w.with_content_mask(Some(ContentMask { bounds }), |w| self.child.paint(w, cx));
@@ -276,13 +321,23 @@ impl Browser {
         child: impl IntoElement,
         cx: &Context<Self>,
     ) -> Viewport {
+        self.bound_viewport(key, handle, child, cx.weak_entity())
+    }
+    fn bound_viewport(
+        &self,
+        key: Surface,
+        handle: Option<&ScrollHandle>,
+        child: impl IntoElement,
+        view: WeakEntity<Browser>,
+    ) -> Viewport {
+        let motion = self.motion.0.borrow();
         Viewport {
             child: child.into_any_element(),
-            view: cx.weak_entity(),
+            view,
             key,
             handle: handle.cloned(),
-            motion: self.motion.target,
-            bounce: self.motion.bounce,
+            motion: motion.target,
+            bounce: motion.bounce,
         }
     }
     pub fn list_view(
@@ -292,48 +347,48 @@ impl Browser {
         child: impl IntoElement,
         cx: &Context<Self>,
     ) -> Viewport {
-        self.viewport(key, Some(&handle.0.borrow().base_handle), child, cx)
+        self.bound_list_view(key, handle, child, cx.weak_entity())
     }
-    fn advance(&mut self, mut delta: f32, w: &Window, cx: &mut Context<Self>) {
-        let Some((_, key)) = self.motion.target else {
-            return;
-        };
-        let m = &mut self.motion;
-        if m.bounce * delta < 0. {
-            let release = delta.abs().min(m.bounce.abs()).copysign(delta);
-            m.bounce += release;
-            m.spring_velocity = 0.;
-            delta -= release;
-        }
-        if delta == 0. {
-            return;
-        }
-        let excess = match key {
+    pub(super) fn bound_list_view(
+        &self,
+        key: Surface,
+        handle: &UniformListScrollHandle,
+        child: impl IntoElement,
+        view: WeakEntity<Browser>,
+    ) -> Viewport {
+        self.bound_viewport(key, Some(&handle.0.borrow().base_handle), child, view)
+    }
+    fn scroll_content(
+        &mut self,
+        key: Surface,
+        delta: f32,
+        remainder: &mut f32,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<f32> {
+        Some(match key {
             Surface::Editor(id) => {
                 let Some(extra) = self.scroll_editor(id, delta, cx) else {
-                    self.motion.stop();
-                    return;
+                    return None;
                 };
                 extra
             }
             Surface::Terminal(id) => {
                 let Some(sh) = self.dock.sessions.get(&id) else {
-                    self.motion.stop();
-                    return;
+                    return None;
                 };
-                sh.scroll(delta, self.dock.line(), &mut m.remainder)
+                sh.scroll(delta, self.dock.line(), remainder)
             }
             Surface::Search(i) => {
                 if self.dialog != Some(Cmd::Filter) || i != self.active || self.tab().loading {
-                    self.motion.stop();
-                    return;
+                    return None;
                 }
                 let t = self.tab();
                 let (n, extra) = steps(
                     t.cursor.unwrap_or(0),
                     t.ids.len().saturating_sub(1),
                     36.,
-                    &mut self.motion.remainder,
+                    remainder,
                     -delta,
                 );
                 if n != 0 {
@@ -343,14 +398,13 @@ impl Browser {
             }
             Surface::Carousel => {
                 if !self.full || !self.strip_visible {
-                    self.motion.stop();
-                    return;
+                    return None;
                 }
                 let (n, extra) = steps(
                     self.preview_index(),
                     self.source_tab().ids.len().saturating_sub(1),
                     72.,
-                    &mut self.motion.remainder,
+                    remainder,
                     -delta,
                 );
                 if n != 0 {
@@ -358,104 +412,116 @@ impl Browser {
                 }
                 -extra
             }
-            _ => {
-                let Some(h) = &m.handle else { return };
-                let mut offset = h.offset();
-                let (value, max) = if key.horizontal() {
-                    (&mut offset.x, h.max_offset().x)
-                } else {
-                    (&mut offset.y, h.max_offset().y)
-                };
-                let wanted = *value + px(delta);
-                *value = wanted.clamp(-max.max(px(0.)), px(0.));
-                let extra = f32::from(wanted - *value);
-                h.set_offset(offset);
-                extra
-            }
-        };
-        self.motion.impact(excess)
+            _ => return None,
+        })
     }
-    fn schedule_motion(&mut self, w: &Window, cx: &Context<Self>) {
-        let id = w.window_handle().window_id();
-        if self.motion.scheduled == Some(id) {
+}
+
+impl Motion {
+    fn advance(&mut self, view: &Entity<Browser>, mut delta: f32, w: &Window, cx: &mut App) {
+        let Some((_, key)) = self.target else { return };
+        let m = self;
+        if m.bounce * delta < 0. {
+            let release = delta.abs().min(m.bounce.abs()).copysign(delta);
+            m.bounce += release;
+            m.spring_velocity = 0.;
+            delta -= release;
+        }
+        if delta == 0. {
             return;
         }
-        self.motion.scheduled = Some(id);
-        let view = cx.weak_entity();
+        let excess = if let Some(h) = &m.handle
+            && !matches!(key, Surface::Search(_))
+        {
+            let mut offset = h.offset();
+            let (value, max) = if key.horizontal() {
+                (&mut offset.x, h.max_offset().x)
+            } else {
+                (&mut offset.y, h.max_offset().y)
+            };
+            let wanted = *value + px(delta);
+            *value = wanted.clamp(-max.max(px(0.)), px(0.));
+            let extra = f32::from(wanted - *value);
+            h.set_offset(offset);
+            extra
+        } else if let Some(excess) = view.update(cx, |s, cx| {
+            s.scroll_content(key, delta, &mut m.remainder, w, cx)
+        }) {
+            excess
+        } else {
+            m.stop();
+            return;
+        };
+        m.impact(excess);
+    }
+    fn schedule_motion(&mut self, view: &Entity<Browser>, w: &Window) {
+        let id = w.window_handle().window_id();
+        if self.scheduled == Some(id) {
+            return;
+        }
+        self.scheduled = Some(id);
+        let view = view.downgrade();
         w.on_next_frame(move |w, cx| {
-            let _ = view.update(cx, |s, cx| {
-                let m = &mut s.motion;
-                if m.scheduled != Some(id) {
+            let Some(view) = view.upgrade() else { return };
+            let controller = view.read(cx).motion.clone();
+            let mut m = controller.0.borrow_mut();
+            if m.scheduled != Some(id) {
+                return;
+            }
+            m.scheduled = None;
+            let Some(last) = m.last else { return };
+            let now = Instant::now();
+            let prior = m.frame.replace(now).unwrap_or(last);
+            let release = if m.lifted { last } else { last + RELEASE_GAP };
+            if now >= release {
+                let dt = now
+                    .saturating_duration_since(prior.max(release))
+                    .as_secs_f32()
+                    .min(0.05);
+                let delta = m.coast(dt);
+                m.advance(&view, delta, w, cx);
+                m.spring(dt);
+                let target = m.target.map(|(_, surface)| surface);
+                let settled =
+                    m.velocity == 0. && m.bounce.abs() < 0.4 && m.spring_velocity.abs() < 5.;
+                if settled {
+                    m.bounce = 0.;
+                    m.spring_velocity = 0.;
+                    m.samples.clear();
+                    m.carry = 0.;
+                }
+                Self::notify_motion(&view, target, cx);
+                if settled {
                     return;
                 }
-                m.scheduled = None;
-                let Some(last) = m.last else { return };
-                let now = Instant::now();
-                let prior = m.frame.replace(now).unwrap_or(last);
-                let release = if m.lifted { last } else { last + RELEASE_GAP };
-                if now >= release {
-                    let dt = now
-                        .saturating_duration_since(prior.max(release))
-                        .as_secs_f32()
-                        .min(0.05);
-                    let delta = m.coast(dt);
-                    s.advance(delta, w, cx);
-                    let m = &mut s.motion;
-                    m.spring(dt);
-                    cx.notify();
-                    if m.velocity == 0. && m.bounce.abs() < 0.4 && m.spring_velocity.abs() < 5. {
-                        m.bounce = 0.;
-                        m.spring_velocity = 0.;
-                        m.samples.clear();
-                        m.carry = 0.;
-                        return;
-                    }
-                }
-                s.schedule_motion(w, cx)
-            });
+            }
+            m.schedule_motion(&view, w);
         });
     }
     fn scroll_event(
         &mut self,
+        view: &Entity<Browser>,
         key: Surface,
         handle: Option<ScrollHandle>,
         size: Size<Pixels>,
         e: &ScrollEvent,
         w: &Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
         let target = (w.window_handle().window_id(), key);
         let ended = matches!(e.touch_phase, TouchPhase::Ended);
         if ended && matches!(e.delta, ScrollDelta::Pixels(p) if p.x == px(0.) && p.y == px(0.)) {
-            if self.motion.target == Some(target) {
-                self.motion.lifted = true;
+            if self.target == Some(target) {
+                self.lifted = true;
                 #[cfg(feature = "ui-test")]
                 if std::env::var_os("NEWFM_TRACE_SWIPE").is_some() {
                     eprintln!(
                         "Swipe {key:?} velocity={} carry={}",
-                        self.motion.velocity, self.motion.carry
+                        self.velocity, self.carry
                     );
                 }
                 cx.stop_propagation();
             }
-            return;
-        }
-        if key == Surface::Picker
-            && self
-                .dialog
-                .is_some_and(|a| a.is_font() || a == Cmd::SyntaxTheme)
-        {
-            self.font_scroll = true;
-            self.font_held = false;
-        }
-        if e.modifiers.control
-            && self.dialog.is_none()
-            && let Surface::Files(i, _) = key
-            && self.view_tab_mut(i).is_some()
-        {
-            let dy = f32::from(e.delta.pixel_delta(px(38.)).y);
-            self.zoom(i, e.position, (dy * 0.003).clamp(-0.24, 0.24).exp(), w, cx);
-            cx.stop_propagation();
             return;
         }
         let smooth = matches!(e.source, ScrollSource::Pointer)
@@ -470,16 +536,16 @@ impl Browser {
             // to the editor. Linux supplies no inertia after a finger lift.
             let d = e.delta.pixel_delta(px(38.));
             if !smooth || e.modifiers.shift || d.x.abs() > d.y.abs() {
-                self.motion.stop();
+                self.stop();
                 return;
             }
         }
         if !smooth && handle.is_some() && !key.horizontal() {
-            self.motion.stop();
+            self.stop();
             return;
         }
         let line = match key {
-            Surface::Terminal(_) => self.dock.line() * 3.,
+            Surface::Terminal(_) => view.read(cx).dock.line() * 3.,
             Surface::Search(_) => 16.,
             _ => 38.,
         };
@@ -499,7 +565,7 @@ impl Browser {
         if delta.abs() < 0.001 {
             return;
         }
-        let m = &mut self.motion;
+        let m = self;
         if m.target != Some(target) {
             m.stop()
         }
@@ -524,10 +590,22 @@ impl Browser {
         };
         m.last = Some(now);
         m.frame = Some(now);
-        self.advance(delta + extra, w, cx);
-        self.schedule_motion(w, cx);
-        cx.notify();
+        m.advance(view, delta + extra, w, cx);
+        m.schedule_motion(view, w);
+        Self::notify_motion(view, Some(key), cx);
     }
+    fn notify_motion(view: &Entity<Browser>, target: Option<Surface>, cx: &mut App) {
+        let id = if let Some(Surface::Files(i, _)) = target
+            && let Some(area) = view.read(cx).file_regions.get(i)
+        {
+            area.entity_id()
+        } else {
+            view.entity_id()
+        };
+        cx.notify(id);
+    }
+}
+impl Browser {
     pub fn row_height(&self, i: usize) -> f32 {
         let t = self.display_tab(i);
         let base = if t.grid {

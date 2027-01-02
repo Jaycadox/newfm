@@ -1273,6 +1273,22 @@ impl WgpuRenderer {
         if let Some(callback) = crate::PRESENTED.take() {
             callback();
         }
+        // Optional counts for animation and first-frame regression tests.
+        // No framebuffer readback, atlas contents or user strings.
+        static TRACE: std::sync::OnceLock<Option<std::time::Instant>> =
+            std::sync::OnceLock::new();
+        if let Some(start) = TRACE.get_or_init(|| {
+            std::env::var_os("NEWFM_TRACE_FRAMES").map(|_| std::time::Instant::now())
+        }) {
+            let dirty: usize = scene.layers.frames.iter().map(|l| l.dirty_tiles.len()).sum();
+            eprintln!(
+                "NewFM draw {} {} {} {} {} {} {}",
+                start.elapsed().as_micros(), size.width.0, size.height.0, scene.quads.len(),
+                scene.monochrome_sprites.len() + scene.subpixel_sprites.len()
+                    + scene.polychrome_sprites.len(),
+                scene.layers.frames.len(), dirty
+            );
+        }
         // NewFM measures submission, separately from GPUI's pre-draw callback.
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| {

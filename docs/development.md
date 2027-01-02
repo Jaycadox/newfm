@@ -53,7 +53,7 @@ The installer test extracts the actual one-liner from the README and uses local 
 | `scripts/desktop update-test` | Distribution build plus a compatible older UI fixture |
 | `scripts/desktop update-smoke` | Exercise both retained and replacement windows on the builder |
 
-The [smoke suite](../scripts/smoke) runs Sway with a temporary home and real Wayland input events. Its `ui-test` build also injects pinch events. The normal executable is built separately. Use Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with Pillow and JPEG 2000 support, poppler-glib, LibreOffice, Bubblewrap, bsdtar and the media tools. MinGW enables the Windows icon fixture.
+The [smoke suite](../scripts/smoke) runs Sway with a temporary home and real Wayland input events. Its `ui-test` build also injects pinch events. The normal executable is built separately. [smoke-parallel](../scripts/smoke-parallel) runs the same checks in shards, each with a private compositor and home. Pass shards to run a few, such as `scripts/smoke-parallel UI_TEST_APP APP workspace "tasks task-traffic"`. Use Sway, grim, wtype, Fish, wl-clipboard, Git, Fontconfig, wayland-scanner, a C compiler, Python with Pillow and JPEG 2000 support, poppler-glib, LibreOffice, Bubblewrap, bsdtar and the media tools. MinGW enables the Windows icon fixture.
 
 ## Measuring startup
 
@@ -66,8 +66,9 @@ scripts/check-startup ./newfm --gpu nvidia --runs 20 --strict --input
 
 Use Python 3, dbus-run-session, Sway, Hyprland with Lua configuration, kwin_wayland for nested Hyprland, XWayland and the appropriate Vulkan driver. Input tests require wtype or xdotool. To restrict the run, pass `--session sway sway-x11`. Use `--node` to select the headless Sway renderer, `--files` for folder size and `--idle` for time between renderer readiness and activation.
 
+- [check-flash](../scripts/check-flash) records launches through the compositor and lists every frame that changes after the window appears.
 - `NEWFM_TIMING=1` prints startup milestones. `NEWFM_SYSTEM_GPU=1` leaves adapter selection to the system on hybrid laptops where the launcher would normally prefer the integrated Radeon.
-- A cold launch overlaps directory work with display and driver setup. A warm launch gives folder and sidebar workers a shared 2 ms budget. Slow reads continue asynchronously. A compatible AppImage launch can reach a waiting renderer before creating another FUSE mount.
+- A cold launch overlaps directory work with display and driver setup. A warm launch gives folder and sidebar workers a shared 32 ms budget, so a folder of thousands of files still opens complete. Ordinary folders finish in about 2 ms. Slow reads continue asynchronously. A compatible AppImage launch can reach a waiting renderer before creating another FUSE mount.
 - Settings and bookmarks live in `$XDG_CONFIG_HOME/newfm/settings.json`, normally under `~/.config`. The private cache in `$XDG_CACHE_HOME/newfm` includes folder availability, storage capacities and the optional [system index](tools.md#what-gets-indexed). Live data refreshes the cached sidebar.
 - Hovering or resting the selection for about 115 ms can warm a folder, syntax preview, image or adjacent thumbnails on a recognised local SSD. The thumbnail cache in `thumbs-v1` includes converted documents. Startup pruning targets 512 MiB.
 
