@@ -443,9 +443,10 @@ mod tests {
         let header = serde_json::to_vec(&Header {
             old: from.layout,
             new: to.layout,
-            before: from.digest(),
-            after: to.digest(),
+            before: from.digest(false),
+            after: to.digest(false),
             reuse: vec![],
+            predicted: false,
         })?;
         let mut out = zstd::Encoder::new(Vec::new(), 1)?;
         out.write_all(MAGIC)?;

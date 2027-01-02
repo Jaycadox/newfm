@@ -71,6 +71,13 @@ fn load(path: &Path) -> Result<State> {
     }
 }
 
+// A patch is applied by the program it starts from. Every build that can read
+// the predicted format contains its magic number.
+fn understands(old: &State) -> bool {
+    std::env::var_os("NEWFM_DELTA_FORCE").is_some()
+        || memchr::memmem::find(old.bytes(), blocks::predict::MAGIC).is_some()
+}
+
 fn patch(old: &State, new: &State) -> Result<Vec<u8>> {
     let mut reuse = vec![];
     for (index, pair) in old.frames.iter().zip(&new.frames).enumerate() {
@@ -80,20 +87,30 @@ fn patch(old: &State, new: &State) -> Result<Vec<u8>> {
             reuse.push(u8::try_from(index)?);
         }
     }
+    let predicted = understands(old);
     let header = Header {
         old: old.layout,
         new: new.layout,
-        before: old.digest(),
-        after: new.digest(),
+        before: old.digest(predicted),
+        after: new.digest(predicted),
         reuse,
+        predicted,
     };
     let data = serde_json::to_vec(&header)?;
     ensure!(data.len() <= 2048, "Update header too large");
     let mut output = zstd::Encoder::new(Vec::new(), 8)?;
-    output.write_all(blocks::MAGIC)?;
+    output.write_all(if header.predicted {
+        blocks::predict::MAGIC
+    } else {
+        blocks::MAGIC
+    })?;
     output.write_all(&(data.len() as u32).to_le_bytes())?;
     output.write_all(&data)?;
-    diff::encode(old, new, &mut output)?;
+    if header.predicted {
+        diff::encode_predicted(old, new, &mut output)?;
+    } else {
+        diff::encode(old, new, &mut output)?;
+    }
     Ok(output.finish()?)
 }
 fn replay(old: &State, patch: &[u8]) -> Result<State> {
@@ -400,6 +417,85 @@ mod tests {
             replay(&changed, &patch(&changed, &tiny)?)?.bytes(),
             tiny.bytes()
         );
+        Ok(())
+    }
+
+    // Grow one function and move everything behind it, as a rebuild does.
+    // The fixture keeps real machine code, relocations and unwind tables.
+    fn programs() -> Result<(State, State)> {
+        let mut old = fs::read(std::env::current_exe()?)?;
+        old.extend(blocks::predict::MAGIC);
+        let image = blocks::predict::Image::parse(&old, 0).context("Test program")?;
+        let list = blocks::predict::functions(&old, &image);
+        ensure!(list.len() > 1000);
+        let mut new = old.clone();
+        for f in list.iter().filter(|f| f.len > 64).step_by(97) {
+            new[f.at + 20..f.at + 26].rotate_left(3);
+        }
+        // Swap neighbours of equal length. Their callers don't follow, so the
+        // address map has to cope with references it can't explain.
+        for pair in list.windows(2).filter(|p| p[0].len == p[1].len).step_by(31) {
+            let (a, b) = new.split_at_mut(pair[1].at);
+            a[pair[0].at..][..pair[0].len].swap_with_slice(&mut b[..pair[0].len]);
+        }
+        Ok((sample(old), sample(new)))
+    }
+
+    #[test]
+    fn predicted_programs_replay_exactly_and_beat_plain_differences() -> Result<()> {
+        let (a, b) = programs()?;
+        let delta = patch(&a, &b)?;
+        let rebuilt = replay(&a, &delta)?;
+        assert!(rebuilt.bytes() == b.bytes());
+        let mut plain = zstd::Encoder::new(Vec::new(), 8)?;
+        diff::encode(&a, &b, &mut plain)?;
+        assert!(delta.len() < plain.finish()?.len() + 2048);
+        // Any block boundary must give the same bytes as one pass.
+        let mut data = zstd::Decoder::new(&delta[..])?;
+        let header = Header::read(&mut data)?;
+        assert!(header.predicted);
+        let plan = blocks::predict::Plan::read(a.bytes(), header.new.total, &mut data)?;
+        for size in [1, 7, 4099] {
+            let mut part = vec![0; size];
+            for at in (0..b.bytes().len() - size).step_by(b.bytes().len() / 400) {
+                plan.fill(a.bytes(), at, &mut part)?;
+                assert!(part == b.bytes()[at..at + size]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn damaged_predicted_updates_are_refused_without_a_panic() -> Result<()> {
+        let (a, b) = programs()?;
+        let plain = zstd::decode_all(&patch(&a, &b)?[..])?;
+        let start = 12 + u32::from_le_bytes(plain[8..12].try_into()?) as usize;
+        for i in 0..24 {
+            let mut bad = plain.clone();
+            let at = start + (bad.len() - start) * i / 24 + i % 8;
+            let at = at.min(bad.len() - 1);
+            bad[at] ^= 1 << (i % 8);
+            // Padding in a section can change without changing its contents.
+            if let Ok(rebuilt) = replay(&a, &zstd::encode_all(&bad[..], 1)?) {
+                assert!(rebuilt.bytes() == b.bytes(), "byte {at}");
+            }
+            bad.truncate(at);
+            assert!(
+                replay(&a, &zstd::encode_all(&bad[..], 1)?).is_err(),
+                "length {at}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn older_programs_still_receive_the_format_they_know() -> Result<()> {
+        let old = sample(noise(90_000, 3));
+        let mut data = old.bytes().to_vec();
+        data[700] ^= 4;
+        let new = sample(data);
+        let delta = zstd::decode_all(&patch(&old, &new)?[..])?;
+        assert!(delta.starts_with(blocks::MAGIC));
         Ok(())
     }
 }

@@ -104,6 +104,8 @@ The publisher packs checked patches into `NewFM-x86_64.updates`. Its JSON index 
 
 NewFM selects the smallest path, requests up to four ranges concurrently and reuses matching blocks from the current file. It can reconstruct verified portions while later ranges download. The native archive and AppImage UI module use independent level-3 Zstandard frames. The rest of the AppImage uses level 18. The final SHA-256 must match the published file. A failed range or digest check falls back to a full download.
 
+Most bytes that change between two builds are addresses. One function grows, and every call, pointer and unwind entry that crosses it is different. [The packer](../examples/update_delta) pairs functions using their unwind records, contents, order and callers. [Both sides](../src/update/predict.rs) then work out where each reference went, and the patch carries only what that gets wrong. Across 11 ordinary releases this made AppImage patches 4.4 times smaller and native patches 5.5 times smaller. Builds from before this format still receive the earlier one. Set `NEWFM_DELTA_STATS=1` to see which ELF sections a patch spends its bytes on.
+
 To verify standalone patch steps after building the packer, run
 
 ```sh

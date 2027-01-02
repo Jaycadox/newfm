@@ -1,7 +1,10 @@
 //! Shared by the release builder and updater. Diff the program *before*
 //! compression. Repack only the final hop, never the whole chain. An
 //! AppImage keeps its exact runtime, other compressed files and metadata.
+#[path = "predict.rs"]
+pub mod predict;
 use anyhow::{Context, Result, bail, ensure};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,7 +12,7 @@ use std::{
     io::{BufReader, Read, Seek, Write},
     os::unix::fs::FileExt,
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 pub const LIMIT: usize = 160 << 20;
@@ -53,17 +56,22 @@ pub struct Header {
     // the hint and older patches still rebuild entirely from plain bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reuse: Vec<u8>,
+    // Carried by the magic number.
+    #[serde(skip)]
+    pub predicted: bool,
 }
 impl Header {
     pub fn read(input: &mut impl Read) -> Result<Self> {
         let mut magic = [0; 8];
         input.read_exact(&mut magic)?;
-        ensure!(magic == MAGIC, "Unsupported update format");
+        let predicted = magic == predict::MAGIC;
+        ensure!(predicted || magic == MAGIC, "Unsupported update format");
         let len = number(input)?;
         ensure!(len <= 2048, "Invalid update header");
         let mut info = vec![0; len];
         input.read_exact(&mut info)?;
-        let header: Self = serde_json::from_slice(&info)?;
+        let mut header: Self = serde_json::from_slice(&info)?;
+        header.predicted = predicted;
         ensure!(
             header.old.valid()
                 && header.new.valid()
@@ -104,10 +112,38 @@ impl Frame {
     }
 }
 
+pub enum Sum {
+    Sha(Sha256),
+    Blake(Box<blake3::Hasher>),
+}
+impl Sum {
+    fn new(predicted: bool) -> Self {
+        if predicted {
+            Self::Blake(Default::default())
+        } else {
+            Self::Sha(Sha256::new())
+        }
+    }
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha(sum) => sum.update(bytes),
+            Self::Blake(sum) => {
+                sum.update_rayon(bytes);
+            }
+        }
+    }
+    fn finish(self) -> [u8; 32] {
+        match self {
+            Self::Sha(sum) => sum.finalize().into(),
+            Self::Blake(sum) => sum.finalize().into(),
+        }
+    }
+}
+
 pub struct State {
     pub layout: Layout,
     bytes: Vec<u8>,
-    digest: [u8; 32],
+    digests: [OnceLock<[u8; 32]>; 2],
     pub frames: Vec<Option<Frame>>,
 }
 pub(crate) fn squashfs(file: &File) -> Result<(usize, backhand::FilesystemReader<'static>)> {
@@ -129,19 +165,24 @@ pub(crate) fn squashfs(file: &File) -> Result<(usize, backhand::FilesystemReader
 }
 
 impl State {
-    // Hash the immutable bytes once, while preparing the installed copy
-    // or checking a completed step. The next step reuses that same digest.
+    // Hash the immutable bytes once. A completed step is checked with the
+    // same digest the next step asks for.
     pub(super) fn new(layout: Layout, bytes: Vec<u8>, frames: Vec<Option<Frame>>) -> Self {
-        let digest = Sha256::digest(&bytes).into();
         Self {
             layout,
             bytes,
             frames,
-            digest,
+            digests: Default::default(),
         }
     }
-    pub fn digest(&self) -> [u8; 32] {
-        self.digest
+    /// Predicted patches use BLAKE3, which can hash one file on every core.
+    /// Either way the finished release still has to match its SHA-256.
+    pub fn digest(&self, predicted: bool) -> [u8; 32] {
+        *self.digests[usize::from(predicted)].get_or_init(|| {
+            let mut sum = Sum::new(predicted);
+            sum.update(&self.bytes);
+            sum.finish()
+        })
     }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -234,29 +275,44 @@ impl State {
         input.read_exact(&mut bytes[..offset])?;
         let end = offset + plain;
         let file = Arc::new(input.try_clone()?);
-        let mut stream = BufReader::with_capacity(128 << 10, (&mut input).take(packed as u64));
+        let mut program = vec![0; packed];
+        input.read_exact(&mut program)?;
         let mut frames = Vec::with_capacity(plain.div_ceil(BLOCK));
         let mut consumed = 0;
-        for chunk in bytes[offset..end].chunks_mut(BLOCK) {
-            let mut decoder = zstd::Decoder::with_buffer(&mut stream)?.single_frame();
-            decoder.window_log_max(20)?;
-            decoder.read_exact(chunk)?;
-            ensure!(decoder.read(&mut [0])? == 0, "Oversized AppImage frame");
-            drop(decoder);
-            let next = packed - stream.get_ref().limit() as usize - stream.buffer().len();
-            ensure!(
-                next > consumed && next - consumed <= BLOCK,
-                "Invalid AppImage frame"
-            );
+        while consumed < packed && frames.len() < plain.div_ceil(BLOCK) {
+            let len = zstd::zstd_safe::find_frame_compressed_size(&program[consumed..])
+                .ok()
+                .filter(|&n| n != 0 && n <= BLOCK && n <= packed - consumed)
+                .context("Invalid AppImage frame")?;
             frames.push(Some(Frame {
                 file: file.clone(),
                 at: (offset + consumed) as u64,
-                len: next - consumed,
+                len,
             }));
-            consumed = next;
+            consumed += len;
         }
         ensure!(consumed == packed, "Unexpected AppImage frame");
-        drop(stream);
+        ensure!(
+            frames.len() == plain.div_ceil(BLOCK),
+            "Incomplete AppImage program"
+        );
+        bytes[offset..end]
+            .par_chunks_mut(BLOCK)
+            .zip(&frames)
+            .try_for_each_init(
+                || zstd::bulk::Decompressor::new(),
+                |codec, (chunk, frame)| -> Result<()> {
+                    let Some(frame) = frame else {
+                        bail!("Missing AppImage frame")
+                    };
+                    let codec = codec.as_mut().map_err(|_| anyhow::anyhow!("No decoder"))?;
+                    let at = frame.at as usize - offset;
+                    let n = codec.decompress_to_buffer(&program[at..at + frame.len], chunk)?;
+                    ensure!(n == chunk.len(), "Incomplete AppImage frame");
+                    Ok(())
+                },
+            )?;
+        drop(program);
         input.read_exact(&mut bytes[end..])?;
         ensure!(input.read(&mut [0])? == 0, "AppImage length changed");
         Ok(Self::new(layout, bytes, frames))
@@ -283,13 +339,13 @@ impl State {
         input: &mut impl Read,
         cancelled: impl Fn() -> bool,
     ) -> Result<Self> {
-        let mut patch = Runs::new(self, header, input)?;
+        let mut patch = Steps::new(self, header, input)?;
         let mut bytes = vec![0u8; header.new.total];
         patch.fill(&mut bytes, cancelled)?;
         patch.finish()?;
         let state = Self::new(header.new, bytes, self.reusable(header));
         ensure!(
-            state.digest() == header.after,
+            state.digest(header.predicted) == header.after,
             "Update step failed its integrity check"
         );
         Ok(state)
@@ -306,8 +362,8 @@ impl State {
         cancelled: impl Fn() -> bool,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<()> {
-        let mut patch = Runs::new(self, header, input)?;
-        let mut sum = Sha256::new();
+        let mut patch = Steps::new(self, header, input)?;
+        let mut sum = Sum::new(header.predicted);
         header.new.pack(
             &self.reusable(header),
             |batch| patch.fill(batch, &cancelled),
@@ -316,12 +372,63 @@ impl State {
             progress,
         )?;
         patch.finish()?;
-        let digest: [u8; 32] = sum.finalize().into();
         ensure!(
-            digest == header.after,
+            sum.finish() == header.after,
             "Update step failed its integrity check"
         );
         Ok(())
+    }
+}
+
+enum Steps<'a, R> {
+    Additive(Runs<'a, R>),
+    Predicted {
+        source: &'a [u8],
+        plan: Box<predict::Plan>,
+        pos: usize,
+        input: &'a mut R,
+    },
+}
+impl<'a, R: Read> Steps<'a, R> {
+    fn new(base: &'a State, header: &Header, input: &'a mut R) -> Result<Self> {
+        ensure!(
+            base.layout == header.old && base.digest(header.predicted) == header.before,
+            "The installed files differ from this update"
+        );
+        Ok(if header.predicted {
+            Self::Predicted {
+                source: base.bytes(),
+                plan: predict::Plan::read(base.bytes(), header.new.total, input)?.into(),
+                pos: 0,
+                input,
+            }
+        } else {
+            Self::Additive(Runs::new(base, header, input))
+        })
+    }
+    fn fill(&mut self, dest: &mut [u8], cancelled: impl Fn() -> bool) -> Result<()> {
+        match self {
+            Self::Additive(runs) => runs.fill(dest, cancelled),
+            Self::Predicted {
+                source, plan, pos, ..
+            } => {
+                for chunk in dest.chunks_mut(16 * BLOCK) {
+                    ensure!(!cancelled(), "Update cancelled");
+                    plan.fill(source, *pos, chunk)?;
+                    *pos += chunk.len();
+                }
+                Ok(())
+            }
+        }
+    }
+    fn finish(self) -> Result<()> {
+        match self {
+            Self::Additive(runs) => runs.finish(),
+            Self::Predicted { input, .. } => {
+                ensure!(input.read(&mut [0])? == 0, "Trailing update data");
+                Ok(())
+            }
+        }
     }
 }
 
@@ -337,19 +444,15 @@ struct Runs<'a, R> {
 }
 
 impl<'a, R: Read> Runs<'a, R> {
-    fn new(base: &'a State, header: &Header, input: &'a mut R) -> Result<Self> {
-        ensure!(
-            base.layout == header.old && base.digest() == header.before,
-            "The installed files differ from this update"
-        );
-        Ok(Self {
+    fn new(base: &'a State, header: &Header, input: &'a mut R) -> Self {
+        Self {
             source: base.bytes(),
             input,
             remaining: header.new.total,
             old: None,
             left: 0,
             runs: 0,
-        })
+        }
     }
 
     fn fill(&mut self, dest: &mut [u8], cancelled: impl Fn() -> bool) -> Result<()> {
@@ -410,10 +513,9 @@ impl Layout {
         reusable: &[Option<Frame>],
         mut fill: impl FnMut(&mut [u8]) -> Result<()>,
         mut out: impl Write,
-        mut sum: Option<&mut Sha256>,
+        mut sum: Option<&mut Sum>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<()> {
-        use rayon::prelude::*;
         let Layout {
             offset,
             plain,
@@ -421,9 +523,10 @@ impl Layout {
             total,
         } = self;
         let block = if offset == 0 { 4 * BLOCK } else { BLOCK };
-        const BATCH: usize = 4;
-        let mut buffer = vec![0; total.min(BATCH * block)];
-        let mut codecs = [const { None }; BATCH];
+        // Enough to keep every core busy without holding much of the release.
+        let lanes = rayon::current_num_threads().clamp(4, 16);
+        let mut buffer = vec![0; total.min(lanes * block)];
+        let mut codecs: Vec<_> = (0..lanes).map(|_| None).collect();
         let mut written = 0;
         // Keep compressed libraries, the runtime and filesystem metadata
         // verbatim. Only the middle region contains program frames.
@@ -498,9 +601,10 @@ mod tests {
         let header = Header {
             old: layout,
             new: layout,
-            before: state.digest(),
-            after: state.digest(),
+            before: state.digest(false),
+            after: state.digest(false),
             reuse: vec![],
+            predicted: false,
         };
         (state, header)
     }
