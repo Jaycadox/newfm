@@ -160,7 +160,17 @@ kill -0 "$pid"
 check_ready
 stop_window
 open_settings "$portable" portable
+if [[ -n ${NEWFM_RECORD:-} ]]; then
+    wf-recorder -y -D -m nut -c rawvideo -x bgr0 -f "$NEWFM_RECORD-${NEWFM_TEST_LIVE:+live}.nut" >/dev/null 2>&1 &
+    recorder=$!
+    sleep .5
+fi
 press_update
+if [[ -n ${NEWFM_RECORD:-} ]]; then
+    until_success updated_window "$portable"
+    sleep .8
+    kill -INT "$recorder"; wait "$recorder" || true
+fi
 finish_update "$portable" portable
 # A valid download with an unexpected revision must fail the replacement
 # handshake. Both binaries and the existing window are restored in place.

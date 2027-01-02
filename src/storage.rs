@@ -4,7 +4,7 @@ pub(crate) mod appimage;
 mod events;
 mod installed;
 pub(crate) mod stores;
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Application {
     AppImage,
     Snap,

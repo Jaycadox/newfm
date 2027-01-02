@@ -25,6 +25,7 @@ parser.add_argument("--runs", type=int, default=4)
 parser.add_argument("--node", default="/dev/dri/renderD129")
 parser.add_argument("--cold", action="store_true", help="launch without a prepared renderer")
 parser.add_argument("--allow", type=int, default=0, help="changed frames to tolerate per launch")
+parser.add_argument("--pictures", type=int, default=0, help="also add real images with thumbnails")
 parser.add_argument("--image", type=Path, help="keep this AppImage mounted, as if it were running")
 parser.add_argument("--tiled", action="store_true",
                     help="let Sway resize the window, which hides frames drawn before the resize")
@@ -100,6 +101,9 @@ with ExitStack() as stack:
         (root / name).mkdir(parents=True)
     for i in range(args.files):
         (root / f"Home/Huge/Build notes {i:06}.{('rs', 'md', 'txt', 'png')[i % 4]}").touch()
+    for i in range(args.pictures):
+        sp.run(["magick", "-size", "900x600", f"plasma:hsl({i * 37 % 360},80%,50%)-black",
+                root / f"Home/Huge/Picture {i:03}.jpg"], check=True)
     (root / "config/newfm/settings.json").write_text(json.dumps({"setup_dismissed": True}))
     (root / "sway.conf").write_text(
         f"output HEADLESS-1 mode {W}x{H}@60Hz bg #301040 solid_color\n"

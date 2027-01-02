@@ -289,11 +289,11 @@ impl Browser {
         self.motion.stop();
         self.updates.switching = true;
         self.updates.dimmed = false;
-        // Flashing a scrim for a single frame is distracting. The input
-        // shield starts now, the tint only appears for slower restarts.
+        // The input shield starts now. An ordinary restart takes under half a
+        // second, so a tint would only flash. Keep it for one that is stuck.
         cx.spawn(async move |view, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(90))
+                .timer(Duration::from_millis(1500))
                 .await;
             let _ = view.update(cx, |b, cx| {
                 if b.updates.switching {

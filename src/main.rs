@@ -1508,7 +1508,10 @@ fn main() {
     }
     #[cfg(feature = "live-update")]
     runtime::warm_image();
-    let launch = (!standby).then(|| startup::Launch::start(request, false));
+    // An update replaces a window that is already on screen. Like a prepared
+    // renderer, it has to come back with its files in the first frame.
+    let warm = resume.is_some();
+    let launch = (!standby).then(|| startup::Launch::start(request, warm));
     gpui::application()
         .with_assets(icons::Icons)
         .run(move |cx| {

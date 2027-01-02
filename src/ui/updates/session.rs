@@ -204,6 +204,8 @@ pub(crate) struct Session {
     return_to: Option<tools::Kind>,
     places_folded: bool,
     more_volumes: bool,
+    #[serde(default)]
+    apps_collapsed: Vec<crate::storage::Application>,
     follow: Option<usize>,
     inspector: Option<Name>,
     inspector_width: Option<f32>,
@@ -295,6 +297,7 @@ impl Session {
             return_to: b.tools.return_to,
             places_folded: b.workspace.places_folded,
             more_volumes: b.more_volumes,
+            apps_collapsed: b.apps_collapsed.iter().copied().collect(),
             follow: b.workspace.follow,
             inspector: b.inspector_dir.as_deref().map(Name::new),
             inspector_width: b.inspector_width,
@@ -413,6 +416,7 @@ impl Session {
         b.workspace.places_folded = self.places_folded;
         b.workspace.follow = self.follow;
         b.more_volumes = self.more_volumes;
+        b.apps_collapsed = self.apps_collapsed.into_iter().collect();
         b.inspector_dir = self.inspector.map(|n| n.path());
         b.inspector_width = self.inspector_width;
         b.peek = self.peek.map(|(i, n)| (i, n.path()));
